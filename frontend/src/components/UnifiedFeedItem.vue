@@ -85,28 +85,34 @@ function formatCount(val: number | undefined | null): string {
   return String(val)
 }
 
-const repostCountText = computed(() => formatCount(repostCount.value))
-
 const repostGroup = computed(() => props.item.repostGroup ?? null)
-const repostCount = computed(() => props.item.repostCount ?? repostGroup.value?.count ?? 0)
-const viewerHasReposted = computed(() => props.item.viewerHasReposted || repostGroup.value?.viewerHasReposted === true)
+const localRepostCount = ref((props.item as any).repostCount ?? (repostGroup.value?.count ?? 0))
+const localViewerHasReposted = ref(props.item.viewerHasReposted || repostGroup.value?.viewerHasReposted === true)
+const repostCountText = computed(() => formatCount(localRepostCount.value))
+const viewerHasReposted = computed(() => localViewerHasReposted.value)
+
 const repostLabel = computed(() => (viewerHasReposted.value ? t('feed.reposts.reposted') : t('feed.reposts.action')))
 const repostSummary = computed(() => {
   const group = repostGroup.value
-  if (!group || group.count <= 0 || group.actors.length === 0) return null
+  if (group && group.count > 0 && group.actors.length > 0) {
+    const names = group.actors.map(actor => actor.displayName)
+    if (group.count === 1) {
+      return t('feed.reposts.byOne', { name: names[0] })
+    }
 
-  const names = group.actors.map(actor => actor.displayName)
-  if (group.count === 1) {
-    return t('feed.reposts.byOne', { name: names[0] })
+    if (group.count === 2 && names.length >= 2) {
+      return t('feed.reposts.byTwo', { first: names[0], second: names[1] })
+    }
+
+    const visibleNames = names.slice(0, 2).join(', ')
+    const remainingCount = Math.max(1, group.count - Math.min(2, names.length))
+    return t('feed.reposts.byMany', { names: visibleNames, count: remainingCount })
   }
 
-  if (group.count === 2 && names.length >= 2) {
-    return t('feed.reposts.byTwo', { first: names[0], second: names[1] })
+  if (viewerHasReposted.value) {
+    return 'Boosted by you'
   }
-
-  const visibleNames = names.slice(0, 2).join(', ')
-  const remainingCount = Math.max(1, group.count - Math.min(2, names.length))
-  return t('feed.reposts.byMany', { names: visibleNames, count: remainingCount })
+  return null
 })
 
 const quotedEmbed = computed<EmbeddedPost | null>(() => {
@@ -368,6 +374,7 @@ function formatRelativeTime(dateStr: string | null): string {
 const localReplyCount = ref((props.item as any).replyCount ?? 0)
 const localLikeCount = ref((props.item as any).likeCount ?? 0)
 const viewerHasLiked = ref((props.item as any).viewerHasLiked || false)
+
 const replyCountText = computed(() => formatCount(localReplyCount.value))
 const likeCountText = computed(() => formatCount(localLikeCount.value))
 
@@ -378,6 +385,8 @@ watch(
       viewerHasLiked.value = (newItem as any).viewerHasLiked || false
       localLikeCount.value = (newItem as any).likeCount ?? 0
       localReplyCount.value = (newItem as any).replyCount ?? 0
+      localViewerHasReposted.value = (newItem as any).viewerHasReposted || (newItem.repostGroup?.viewerHasReposted === true)
+      localRepostCount.value = (newItem as any).repostCount ?? (newItem.repostGroup?.count ?? 0)
     }
   },
   { immediate: true, deep: true }
@@ -416,10 +425,18 @@ async function onReplySubmit(content: string) {
 async function onRepostClick() {
   if (isRepostProcessing.value) return
   isRepostProcessing.value = true
+  const isReposted = localViewerHasReposted.value
+  localViewerHasReposted.value = !isReposted
+  localRepostCount.value += !isReposted ? 1 : -1
   emit('repostToggle', props.item)
-  setTimeout(() => {
+
+  try {
+    await atBridgeStore.toggleRepost(props.item)
+  } catch (err) {
+    console.error('Failed to toggle repost:', err)
+  } finally {
     isRepostProcessing.value = false
-  }, 350)
+  }
 }
 </script>
 
