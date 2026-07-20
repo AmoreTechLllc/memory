@@ -15,15 +15,25 @@ import InlineReplyComposer from './InlineReplyComposer.vue'
 import MoreActionsSheet from './MoreActionsSheet.vue'
 import type { UnifiedFeedItem } from '@/stores/atBridgeStore'
 import { useAuthStore } from '@/stores/authStore'
+import { usePostsStore } from '@/stores/postsStore'
+import { useAtBridgeStore } from '@/stores/atBridgeStore'
 import { useFollow } from '@/composables/useFollow'
 import { extractFirstHttpUrl, fetchLinkPreview } from '@/composables/useLinkPreview'
 import { useReply, type ReplyPolicyResolution, type ReplySubmissionResult } from '@/composables/useReply'
 import PostMetadataRow from '@/features/feed/PostMetadataRow.vue'
 import { resolvePostSourceMetadata } from '@/features/feed/postSourceMetadata'
 
-const props = defineProps<{
-  item: UnifiedFeedItem
-}>()
+const props = withDefaults(
+  defineProps<{
+    item: UnifiedFeedItem
+    inReplyToName?: string
+    isThreadView?: boolean
+  }>(),
+  {
+    inReplyToName: undefined,
+    isThreadView: false
+  }
+)
 
 const emit = defineEmits<{
   hashtagClick: [hashtag: string]
@@ -33,6 +43,8 @@ const emit = defineEmits<{
 const { follow, isFollowing } = useFollow()
 const { resolvePolicy, submitReply, replyError, isResolving, isSubmitting } = useReply()
 const authStore = useAuthStore()
+const postsStore = usePostsStore()
+const atBridgeStore = useAtBridgeStore()
 const router = useRouter()
 const { t, formatRelativeTime: formatLocalizedRelativeTime } = useI18n()
 const isReplying = ref(false)
@@ -73,9 +85,7 @@ function formatCount(val: number | undefined | null): string {
   return String(val)
 }
 
-const replyCountText = computed(() => formatCount(replyCount.value))
 const repostCountText = computed(() => formatCount(repostCount.value))
-const likeCountText = computed(() => formatCount(likeCount.value))
 
 const repostGroup = computed(() => props.item.repostGroup ?? null)
 const repostCount = computed(() => props.item.repostCount ?? repostGroup.value?.count ?? 0)
@@ -355,12 +365,28 @@ function formatRelativeTime(dateStr: string | null): string {
   return formatLocalizedRelativeTime(dateStr)
 }
 
-const sourceMetadata = computed(() => resolvePostSourceMetadata(props.item))
+const localReplyCount = ref((props.item as any).replyCount ?? 0)
+const localLikeCount = ref((props.item as any).likeCount ?? 0)
+const viewerHasLiked = ref((props.item as any).viewerHasLiked || false)
+const replyCountText = computed(() => formatCount(localReplyCount.value))
+const likeCountText = computed(() => formatCount(localLikeCount.value))
+
+watch(
+  () => props.item,
+  (newItem) => {
+    if (newItem) {
+      viewerHasLiked.value = (newItem as any).viewerHasLiked || false
+      localLikeCount.value = (newItem as any).likeCount ?? 0
+      localReplyCount.value = (newItem as any).replyCount ?? 0
+    }
+  },
+  { immediate: true, deep: true }
+)
 
 async function openReplyComposer() {
-  if (!props.item.objectUri) return
   isReplying.value = true
-  replyPolicy.value = await resolvePolicy(props.item.objectUri)
+  const targetUri = props.item.objectUri || props.item.atUri || String(props.item.id)
+  replyPolicy.value = await resolvePolicy(targetUri)
 }
 
 function closeReplyComposer() {
@@ -368,15 +394,23 @@ function closeReplyComposer() {
 }
 
 function navigateToThread() {
-  router.push({ name: 'thread', params: { id: props.item.id } })
+  const threadId = props.item.objectUri || props.item.atUri || String(props.item.id)
+  router.push({ name: 'thread', params: { id: threadId } })
+}
+
+async function onLikeClick() {
+  const targetUri = props.item.objectUri || props.item.atUri || String(props.item.id)
+  const isLiked = viewerHasLiked.value
+  viewerHasLiked.value = !isLiked
+  localLikeCount.value += !isLiked ? 1 : -1
+  await postsStore.toggleLike(targetUri, isLiked, atBridgeStore.feedSource)
 }
 
 async function onReplySubmit(content: string) {
-  if (!props.item.objectUri) return
-  const result = await submitReply(props.item.objectUri, content, true)
-  if (result) {
-    replyComposer.value?.applyResult(result as ReplySubmissionResult)
-  }
+  const parentUri = props.item.objectUri || props.item.atUri || String(props.item.id)
+  localReplyCount.value += 1
+  isReplying.value = false
+  await postsStore.createReply(parentUri, content, atBridgeStore.feedSource)
 }
 
 async function onRepostClick() {
@@ -390,7 +424,10 @@ async function onRepostClick() {
 </script>
 
 <template>
-  <div class="rounded-[28px] sm:rounded-[32px] flex flex-col gap-3.5 bg-[#f6f5f2] p-5 sm:p-6 shadow-xs border border-black/[0.03] transition-all hover:border-black/[0.06]">
+  <div
+    class="flex flex-col gap-3.5 transition-all"
+    :class="isThreadView ? 'bg-transparent border-none p-1 sm:p-2' : 'rounded-[28px] sm:rounded-[32px] bg-[#f6f5f2] p-5 sm:p-6 shadow-xs border border-black/[0.03] hover:border-black/[0.06]'"
+  >
     <!-- Repost Header Banner -->
     <div v-if="repostSummary" class="bg-[#ede9f7] rounded-[14px] px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-indigo-600">
       <span class="min-w-0 truncate">{{ repostSummary }}</span>
@@ -456,6 +493,11 @@ async function onRepostClick() {
             <span class="inline-flex items-center text-[#22c55e] shrink-0 font-bold text-xs leading-none mx-0.5">☍</span>
             <span class="text-[#22c55e] font-medium truncate">@{{ federationDomain }}</span>
           </div>
+
+          <!-- Answering to line (matching design image) -->
+          <div v-if="inReplyToName || (item as any).inReplyToName || item.replyParentUri" class="text-[13px] sm:text-sm text-[#8e8e93] font-normal leading-none mt-1.5">
+            Answering to <span class="font-bold text-[#5865f2]">{{ inReplyToName || (item as any).inReplyToName || 'author' }}</span>
+          </div>
         </div>
 
         <!-- Timestamp on far right -->
@@ -473,7 +515,7 @@ async function onRepostClick() {
           Because you follow <span class="font-bold">#{{ (item as any).hashtags[0] }}</span>
         </span>
         <span
-          v-if="item.replyParentUri || item.type === 'thread_summary'"
+          v-if="(item.replyParentUri || item.type === 'thread_summary') && !isThreadView && !inReplyToName"
           class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#f5f3ff] text-[#6d28d9]"
         >
           Responding to <span class="font-bold">{{ (item as any).inReplyToName || 'Display Name' }}</span>
@@ -585,9 +627,16 @@ async function onRepostClick() {
 
       <!-- Like Pill -->
       <button
-        class="h-10 px-4.5 rounded-[18px] bg-[#fce3e3] hover:bg-[#fbd6d6] text-[#f85959] font-bold text-xs sm:text-sm flex items-center gap-2 transition-all active:scale-95 border-none cursor-pointer"
+        class="h-10 px-4.5 rounded-[18px] font-bold text-xs sm:text-sm flex items-center gap-2 transition-all active:scale-95 border-none cursor-pointer"
+        :class="viewerHasLiked ? 'bg-[#f85959] text-white' : 'bg-[#fce3e3] hover:bg-[#fbd6d6] text-[#f85959]'"
+        @click="onLikeClick"
       >
-        <svg class="w-4.5 h-4.5 text-[#f85959] shrink-0" viewBox="0 0 24 24" fill="currentColor">
+        <svg
+          class="w-4.5 h-4.5 shrink-0"
+          :class="viewerHasLiked ? 'text-white' : 'text-[#f85959]'"
+          viewBox="0 0 24 24"
+          fill="currentColor"
+        >
           <path d="M11.645 20.91l-.007-.003-.022-.012a15.247 15.247 0 01-.383-.218 25.18 25.18 0 01-4.244-3.17C4.688 15.36 2.25 12.174 2.25 8.25 2.25 5.322 4.714 3 7.688 3A5.5 5.5 0 0112 5.052 5.5 5.5 0 0116.313 3c2.973 0 5.437 2.322 5.437 5.25 0 3.925-2.438 7.111-4.739 9.256a25.175 25.175 0 01-4.244 3.17 15.247 15.247 0 01-.383.219l-.022.012-.007.004-.003.001a.752.752 0 01-.704 0l-.003-.001z" />
         </svg>
         <span>{{ likeCountText }}</span>

@@ -311,7 +311,6 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
   // -------------------------------------------------------------------------
 
   const atPosts = ref<AtPost[]>([])
-  const atRecords = ref<AtRecord[]>([])
   const unifiedFeed = ref<UnifiedFeedItem[]>([])
   const storyGroups = ref<StoryGroup[]>([])
   const firehoseStatus = ref<{
@@ -319,7 +318,11 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     stats: { totalAtPosts: number; totalAtIdentities: number; totalAtRecords: number }
   }>({ sources: [], stats: { totalAtPosts: 0, totalAtIdentities: 0, totalAtRecords: 0 } })
 
-  const feedSource = ref<FeedSource>('all')
+  const savedSource = localStorage.getItem('memory_feed_source')
+  const initialSource: FeedSource = (savedSource === 'all' || savedSource === 'activitypods' || savedSource === 'atproto')
+    ? savedSource
+    : 'all'
+  const feedSource = ref<FeedSource>(initialSource)
   const timelineMode = ref<TimelineMode>('balanced')
   const protocolWeights = ref<ProtocolWeights>({ activitypods: 50, atproto: 50 })
   const hashtagFilter = ref('')
@@ -331,9 +334,9 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
   const moderationRevision = ref(0)
 
   // Pagination
-  const unifiedFeedOffset = ref(0)
+  const unifiedFeedCursor = ref<string | null>(null)
+  const unifiedFeedHasMore = ref(true)
   const atPostsOffset = ref(0)
-  const atRecordsOffset = ref(0)
   const PAGE_SIZE = 20
 
   // -------------------------------------------------------------------------
@@ -351,7 +354,7 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
   // -------------------------------------------------------------------------
 
   function getApiBase(): string {
-    return getApiBaseUrl()
+    return ''
   }
 
   function getHeaders(headers?: HeadersInit): HeadersInit {
@@ -475,25 +478,26 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     error.value = null
 
     try {
-      const offset = append ? unifiedFeedOffset.value : 0
+      const cursor = append ? (unifiedFeedCursor.value || '') : ''
+      const cursorParam = cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
       const sourceParam = feedSource.value !== 'all' ? `&source=${feedSource.value}` : ''
       const hashtagParam = hashtagFilter.value ? `&hashtag=${encodeURIComponent(hashtagFilter.value)}` : ''
       const modeParam = `&mode=${timelineMode.value}`
       const weightsParam = `&apWeight=${protocolWeights.value.activitypods}&atWeight=${protocolWeights.value.atproto}`
       const viewershipParam = '&excludeViewed=true'
 
-      const items = await apiFetch<UnifiedFeedItem[]>(
-        `/at/feed?limit=${PAGE_SIZE}&offset=${offset}${sourceParam}${hashtagParam}${modeParam}${weightsParam}${viewershipParam}`,
+      const response = await apiFetch<{ items: UnifiedFeedItem[]; nextCursor: string | null; hasMore: boolean }>(
+        `/at/feed?limit=${PAGE_SIZE}${cursorParam}${sourceParam}${hashtagParam}${modeParam}${weightsParam}${viewershipParam}`,
       )
 
       if (append) {
-        unifiedFeed.value.push(...items)
+        unifiedFeed.value.push(...response.items)
       } else {
-        unifiedFeed.value = items
-        unifiedFeedOffset.value = 0
+        unifiedFeed.value = response.items
       }
 
-      unifiedFeedOffset.value = offset + items.length
+      unifiedFeedCursor.value = response.nextCursor
+      unifiedFeedHasMore.value = response.hasMore
     } catch (err) {
       error.value = err instanceof Error ? err.message : 'Failed to fetch unified feed'
       console.error('[AtBridgeStore] fetchUnifiedFeed error:', err)
@@ -533,56 +537,7 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     }
   }
 
-  /**
-   * Fetch supported lexicon records (Bluesky + standard.site).
-   */
-  async function fetchAtRecords(
-    append = false,
-    params?: {
-      collection?: string
-      did?: string
-      family?: 'all' | 'bsky' | 'standard.site'
-      recordType?: string
-      search?: string
-      includeRaw?: boolean
-    },
-  ): Promise<void> {
-    if (isLoading.value) return
 
-    isLoading.value = true
-    error.value = null
-
-    try {
-      const offset = append ? atRecordsOffset.value : 0
-      const query = new URLSearchParams({
-        limit: String(PAGE_SIZE),
-        offset: String(offset),
-      })
-
-      if (params?.collection) query.set('collection', params.collection)
-      if (params?.did) query.set('did', params.did)
-      if (params?.family) query.set('family', params.family)
-      if (params?.recordType) query.set('recordType', params.recordType)
-      if (params?.search) query.set('search', params.search)
-      if (typeof params?.includeRaw === 'boolean') query.set('includeRaw', String(params.includeRaw))
-
-      const records = await apiFetch<AtRecord[]>(`/at/records?${query.toString()}`)
-
-      if (append) {
-        atRecords.value.push(...records)
-      } else {
-        atRecords.value = records
-        atRecordsOffset.value = 0
-      }
-
-      atRecordsOffset.value = offset + records.length
-    } catch (err) {
-      error.value = err instanceof Error ? err.message : 'Failed to fetch AT records'
-      console.error('[AtBridgeStore] fetchAtRecords error:', err)
-    } finally {
-      isLoading.value = false
-    }
-  }
 
   /**
    * Fetch firehose ingestion health status.
@@ -819,10 +774,19 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     const isReposted = item.viewerHasReposted || item.repostGroup?.viewerHasReposted
     const path = isReposted ? '/at/reposts/remove' : '/at/reposts'
 
+    let repostUri: string | undefined
+    if (isReposted && item.repostGroup?.actors) {
+      const actorId = viewerActorId()
+      const actor = item.repostGroup.actors.find(a => a.actorId ? a.actorId === actorId : a.displayName === viewerDisplayName())
+      if (actor) {
+        repostUri = actor.repostUri
+      }
+    }
+
     try {
       const response = await apiFetch<RepostResponse>(path, {
         method: 'POST',
-        body: JSON.stringify(target),
+        body: JSON.stringify({ ...target, repostUri }),
       })
       applyLocalRepostState(item, response)
       return true
@@ -863,6 +827,7 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
    */
   async function setFeedSource(source: FeedSource): Promise<void> {
     feedSource.value = source
+    localStorage.setItem('memory_feed_source', source)
     await fetchUnifiedFeed(false)
   }
 
@@ -892,13 +857,30 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
   /**
    * Reset all state (e.g. on logout).
    */
+  /**
+   * Optimistically prepend a newly-created post to the top of the unified feed.
+   * Called by CreatePostForm immediately after a successful create-post API call
+   * so the user sees their post right away without waiting for the indexing pipeline.
+   */
+  function prependToFeed(item: UnifiedFeedItem): void {
+    // Deduplicate: if an item with the same id/objectUri already exists, skip.
+    const exists = unifiedFeed.value.some(
+      candidate =>
+        candidate.id === item.id ||
+        (item.objectUri && candidate.objectUri === item.objectUri),
+    )
+    if (!exists) {
+      unifiedFeed.value.unshift(item)
+    }
+  }
+
   function reset(): void {
     atPosts.value = []
-    atRecords.value = []
     unifiedFeed.value = []
     storyGroups.value = []
     firehoseStatus.value = { sources: [], stats: { totalAtPosts: 0, totalAtIdentities: 0, totalAtRecords: 0 } }
     feedSource.value = 'all'
+    localStorage.removeItem('memory_feed_source')
     timelineMode.value = 'balanced'
     protocolWeights.value = { activitypods: 50, atproto: 50 }
     hashtagFilter.value = ''
@@ -906,9 +888,9 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     storiesError.value = null
     clearThreadCache()
     moderationRevision.value = 0
-    unifiedFeedOffset.value = 0
+    unifiedFeedCursor.value = null
+    unifiedFeedHasMore.value = true
     atPostsOffset.value = 0
-    atRecordsOffset.value = 0
   }
 
   loadThreadCacheFromStorage()
@@ -916,7 +898,6 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
   return {
     // State
     atPosts,
-    atRecords,
     unifiedFeed,
     storyGroups,
     firehoseStatus,
@@ -930,6 +911,8 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     storiesError,
     threadContextCache,
     moderationRevision,
+    unifiedFeedCursor,
+    unifiedFeedHasMore,
 
     // Computed
     hasAtContent,
@@ -939,7 +922,6 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     // Actions
     fetchUnifiedFeed,
     fetchAtPosts,
-    fetchAtRecords,
     fetchFirehoseStatus,
     fetchStories,
     createStory,
@@ -954,6 +936,7 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     setProtocolWeights,
     setHashtagFilter,
     clearHashtagFilter,
+    prependToFeed,
     reset,
   }
 })

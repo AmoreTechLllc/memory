@@ -144,18 +144,23 @@ onMounted(() => {
     <!-- App shell: top bar + scrollable content + tab bar -->
     <template v-else>
       <AppTopBar class="shrink-0" />
-      <!--
-        overflow-x-hidden clips the entering/leaving view during slide transitions
-        so the 100% translateX doesn't cause a horizontal scrollbar.
-      -->
-      <main ref="mainRef" class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-(--padding-main)">
-        <RouterView v-slot="{ Component }">
-          <Transition :name="transitionName" mode="out-in">
-            <component :is="Component" :key="route.path" />
-          </Transition>
-        </RouterView>
-      </main>
-      <AppTabBar class="shrink-0" />
+      <div class="relative flex-1 min-h-0 w-full min-w-0">
+        <!--
+          overflow-x-hidden clips the entering/leaving view during slide transitions
+          so the 100% translateX doesn't cause a horizontal scrollbar.
+          pb-20 provides breathing room at the bottom for scrolling content behind the tab bar.
+        -->
+        <main ref="mainRef" class="h-full w-full min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain pb-20">
+          <div class="max-w-[600px] mx-auto w-full">
+            <RouterView v-slot="{ Component }">
+              <Transition :name="transitionName" mode="out-in">
+                <component :is="Component" :key="route.path" />
+              </Transition>
+            </RouterView>
+          </div>
+        </main>
+        <AppTabBar class="absolute bottom-0 left-0 right-0 z-40" />
+      </div>
     </template>
   </kApp>
 </template>

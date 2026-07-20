@@ -1,46 +1,47 @@
 import type { CreatePost, CreatePoll, MediaAttachmentInput, MediaUploadResponse, MediaUploadStatusResponse, PublicMediaAttachment } from '@/types'
-import { buildApiHeaders, getApiBaseUrl } from '@/controller/http'
-import { treaty } from '@elysiajs/eden'
+import { buildApiHeaders, getSidecarBaseUrl, getPodBaseUrl } from '@/controller/http'
 import { defineStore } from 'pinia'
 import { useAuthStore } from './authStore'
 import { ref } from 'vue'
-import type { SelectPost } from '#api/types'
+import type { SelectPost } from '@/types/api'
+
+function stringToNumericId(str: string): number {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    hash = (hash << 5) - hash + str.charCodeAt(i);
+    hash |= 0;
+  }
+  return Math.abs(hash);
+}
+
+function getUsernameFromWebId(webId: string): string {
+  try {
+    const url = new URL(webId);
+    const parts = url.pathname.split('/').filter(Boolean);
+    return parts[0] || 'user';
+  } catch {
+    return 'user';
+  }
+}
 
 export const usePostsStore = defineStore('posts', () => {
-  // Default state
   const posts = ref<SelectPost[]>([])
   const hashtagFilter = ref('')
-  // Stores
   const authStore = useAuthStore()
-  // API
-  // Eden treaty requires the Elysia App type parameter for full inference;
-  // without it the client cannot be statically typed on the frontend.
-   
-  const client = treaty(getApiBaseUrl(), {
-    onRequest() {
-      return {
-        headers: buildApiHeaders({ authToken: authStore.token || undefined })
-      }
-    }
-  }) as any // eslint-disable-line @typescript-eslint/no-explicit-any
 
-  // Util Functions
-  /**
-   * Fetches posts from the API
-   */
   async function fetchPosts() {
-    const { data: postResponse, status } = (await client.posts.get({
-      query: {
-        limit: 10,
-        offset: 0,
-        ...(hashtagFilter.value ? { hashtag: hashtagFilter.value } : {})
+    try {
+      const response = await fetch(`${getSidecarBaseUrl()}/feed?limit=10&offset=0${hashtagFilter.value ? `&hashtag=${encodeURIComponent(hashtagFilter.value)}` : ''}`, {
+        headers: buildApiHeaders({ authToken: authStore.token || undefined })
+      });
+      if (response.status === 401) {
+        await authStore.logout('private')
+      } else if (response.ok) {
+        const payload = await response.json() as { items: SelectPost[] }
+        posts.value = payload.items
       }
-    })) as unknown as { data: SelectPost[]; status: number }
-    if (status === 401) {
-      await authStore.logout('private')
-    } else if (status === 200) {
-      const newPosts = postResponse as SelectPost[]
-      posts.value = newPosts
+    } catch (e) {
+      console.error('Failed to fetch posts:', e)
     }
   }
 
@@ -51,75 +52,104 @@ export const usePostsStore = defineStore('posts', () => {
     postType?: 'note' | 'article'
     name?: string | null
     summary?: string | null
+    targetProtocol?: 'all' | 'activitypods' | 'atproto'
     attachments?: MediaAttachmentInput[]
     idempotencyKey?: string
   }
 
   async function uploadMedia(file: File): Promise<MediaAttachmentInput | null> {
-    const formData = new FormData()
-    formData.set('file', file)
+    if (!authStore.user?.webId) return null
+    
+    const username = getUsernameFromWebId(authStore.user.webId)
+    const uploadUrl = `${getPodBaseUrl()}/${encodeURIComponent(username)}/data/semapps/file`
 
-    let response: Response
     try {
-      response = await fetch(`${getApiBaseUrl()}/media/uploads`, {
+      const response = await fetch(uploadUrl, {
         method: 'POST',
-        headers: buildApiHeaders({ authToken: authStore.token || undefined }),
-        body: formData,
+        headers: {
+          'Authorization': `Bearer ${authStore.token}`,
+          'Content-Type': file.type,
+          'Slug': file.name
+        },
+        body: file
       })
-    } catch {
-      return null
-    }
 
-    if (response.status === 401) {
-      await authStore.logout('private')
-      return null
-    }
-    if (!response.ok) {
-      return null
-    }
+      if (response.status === 401) {
+        await authStore.logout('private')
+        return null
+      }
 
-    try {
-      const payload = await response.json() as MediaUploadResponse
-      return payload.attachment
-    } catch {
+      if (!response.ok) {
+        return null
+      }
+
+      const location = response.headers.get('Location') || response.headers.get('location')
+      if (!location) {
+        return null
+      }
+
+      const absoluteUrl = new URL(location, window.location.origin + uploadUrl).toString()
+      const id = absoluteUrl.split('/').pop() || crypto.randomUUID()
+      return {
+        id,
+        type: file.type.startsWith('video/') ? 'Video' : 'Image',
+        mediaType: file.type,
+        url: absoluteUrl,
+        previewUrl: absoluteUrl,
+        state: 'uploaded'
+      }
+    } catch (e) {
+      console.error('Media upload failed:', e)
       return null
     }
   }
 
   async function getMediaUpload(id: string): Promise<PublicMediaAttachment | null> {
-    try {
-      const response = await fetch(`${getApiBaseUrl()}/media/uploads/${encodeURIComponent(id)}`, {
-        headers: buildApiHeaders({ authToken: authStore.token || undefined }),
-      })
-      if (response.status === 401) {
-        await authStore.logout('private')
-        return null
-      }
-      if (!response.ok) return null
-      const payload = await response.json() as MediaUploadStatusResponse
-      return payload.media
-    } catch {
-      return null
+    return {
+      id,
+      state: 'ready',
+      type: 'Image',
+      kind: 'image',
+      mediaType: 'image/jpeg',
+      url: id,
+      sourceUrl: id,
+      canonicalUrl: id,
+      previewUrl: null,
+      size: 0,
+      width: null,
+      height: null,
+      durationMs: null,
+      altText: null,
+      blurhash: null,
+      errorCode: null,
+      errorMessage: null,
+      expiresAt: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      storyUri: null,
+      storyExpiresAt: null,
+      thumbnailUrl: null,
+      gatewayUrl: null,
+      filebaseCid: null,
+      digestMultibase: null
     }
   }
 
   async function deleteMediaUpload(id: string): Promise<void> {
-    try {
-      const response = await fetch(`${getApiBaseUrl()}/media/uploads/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers: buildApiHeaders({ authToken: authStore.token || undefined }),
-      })
-      if (response.status === 401) await authStore.logout('private')
-    } catch {
-      // Best-effort local cleanup; expired unattached uploads are also cleaned server-side.
+    if (id.startsWith('http')) {
+      try {
+        await fetch(id, {
+          method: 'DELETE',
+          headers: {
+            'Authorization': `Bearer ${authStore.token}`
+          }
+        })
+      } catch (e) {
+        console.warn('Failed to delete media from Pod:', e)
+      }
     }
   }
 
-  /**
-   * Create a new post using the API's unified request shape.
-   * Polls remain note-only in the current UI, while articles can include
-   * a title and summary for long-form publishing.
-   */
   async function createPost({
     content,
     hashtags = [],
@@ -127,32 +157,75 @@ export const usePostsStore = defineStore('posts', () => {
     postType = 'note',
     name = null,
     summary = null,
+    targetProtocol = 'all',
     attachments = [],
     idempotencyKey = crypto.randomUUID(),
   }: CreatePostInput): Promise<SelectPost | null> {
-    const durableAttachmentIds = attachments.map(attachment => attachment.id).filter((id): id is string => Boolean(id))
-    const legacyAttachments = attachments
-      .filter(attachment => !attachment.id)
-      .map(({ previewUrl: _previewUrl, state: _state, id: _id, ...attachment }) => attachment)
-    const requestBody: CreatePost = {
-      content,
-      ...(hashtags.length > 0 ? { hashtags } : {}),
-      isPublic: true,
-      postType,
-      ...(name ? { name } : {}),
-      ...(summary ? { summary } : {}),
-      ...(durableAttachmentIds.length > 0 ? { attachmentIds: durableAttachmentIds } : {}),
-      ...(legacyAttachments.length > 0 ? { attachments: legacyAttachments } : {}),
-      idempotencyKey,
-      ...(poll ? { poll } : {}),
-    }
-    const postResponse = await client.posts.post(requestBody)
-    if (postResponse.status === 200) {
-      const newPost = postResponse.data as SelectPost
+    if (!authStore.user?.webId) return null
+
+    const apAttachments = attachments.map(att => ({
+      type: att.type,
+      mediaType: att.mediaType,
+      url: att.url,
+      name: att.name || undefined
+    }))
+
+    try {
+      const response = await fetch('/at/create-post', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${authStore.token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          content,
+          postType,
+          name,
+          summary,
+          hashtags,
+          targetProtocol,
+          attachments: apAttachments,
+        })
+      })
+
+      if (response.status === 401) {
+        await authStore.logout('standard')
+        return null
+      }
+
+      if (!response.ok) {
+        console.error('Failed to create post:', response.status, await response.text().catch(() => ''))
+        return null
+      }
+
+      const resBody = await response.json() as any
+      const objectUri = resBody.objectUri
+
+      const newPost: SelectPost = {
+        id: stringToNumericId(objectUri || idempotencyKey),
+        content,
+        hashtags,
+        isPublic: true,
+        createdAt: new Date().toISOString(),
+        objectUri,
+        canonicalUrl: objectUri,
+        postType: postType === 'article' ? 'article' : 'note',
+        name,
+        summary,
+        authorId: authStore.user.id || 1,
+        author: {
+          id: authStore.user.id || 1,
+          name: authStore.user.name,
+          webId: authStore.user.webId
+        }
+      }
+
       posts.value.push(newPost)
       return newPost
+    } catch (e) {
+      console.error('Failed to create post via sidecar proxy:', e)
+      return null
     }
-    return null
   }
 
   async function setHashtagFilter(hashtag: string) {
@@ -166,9 +239,37 @@ export const usePostsStore = defineStore('posts', () => {
     await fetchPosts()
   }
 
-  console.log('posts: ', posts)
-  console.log('posts: ', posts.value.length)
-  // Init store
+  async function toggleLike(postUri: string, isCurrentlyLiked: boolean, targetProtocol?: string) {
+    const endpoint = `${getSidecarBaseUrl()}/like`
+    const method = isCurrentlyLiked ? 'DELETE' : 'POST'
+    try {
+      await fetch(endpoint, {
+        method,
+        headers: buildApiHeaders({ authToken: authStore.token || undefined, includeJsonContentType: true }),
+        body: JSON.stringify({ postUri, targetProtocol: targetProtocol || 'all' })
+      })
+    } catch (err) {
+      console.error('Failed to toggle like:', err)
+    }
+  }
+
+  async function createReply(parentUri: string, text: string, targetProtocol?: string) {
+    try {
+      const response = await fetch(`${getSidecarBaseUrl()}/reply`, {
+        method: 'POST',
+        headers: buildApiHeaders({ authToken: authStore.token || undefined, includeJsonContentType: true }),
+        body: JSON.stringify({ parentUri, text, targetProtocol: targetProtocol || 'all' })
+      })
+      if (response.ok) {
+        await fetchPosts()
+        return await response.json()
+      }
+    } catch (err) {
+      console.error('Failed to create reply:', err)
+    }
+    return null
+  }
+
   if (posts.value.length === 0) {
     fetchPosts()
   }
@@ -181,6 +282,8 @@ export const usePostsStore = defineStore('posts', () => {
     getMediaUpload,
     deleteMediaUpload,
     createPost,
+    toggleLike,
+    createReply,
     setHashtagFilter,
     clearHashtagFilter
   }

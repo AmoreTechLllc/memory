@@ -1,25 +1,8 @@
 # ============================================================================
-# Memory App + AT Protocol Bridge — Full Local Stack
+# Memory App + AT Protocol Bridge — Decoupled Local Stack
 #
-# Runs the complete stack locally including the ActivityPods pod provider
-# so users can sign up and sign in via their local pod.
-#
-# Services:
-#   fuseki            — Apache Jena Fuseki (RDF triple store for ActivityPods)
-#   redis             — Redis (ActivityPods job queue + AT cursor store)
-#   activitypods      — ActivityPods backend (pod provider on :3000)
-#   pg                — PostgreSQL 17 (Memory API database)
-#   api               — Memory API (Elysia/Bun) on :8794
-#   frontend          — Memory UI (Vite/Vue) on :5173
-#   mastopod          — AT Protocol ingress pipeline (Phase 5.5)
-#
-# Usage:
-#   docker compose -f docker-compose.local.yml up --build
-#
-# Then open: http://localhost:5173
-#
-# Sign up at: http://localhost:5173  (uses the local ActivityPods pod provider
-#             at http://localhost:3000 — this is pre-filled in the form)
+# Runs the frontend app and the ActivityPods provider locally.
+# The intermediate Elysia API and its PG database are decommissioned.
 # ============================================================================
 
 services:
@@ -62,11 +45,6 @@ services:
 
   # --------------------------------------------------------------------------
   # ActivityPods Backend — the Solid/ActivityPub pod provider
-  # Users sign up and sign in through this service.
-  # It exposes:
-  #   POST /auth/signup  — create a new pod
-  #   POST /auth/login   — get a bearer token
-  #   GET  /.well-known/openid-configuration  — Solid-OIDC discovery
   # --------------------------------------------------------------------------
   activitypods:
     image: activitypods/backend:latest
@@ -85,73 +63,17 @@ services:
     environment:
       SEMAPPS_JENA_PASSWORD: localadmin
       SEMAPPS_APP_LANG: en
-      # Explicit app API target when running fully containerized local stack.
-      API_URL: http://api:8794
-      # Disable Mapbox (not needed for local dev — only used for address autocomplete)
       SEMAPPS_MAPBOX_ACCESS_TOKEN: ''
-      # Use the local Fuseki instance
       SEMAPPS_JENA_URL: http://fuseki:3030
-      # Redis connection
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      ACTIVITYPODS_TOKEN: local-dev-token
     healthcheck:
       test: ['CMD-SHELL', 'curl -sf http://localhost:3000/.well-known/openid-configuration || exit 1']
       interval: 15s
       timeout: 5s
       retries: 15
       start_period: 30s
-
-  # --------------------------------------------------------------------------
-  # PostgreSQL — the database for the Memory API
-  # --------------------------------------------------------------------------
-  pg:
-    image: postgres:17
-    restart: unless-stopped
-    environment:
-      POSTGRES_PASSWORD: localpassword
-      POSTGRES_DB: memory
-    ports:
-      - '5432:5432'
-    volumes:
-      - pg_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U postgres']
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-  # --------------------------------------------------------------------------
-  # Memory API — Elysia/Bun backend
-  # --------------------------------------------------------------------------
-  api:
-    build:
-      context: .
-      dockerfile: docker/api.dockerfile
-    restart: unless-stopped
-    depends_on:
-      pg:
-        condition: service_healthy
-    ports:
-      - '8794:8794'
-    environment:
-      DB_URL: postgres://postgres:localpassword@pg:5432/memory
-      JWT_SECRET: local-dev-jwt-secret-change-in-prod
-      API_PORT: 8794
-      FRONTEND_URL: http://localhost:5173
-      FIREHOSE_BRIDGE_SECRET: local-bridge-secret-123
-      AP_BRIDGE_SECRET: ${AP_BRIDGE_SECRET:-change-me-ap-secret}
-      # Inside the API container, reach ActivityPods via Compose service DNS.
-      POD_PROVIDER_BASE_URL: ${POD_PROVIDER_BASE_URL:-http://activitypods:3000}
-      ACTIVITYPUB_PROXY_BASE_URL: ${ACTIVITYPUB_PROXY_BASE_URL:-http://activitypods:3000}
-    networks:
-      - default
-      - activitypods-network
-    healthcheck:
-      test: ['CMD', 'bun', '-e', 'fetch("http://localhost:8794/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))']
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 15s
 
   # --------------------------------------------------------------------------
   # Memory Frontend — Vite/Vue dev server
@@ -161,15 +83,13 @@ services:
       context: .
       dockerfile: docker/frontend.dockerfile
       args:
-        VITE_API_URL: /api
-        VITE_POD_PROVIDER_BASE_URL: ${POD_PROVIDER_BASE_URL:-http://localhost:3000}
+        VITE_POD_PROVIDER_BASE_URL: ${VITE_POD_PROVIDER_BASE_URL:-http://localhost:3000}
     restart: unless-stopped
     depends_on:
-      - api
+      activitypods:
+        condition: service_healthy
     ports:
       - '5173:4000'
-    environment:
-      BACKEND_URL: http://api:8794
 
   # --------------------------------------------------------------------------
   # Mastopod AT Protocol Ingress Pipeline (Phase 5.5)
@@ -181,34 +101,43 @@ services:
     restart: unless-stopped
     profiles:
       - legacy-at-harness
-    depends_on:
-      api:
-        condition: service_healthy
     environment:
-      # Sidecar runs in Docker and should call the API container over service DNS.
-      MEMORY_WEBHOOK_URL: http://api:8794/at/webhook/ingress
       FIREHOSE_BRIDGE_SECRET: local-bridge-secret-123
-      # Preferred mode selector: mock | relay | jetstream
       FIREHOSE_MODE: ${FIREHOSE_MODE:-jetstream}
-      # Optional override for Jetstream endpoint/filter params
       JETSTREAM_URL: ${JETSTREAM_URL:-wss://jetstream2.us-east.bsky.network/subscribe?wantedCollections=app.bsky.feed.post&wantedCollections=app.bsky.actor.profile}
-      # Optional smoke-mode cutoff for quick proof runs (empty = continuous)
       JETSTREAM_MAX_EVENTS: ${JETSTREAM_MAX_EVENTS:-}
-      # Legacy fallback flag used by older scripts (true -> relay mode)
       USE_REAL_FIREHOSE: ${USE_REAL_FIREHOSE:-false}
+
+  # --------------------------------------------------------------------------
+  # PostgreSQL — server-side caching database for sidecar
+  # --------------------------------------------------------------------------
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: fedify_sidecar
+      POSTGRES_USER: sidecar_user
+      POSTGRES_PASSWORD: sidecar_password
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - activitypods-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sidecar_user -d fedify_sidecar"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
 volumes:
   fuseki_data:
   redis_data:
+  pg_data:
   activitypods_logs:
   activitypods_jwt:
   activitypods_uploads:
-  pg_data:
 
 networks:
-  # The api service joins activitypods-network so the fedify-sidecar can POST
-  # relay activities to /ap/webhook/ingress without going through the host.
-  # The network is owned by fedify-sidecar/docker-compose.yml; run that stack
-  # first (or run both with docker compose --project-directory).
   activitypods-network:
     external: true

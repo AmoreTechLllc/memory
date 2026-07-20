@@ -1,0 +1,16 @@
+{
+  "@context": "https://www.w3.org/ns/solid/oidc-context.jsonld",
+  "client_id": "http://localhost:5173/oauth/client.json",
+  "client_name": "Memory",
+  "redirect_uris": [
+    "http://localhost:5173/auth/callback"
+  ],
+  "post_logout_redirect_uris": [
+    "http://localhost:5173"
+  ],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "application_type": "web",
+  "token_endpoint_auth_method": "none",
+  "scope": "openid profile webid offline_access"
+}

@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { buildApiHeaders, getApiBaseUrl } from '@/controller/http'
+import { buildApiHeaders, getSidecarBaseUrl } from '@/controller/http'
 import { t } from '@/i18n'
 import ky, { HTTPError } from 'ky'
 
@@ -28,16 +28,11 @@ export function useReply() {
   async function resolvePolicy(objectUri: string): Promise<ReplyPolicyResolution | null> {
     replyError.value = null
     const token = localStorage.getItem('token')
-    if (!token) {
-      replyError.value = t('common.errors.notAuthenticated')
-      return null
-    }
-
     isResolving.value = true
     try {
       return await ky
-        .post(`${getApiBaseUrl()}/replies/resolve`, {
-          headers: buildApiHeaders({ authToken: token, includeJsonContentType: true }),
+        .post(`${getSidecarBaseUrl()}/replies/resolve`, {
+          headers: buildApiHeaders({ authToken: token || undefined, includeJsonContentType: true }),
           json: { objectUri }
         })
         .json<ReplyPolicyResolution>()
@@ -56,19 +51,21 @@ export function useReply() {
   async function submitReply(objectUri: string, content: string, isPublic = true): Promise<ReplySubmissionResult | null> {
     replyError.value = null
     const token = localStorage.getItem('token')
-    if (!token) {
-      replyError.value = t('common.errors.notAuthenticated')
-      return null
-    }
-
     isSubmitting.value = true
     try {
-      return await ky
-        .post(`${getApiBaseUrl()}/replies`, {
-          headers: buildApiHeaders({ authToken: token, includeJsonContentType: true }),
-          json: { objectUri, content, isPublic }
+      const res = await ky
+        .post(`${getSidecarBaseUrl()}/reply`, {
+          headers: buildApiHeaders({ authToken: token || undefined, includeJsonContentType: true }),
+          json: { parentUri: objectUri, text: content, isPublic }
         })
-        .json<ReplySubmissionResult>()
+        .json<any>()
+      
+      return {
+        success: true,
+        pendingApproval: false,
+        policyLabel: 'Public',
+        objectUri: res.replyUri || objectUri
+      }
     } catch (e) {
       if (e instanceof HTTPError) {
         replyError.value = t('reply.errors.submitStatus', { status: e.response.status })

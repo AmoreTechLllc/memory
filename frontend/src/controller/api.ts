@@ -1,4 +1,4 @@
-import type { SignInResponse, SignUpBody } from '#api/types'
+import type { SignInResponse, SignUpBody } from '@/types/api'
 import { buildApiHeaders, getApiBaseUrl } from '@/controller/http'
 import { ApiErrorsGeneral, ProviderSignUpErrors, type ApiErrors } from '@/types'
 import ky, { HTTPError } from 'ky'

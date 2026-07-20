@@ -1,24 +1,34 @@
 import { ref, onMounted } from 'vue'
-import { buildApiHeaders, getApiBaseUrl } from '@/controller/http'
+import { buildApiHeaders, getPodBaseUrl } from '@/controller/http'
 import { t } from '@/i18n'
-import ky, { HTTPError } from 'ky'
 import { getLocalDb } from '@/db/localDb'
 import { localFollows } from '@/db/localSchema'
+import { useAuthStore } from '@/stores/authStore'
 
-const isAbsoluteHttpsUrl = (value: string): boolean => {
+const isAbsoluteUrl = (value: string): boolean => {
   try {
     const u = new URL(value)
-    return u.protocol === 'https:'
+    return u.protocol === 'https:' || u.protocol === 'http:'
   } catch {
     return false
+  }
+}
+
+function getUsernameFromWebId(webId: string): string {
+  try {
+    const url = new URL(webId);
+    const parts = url.pathname.split('/').filter(Boolean);
+    return parts[0] || 'user';
+  } catch {
+    return 'user';
   }
 }
 
 export function useFollow() {
   const followingSet = ref<Set<string>>(new Set())
   const followError = ref<string | null>(null)
+  const authStore = useAuthStore()
 
-  // Rehydrate follow state from PGlite on composable init.
   onMounted(async () => {
     try {
       const db = await getLocalDb()
@@ -31,22 +41,50 @@ export function useFollow() {
 
   async function follow(objectUri: string): Promise<boolean> {
     followError.value = null
-    const token = localStorage.getItem('token')
-    if (!token) {
+    
+    if (!authStore.isLoggedIn || !authStore.user?.webId) {
       followError.value = t('common.errors.notAuthenticated')
       return false
     }
-    if (!isAbsoluteHttpsUrl(objectUri)) {
+
+    if (!isAbsoluteUrl(objectUri)) {
       followError.value = t('follow.errors.invalidTarget')
       return false
     }
+
+    const username = getUsernameFromWebId(authStore.user.webId)
+    const outboxUrl = `${getPodBaseUrl()}/${encodeURIComponent(username)}/outbox`
+
+    const activity = {
+      '@context': 'https://www.w3.org/ns/activitystreams',
+      type: 'Follow',
+      actor: authStore.user.webId,
+      object: objectUri,
+      to: [objectUri]
+    }
+
     try {
-      await ky.post(`${getApiBaseUrl()}/follows`, {
-        headers: buildApiHeaders({ authToken: token, includeJsonContentType: true }),
-        json: { objectUri }
+      const response = await fetch(outboxUrl, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${authStore.token}`,
+          'Content-Type': 'application/ld+json; profile="https://www.w3.org/ns/activitystreams"'
+        },
+        body: JSON.stringify(activity)
       })
+
+      if (response.status === 401) {
+        await authStore.logout('private')
+        return false
+      }
+
+      if (!response.ok) {
+        followError.value = t('follow.errors.failed')
+        return false
+      }
+
       followingSet.value = new Set([...followingSet.value, objectUri])
-      // Persist so isFollowing survives a page reload.
+      
       getLocalDb()
         .then(db =>
           db
@@ -57,11 +95,7 @@ export function useFollow() {
         .catch(() => undefined)
       return true
     } catch (e) {
-      if (e instanceof HTTPError) {
-        followError.value = t('follow.errors.failedStatus', { status: e.response.status })
-      } else {
-        followError.value = t('follow.errors.failed')
-      }
+      followError.value = t('follow.errors.failed')
       return false
     }
   }

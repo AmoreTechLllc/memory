@@ -9,6 +9,14 @@ vi.mock('vue-router', () => ({
   }),
 }))
 
+vi.mock('@/stores/authStore', () => ({
+  useAuthStore: () => ({
+    user: { name: 'Alice Example', webId: 'https://pods.example/users/alice' },
+    token: 'token-123',
+    isLoggedIn: true,
+  }),
+}))
+
 vi.mock('@/composables/useFollow', () => ({
   useFollow: () => ({
     follow: vi.fn(),
@@ -29,6 +37,7 @@ vi.mock('@/composables/useReply', () => ({
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: (key: string) => key,
+    formatRelativeTime: (date: string) => date,
   }),
 }))
 
@@ -93,6 +102,7 @@ describe('UnifiedFeedItem quote rendering integration', () => {
           HashtagText: true,
           InlineReplyComposer: true,
           MoreActionsSheet: true,
+          PostMetadataRow: true,
         },
       },
     })

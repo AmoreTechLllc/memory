@@ -1,9 +1,7 @@
-import type { SignInBody, SignUpBody, SignInResponse } from '#api/types'
-import { ApiClient } from '@/controller/api'
+import type { SignInBody, SignUpBody, SignInResponse } from '@/types/api'
 import { buildApiHeaders, getApiBaseUrl } from '@/controller/http'
 import { beginOidcSignIn, finishOidcSignIn, DEFAULT_PROVIDER_ENDPOINT } from '@/controller/oidc'
 import { type ApiErrors, type ProviderEndpoints, type User } from '@/types'
-import { treaty } from '@elysiajs/eden'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -49,17 +47,6 @@ export const useAuthStore = defineStore('auth', () => {
   const logoutBlocked = ref<boolean>(false)
   const logoutBlockedMode = ref<BlockedLogoutMode | null>(null)
   // API
-  // Eden treaty requires the Elysia App type parameter for full inference;
-  // without it the client cannot be statically typed on the frontend.
-
-  const client = treaty(getApiBaseUrl(), {
-    onRequest() {
-      return {
-        headers: buildApiHeaders({ authToken: token.value || undefined })
-      }
-    }
-  }) as any // eslint-disable-line @typescript-eslint/no-explicit-any
-  const apiClient = new ApiClient()
   // Vue Hooks
   const router = useRouter()
 
@@ -86,7 +73,7 @@ export const useAuthStore = defineStore('auth', () => {
       }
     }
 
-    throw new Error(`[authStore] ${label} failed after ${maxAttempts} attempts`, { cause: lastError })
+    throw new Error(`[authStore] ${label} failed after ${maxAttempts} attempts. Cause: ${lastError instanceof Error ? lastError.message : String(lastError)}`)
   }
 
   function removeStorageKey(storage: Storage, key: string) {
@@ -257,37 +244,47 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
   /**
-   * Trys to signIn the user with the given username and password and endpoint
+   * Trys to signIn the user with the given username and password
    * @param username - username
    * @param password - password
-   * @param providerEndpoint - endpoint
    */
-  async function signin(username: string, password: string, providerEndpoint: ProviderEndpoints) {
+  async function signin(username: string, password: string, _providerEndpoint?: ProviderEndpoints) {
     if (logoutBlocked.value) {
       setAuthError(t('errors.secureLogoutRetryRequired'))
       return
     }
 
+    setAuthError('')
     try {
-      setAuthError('')
-      const body: SignInBody = { username, password, providerEndpoint }
-      const { data: response, status } = await client.signin.post(body)
-      if (status === 200) {
-        const signInResponse = response as SignInResponse
+      const response = await fetch('/at/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json'
+        },
+        body: JSON.stringify({ username, password })
+      })
 
-        setLoggedIn(true)
-        setToken(signInResponse.token)
-        setUser(signInResponse.user)
-        markSessionStartedNow()
-        router.push({ name: 'home' })
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}))
+        throw new Error(errData.message || t('errors.unableToSignIn'))
       }
+
+      const data = await response.json() as { token: string; user: User }
+      setLoggedIn(true)
+      setToken(data.token)
+      setUser(data.user)
+      markSessionStartedNow()
+      await router.replace({ name: 'home' })
     } catch (error) {
-      console.error('error when trying to signIn: ', error)
-      setAuthError(t('errors.unableToSignIn'))
+      const message = error instanceof Error ? error.message : t('errors.unableToSignIn')
+      console.error('error when trying to sign in: ', error)
+      setAuthError(message)
     }
   }
 
   async function signinWithOidc(providerEndpoint: ProviderEndpoints = DEFAULT_PROVIDER_ENDPOINT as ProviderEndpoints) {
+    // Keep as fallback just in case, but delegate to credentials or OIDC flow.
     if (logoutBlocked.value) {
       setAuthError(t('errors.secureLogoutRetryRequired'))
       return
@@ -332,30 +329,49 @@ export const useAuthStore = defineStore('auth', () => {
    * @param email - email
    * @param username - username
    * @param password - password
-   * @param providerEndpoint - provider
    */
   async function signup(
     email: string,
     username: string,
     password: string,
-    providerEndpoint: ProviderEndpoints
+    _providerEndpoint?: ProviderEndpoints
   ): Promise<void | ApiErrors> {
     if (logoutBlocked.value) {
       setAuthError(t('errors.secureLogoutRetryRequired'))
       return
     }
 
-    const body: SignUpBody = { username, password, email, providerEndpoint }
-    const { data: response, status } = await apiClient.signup(body)
-    if (status === 200) {
-      const signupResponse = response as SignInResponse
-      setLoggedIn(true)
-      setToken(signupResponse.token)
-      setUser(signupResponse.user)
-      markSessionStartedNow()
-      router.push({ name: 'home' })
-    } else {
-      return response as ApiErrors
+    setAuthError('')
+    try {
+      const response = await fetch('/at/auth/signup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json'
+        },
+        body: JSON.stringify({ email, username, password })
+      })
+
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}))
+        throw new Error(errData.message || t('errors.unableToSignIn'))
+      }
+
+      const data = await response.json() as { token?: string; user?: User; ok?: boolean }
+      if (data.token && data.user) {
+        setLoggedIn(true)
+        setToken(data.token)
+        setUser(data.user)
+        markSessionStartedNow()
+        await router.replace({ name: 'home' })
+      } else {
+        await router.replace({ name: 'signin' })
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : t('errors.unableToSignIn')
+      console.error('error when trying to sign up: ', error)
+      setAuthError(message)
+      return message as any
     }
   }
 

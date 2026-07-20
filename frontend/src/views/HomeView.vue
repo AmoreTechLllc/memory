@@ -37,49 +37,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex flex-col gap-4 pt-2">
-    <!-- Large title block (iOS pattern) -->
-    <div class="pt-2 pb-1">
-      <h1 class="text-[2rem] font-black tracking-tight text-label leading-none">memory.</h1>
-      <!-- Sentinel sits at the very bottom of the title; observer fires when it exits view -->
-      <div ref="sentinel" class="h-px" aria-hidden="true" />
-    </div>
+  <div class="flex flex-col gap-4 pt-2 px-4 sm:px-5 w-full min-w-0">
+    <!-- Sentinel sits at the very bottom of the title; observer fires when it exits view -->
+    <div ref="sentinel" class="h-px" aria-hidden="true" />
 
-    <AppSegmentedControl v-model="activeTab" :items="tabs" />
-
-    <StoryRail
-      :groups="atBridgeStore.storyGroups"
-      :loading="atBridgeStore.isStoriesLoading"
-      :error="atBridgeStore.storiesError"
-      @compose="showStoryComposer = true"
-      @open="storyViewerGroupIndex = $event"
-    />
-
-    <div v-if="activeTab === 'for-you'">
-      <UnifiedFeedList mode="balanced" />
-    </div>
-
-    <div v-if="activeTab === 'home'" class="flex flex-col gap-4">
-      <CreatePostForm />
-      <UnifiedFeedList mode="chronological" />
-    </div>
-
-    <div v-if="activeTab === 'following'">
-      <UnifiedFeedList mode="following" />
-    </div>
-
-    <StoryComposer
-      v-if="showStoryComposer"
-      @close="showStoryComposer = false"
-      @created="atBridgeStore.fetchStories()"
-    />
-
-    <StoryViewer
-      v-if="storyViewerGroupIndex !== null"
-      :groups="atBridgeStore.storyGroups"
-      :initial-group-index="storyViewerGroupIndex"
-      @close="storyViewerGroupIndex = null"
-      @deleted="atBridgeStore.fetchStories()"
-    />
+    <CreatePostForm />
+    <UnifiedFeedList mode="chronological" />
   </div>
 </template>

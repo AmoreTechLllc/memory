@@ -65,6 +65,7 @@ describe('CreatePostForm', () => {
       postType: 'article',
       name: 'My article title',
       summary: 'A short article summary',
+      attachments: [],
     })
     expect(fetchUnifiedFeedMock).toHaveBeenCalledTimes(1)
   })

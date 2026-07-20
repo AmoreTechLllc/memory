@@ -1,6 +1,4 @@
 import { ref, onMounted } from 'vue'
-import { buildApiHeaders, getApiBaseUrl } from '@/controller/http'
-import ky, { HTTPError } from 'ky'
 import { getLocalDb } from '@/db/localDb'
 import { localBookmarks } from '@/db/localSchema'
 import { eq } from 'drizzle-orm'
@@ -31,33 +29,17 @@ export function useBookmark() {
     objectUri?: string | null
   }): Promise<boolean> {
     bookmarkError.value = null
-    const token = localStorage.getItem('token')
-    if (!token) {
-      bookmarkError.value = 'Not authenticated'
-      return false
-    }
     const postId = makePostId(opts.source, opts.atUri, opts.objectUri)
     try {
-      await ky.post(`${getApiBaseUrl()}/bookmarks`, {
-        headers: buildApiHeaders({ authToken: token, includeJsonContentType: true }),
-        json: opts,
-      })
+      const db = await getLocalDb()
+      await db
+        .insert(localBookmarks)
+        .values({ postId, bookmarkedAt: new Date() })
+        .onConflictDoNothing()
       bookmarkedSet.value = new Set([...bookmarkedSet.value, postId])
-      getLocalDb()
-        .then(db =>
-          db
-            .insert(localBookmarks)
-            .values({ postId, bookmarkedAt: new Date() })
-            .onConflictDoNothing()
-        )
-        .catch(() => undefined)
       return true
     } catch (e) {
-      if (e instanceof HTTPError) {
-        bookmarkError.value = `Bookmark failed (${e.response.status})`
-      } else {
-        bookmarkError.value = 'Bookmark failed'
-      }
+      bookmarkError.value = 'Bookmark failed'
       return false
     }
   }
@@ -68,30 +50,16 @@ export function useBookmark() {
     objectUri?: string | null
   }): Promise<boolean> {
     bookmarkError.value = null
-    const token = localStorage.getItem('token')
-    if (!token) {
-      bookmarkError.value = 'Not authenticated'
-      return false
-    }
     const postId = makePostId(opts.source, opts.atUri, opts.objectUri)
     try {
-      await ky.delete(`${getApiBaseUrl()}/bookmarks`, {
-        headers: buildApiHeaders({ authToken: token, includeJsonContentType: true }),
-        json: opts,
-      })
+      const db = await getLocalDb()
+      await db.delete(localBookmarks).where(eq(localBookmarks.postId, postId))
       const next = new Set(bookmarkedSet.value)
       next.delete(postId)
       bookmarkedSet.value = next
-      getLocalDb()
-        .then(db => db.delete(localBookmarks).where(eq(localBookmarks.postId, postId)))
-        .catch(() => undefined)
       return true
     } catch (e) {
-      if (e instanceof HTTPError) {
-        bookmarkError.value = `Remove bookmark failed (${e.response.status})`
-      } else {
-        bookmarkError.value = 'Remove bookmark failed'
-      }
+      bookmarkError.value = 'Remove bookmark failed'
       return false
     }
   }

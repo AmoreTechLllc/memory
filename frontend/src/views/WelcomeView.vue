@@ -16,7 +16,7 @@ const { t } = useI18n()
         <div id="topLeftCircle" />
       </div>
     </div>
-    <div class="self-end">
+    <div class="self-end z-10 relative">
       <div class="text-white">
         <h2 class="text-h1 pb-(--gap-default)">
           {{ t('welcome.heading') }}<br /><span class="text-pageTitle font-[Butler]">LOGO.</span>

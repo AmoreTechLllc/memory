@@ -5,37 +5,7 @@ import MemoryButton from '@/components/MemoryButton.vue'
 import MemoryInput from '@/components/MemoryInput.vue'
 import { ref } from 'vue'
 import { ProviderSignUpErrors } from '@/types'
-import type { ProviderEndpoints } from '@/types'
 import { useI18n } from '@/i18n'
-
-function normalizeProviderEndpoint(value: string): string | null {
-  const trimmed = value.trim()
-  if (!trimmed) return null
-
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return null
-    }
-    parsed.hash = ''
-    return parsed.toString().replace(/\/$/, '')
-  } catch {
-    return null
-  }
-}
-
-const configuredProviderEndpoints = [
-  import.meta.env.VITE_POD_PROVIDER_BASE_URL,
-  import.meta.env.VITE_ACTIVITYPUB_PROXY_BASE_URL,
-  ...(String(import.meta.env.VITE_MEMORY_POD_PROVIDER_ENDPOINTS ?? '').split(',')),
-]
-  .map(value => normalizeProviderEndpoint(String(value ?? '')))
-  .filter((value): value is string => value !== null)
-
-const allowedProviderEndpoints = new Set<string>([
-  'http://localhost:3000',
-  ...configuredProviderEndpoints,
-])
 
 // Store
 const authStore = useAuthStore()
@@ -46,12 +16,6 @@ const username = ref('')
 const email = ref('')
 const password = ref('')
 const confirmPassword = ref('')
-/**
- * Pod provider endpoint — defaults to the local ActivityPods instance.
- * Users connecting to an external pod provider can change this URL.
- * e.g. https://activitypods.org
- */
-const endpoint = ref('http://localhost:3000')
 
 // Validation
 const formIsValid = ref(true)
@@ -69,8 +33,7 @@ async function submitForm() {
     const authResponse = await authStore.signup(
       email.value,
       username.value,
-      password.value,
-      endpoint.value as ProviderEndpoints,
+      password.value
     )
     // if the response is a string, it means that there was an error
     if (authResponse) {
@@ -114,26 +77,14 @@ function validateForm(): void {
     const emailVal = validateEmail(email.value)
     if (emailVal) {
       errorMessages.value.email = emailVal
-        valid = false
+      valid = false
     }
 
     // username check
     const usernameVal = validateUsername(username.value)
     if (usernameVal) {
       errorMessages.value.username = usernameVal
-        valid = false
-    }
-
-    // endpoint check
-    const normalizedEndpoint = normalizeProviderEndpoint(endpoint.value)
-    if (!normalizedEndpoint) {
-      errorMessages.value.endpoint = 'Must be a valid http:// or https:// URL'
       valid = false
-    } else if (!allowedProviderEndpoints.has(normalizedEndpoint)) {
-      errorMessages.value.endpoint = `Provider must be one of: ${Array.from(allowedProviderEndpoints).join(', ')}`
-      valid = false
-    } else {
-      endpoint.value = normalizedEndpoint
     }
 
     formIsValid.value = valid
@@ -175,22 +126,6 @@ function validateForm(): void {
           :error="errorMessages.confirmPassword"
           @input="validateForm"
         />
-      </div>
-
-      <!-- Pod provider URL — which ActivityPods server to register on -->
-      <div class="flex flex-col gap-1">
-        <MemoryInput
-          v-model="endpoint"
-          :error="errorMessages.endpoint"
-          label="Pod Provider URL"
-          placeholder="http://localhost:3000"
-          @input="validateForm"
-        />
-        <p class="text-xs text-gray-400">
-          Local dev: <code>http://localhost:3000</code>
-          &nbsp;·&nbsp;
-          Public: <code>https://activitypods.org</code>
-        </p>
       </div>
     </div>
 

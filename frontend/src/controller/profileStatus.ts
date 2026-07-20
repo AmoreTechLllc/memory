@@ -8,8 +8,8 @@ export type ActorStatusDraft = {
 export const STATUS_CHAR_LIMIT = 100
 
 const segmenter =
-  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
-    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  typeof Intl !== 'undefined' && typeof (Intl as any).Segmenter === 'function'
+    ? new (Intl as any).Segmenter(undefined, { granularity: 'grapheme' })
     : null
 
 const emptyDraft = (): ActorStatusDraft => ({

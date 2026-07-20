@@ -17,6 +17,8 @@ import searchOutline             from 'ionicons/dist/svg/search-outline.svg?raw'
 import searchFilled              from 'ionicons/dist/svg/search.svg?raw'
 import chatbubbleOutline         from 'ionicons/dist/svg/chatbubble-outline.svg?raw'
 import chatbubbleFilled          from 'ionicons/dist/svg/chatbubble.svg?raw'
+import chatbubblesOutline        from 'ionicons/dist/svg/chatbubbles-outline.svg?raw'
+import chatbubblesFilled         from 'ionicons/dist/svg/chatbubbles.svg?raw'
 import notificationsOutline      from 'ionicons/dist/svg/notifications-outline.svg?raw'
 import notificationsFilled       from 'ionicons/dist/svg/notifications.svg?raw'
 import personCircleOutline       from 'ionicons/dist/svg/person-circle-outline.svg?raw'
@@ -35,6 +37,7 @@ import checkmarkOutline          from 'ionicons/dist/svg/checkmark-outline.svg?r
 import imageOutline              from 'ionicons/dist/svg/image-outline.svg?raw'
 import trashOutline              from 'ionicons/dist/svg/trash-outline.svg?raw'
 import copyOutline               from 'ionicons/dist/svg/copy-outline.svg?raw'
+import copyFilled                from 'ionicons/dist/svg/copy.svg?raw'
 import chevronBackOutline        from 'ionicons/dist/svg/chevron-back-outline.svg?raw'
 import chevronForwardOutline     from 'ionicons/dist/svg/chevron-forward-outline.svg?raw'
 import chevronDownOutline        from 'ionicons/dist/svg/chevron-down-outline.svg?raw'
@@ -42,6 +45,7 @@ import closeOutline              from 'ionicons/dist/svg/close-outline.svg?raw'
 import settingsOutline           from 'ionicons/dist/svg/settings-outline.svg?raw'
 import lockClosedOutline         from 'ionicons/dist/svg/lock-closed-outline.svg?raw'
 import globeOutline              from 'ionicons/dist/svg/globe-outline.svg?raw'
+import globeFilled               from 'ionicons/dist/svg/globe.svg?raw'
 import mailOutline               from 'ionicons/dist/svg/mail-outline.svg?raw'
 
 const IONICONS: Record<string, string> = {
@@ -76,7 +80,11 @@ const IONICONS: Record<string, string> = {
   'settings-outline':              settingsOutline,
   'lock-closed-outline':           lockClosedOutline,
   'globe-outline':                 globeOutline,
+  'globe':                         globeFilled,
   'mail-outline':                  mailOutline,
+  'chatbubbles-outline':           chatbubblesOutline,
+  'chatbubbles':                   chatbubblesFilled,
+  'copy':                          copyFilled,
 }
 
 // ── Custom protocol glyphs ───────────────────────────────────────────────────
@@ -86,9 +94,45 @@ const IONICONS: Record<string, string> = {
 const CUSTOM_ICONS: Record<CustomIconName, string> = {
   'verified-mark': `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l6 6L20 6"/></svg>`,
 
-  // Three nodes connected in a triangle — generic Fediverse network symbol.
-  // Platform-specific logos live in ProtocolLogo.vue.
-  'fediverse': `<svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="4.5" r="2.5" fill="currentColor"/><circle cx="4" cy="19.5" r="2.5" fill="currentColor"/><circle cx="20" cy="19.5" r="2.5" fill="currentColor"/><path d="M12 7L4 17M12 7L20 17M4 19.5h16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+  'fediverse': `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">
+    <line x1="12" y1="12" x2="12" y2="4" />
+    <line x1="12" y1="12" x2="19.6" y2="9.5" />
+    <line x1="12" y1="12" x2="16.7" y2="18.5" />
+    <line x1="12" y1="12" x2="7.3" y2="18.5" />
+    <line x1="12" y1="12" x2="4.4" y2="9.5" />
+    <polygon points="12,4 19.6,9.5 16.7,18.5 7.3,18.5 4.4,9.5" />
+    <line x1="12" y1="4" x2="16.7" y2="18.5" />
+    <line x1="12" y1="4" x2="7.3" y2="18.5" />
+    <line x1="19.6" y1="9.5" x2="7.3" y2="18.5" />
+    <line x1="19.6" y1="9.5" x2="4.4" y2="9.5" />
+    <line x1="16.7" y1="18.5" x2="4.4" y2="9.5" />
+    <circle cx="12" cy="12" r="1.8" fill="var(--color-surface)" stroke="currentColor" stroke-width="1.2" />
+    <circle cx="12" cy="4" r="1.8" fill="var(--color-surface)" stroke="currentColor" stroke-width="1.2" />
+    <circle cx="19.6" cy="9.5" r="1.8" fill="var(--color-surface)" stroke="currentColor" stroke-width="1.2" />
+    <circle cx="16.7" cy="18.5" r="1.8" fill="var(--color-surface)" stroke="currentColor" stroke-width="1.2" />
+    <circle cx="7.3" cy="18.5" r="1.8" fill="var(--color-surface)" stroke="currentColor" stroke-width="1.2" />
+    <circle cx="4.4" cy="9.5" r="1.8" fill="var(--color-surface)" stroke="currentColor" stroke-width="1.2" />
+  </svg>`,
+
+  'fediverse-filled': `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">
+    <line x1="12" y1="12" x2="12" y2="4" />
+    <line x1="12" y1="12" x2="19.6" y2="9.5" />
+    <line x1="12" y1="12" x2="16.7" y2="18.5" />
+    <line x1="12" y1="12" x2="7.3" y2="18.5" />
+    <line x1="12" y1="12" x2="4.4" y2="9.5" />
+    <polygon points="12,4 19.6,9.5 16.7,18.5 7.3,18.5 4.4,9.5" />
+    <line x1="12" y1="4" x2="16.7" y2="18.5" />
+    <line x1="12" y1="4" x2="7.3" y2="18.5" />
+    <line x1="19.6" y1="9.5" x2="7.3" y2="18.5" />
+    <line x1="19.6" y1="9.5" x2="4.4" y2="9.5" />
+    <line x1="16.7" y1="18.5" x2="4.4" y2="9.5" />
+    <circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="4" r="1.8" fill="currentColor" stroke="none" />
+    <circle cx="19.6" cy="9.5" r="1.8" fill="currentColor" stroke="none" />
+    <circle cx="16.7" cy="18.5" r="1.8" fill="currentColor" stroke="none" />
+    <circle cx="7.3" cy="18.5" r="1.8" fill="currentColor" stroke="none" />
+    <circle cx="4.4" cy="9.5" r="1.8" fill="currentColor" stroke="none" />
+  </svg>`,
 }
 
 // ── Props ────────────────────────────────────────────────────────────────────
@@ -150,7 +194,7 @@ const source = computed((): IconSource => resolveSource(props.name))
 // ── Rendering helpers ─────────────────────────────────────────────────────────
 
 function sizedSvg(svg: string, px: number): string {
-  return svg.replace(/^<svg /, `<svg width="${px}" height="${px}" `)
+  return svg.replace(/^<svg /, `<svg width="${px}" height="${px}" fill="currentColor" `)
 }
 
 const px = computed(() => props.size ?? 20)

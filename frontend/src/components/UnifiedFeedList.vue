@@ -15,6 +15,7 @@ import { useResizeObserver } from '@vueuse/core'
 import { useI18n } from '@/i18n'
 import { useAtBridgeStore, type FeedSource, type TimelineMode, type UnifiedFeedItem as UnifiedFeedItemModel } from '@/stores/atBridgeStore'
 import UnifiedFeedItem from './UnifiedFeedItem.vue'
+import TrendingTagsCard from './TrendingTagsCard.vue'
 import AppIcon from '@/components/AppIcon.vue'
 
 // Engagement scoring weights — adjust after observing real usage data.
@@ -235,13 +236,13 @@ function toPopularLabel(item: PopularFeedItem): string {
 </script>
 
 <template>
-  <div class="UnifiedFeedList flex flex-col gap-(--gap-default) py-(--gap-default)">
+  <div class="UnifiedFeedList flex flex-col gap-(--gap-default) py-(--gap-default) w-full min-w-0">
 
     <!-- All non-feed header content — height changes trigger scrollMargin recomputation -->
     <div ref="feedHeaderRef" class="flex flex-col gap-(--gap-default)">
 
       <!-- Controls row: source chips -->
-      <div class="flex items-center gap-2 flex-wrap">
+      <div v-if="props.mode !== 'chronological'" class="flex items-center gap-2 flex-wrap">
         <button
           v-for="src in sources"
           :key="src.value"
@@ -273,7 +274,7 @@ function toPopularLabel(item: PopularFeedItem): string {
       </div>
 
       <!-- Hashtag filter -->
-      <form class="flex gap-2" @submit.prevent="applyHashtagFilter">
+      <form v-if="props.mode !== 'chronological'" class="flex gap-2" @submit.prevent="applyHashtagFilter">
         <input
           v-model="hashtagInput"
           type="text"
@@ -345,7 +346,7 @@ function toPopularLabel(item: PopularFeedItem): string {
 
       <!-- Popular posts carousel (current feed scope) -->
       <section
-        v-if="showPopularCarousel"
+        v-if="showPopularCarousel && props.mode !== 'chronological'"
         class="rounded-default bg-white shadow-sm p-4 flex flex-col gap-3"
       >
         <div class="flex items-center justify-between">
@@ -401,7 +402,7 @@ function toPopularLabel(item: PopularFeedItem): string {
     <div
       v-if="store.unifiedFeed.length > 0"
       ref="feedListRef"
-      class="relative"
+      class="relative w-full min-w-0"
       :style="{ height: `${totalSize}px` }"
     >
       <div
@@ -416,6 +417,10 @@ function toPopularLabel(item: PopularFeedItem): string {
           :item="store.unifiedFeed[vRow.index]!"
           @hashtag-click="onHashtagClick"
           @repost-toggle="onRepostToggle"
+        />
+        <TrendingTagsCard
+          v-if="props.mode === 'chronological' && vRow.index === 0"
+          class="mt-(--gap-default)"
         />
       </div>
     </div>

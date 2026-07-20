@@ -42,11 +42,11 @@ export type AppIconName =
   | 'globe'
   | 'mail'
   // Protocol / network glyphs (custom inline SVG — generic, not platform logos)
-  | 'fediverse'
+  | 'fediverse'          | 'fediverse-filled'
   | 'verified-mark'
 
 /** Names backed by project-owned inline SVG paths — not from any glyph library. */
-export type CustomIconName = 'verified-mark' | 'fediverse'
+export type CustomIconName = 'verified-mark' | 'fediverse' | 'fediverse-filled'
 
 // ── Icon source descriptors ─────────────────────────────────────────────────
 
@@ -79,12 +79,12 @@ export const APP_ICON_REGISTRY = {
   // Navigation tabs
   'home':                  { ios: { type: 'ionicon',  name: 'home-outline'                 }, material: { type: 'material', name: 'home'                                } },
   'home-filled':           { ios: { type: 'ionicon',  name: 'home'                         }, material: { type: 'material', name: 'home',          fill: 1 as const    } },
-  'explore':               { ios: { type: 'ionicon',  name: 'search-outline'                }, material: { type: 'material', name: 'explore'                             } },
-  'explore-filled':        { ios: { type: 'ionicon',  name: 'search'                        }, material: { type: 'material', name: 'explore',       fill: 1 as const    } },
-  'messages':              { ios: { type: 'ionicon',  name: 'chatbubble-outline'             }, material: { type: 'material', name: 'chat_bubble'                         } },
-  'messages-filled':       { ios: { type: 'ionicon',  name: 'chatbubble'                    }, material: { type: 'material', name: 'chat_bubble',   fill: 1 as const    } },
-  'notifications':         { ios: { type: 'ionicon',  name: 'notifications-outline'          }, material: { type: 'material', name: 'notifications'                       } },
-  'notifications-filled':  { ios: { type: 'ionicon',  name: 'notifications'                 }, material: { type: 'material', name: 'notifications', fill: 1 as const    } },
+  'explore':               { ios: { type: 'ionicon',  name: 'globe-outline'                }, material: { type: 'material', name: 'public'                              } },
+  'explore-filled':        { ios: { type: 'ionicon',  name: 'globe-outline'                }, material: { type: 'material', name: 'public',          fill: 1 as const    } },
+  'messages':              { ios: { type: 'ionicon',  name: 'copy-outline'                 }, material: { type: 'material', name: 'content_copy'                       } },
+  'messages-filled':       { ios: { type: 'ionicon',  name: 'copy'                         }, material: { type: 'material', name: 'content_copy',  fill: 1 as const    } },
+  'notifications':         { ios: { type: 'ionicon',  name: 'chatbubbles-outline'          }, material: { type: 'material', name: 'chatbubbles'                        } },
+  'notifications-filled':  { ios: { type: 'ionicon',  name: 'chatbubbles'                 }, material: { type: 'material', name: 'chatbubbles',   fill: 1 as const    } },
   'profile':               { ios: { type: 'ionicon',  name: 'person-circle-outline'          }, material: { type: 'material', name: 'account_circle'                      } },
   'profile-filled':        { ios: { type: 'ionicon',  name: 'person-circle'                 }, material: { type: 'material', name: 'account_circle',fill: 1 as const    } },
 
@@ -131,9 +131,8 @@ export const APP_ICON_REGISTRY = {
   'globe':         { ios: { type: 'ionicon',  name: 'globe-outline'        }, material: { type: 'material', name: 'public'             } },
   'mail':          { ios: { type: 'ionicon',  name: 'mail-outline'          }, material: { type: 'material', name: 'mail'               } },
 
-  // Generic Fediverse glyph — use for settings/info contexts, not platform logos.
-  // Platform-specific logos live in src/design/logos/ProtocolLogo.vue.
   'fediverse':     { ios: { type: 'custom', name: 'fediverse'    }, material: { type: 'custom', name: 'fediverse'    } },
+  'fediverse-filled': { ios: { type: 'custom', name: 'fediverse-filled' }, material: { type: 'custom', name: 'fediverse-filled' } },
   'verified-mark': { ios: { type: 'custom', name: 'verified-mark' }, material: { type: 'custom', name: 'verified-mark' } },
 } satisfies Record<AppIconName, PlatformIconDefinition>
 

@@ -9,6 +9,14 @@ vi.mock('vue-router', () => ({
   }),
 }))
 
+vi.mock('@/stores/authStore', () => ({
+  useAuthStore: () => ({
+    user: { name: 'Alice Example', webId: 'https://pods.example/users/alice' },
+    token: 'token-123',
+    isLoggedIn: true,
+  }),
+}))
+
 vi.mock('@/composables/useFollow', () => ({
   useFollow: () => ({
     follow: vi.fn(),

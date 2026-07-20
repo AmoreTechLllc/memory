@@ -39,27 +39,52 @@ function navigate(item: NavItem) {
 </script>
 
 <template>
-  <kTabbar v-if="show" labels icons>
-    <kTabbarLink
-      v-for="item in items"
-      :key="item.name"
-      :active="isActive(item)"
-      :label="item.label"
-      component="button"
-      :link-props="{ type: 'button' }"
-      @click="navigate(item)"
-    >
-      <template #icon>
-        <span class="relative inline-flex">
-          <AppIcon :name="item.icon" :size="22" />
+  <nav
+    v-if="show"
+    class="flex justify-center bg-surface/30 backdrop-blur-lg py-2.5 px-4 safe-area-inset-bottom h-16 w-full border-none"
+  >
+    <div class="max-w-[600px] w-full h-full flex items-center justify-around">
+      <button
+        v-for="item in items"
+        :key="item.name"
+        type="button"
+        class="relative flex items-center justify-center py-2 transition-transform duration-200 active:scale-95 select-none focus:outline-none focus:ring-0 border-none bg-transparent"
+        :class="[item.name === 'profile' ? 'w-10' : 'w-16']"
+        :aria-label="item.label"
+        @click="navigate(item)"
+      >
+        <!-- Background pill for active item -->
+        <span
+          v-if="isActive(item) && item.name !== 'profile'"
+          class="absolute inset-0 bg-accent/15 rounded-[20px] h-10 w-16 my-auto"
+        />
+
+        <!-- Icon content -->
+        <span class="relative z-10 flex items-center justify-center">
+          <!-- 5th Tab: Solid red circle -->
+          <span
+            v-if="item.name === 'profile'"
+            class="w-6 h-6 rounded-full transition-transform duration-200"
+            :class="[isActive(item) ? 'bg-red-600 scale-110' : 'bg-red-500 hover:bg-red-600']"
+          />
+          
+          <!-- Standard tab: AppIcon -->
+          <AppIcon
+            v-else
+            :name="`${item.icon}-filled` as any"
+            :size="24"
+            :color="isActive(item) ? 'var(--color-accent)' : 'var(--color-label-secondary)'"
+          />
+
+          <!-- Notification badge for notifications tab -->
           <span
             v-if="item.name === 'notifications' && notificationsStore.totalUnreadCount > 0"
-            class="absolute -top-1 -right-2 flex items-center justify-center rounded-full bg-red-500 text-white font-bold leading-none"
+            class="absolute -top-1.5 -right-2 flex items-center justify-center rounded-full bg-red-500 text-white font-bold leading-none z-20"
             style="min-width: 16px; height: 16px; font-size: 10px; padding: 0 3px;"
             aria-hidden="true"
           >{{ notificationsStore.totalUnreadCount > 99 ? '99+' : notificationsStore.totalUnreadCount }}</span>
         </span>
-      </template>
-    </kTabbarLink>
-  </kTabbar>
+      </button>
+    </div>
+  </nav>
 </template>

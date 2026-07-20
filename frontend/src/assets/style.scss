@@ -2,6 +2,22 @@
 
 @layer theme, base, components, utilities;
 
+@layer base {
+  html, body {
+    margin: 0;
+    padding: 0;
+    background-color: var(--color-background);
+    transition: background-color 200ms ease;
+  }
+
+  html:has(.welcome) {
+    background-color: #ffffff;
+  }
+  html:has(.welcome) body {
+    background-color: #ffffff;
+  }
+}
+
 @font-face {
   font-family: 'Raleway';
   src: url('./fonts/Raleway-VariableFont_wght.ttf');

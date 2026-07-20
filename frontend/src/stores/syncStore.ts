@@ -155,36 +155,67 @@ export const useSyncStore = defineStore('sync', () => {
         .where(eq(syncState.entity, SYNC_ENTITY))
         .limit(1)
 
-      const cursor = state?.cursor ?? null
-      const apiBase = getApiBaseUrl()
-      const sinceParam = cursor ? `&since=${encodeURIComponent(cursor)}` : ''
+      const lastSyncCursor = state?.cursor ?? null
 
-      const response = await fetch(
-        `${apiBase}/at/feed?limit=${SYNC_LIMIT}&offset=0&mode=chronological&excludeViewed=true${sinceParam}`,
-        {
-          headers: buildApiHeaders({
-            authToken: authStore.token || undefined,
-            includeJsonContentType: true
-          }),
-        },
-      )
+      let currentCursor: string | null = null
+      let hasMore = true
+      const allFetchedItems: UnifiedFeedItem[] = []
+      let reachedExisting = false
 
-      if (!response.ok) {
-        throw new Error(`Sync fetch failed: ${response.status}`)
+      const apiBase = ''
+
+      while (hasMore && !reachedExisting) {
+        const cursorParam = currentCursor ? `&cursor=${encodeURIComponent(currentCursor)}` : ''
+        const response = await fetch(
+          `${apiBase}/at/feed?limit=${SYNC_LIMIT}${cursorParam}&mode=chronological&excludeViewed=true`,
+          {
+            headers: buildApiHeaders({
+              authToken: authStore.token || undefined,
+              includeJsonContentType: true
+            }),
+          },
+        )
+
+        if (!response.ok) {
+          throw new Error(`Sync fetch failed: ${response.status}`)
+        }
+
+        const data = (await response.json()) as {
+          items: UnifiedFeedItem[]
+          nextCursor: string | null
+          hasMore: boolean
+        }
+        const items = data.items || []
+
+        if (items.length === 0) {
+          break
+        }
+
+        for (const item of items) {
+          if (lastSyncCursor && item.createdAt && item.createdAt <= lastSyncCursor) {
+            reachedExisting = true
+            break
+          }
+          allFetchedItems.push(item)
+        }
+
+        if (reachedExisting || !data.nextCursor || !data.hasMore) {
+          break
+        }
+
+        currentCursor = data.nextCursor
       }
 
-      const items: UnifiedFeedItem[] = await response.json()
-
-      if (items.length === 0) {
+      if (allFetchedItems.length === 0) {
         lastSyncedAt.value = new Date()
         return
       }
 
-      await upsertPosts(items)
+      await upsertPosts(allFetchedItems)
       await pruneLocalPostCache()
 
       // Advance cursor to the newest post's timestamp
-      const newest = items.reduce((acc, item) => {
+      const newest = allFetchedItems.reduce((acc, item) => {
         if (!item.createdAt) return acc
         return !acc || item.createdAt > acc ? item.createdAt : acc
       }, null as string | null)
@@ -192,10 +223,10 @@ export const useSyncStore = defineStore('sync', () => {
       const now = new Date().toISOString()
       await db
         .insert(syncState)
-        .values({ entity: SYNC_ENTITY, lastSyncedAt: new Date(), cursor: newest ?? now })
+        .values({ entity: SYNC_ENTITY, lastSyncedAt: new Date(), cursor: newest ?? lastSyncCursor ?? now })
         .onConflictDoUpdate({
           target: syncState.entity,
-          set: { lastSyncedAt: new Date(), cursor: newest ?? now },
+          set: { lastSyncedAt: new Date(), cursor: newest ?? lastSyncCursor ?? now },
         })
 
       lastSyncedAt.value = new Date()

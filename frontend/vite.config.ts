@@ -76,17 +76,20 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5173,
     proxy: {
-      '/api': {
-        target: 'http://localhost:8794',
+      '/social': {
+        target: 'http://localhost:3000',
         changeOrigin: true,
-        rewrite: path => path.replace(/^\/api/, '')
+        rewrite: path => path.replace(/^\/social/, '')
+      },
+      '/at': {
+        target: 'http://localhost:8089',
+        changeOrigin: true
       }
     }
   },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
-      '#api': resolve(__dirname, '../api/src'),
       // Bypass ionicons exports map so ?raw SVG imports resolve to actual files
       'ionicons/dist/svg': resolve(__dirname, 'node_modules/ionicons/dist/svg'),
     }

@@ -1,12 +1,18 @@
-import type { App } from '#api/index.ts'
-import type { CreateUser as ApiCreateUser, SelectUsers, SignUpBody } from '#api/types'
-
 // Enums
-export type ProviderEndpoints = SignUpBody['providerEndpoint']
+export type ProviderEndpoints = string
 
 // Table entries
-type DbUser = SelectUsers
-export type User = Omit<DbUser, 'podToken'>
+export interface SelectUsers {
+  id: number
+  name: string
+  webId: string
+  email: string
+  providerEndpoint: string
+  atprotoDid: string | null
+  atprotoHandle: string | null
+}
+
+export type User = Omit<SelectUsers, 'podToken'>
 
 /** FEP-9967: poll options for a new Question post. */
 export interface CreatePollOption {
@@ -91,8 +97,42 @@ export interface CreatePost {
   /** When set, the post is published as a Question (FEP-9967 poll). */
   poll?: CreatePoll | null
 }
-export type CreateUser = ApiCreateUser
 
-// Route Responses
+export type CreateUser = Omit<SelectUsers, 'id' | 'atprotoDid' | 'atprotoHandle'>
 
-export type { App }
+export interface SignUpBody {
+  username: string
+  password: string
+  email: string
+  providerEndpoint: string
+}
+
+export interface SignInBody {
+  username: string
+  password: string
+  providerEndpoint: string
+}
+
+export interface SignInResponse {
+  token: string
+  user: SelectUsers
+}
+
+export interface SelectPost {
+  id: number;
+  content: string;
+  hashtags: string[];
+  isPublic: boolean;
+  createdAt: string;
+  objectUri?: string | null;
+  canonicalUrl?: string | null;
+  postType: 'note' | 'article';
+  name?: string | null;
+  summary?: string | null;
+  authorId: number;
+  author: {
+    id: number;
+    name: string;
+    webId: string;
+  };
+}

@@ -1,8 +1,5 @@
 {
-  "scripts": {
-    "typecheck:api": "bun run --cwd api typecheck",
-    "check:api": "bun run --cwd api check"
-  },
+  "scripts": {},
   "dependencies": {},
   "devDependencies": {
     "prettier": "3.4.2"
