@@ -43,6 +43,40 @@ const isRepostProcessing = ref(false)
 const fetchedLinkPreview = ref<LinkPreviewData | null>(null)
 const previewRequestId = ref(0)
 
+const authorHandle = computed(() => {
+  try {
+    const url = new URL(props.item.authorWebId)
+    const parts = url.pathname.split('/').filter(Boolean)
+    return parts[parts.length - 1] || 'username'
+  } catch {
+    return 'username'
+  }
+})
+
+const federationDomain = computed(() => {
+  try {
+    const url = new URL(props.item.authorProviderEndpoint || props.item.authorWebId)
+    return url.hostname
+  } catch {
+    return 'federation.social'
+  }
+})
+
+const replyCount = computed(() => (props.item as any).replyCount ?? 0)
+const likeCount = computed(() => (props.item as any).likeCount ?? 0)
+
+function formatCount(val: number | undefined | null): string {
+  if (val === undefined || val === null) return '0'
+  if (val >= 1000) {
+    return (val / 1000).toFixed(1).replace(/\.0$/, '') + 'k'
+  }
+  return String(val)
+}
+
+const replyCountText = computed(() => formatCount(replyCount.value))
+const repostCountText = computed(() => formatCount(repostCount.value))
+const likeCountText = computed(() => formatCount(likeCount.value))
+
 const repostGroup = computed(() => props.item.repostGroup ?? null)
 const repostCount = computed(() => props.item.repostCount ?? repostGroup.value?.count ?? 0)
 const viewerHasReposted = computed(() => props.item.viewerHasReposted || repostGroup.value?.viewerHasReposted === true)
@@ -356,76 +390,94 @@ async function onRepostClick() {
 </script>
 
 <template>
-  <div class="rounded-default flex flex-col gap-3 bg-white p-(--padding-main) shadow-sm">
-    <div v-if="repostSummary" class="text-footnote flex items-center gap-2 font-semibold text-emerald-700">
-      <span
-        class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
-        style="background: rgba(34, 197, 94, 0.12)"
-      >
-        <svg
-          class="h-3.5 w-3.5"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.4"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M17 1l4 4-4 4M3 11V9a4 4 0 014-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 01-4 4H3" />
-        </svg>
-      </span>
+  <div class="rounded-[28px] sm:rounded-[32px] flex flex-col gap-3.5 bg-[#f6f5f2] p-5 sm:p-6 shadow-xs border border-black/[0.03] transition-all hover:border-black/[0.06]">
+    <!-- Repost Header Banner -->
+    <div v-if="repostSummary" class="bg-[#ede9f7] rounded-[14px] px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-indigo-600">
       <span class="min-w-0 truncate">{{ repostSummary }}</span>
+      <svg
+        class="h-3.5 w-3.5 text-indigo-600 shrink-0"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M17 1l4 4-4 4M3 11V9a4 4 0 014-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 01-4 4H3" />
+      </svg>
     </div>
 
     <!-- Tappable area → thread view -->
     <div class="cursor-pointer" @click="navigateToThread">
-      <!-- Header: avatar · author info · follow -->
-      <div class="flex items-start gap-3">
+      <!-- Header: avatar · author info · timestamp -->
+      <div class="flex items-start gap-3 sm:gap-3.5">
         <!-- Avatar -->
         <div
-          class="flex h-11 w-11 shrink-0 select-none items-center justify-center rounded-full text-sm font-bold text-white"
-          style="background: #1a1a2e"
+          class="flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 select-none items-center justify-center rounded-full bg-red-600 overflow-hidden shadow-xs mt-0.5"
         >
-          {{ getInitials(item.authorName) }}
+          <img
+            v-if="item.authorAvatar"
+            :src="item.authorAvatar"
+            alt=""
+            class="h-full w-full object-cover rounded-full"
+          >
         </div>
 
         <!-- Name + meta -->
-        <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-1.5">
-            <p class="text-subHeader text-dark truncate font-bold">{{ item.authorName }}</p>
-            <!-- Verified badge: blue circle with white check -->
-            <span
-              class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
-              style="background: #1d9bf0"
-            >
-              <svg class="h-2.5 w-2.5 text-white" viewBox="0 0 20 20" fill="currentColor">
-                <path
-                  fill-rule="evenodd"
-                  d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
-                  clip-rule="evenodd"
-                />
+        <div class="min-w-0 flex-1 flex flex-col justify-start leading-none">
+          <div class="flex items-center gap-1.5 flex-wrap leading-none">
+            <span class="text-base sm:text-[17px] text-zinc-900 truncate font-bold leading-none">{{ item.authorName }}</span>
+            
+            <!-- Trio of badges from mockup -->
+            <!-- Badge 1: Blue Verified Check -->
+            <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-[#1d9bf0]">
+              <svg class="h-2 w-2 text-white" viewBox="0 0 20 20" fill="currentColor">
+                <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd" />
+              </svg>
+            </span>
+            <!-- Badge 2: Purple Verified Rosette Check -->
+            <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-[#6366f1]">
+              <svg class="h-2 w-2 text-white" viewBox="0 0 20 20" fill="currentColor">
+                <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd" />
+              </svg>
+            </span>
+            <!-- Badge 3: Purple Lightning Bolt -->
+            <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-[#c084fc] text-white">
+              <svg class="h-2 w-2" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M13 10V3L4 14h7v7l9-11h-7z" />
               </svg>
             </span>
           </div>
-          <div class="mt-0.5">
-            <PostMetadataRow
-              :metadata="sourceMetadata"
-              :created-at="item.createdAt"
-              compact
-            />
+          
+          <!-- Federation handle and green node connection info -->
+          <div class="flex items-center gap-1 text-[13px] sm:text-sm text-[#8e8e93] select-none flex-wrap font-normal leading-none mt-1">
+            <span>@{{ authorHandle }}</span>
+            <!-- Green Node Connection Icon -->
+            <span class="inline-flex items-center text-[#22c55e] shrink-0 font-bold text-xs leading-none mx-0.5">☍</span>
+            <span class="text-[#22c55e] font-medium truncate">@{{ federationDomain }}</span>
           </div>
         </div>
 
-        <!-- Follow button — all posts -->
-        <button
-          :disabled="isFollowing(item.authorWebId)"
-          class="text-footnote shrink-0 rounded-full px-4 py-1.5 font-bold text-white transition-opacity"
-          :class="isFollowing(item.authorWebId) ? 'cursor-not-allowed opacity-40' : 'hover:opacity-85'"
-          style="background: var(--color-accent)"
-          @click.stop="item.source === 'activitypods' ? follow(item.authorWebId) : undefined"
+        <!-- Timestamp on far right -->
+        <span class="text-sm text-[#8e8e93] shrink-0 font-normal select-none self-start mt-0.5">
+          {{ formatRelativeTime(item.createdAt) }}
+        </span>
+      </div>
+
+      <!-- Contextual suggestion pills -->
+      <div class="flex flex-wrap gap-2 mt-2.5 select-none">
+        <span
+          v-if="(item as any).hashtags && (item as any).hashtags.length > 0"
+          class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#e0f2fe] text-[#0369a1]"
         >
-          {{ isFollowing(item.authorWebId) ? t('common.actions.following') : t('common.actions.follow') }}
-        </button>
+          Because you follow <span class="font-bold">#{{ (item as any).hashtags[0] }}</span>
+        </span>
+        <span
+          v-if="item.replyParentUri || item.type === 'thread_summary'"
+          class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#f5f3ff] text-[#6d28d9]"
+        >
+          Responding to <span class="font-bold">{{ (item as any).inReplyToName || 'Display Name' }}</span>
+        </span>
       </div>
 
       <div v-if="isArticle" class="mt-3 flex flex-col gap-2.5">
@@ -447,7 +499,7 @@ async function onRepostClick() {
         </p>
 
         <HashtagText
-          class="text-dark line-clamp-6 text-base leading-relaxed"
+          class="text-[#18181b] line-clamp-6 text-base sm:text-lg leading-relaxed font-normal"
           :text="item.content"
           @hashtag-click="emit('hashtagClick', $event)"
         />
@@ -470,7 +522,7 @@ async function onRepostClick() {
 
       <HashtagText
         v-else
-        class="text-dark mt-3 text-base leading-snug"
+        class="text-[#18181b] mt-3.5 mb-1 text-base sm:text-lg leading-relaxed font-normal"
         :text="item.content"
         @hashtag-click="emit('hashtagClick', $event)"
       />
@@ -505,63 +557,64 @@ async function onRepostClick() {
     </div>
     <!-- end tappable area -->
 
-    <!-- Action bar -->
-    <div class="flex items-center gap-2 pt-1">
-      <!-- Reply -->
+    <!-- Action bar matching design mockup -->
+    <div class="flex items-center gap-2 sm:gap-2.5 pt-2 w-full select-none">
+      <!-- Reply/Comment Pill -->
       <button
-        class="text-footnote flex items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold transition-opacity hover:opacity-80"
-        style="background: color-mix(in srgb, var(--color-accent) 12%, transparent); color: var(--color-accent)"
+        class="h-10 px-4 rounded-[18px] bg-[#eae7e1] hover:bg-[#dedbd5] text-[#6e6d68] font-bold text-xs sm:text-sm flex items-center gap-2 transition-all active:scale-95 border-none cursor-pointer"
         @click="openReplyComposer"
       >
-        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z" />
+        <svg class="w-4.5 h-4.5 fill-[#6e6d68]" viewBox="0 0 24 24">
+          <path d="M20 2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h14l4 4V4c0-1.1-.9-2-2-2z" />
         </svg>
-        <span>{{ t('feed.actions.reply') }}</span>
+        <span>{{ replyCountText }}</span>
       </button>
 
-      <!-- Like -->
+      <!-- Repost Pill -->
       <button
-        class="text-footnote flex items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold transition-opacity hover:opacity-80"
-        style="background: rgba(55, 55, 55, 0.07); color: rgba(55, 55, 55, 0.7)"
-      >
-        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path
-            d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"
-          />
-        </svg>
-        <span>{{ t('feed.actions.like') }}</span>
-      </button>
-
-      <!-- Repost -->
-      <button
-        class="text-footnote flex items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold transition-opacity hover:opacity-80"
-        :class="viewerHasReposted ? 'text-white' : ''"
+        class="h-10 px-4 rounded-[18px] bg-[#eae7e1] hover:bg-[#dedbd5] font-bold text-xs sm:text-sm flex items-center gap-2 transition-all active:scale-95 border-none cursor-pointer"
+        :class="viewerHasReposted ? 'text-indigo-600' : 'text-[#6e6d68]'"
         :disabled="isRepostProcessing"
-        :style="viewerHasReposted ? 'background: #16a34a;' : 'background: rgba(34,197,94,0.12); color: #16a34a;'"
         @click="onRepostClick"
       >
-        <svg
-          class="h-3.5 w-3.5"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M17 1l4 4-4 4M3 11V9a4 4 0 014-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 01-4 4H3" />
+        <svg class="w-4.5 h-4.5 fill-[#6e6d68]" viewBox="0 0 24 24">
+          <path d="M19 7h-8v2h8v3l4-4-4-4v3zm-14 10h8v-2H5v-3l-4 4 4 4v-3z" />
         </svg>
-        <span>{{ repostLabel }}</span>
-        <span v-if="repostCount > 0" class="tabular-nums">{{ repostCount }}</span>
+        <span>{{ repostCountText }}</span>
       </button>
 
-      <!-- More (horizontal dots) -->
+      <!-- Like Pill -->
       <button
-        class="hover:bg-dark-10 text-dark-50 ml-auto flex h-8 w-8 items-center justify-center rounded-full transition-colors"
+        class="h-10 px-4.5 rounded-[18px] bg-[#fce3e3] hover:bg-[#fbd6d6] text-[#f85959] font-bold text-xs sm:text-sm flex items-center gap-2 transition-all active:scale-95 border-none cursor-pointer"
+      >
+        <svg class="w-4.5 h-4.5 text-[#f85959] shrink-0" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M11.645 20.91l-.007-.003-.022-.012a15.247 15.247 0 01-.383-.218 25.18 25.18 0 01-4.244-3.17C4.688 15.36 2.25 12.174 2.25 8.25 2.25 5.322 4.714 3 7.688 3A5.5 5.5 0 0112 5.052 5.5 5.5 0 0116.313 3c2.973 0 5.437 2.322 5.437 5.25 0 3.925-2.438 7.111-4.739 9.256a25.175 25.175 0 01-4.244 3.17 15.247 15.247 0 01-.383.219l-.022.012-.007.004-.003.001a.752.752 0 01-.704 0l-.003-.001z" />
+        </svg>
+        <span>{{ likeCountText }}</span>
+      </button>
+
+      <!-- Fediverse / Cross-protocol Sync Pill -->
+      <button
+        class="h-10 w-14 rounded-[18px] bg-[#eae7e1] hover:bg-[#dedbd5] text-[#6e6d68] flex items-center justify-center transition-all active:scale-95 border-none cursor-pointer"
+        :aria-label="t('feed.actions.repost')"
+        @click="onRepostClick"
+      >
+        <svg class="w-5 h-5 text-[#6e6d68]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="4" width="7" height="7" rx="2" />
+          <path d="M16 8a4 4 0 0 1 4 4v1" />
+          <path d="M20 16a4 4 0 0 1-4 4h-1" />
+          <path d="M8 20a4 4 0 0 1-4-4v-1" />
+          <circle cx="16" cy="16" r="2.5" />
+        </svg>
+      </button>
+
+      <!-- More Options Pill (Far Right) -->
+      <button
+        class="h-10 w-14 rounded-[18px] bg-[#eae7e1] hover:bg-[#dedbd5] text-[#6e6d68] flex items-center justify-center transition-all active:scale-95 border-none cursor-pointer ml-auto"
         :aria-label="t('feed.actions.more')"
         @click="isMoreActionsOpen = true"
       >
-        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
+        <svg class="w-5 h-5 fill-[#6e6d68]" viewBox="0 0 24 24">
           <circle cx="5" cy="12" r="2" />
           <circle cx="12" cy="12" r="2" />
           <circle cx="19" cy="12" r="2" />

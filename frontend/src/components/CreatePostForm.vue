@@ -41,7 +41,6 @@ const selectedMediaAttachments = ref<MediaAttachmentInput[]>([])
 const mediaInput = ref<HTMLInputElement | null>(null)
 const isUploadingMedia = ref(false)
 const mediaUploadError = ref('')
-const showAdvancedSettings = ref(false)
 const outOfBandHashtags = ref('')
 const composerLinkPreview = ref<LinkPreviewData | null>(null)
 const previewRequestId = ref(0)
@@ -223,30 +222,60 @@ async function createPost() {
   }
 
   let poll: CreatePoll | null = null
-  if (showPoll.value) {
-    const options = pollOptions.value
-      .map(o => o.trim())
-      .filter(Boolean)
-      .map(name => ({ name }))
+  if (showPoll.value && isPollValid.value) {
     poll = {
       mode: pollMode.value,
-      options,
-      endTime: pollEndTime.value.trim() || null
+      options: pollOptions.value.map(o => o.trim()).filter(Boolean).map(name => ({ name })),
+      endTime: pollEndTime.value ? new Date(pollEndTime.value).toISOString() : null,
     }
   }
 
+  const activeTarget = (atBridgeStore.feedSource === 'activitypods' || atBridgeStore.feedSource === 'atproto')
+    ? atBridgeStore.feedSource
+    : 'all'
+
   const created = await postsStore.createPost({
-    content: finalContent,
+    content: content.value,
     hashtags: parseHashtagInput(outOfBandHashtags.value),
     poll,
     attachments: selectedMediaAttachments.value.map(({ previewUrl: _previewUrl, ...attachment }) => attachment),
     postType: postType.value,
+    targetProtocol: activeTarget,
     name: postType.value === 'article' ? articleTitle.value.trim() || null : null,
     summary: postType.value === 'article' ? articleSummary.value.trim() || null : null
   })
   if (!created) return
 
-  await atBridgeStore.fetchUnifiedFeed()
+  // Optimistically prepend the new post so it appears immediately in the feed
+  // without waiting for the OpenSearch/Kafka indexing pipeline to catch up.
+  const userWebId = authStore.user?.webId ?? ''
+  const userName = authStore.user?.name ?? userWebId.split('/').pop() ?? 'You'
+  const isAtProtoOnly = activeTarget === 'atproto'
+  const itemSource = isAtProtoOnly ? 'atproto' : 'activitypods'
+  const atUri = (activeTarget === 'atproto' || activeTarget === 'all')
+    ? `at://did:plc:${userName}/app.bsky.feed.post/${created.id}`
+    : null
+
+  atBridgeStore.prependToFeed({
+    id: created.id,
+    content: created.content,
+    postType: (created.postType ?? 'note') as 'note' | 'article',
+    title: (created as any).name ?? null,
+    summary: (created as any).summary ?? null,
+    canonicalUrl: (created as any).canonicalUrl ?? (created as any).objectUri ?? null,
+    createdAt: (created as any).createdAt ?? new Date().toISOString(),
+    isPublic: true,
+    authorId: (created as any).authorId ?? null,
+    authorName: userName,
+    authorWebId: userWebId,
+    authorProviderEndpoint: userWebId ? new URL(userWebId).origin : '',
+    authorAvatar: null,
+    source: itemSource,
+    atUri: atUri,
+    objectUri: (created as any).objectUri ?? null,
+    type: 'post',
+  })
+
   content.value = ''
   articleTitle.value = ''
   articleSummary.value = ''
@@ -266,436 +295,30 @@ async function createPost() {
 </script>
 
 <template>
-  <form @submit.prevent="createPost">
-    <div class="rounded-default flex flex-col overflow-hidden bg-white shadow-sm">
-      <!-- Author row -->
-      <div class="flex items-center gap-3 px-(--padding-main) pt-(--padding-main)">
-        <div
-          class="flex h-10 w-10 shrink-0 select-none items-center justify-center rounded-full text-sm font-bold text-white"
-          style="background: #1a1a2e"
-        >
-          {{ getInitials(displayName) }}
-        </div>
-        <div class="flex items-center gap-1.5">
-          <span class="text-subHeader text-dark font-bold">{{ displayName }}</span>
-          <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full" style="background: #1d9bf0">
-            <svg class="h-2.5 w-2.5 text-white" viewBox="0 0 20 20" fill="currentColor">
-              <path
-                fill-rule="evenodd"
-                d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
-                clip-rule="evenodd"
-              />
-            </svg>
-          </span>
-        </div>
-      </div>
-
-      <!-- Post type -->
-      <div class="flex gap-2 px-(--padding-main) pt-3">
-        <button
-          type="button"
-          class="text-footnote rounded-full px-3 py-1.5 font-semibold transition-colors"
-          :class="postType === 'note' ? 'text-white' : 'bg-dark-10 text-dark-50 hover:bg-dark-10'"
-          :style="postType === 'note' ? 'background: var(--color-accent);' : ''"
-          @click="setPostType('note')"
-        >
-          {{ t('composer.types.note') }}
-        </button>
-        <button
-          type="button"
-          class="text-footnote rounded-full px-3 py-1.5 font-semibold transition-colors"
-          :class="postType === 'article' ? 'text-white' : 'bg-dark-10 text-dark-50 hover:bg-dark-10'"
-          :style="postType === 'article' ? 'background: var(--color-accent);' : ''"
-          @click="setPostType('article')"
-        >
-          {{ t('composer.types.article') }}
-        </button>
-      </div>
-
-      <div v-if="postType === 'article'" class="flex flex-col gap-3 px-(--padding-main) pb-1 pt-3">
-        <div class="flex flex-col gap-1.5">
-          <label class="text-footnote text-dark font-semibold" for="composer-article-title">
-            {{ t('composer.article.titleLabel') }}
-          </label>
-          <input
-            id="composer-article-title"
-            v-model="articleTitle"
-            type="text"
-            class="border-dark-10 text-dark rounded-2xl border bg-white px-4 py-3 outline-none focus:border-indigo-400"
-            :placeholder="t('composer.article.titlePlaceholder')"
-          />
-          <span class="text-caption" :class="isArticleTitleOverLimit ? 'text-red-500' : 'text-dark-50'">
-            {{ articleTitleCountLabel }}
-          </span>
-        </div>
-
-        <div class="flex flex-col gap-1.5">
-          <label class="text-footnote text-dark font-semibold" for="composer-article-summary">
-            {{ t('composer.article.summaryLabel') }}
-          </label>
-          <textarea
-            id="composer-article-summary"
-            v-model="articleSummary"
-            class="border-dark-10 text-dark min-h-24 resize-none rounded-2xl border bg-white px-4 py-3 outline-none focus:border-indigo-400"
-            :placeholder="t('composer.article.summaryPlaceholder')"
-          />
-          <span class="text-caption" :class="isArticleSummaryOverLimit ? 'text-red-500' : 'text-dark-50'">
-            {{ articleSummaryCountLabel }}
-          </span>
-        </div>
-      </div>
-
-      <!-- Textarea -->
-      <textarea
-        id="composer-textarea"
-        v-model="content"
-        class="text-dark w-full resize-none appearance-none border-none bg-transparent px-(--padding-main) py-3 text-base leading-snug outline-none"
-        rows="5"
-        :placeholder="composerPlaceholder"
-      />
-
-      <!-- Character counter -->
-      <div class="flex justify-end px-(--padding-main) pb-2">
-        <span class="text-caption" :class="isOverLimit ? 'text-red-500' : 'text-dark-50'">
-          {{ characterCountLabel }}
-        </span>
-      </div>
-
-      <div v-if="composerLinkPreview" class="px-(--padding-main) pb-3">
-        <PostLinkPreview :preview="composerLinkPreview" />
-      </div>
-
-      <!-- Out-of-band hashtags -->
-      <div class="px-(--padding-main) pb-3">
+  <div class="flex flex-col gap-2 w-full min-w-0">
+    <form @submit.prevent="createPost" class="flex items-center gap-3 w-full min-w-0">
+      <!-- Input box -->
+      <div class="flex-1 min-w-0 bg-white rounded-[20px] px-5 py-3.5 shadow-sm">
         <input
-          v-model="outOfBandHashtags"
-          class="border-dark-10 text-dark w-full rounded-xl border bg-white px-3 py-2 text-sm outline-none focus:border-indigo-400"
-          :placeholder="extraHashtagsPlaceholder"
+          v-model="content"
+          type="text"
+          class="w-full bg-transparent border-none outline-none text-[#4a4a4a] text-sm placeholder-[#9c9c9c]"
+          placeholder="Whats on your mind?"
         />
       </div>
 
-      <!-- Text formatting toolbar -->
-      <div
-        v-if="showFormatting"
-        class="border-dark-10 flex items-center gap-1 border-t px-(--padding-main) pb-2 pt-2"
-      >
-        <button
-          type="button"
-          :aria-label="t('composer.formatting.bold')"
-          @click="applyFormat('bold')"
-          class="hover:bg-dark-10 text-dark flex h-8 w-8 items-center justify-center rounded-full text-sm font-bold transition-colors"
-        >
-          B
-        </button>
-        <button
-          type="button"
-          :aria-label="t('composer.formatting.italic')"
-          @click="applyFormat('italic')"
-          class="hover:bg-dark-10 text-dark flex h-8 w-8 items-center justify-center rounded-full text-sm italic transition-colors"
-        >
-          I
-        </button>
-        <button
-          type="button"
-          :aria-label="t('composer.formatting.underline')"
-          @click="applyFormat('underline')"
-          class="hover:bg-dark-10 text-dark flex h-8 w-8 items-center justify-center rounded-full text-sm underline transition-colors"
-        >
-          U
-        </button>
-      </div>
-
-      <!-- GIF picker -->
-      <div
-        v-if="postType === 'note' && showGifPicker"
-        class="border-dark-10 border-t px-(--padding-main) pb-3 pt-3"
-      >
-        <GifPicker @select="onGifSelect" />
-      </div>
-
-      <!-- Selected GIF preview -->
-      <div v-if="postType === 'note' && selectedGif && !showGifPicker" class="relative mx-(--padding-main) mb-3">
-        <img :src="getEmbedUrl(selectedGif)" :alt="selectedGif.title" class="max-h-48 w-full rounded-xl object-cover" />
-        <button
-          type="button"
-          class="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-black/50 text-white transition-colors hover:bg-black/70"
-          :aria-label="t('composer.gif.remove')"
-          @click="selectedGif = null"
-        >
-          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor">
-            <path
-              d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-            />
-          </svg>
-        </button>
-      </div>
-
-      <!-- Uploaded media previews -->
-      <div v-if="selectedMediaAttachments.length > 0" class="mx-(--padding-main) mb-3 grid grid-cols-2 gap-2">
-        <div
-          v-for="(attachment, index) in selectedMediaAttachments"
-          :key="attachment.id || attachment.url"
-          class="border-dark-10 relative aspect-video overflow-hidden rounded-xl border bg-dark-10"
-        >
-          <img
-            v-if="attachment.mediaType.startsWith('image/')"
-            :src="attachment.previewUrl || attachment.url"
-            :alt="attachment.name || t('composer.media.previewAlt')"
-            class="h-full w-full object-cover"
-          />
-          <video
-            v-else
-            :src="attachment.previewUrl || attachment.url"
-            class="h-full w-full object-cover"
-            muted
-            playsinline
-            preload="metadata"
-          />
-          <div
-            v-if="attachment.state && attachment.state !== 'uploaded' && attachment.state !== 'ready'"
-            class="absolute bottom-2 left-2 rounded-full bg-black/60 px-2 py-1 text-[11px] font-semibold uppercase tracking-normal text-white"
-          >
-            {{ attachment.state }}
-          </div>
-          <button
-            type="button"
-            class="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-black/50 text-white transition-colors hover:bg-black/70"
-            :aria-label="t('composer.media.remove')"
-            @click="removeMediaAttachment(index)"
-          >
-            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor">
-              <path
-                d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-              />
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      <div v-if="mediaUploadError" class="px-(--padding-main) pb-3 text-sm text-red-500">
-        {{ mediaUploadError }}
-      </div>
-
-      <!-- Poll editor (FEP-9967) -->
-      <div
-        v-if="showPoll"
-        class="bg-pastel-light border-dark-10 mx-(--padding-main) mb-3 flex flex-col gap-2 rounded-2xl border p-3"
-      >
-        <!-- Header row -->
-        <div class="flex items-center justify-between">
-          <span class="text-dark text-sm font-semibold">{{ t('composer.poll.optionsTitle') }}</span>
-          <!-- Mode toggle -->
-          <div class="flex items-center gap-1 text-xs">
-            <button
-              type="button"
-              class="rounded-full px-2.5 py-1 font-semibold transition-colors"
-              :class="pollMode === 'oneOf' ? 'text-white' : 'bg-dark-10 text-dark'"
-              :style="pollMode === 'oneOf' ? 'background: var(--color-accent);' : ''"
-              @click="pollMode = 'oneOf'"
-            >
-              {{ t('composer.poll.mode.single') }}
-            </button>
-            <button
-              type="button"
-              class="rounded-full px-2.5 py-1 font-semibold transition-colors"
-              :class="pollMode === 'anyOf' ? 'text-white' : 'bg-dark-10 text-dark'"
-              :style="pollMode === 'anyOf' ? 'background: var(--color-accent);' : ''"
-              @click="pollMode = 'anyOf'"
-            >
-              {{ t('composer.poll.mode.multi') }}
-            </button>
-            <button
-              type="button"
-              :aria-label="t('composer.poll.close')"
-              @click="togglePoll"
-              class="text-dark-50 hover:text-dark ml-1 transition-colors"
-            >
-              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
-                <path
-                  d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-                />
-              </svg>
-            </button>
-          </div>
-        </div>
-
-        <!-- Option inputs -->
-        <div v-for="(_, i) in pollOptions" :key="i" class="flex items-center gap-2">
-          <input
-            v-model="pollOptions[i]"
-            class="text-dark border-dark-10 flex-1 rounded-xl border bg-white px-3 py-2 text-sm outline-none focus:border-indigo-400"
-            :placeholder="pollOptionPlaceholder(i + 1)"
-          />
-          <button
-            v-if="pollOptions.length > 2"
-            type="button"
-            class="text-dark-50 hover:text-dark shrink-0 transition-colors"
-            :aria-label="t('composer.poll.removeOption')"
-            @click="removePollOption(i)"
-          >
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
-              <path
-                d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-              />
-            </svg>
-          </button>
-        </div>
-
-        <!-- Add option -->
-        <button
-          v-if="pollOptions.length < 8"
-          type="button"
-          class="self-start text-xs font-semibold text-indigo-500 hover:underline"
-          @click="addPollOption"
-        >
-          {{ t('composer.poll.addOption') }}
-        </button>
-
-        <!-- End time (optional) -->
-        <input
-          v-model="pollEndTime"
-          type="datetime-local"
-          class="text-dark border-dark-10 w-full rounded-xl border bg-white px-3 py-2 text-sm outline-none focus:border-indigo-400"
-          :placeholder="pollEndTimePlaceholder"
-        />
-      </div>
-
-      <!-- Divider -->
-      <div class="bg-dark-10 mx-(--padding-main) h-px" />
-
-      <!-- Bottom toolbar -->
-      <div class="flex items-center gap-1 px-(--padding-main) py-3">
-        <!-- GIF -->
-        <button
-          v-if="postType === 'note'"
-          type="button"
-          @click="showGifPicker = !showGifPicker"
-          class="text-dark-50 flex h-9 w-9 items-center justify-center rounded-full transition-colors"
-          :class="showGifPicker || selectedGif ? 'bg-dark-10 text-dark' : 'hover:bg-dark-10'"
-          :aria-label="t('composer.gif.toggle')"
-        >
-          <span class="text-[10px] font-black" style="font-family: Arial, sans-serif; letter-spacing: -0.5px">GIF</span>
-        </button>
-
-        <!-- Text formatting (Tt) -->
-        <button
-          type="button"
-          :aria-label="t('composer.formatting.toggle')"
-          @click="showFormatting = !showFormatting"
-          class="text-dark-50 flex h-9 w-9 items-center justify-center rounded-full transition-colors"
-          :class="showFormatting ? 'bg-dark-10 text-dark' : 'hover:bg-dark-10'"
-        >
-          <svg
-            class="h-5 w-5"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-          >
-            <path d="M4 7V4h16v3M9 20h6M12 4v16" />
-          </svg>
-        </button>
-
-        <!-- Image / video -->
-        <input
-          ref="mediaInput"
-          type="file"
-          class="hidden"
-          accept="image/avif,image/gif,image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm"
-          multiple
-          @change="onMediaInputChange"
-        />
-        <button
-          type="button"
-          class="text-dark-50 flex h-9 w-9 items-center justify-center rounded-full transition-colors"
-          :class="selectedMediaAttachments.length > 0 || isUploadingMedia ? 'bg-dark-10 text-dark' : 'hover:bg-dark-10'"
-          :disabled="isUploadingMedia || selectedMediaAttachments.length >= 8"
-          :aria-label="t('composer.media.add')"
-          @click="openMediaPicker"
-        >
-          <svg
-            class="h-5 w-5"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <rect x="3" y="3" width="18" height="18" rx="2" />
-            <circle cx="8.5" cy="8.5" r="1.5" />
-            <path d="M21 15l-5-5L5 21" />
-          </svg>
-        </button>
-
-        <!-- Poll (auto-generate) -->
-        <button
-          v-if="postType === 'note'"
-          type="button"
-          @click="togglePoll"
-          class="text-dark-50 flex h-9 w-9 items-center justify-center rounded-full transition-colors"
-          :class="showPoll ? 'bg-dark-10 text-dark' : 'hover:bg-dark-10'"
-          :aria-label="t('composer.poll.toggle')"
-        >
-          <svg
-            class="h-5 w-5"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M18 20V10M12 20V4M6 20v-6" />
-          </svg>
-        </button>
-
-        <!-- Post + Advanced Settings split pill -->
-        <div class="ml-auto flex items-center overflow-hidden rounded-full" style="background: var(--color-accent)">
-          <button
-            type="submit"
-            :disabled="!canPost"
-            class="text-footnote flex items-center gap-2 py-2 pl-5 pr-4 font-bold text-white transition-all hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {{ t('composer.actions.post') }}
-            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
-            </svg>
-          </button>
-          <!-- vertical divider -->
-          <div class="h-5 w-px shrink-0 bg-white/30" />
-          <!-- gear button -->
-          <button
-            type="button"
-            class="flex items-center justify-center py-2 pl-3 pr-4 text-white transition-opacity hover:opacity-80"
-            @click="showAdvancedSettings = true"
-            :aria-label="t('composer.actions.openAdvancedSettings')"
-          >
-            <svg
-              class="h-4 w-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <circle cx="12" cy="12" r="3" />
-              <path
-                d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"
-              />
-            </svg>
-          </button>
-        </div>
-      </div>
-    </div>
+    <!-- Submit button (Paper airplane) -->
+    <button
+      type="submit"
+      :disabled="!canPost"
+      class="flex items-center justify-center w-14 h-14 rounded-[20px] text-white transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+      style="background: var(--color-accent)"
+      aria-label="Post"
+    >
+      <svg class="w-5 h-5 text-white" viewBox="0 0 512 512" fill="currentColor">
+        <path d="M473 39.05a24 24 0 0 0-25.5-5.46L47.47 185h-.08a24 24 0 0 0 1 45.16l.41.13 137.3 58.63a16 16 0 0 0 15.54-3.59L422 80a7.07 7.07 0 0 1 10 10L226.66 310.26a16 16 0 0 0-3.59 15.54l58.65 137.38c.06.2.12.38.19.57 3.2 9.27 11.3 15.81 21.09 16.25h1a24.63 24.63 0 0 0 23-15.46L478.39 64.62A24 24 0 0 0 473 39.05"/>
+      </svg>
+    </button>
   </form>
-
-  <!-- Advanced Settings Sheet -->
-  <PostAdvancedSettings
-    v-if="showAdvancedSettings"
-    @close="showAdvancedSettings = false"
-    @update="showAdvancedSettings = false"
-  />
+</div>
 </template>
