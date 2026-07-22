@@ -128,8 +128,6 @@ services:
       POSTGRES_PASSWORD: sidecar_password
     volumes:
       - pg_data:/var/lib/postgresql/data
-    networks:
-      - activitypods-network
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U sidecar_user -d fedify_sidecar"]
       interval: 5s
