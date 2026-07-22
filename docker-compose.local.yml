@@ -60,6 +60,9 @@ services:
       - activitypods_logs:/app/backend/logs
       - activitypods_jwt:/app/backend/jwt
       - activitypods_uploads:/app/backend/uploads
+      - ../activitpod-aptoroto/activitypods/pod-provider/backend/config/context-multikey.json:/app/backend/config/context-multikey.json
+      - ../activitpod-aptoroto/activitypods/pod-provider/backend/config/context-security.json:/app/backend/config/context-security.json
+      - ../activitpod-aptoroto/activitypods/pod-provider/backend/services/core/jsonld.js:/app/backend/services/core/jsonld.js
     environment:
       SEMAPPS_JENA_PASSWORD: localadmin
       SEMAPPS_APP_LANG: en
