@@ -8,14 +8,13 @@ const auth = useAuthStore()
 const search = ref('')
 
 // ── Stats (fetched live from sidecar /health, /at/status, /metrics) ───────────
+// null = loading/not yet fetched; real values are always written from the API.
 const stats = ref({
-  totalPods: 450,
-  totalPodsDelta: +20,
-  activePods: 323,
-  activePodsDeltaPct: 3,
-  systemHealth: 'Good' as 'Good' | 'Degraded' | 'Critical',
-  federationStatus: 'Connected' as 'Connected' | 'Partial' | 'Offline',
-  criticalAlerts: 0,
+  totalPods: null as number | null,         // totalAtIdentities from /at/status
+  activePods: null as number | null,         // unique authorWebId from /at/feed
+  totalAtPosts: null as number | null,       // totalAtPosts from /at/status
+  systemHealth: null as 'Good' | 'Degraded' | 'Critical' | null,
+  federationStatus: null as 'Connected' | 'Partial' | 'Offline' | null,
 })
 
 const isFetchingMetrics = ref(false)
@@ -75,9 +74,10 @@ function statusColor(s: string) {
   return 'bg-red-400'
 }
 
-// Health badge colors
+// Health badge colors — handles null (loading) gracefully
 const healthClass = computed(() => {
   const h = stats.value.systemHealth
+  if (!h) return 'text-gray-300'
   if (h === 'Good') return 'text-green-500'
   if (h === 'Degraded') return 'text-yellow-500'
   return 'text-red-500'
@@ -85,6 +85,7 @@ const healthClass = computed(() => {
 
 const fedClass = computed(() => {
   const f = stats.value.federationStatus
+  if (!f) return 'text-gray-300'
   if (f === 'Connected') return 'text-green-500'
   if (f === 'Partial') return 'text-yellow-500'
   return 'text-red-500'
@@ -114,7 +115,7 @@ onMounted(async () => {
       }
     }
 
-    // 2. Fetch AT status / pod counts
+    // 2. Fetch AT status → totalAtIdentities is the real registered pod/identity count
     const statusRes = await fetch('/at/status', {
       headers: { 'Authorization': `Bearer ${auth.token}` }
     }).catch(() => null)
@@ -122,13 +123,17 @@ onMounted(async () => {
     if (statusRes && statusRes.ok) {
       const statusData = await statusRes.json()
       if (statusData.stats) {
-        if (typeof statusData.stats.totalAtIdentities === 'number' && statusData.stats.totalAtIdentities > 0) {
-          stats.value.totalPods = statusData.stats.totalAtIdentities
-        }
+        // Always write — even if 0, that's the real value
+        stats.value.totalPods = typeof statusData.stats.totalAtIdentities === 'number'
+          ? statusData.stats.totalAtIdentities
+          : null
+        stats.value.totalAtPosts = typeof statusData.stats.totalAtPosts === 'number'
+          ? statusData.stats.totalAtPosts
+          : null
       }
     }
 
-    // 3. Fetch feed items to calculate active pods and activity points
+    // 3. Fetch feed items → unique authors = currently active pods/users
     const feedRes = await fetch('/at/feed?limit=100&offset=0', {
       headers: { 'Authorization': `Bearer ${auth.token}` }
     }).catch(() => null)
@@ -137,9 +142,8 @@ onMounted(async () => {
       const feedData = await feedRes.json()
       const items = Array.isArray(feedData.items) ? feedData.items : []
       const uniqueAuthors = new Set(items.map((i: any) => i.authorWebId).filter(Boolean))
-      if (uniqueAuthors.size > 0) {
-        stats.value.activePods = uniqueAuthors.size
-      }
+      // Always write the real count — even if 0
+      stats.value.activePods = uniqueAuthors.size
     }
   } catch (err) {
     console.warn('[DashboardOverview] Failed to fetch server metrics:', err)
@@ -178,37 +182,57 @@ onMounted(async () => {
 
       <!-- ── Stat cards row ────────────────────────────────────────────────── -->
       <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
-        <!-- Total Pods -->
+
+        <!-- Registered Identities (totalAtIdentities from /at/status) -->
         <div class="rounded-2xl border border-gray-100 bg-white px-4 py-3.5 shadow-sm">
-          <p class="mb-1 text-caption font-medium text-gray-400">Total Pods</p>
-          <p class="text-h2 font-bold leading-none text-gray-800">
-            {{ stats.totalPods }}
-            <span class="ml-1 text-footnote font-semibold text-green-500">+{{ stats.totalPodsDelta }}</span>
+          <p class="mb-1 text-caption font-medium text-gray-400">Registered Identities</p>
+          <p v-if="isFetchingMetrics" class="h-7 w-12 bg-gray-100 rounded animate-pulse"></p>
+          <p v-else class="text-h2 font-bold leading-none text-gray-800">
+            {{ stats.totalPods ?? '—' }}
           </p>
+          <p class="text-[10px] text-gray-300 mt-0.5">AT Protocol DIDs</p>
         </div>
-        <!-- Active Pods -->
+
+        <!-- Active in Feed (unique authors from /at/feed) -->
         <div class="rounded-2xl border border-gray-100 bg-white px-4 py-3.5 shadow-sm">
-          <p class="mb-1 text-caption font-medium text-gray-400">Active Pods</p>
-          <p class="text-h2 font-bold leading-none text-gray-800">
-            {{ stats.activePods }}
-            <span class="ml-1 text-footnote font-semibold text-green-500">+{{ stats.activePodsDeltaPct }}%</span>
+          <p class="mb-1 text-caption font-medium text-gray-400">Active in Feed</p>
+          <p v-if="isFetchingMetrics" class="h-7 w-12 bg-gray-100 rounded animate-pulse"></p>
+          <p v-else class="text-h2 font-bold leading-none text-gray-800">
+            {{ stats.activePods ?? '—' }}
           </p>
+          <p class="text-[10px] text-gray-300 mt-0.5">Unique authors (last 100)</p>
         </div>
-        <!-- System Health -->
+
+        <!-- System Health (from /health) -->
         <div class="rounded-2xl border border-gray-100 bg-white px-4 py-3.5 shadow-sm">
           <p class="mb-1 text-caption font-medium text-gray-400">System Health</p>
-          <p class="text-h2 font-bold leading-none" :class="healthClass">{{ stats.systemHealth }}</p>
+          <p v-if="isFetchingMetrics" class="h-7 w-16 bg-gray-100 rounded animate-pulse"></p>
+          <p v-else class="text-h2 font-bold leading-none" :class="healthClass">
+            {{ stats.systemHealth ?? '—' }}
+          </p>
+          <p class="text-[10px] text-gray-300 mt-0.5">Live from /health</p>
         </div>
-        <!-- Federation Status -->
+
+        <!-- Federation Status (from /health capabilities) -->
         <div class="rounded-2xl border border-gray-100 bg-white px-4 py-3.5 shadow-sm">
-          <p class="mb-1 text-caption font-medium text-gray-400">Federation Status Overview</p>
-          <p class="text-[18px] font-bold leading-none" :class="fedClass">{{ stats.federationStatus }}</p>
+          <p class="mb-1 text-caption font-medium text-gray-400">Federation Status</p>
+          <p v-if="isFetchingMetrics" class="h-7 w-20 bg-gray-100 rounded animate-pulse"></p>
+          <p v-else class="text-[18px] font-bold leading-none" :class="fedClass">
+            {{ stats.federationStatus ?? '—' }}
+          </p>
+          <p class="text-[10px] text-gray-300 mt-0.5">AP ingress + egress</p>
         </div>
-        <!-- Critical Alerts -->
+
+        <!-- Total AT Posts (from /at/status) -->
         <div class="rounded-2xl border border-gray-100 bg-white px-4 py-3.5 shadow-sm col-span-2 md:col-span-1">
-          <p class="mb-1 text-caption font-medium text-gray-400">Critical Alerts &amp; Incidents</p>
-          <p class="text-h2 font-bold leading-none text-red-500">{{ stats.criticalAlerts }}</p>
+          <p class="mb-1 text-caption font-medium text-gray-400">Total AT Posts</p>
+          <p v-if="isFetchingMetrics" class="h-7 w-10 bg-gray-100 rounded animate-pulse"></p>
+          <p v-else class="text-h2 font-bold leading-none text-indigo-500">
+            {{ stats.totalAtPosts ?? '—' }}
+          </p>
+          <p class="text-[10px] text-gray-300 mt-0.5">Live from /at/status</p>
         </div>
+
       </div>
 
       <!-- ── Chart panels row ──────────────────────────────────────────────── -->
