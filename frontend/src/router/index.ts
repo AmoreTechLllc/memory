@@ -7,7 +7,7 @@ const dashboardUiEnabled = true
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
-    // ── Dashboard (provider admin panel) ──────────────────────────────────────
+    // ── Dashboard (provider admin panel & user data explorer) ─────────────────
     {
       path: '/dashboard',
       component: () => import('../views/dashboard/DashboardLayout.vue'),
@@ -17,9 +17,9 @@ const router = createRouter({
           path: '',
           name: 'dashboard',
           component: () => import('../views/dashboard/DashboardOverviewView.vue'),
-          meta: { titleKey: 'app.title.dashboard' },
+          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
         },
-        // Top-level sections
+        // Top-level sections (user accessible)
         {
           path: 'network',
           name: 'dashboard-network',
@@ -38,42 +38,42 @@ const router = createRouter({
           component: () => import('../views/dashboard/DashboardDataView.vue'),
           meta: { titleKey: 'app.title.dashboard' },
         },
-        // Dashboard sub-section
+        // Server Admin Sub-sections (Admin / Staff only)
         {
           path: 'pods',
           name: 'dashboard-pods',
           component: () => import('../views/dashboard/DashboardPodsView.vue'),
-          meta: { titleKey: 'app.title.dashboard' },
+          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
         },
         {
           path: 'federation',
           name: 'dashboard-federation',
           component: () => import('../views/dashboard/DashboardFederationView.vue'),
-          meta: { titleKey: 'app.title.dashboard' },
+          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
         },
         {
           path: 'incidents',
           name: 'dashboard-incidents',
           component: () => import('../views/dashboard/DashboardIncidentsView.vue'),
-          meta: { titleKey: 'app.title.dashboard' },
+          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
         },
         {
           path: 'system-config',
           name: 'dashboard-system-config',
           component: () => import('../views/dashboard/DashboardSystemConfigView.vue'),
-          meta: { titleKey: 'app.title.dashboard' },
+          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
         },
         {
           path: 'billing',
           name: 'dashboard-billing',
           component: () => import('../views/dashboard/DashboardBillingView.vue'),
-          meta: { titleKey: 'app.title.dashboard' },
+          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
         },
         {
           path: 'audit',
           name: 'dashboard-audit',
           component: () => import('../views/dashboard/DashboardAuditView.vue'),
-          meta: { titleKey: 'app.title.dashboard' },
+          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
         },
       ],
     },
@@ -201,6 +201,12 @@ router.beforeEach((to, _, next) => {
       return next({ name: 'welcome' })
     }
   }
+
+  // Admin route protection: redirect non-admin users away from server admin routes
+  if (to.meta.requiresAdmin && !authStore.isAdmin) {
+    return next({ name: 'dashboard-data' })
+  }
+
   return next()
 })
 

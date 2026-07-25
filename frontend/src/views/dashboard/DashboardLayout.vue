@@ -8,29 +8,44 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 
+interface NavItem {
+  id: string
+  label: string
+  route: string | null
+  children?: Array<{ id: string; label: string; route: string }>
+}
+
 const dashboardExpanded = ref(true)
 const sidebarOpen = ref(false)
 
-const navSections = [
-  { id: 'network',      label: 'Network',      route: '/dashboard/network'      as string | null },
-  { id: 'applications', label: 'Applications', route: '/dashboard/applications' as string | null },
-  { id: 'data',         label: 'Data',         route: '/dashboard/data'         as string | null },
-  {
-    id: 'dashboard',
-    label: 'Dashboard',
-    route: null as string | null,
-    children: [
-      { id: 'overview',      label: 'Overview',               route: '/dashboard' },
-      { id: 'pods',          label: 'Pods',                   route: '/dashboard/pods' },
-      { id: 'federation',    label: 'Federation Control',     route: '/dashboard/federation' },
-      { id: 'incidents',     label: 'Global Incidents',       route: '/dashboard/incidents' },
-      { id: 'system-config', label: 'System Configuration',   route: '/dashboard/system-config' },
-      { id: 'billing',       label: 'Billing & Subscription', route: '/dashboard/billing' },
-      { id: 'audit',         label: 'Audit & Compliance',     route: '/dashboard/audit' },
-    ],
-  },
-  { id: 'settings', label: 'Settings', route: '/settings' },
-]
+const navSections = computed<NavItem[]>(() => {
+  const items: NavItem[] = [
+    { id: 'network',      label: 'Network',      route: '/dashboard/network' },
+    { id: 'applications', label: 'Applications', route: '/dashboard/applications' },
+    { id: 'data',         label: 'Data Explorer',route: '/dashboard/data' },
+  ]
+
+  // Mastodon-style RBAC: Admin Panel section is only accessible to users with Staff / Admin role
+  if (auth.isAdmin) {
+    items.push({
+      id: 'dashboard',
+      label: 'Admin Control Panel',
+      route: null,
+      children: [
+        { id: 'overview',      label: 'Server Overview',         route: '/dashboard' },
+        { id: 'pods',          label: 'Pods Management',         route: '/dashboard/pods' },
+        { id: 'federation',    label: 'Federation Control',     route: '/dashboard/federation' },
+        { id: 'incidents',     label: 'Global Incidents',       route: '/dashboard/incidents' },
+        { id: 'system-config', label: 'System Configuration',   route: '/dashboard/system-config' },
+        { id: 'billing',       label: 'Billing & Subscription', route: '/dashboard/billing' },
+        { id: 'audit',         label: 'Audit & Compliance',     route: '/dashboard/audit' },
+      ],
+    })
+  }
+
+  items.push({ id: 'settings', label: 'Settings', route: '/settings' })
+  return items
+})
 
 function isActive(r: string | null) {
   if (!r) return false
@@ -42,6 +57,14 @@ function navigate(r: string | null) {
   if (r) {
     router.push(r)
     sidebarOpen.value = false
+  }
+}
+
+function toggleRole() {
+  const newRole = auth.isAdmin ? 'user' : 'admin'
+  auth.setRole(newRole)
+  if (newRole === 'user' && route.meta.requiresAdmin) {
+    router.push('/dashboard/data')
   }
 }
 
@@ -71,19 +94,37 @@ const initials = computed(() => displayName.value.slice(0, 1).toUpperCase())
         <span class="text-lg font-[Butler,serif] tracking-tight">dashboard.</span>
       </div>
 
-      <!-- User card -->
-      <div class="mx-3 mb-4 flex items-center justify-between rounded-2xl bg-pastel-light px-3 py-2.5">
-        <div class="flex items-center gap-2 min-w-0">
-          <div class="shrink-0 w-7 h-7 rounded-full bg-gray-200 flex items-center justify-center text-xs font-semibold text-gray-600">
-            {{ initials }}
+      <!-- User card with Role badge and Switcher -->
+      <div class="mx-3 mb-4 rounded-2xl bg-pastel-light px-3 py-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <div class="shrink-0 w-7 h-7 rounded-full bg-gray-200 flex items-center justify-center text-xs font-semibold text-gray-600">
+              {{ initials }}
+            </div>
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <p class="text-[11px] font-semibold text-gray-800 truncate leading-tight">{{ displayName }}</p>
+                <span
+                  class="text-[9px] font-bold px-1.5 py-0.2 rounded uppercase"
+                  :class="auth.isAdmin ? 'bg-purple-100 text-purple-700' : 'bg-gray-200 text-gray-600'"
+                >
+                  {{ auth.isAdmin ? 'Admin' : 'User' }}
+                </span>
+              </div>
+              <p class="text-[10px] text-gray-400 truncate leading-tight">{{ handle }}</p>
+            </div>
           </div>
-          <div class="min-w-0">
-            <p class="text-[11px] font-semibold text-gray-800 truncate leading-tight">{{ displayName }}</p>
-            <p class="text-[10px] text-gray-400 truncate leading-tight">{{ handle }}</p>
-          </div>
+          <button class="shrink-0 w-7 h-7 rounded-full bg-[rgba(246,99,99,0.15)] flex items-center justify-center">
+            <AppIcon name="notifications" :size="14" color="rgb(246,99,99)" />
+          </button>
         </div>
-        <button class="shrink-0 w-7 h-7 rounded-full bg-[rgba(246,99,99,0.15)] flex items-center justify-center">
-          <AppIcon name="notifications" :size="14" color="rgb(246,99,99)" />
+
+        <!-- Dev Mode Role Switcher -->
+        <button
+          class="mt-2 w-full text-[10px] font-semibold py-1 rounded-lg border border-gray-200/80 bg-white/70 hover:bg-white text-gray-600 transition-colors flex items-center justify-center gap-1 cursor-pointer"
+          @click="toggleRole"
+        >
+          <span>Switch to {{ auth.isAdmin ? 'Standard User' : 'Admin Staff' }} View</span>
         </button>
       </div>
 

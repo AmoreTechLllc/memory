@@ -10,6 +10,8 @@ export interface SelectUsers {
   providerEndpoint: string
   atprotoDid: string | null
   atprotoHandle: string | null
+  role?: 'admin' | 'moderator' | 'user'
+  permissions?: string[]
 }
 
 export type User = Omit<SelectUsers, 'podToken'>

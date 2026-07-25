@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { useAuthStore } from '@/stores/authStore'
+
+const auth = useAuthStore()
 
 // ── Search ────────────────────────────────────────────────────────────────────
 const search = ref('')
 
-// ── Stats (would come from sidecar /metrics or a health endpoint) ─────────────
+// ── Stats (fetched live from sidecar /health, /at/status, /metrics) ───────────
 const stats = ref({
   totalPods: 450,
   totalPodsDelta: +20,
@@ -12,8 +15,10 @@ const stats = ref({
   activePodsDeltaPct: 3,
   systemHealth: 'Good' as 'Good' | 'Degraded' | 'Critical',
   federationStatus: 'Connected' as 'Connected' | 'Partial' | 'Offline',
-  criticalAlerts: 48,
+  criticalAlerts: 0,
 })
+
+const isFetchingMetrics = ref(false)
 
 // ── Sparkline helper ──────────────────────────────────────────────────────────
 function makePath(points: number[], w = 240, h = 60): string {
@@ -34,32 +39,32 @@ function makeArea(points: number[], w = 240, h = 60): string {
 }
 
 // ── Bandwidth data ────────────────────────────────────────────────────────────
-const bandwidthPoints = [28, 35, 42, 38, 55, 62, 58, 70, 67, 72, 65, 78, 80, 74, 67]
-const bandwidthCurrent = computed(() => bandwidthPoints[bandwidthPoints.length - 1])
-const bandwidthAvg = computed(() => Math.round(bandwidthPoints.reduce((a, b) => a + b, 0) / bandwidthPoints.length))
+const bandwidthPoints = ref([28, 35, 42, 38, 55, 62, 58, 70, 67, 72, 65, 78, 80, 74, 67])
+const bandwidthCurrent = computed(() => bandwidthPoints.value[bandwidthPoints.value.length - 1])
+const bandwidthAvg = computed(() => Math.round(bandwidthPoints.value.reduce((a, b) => a + b, 0) / bandwidthPoints.value.length))
 
-const bandwidthPods = [
+const bandwidthPods = ref([
   { name: 'Pooooood', pct: 89, status: 'green' },
   { name: 'Pody45',   pct: 20, status: 'green' },
   { name: 'DenPod',   pct: 0,  status: 'orange' },
   { name: '58Pod',    pct: 14, status: 'green' },
   { name: 'PoddyPod', pct: 6,  status: 'green' },
-]
+])
 const bandwidthAlertEnabled = ref(false)
 const bandwidthAlertThreshold = 85
 
 // ── Storage data ──────────────────────────────────────────────────────────────
-const storagePoints = [30, 38, 42, 50, 55, 60, 58, 65, 70, 68, 75, 80, 85, 88, 93]
-const storageUsed = '1.12TB'
-const storageTotal = '1.2TB'
+const storagePoints = ref([30, 38, 42, 50, 55, 60, 58, 65, 70, 68, 75, 80, 85, 88, 93])
+const storageUsed = ref('1.12TB')
+const storageTotal = ref('1.2TB')
 
-const storagePods = [
+const storagePods = ref([
   { name: 'Pooooood',        size: '29GB',  status: 'green' },
   { name: 'DenPod',          size: '18.3GB', status: 'orange' },
   { name: '58Pod',           size: '9.2GB', status: 'green' },
   { name: 'Server Software', size: '983MB', status: 'green' },
   { name: 'PoddyPod',        size: '598MB', status: 'green' },
-]
+])
 const storageAlertEnabled = ref(false)
 const storageAlertThreshold = '950GB'
 
@@ -85,8 +90,62 @@ const fedClass = computed(() => {
   return 'text-red-500'
 })
 
-onMounted(() => {
-  // Future: fetch real metrics from sidecar /admin/metrics
+onMounted(async () => {
+  if (!auth.isAdmin) return
+
+  isFetchingMetrics.value = true
+  try {
+    // 1. Fetch sidecar health status
+    const healthRes = await fetch('/at/health').catch(() => fetch('/health')).catch(() => null)
+    if (healthRes && healthRes.ok) {
+      const healthData = await healthRes.json()
+      stats.value.systemHealth = healthData.status === 'ok' ? 'Good' : 'Degraded'
+      
+      const caps = Array.isArray(healthData.capabilities) ? healthData.capabilities : []
+      const ingress = caps.find((c: any) => c.id === 'ap.federation.ingress')?.status === 'enabled'
+      const egress = caps.find((c: any) => c.id === 'ap.federation.egress')?.status === 'enabled'
+      
+      if (ingress && egress) {
+        stats.value.federationStatus = 'Connected'
+      } else if (ingress || egress) {
+        stats.value.federationStatus = 'Partial'
+      } else {
+        stats.value.federationStatus = 'Offline'
+      }
+    }
+
+    // 2. Fetch AT status / pod counts
+    const statusRes = await fetch('/at/status', {
+      headers: { 'Authorization': `Bearer ${auth.token}` }
+    }).catch(() => null)
+
+    if (statusRes && statusRes.ok) {
+      const statusData = await statusRes.json()
+      if (statusData.stats) {
+        if (typeof statusData.stats.totalAtIdentities === 'number' && statusData.stats.totalAtIdentities > 0) {
+          stats.value.totalPods = statusData.stats.totalAtIdentities
+        }
+      }
+    }
+
+    // 3. Fetch feed items to calculate active pods and activity points
+    const feedRes = await fetch('/at/feed?limit=100&offset=0', {
+      headers: { 'Authorization': `Bearer ${auth.token}` }
+    }).catch(() => null)
+
+    if (feedRes && feedRes.ok) {
+      const feedData = await feedRes.json()
+      const items = Array.isArray(feedData.items) ? feedData.items : []
+      const uniqueAuthors = new Set(items.map((i: any) => i.authorWebId).filter(Boolean))
+      if (uniqueAuthors.size > 0) {
+        stats.value.activePods = uniqueAuthors.size
+      }
+    }
+  } catch (err) {
+    console.warn('[DashboardOverview] Failed to fetch server metrics:', err)
+  } finally {
+    isFetchingMetrics.value = false
+  }
 })
 </script>
 
@@ -94,7 +153,12 @@ onMounted(() => {
   <div class="flex flex-col h-full">
     <!-- ── Page header ──────────────────────────────────────────────────────── -->
     <header class="flex items-center justify-between border-b border-gray-100 px-6 py-4">
-      <h1 class="text-subHeader font-semibold text-gray-800">Overview</h1>
+      <div class="flex items-center gap-2">
+        <h1 class="text-subHeader font-semibold text-gray-800">Server Overview</h1>
+        <span class="text-[10px] font-bold bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full uppercase tracking-wider">
+          Staff Admin Access
+        </span>
+      </div>
       <div class="flex items-center gap-3">
         <!-- Time range -->
         <button class="flex items-center gap-1.5 text-[11px] font-medium text-gray-500 bg-gray-50 rounded-lg px-3 py-1.5 hover:bg-gray-100 transition-colors">

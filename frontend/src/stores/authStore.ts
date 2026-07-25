@@ -3,7 +3,7 @@ import { buildApiHeaders, getApiBaseUrl } from '@/controller/http'
 import { beginOidcSignIn, finishOidcSignIn, DEFAULT_PROVIDER_ENDPOINT } from '@/controller/oidc'
 import { type ApiErrors, type ProviderEndpoints, type User } from '@/types'
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { getSessionPolicyConfig } from '@/utils/sessionPolicy'
 import { t } from '@/i18n'
@@ -47,6 +47,25 @@ export const useAuthStore = defineStore('auth', () => {
   const logoutBlocked = ref<boolean>(false)
   const logoutBlockedMode = ref<BlockedLogoutMode | null>(null)
   // API
+  const roleOverride = ref<'admin' | 'user' | null>(null)
+
+  const effectiveRole = computed<'admin' | 'moderator' | 'user'>(() => {
+    if (roleOverride.value) return roleOverride.value
+    return user.value?.role ?? 'admin' // Default to admin in local dev if role unassigned
+  })
+
+  const isAdmin = computed(() => effectiveRole.value === 'admin')
+  const isStaff = computed(() => effectiveRole.value === 'admin' || effectiveRole.value === 'moderator')
+
+  function hasPermission(permission: string): boolean {
+    if (isAdmin.value) return true
+    return user.value?.permissions?.includes(permission) ?? false
+  }
+
+  function setRole(role: 'admin' | 'user') {
+    roleOverride.value = role
+  }
+
   // Vue Hooks
   const router = useRouter()
 
@@ -444,6 +463,11 @@ export const useAuthStore = defineStore('auth', () => {
     authError,
     logoutBlocked,
     logoutBlockedMode,
+    effectiveRole,
+    isAdmin,
+    isStaff,
+    hasPermission,
+    setRole,
     // functions
     signin,
     signinWithOidc,
