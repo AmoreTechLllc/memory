@@ -141,6 +141,14 @@ function onWindowHoursChange(event: Event) {
         :link-props="{ type: 'button' }"
         @click="router.push('/settings/moderation')"
       />
+      <kListItem
+        link
+        title="Pod Admin & Data"
+        subtitle="Manage and export your pod's content and ActivityPub records"
+        component="button"
+        :link-props="{ type: 'button' }"
+        @click="router.push('/dashboard/data')"
+      />
     </kList>
 
   </div>

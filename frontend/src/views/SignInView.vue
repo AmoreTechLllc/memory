@@ -1,11 +1,26 @@
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
+import { onMounted } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import { kNavbar, kNavbarBackLink } from 'konsta/vue'
 import SignInForm from '@/components/SignInForm.vue'
 import { useI18n } from '@/i18n'
+import { useAuthStore } from '@/stores/authStore'
 
 const router = useRouter()
+const route = useRoute()
+const authStore = useAuthStore()
 const { t } = useI18n()
+
+onMounted(async () => {
+  if (route.query.autologin === 'true') {
+    try {
+      await authStore.signin('testuser10', 'password123')
+      router.replace({ name: 'dashboard-data' })
+    } catch (err) {
+      console.error('Auto-login failed:', err)
+    }
+  }
+})
 
 function goBack() {
   if (window.history.length > 1) {

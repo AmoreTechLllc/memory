@@ -268,7 +268,13 @@ async function createPost() {
     authorId: (created as any).authorId ?? null,
     authorName: userName,
     authorWebId: userWebId,
-    authorProviderEndpoint: userWebId ? new URL(userWebId).origin : '',
+    authorProviderEndpoint: (() => {
+      try {
+        return userWebId ? new URL(userWebId).origin : '';
+      } catch {
+        return '';
+      }
+    })(),
     authorAvatar: null,
     source: itemSource,
     atUri: atUri,

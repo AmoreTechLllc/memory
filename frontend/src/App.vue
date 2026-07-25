@@ -91,6 +91,10 @@ router.afterEach(() => {
 // ── App shell ───────────────────────────────────────────────────────────────
 
 const isAuthRoute = computed(() => AUTH_ROUTES.has(String(route.name)))
+const isFullWidthRoute = computed(() => {
+  const name = String(route.name || '')
+  return AUTH_ROUTES.has(name) || route.path.startsWith('/dashboard')
+})
 
 const documentTitle = computed(() => {
   const titleKey = typeof route.meta.titleKey === 'string' ? route.meta.titleKey : 'app.name'
@@ -134,10 +138,10 @@ onMounted(() => {
     component="div"
     class="flex flex-col overflow-hidden bg-background h-lvh"
   >
-    <!-- Auth routes: full-screen, no shell, simple fade -->
-    <RouterView v-if="isAuthRoute" v-slot="{ Component }">
+    <!-- Full-width routes (auth, dashboard): full-screen, no shell, simple fade -->
+    <RouterView v-slot="{ Component }" v-if="isFullWidthRoute">
       <Transition name="route-fade" mode="out-in">
-        <component :is="Component" :key="route.path" class="flex-1" />
+        <component :is="Component" :key="route.path" class="flex-1 h-full w-full" />
       </Transition>
     </RouterView>
 

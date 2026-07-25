@@ -113,7 +113,7 @@ onMounted(() => {
     <div class="flex-1 overflow-y-auto px-6 py-5 space-y-5">
 
       <!-- ── Stat cards row ────────────────────────────────────────────────── -->
-      <div class="grid grid-cols-5 gap-3">
+      <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
         <!-- Total Pods -->
         <div class="rounded-2xl border border-gray-100 bg-white px-4 py-3.5 shadow-sm">
           <p class="mb-1 text-caption font-medium text-gray-400">Total Pods</p>
@@ -141,14 +141,14 @@ onMounted(() => {
           <p class="text-[18px] font-bold leading-none" :class="fedClass">{{ stats.federationStatus }}</p>
         </div>
         <!-- Critical Alerts -->
-        <div class="rounded-2xl border border-gray-100 bg-white px-4 py-3.5 shadow-sm">
+        <div class="rounded-2xl border border-gray-100 bg-white px-4 py-3.5 shadow-sm col-span-2 md:col-span-1">
           <p class="mb-1 text-caption font-medium text-gray-400">Critical Alerts &amp; Incidents</p>
           <p class="text-h2 font-bold leading-none text-red-500">{{ stats.criticalAlerts }}</p>
         </div>
       </div>
 
       <!-- ── Chart panels row ──────────────────────────────────────────────── -->
-      <div class="grid grid-cols-2 gap-4">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
 
         <!-- Bandwidth panel -->
         <div class="rounded-2xl border border-gray-100 bg-white shadow-sm overflow-hidden">

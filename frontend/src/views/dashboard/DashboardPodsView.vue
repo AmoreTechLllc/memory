@@ -265,10 +265,10 @@ function safetyColor(source: string): string {
     <div class="flex-1 flex flex-col min-w-0">
 
       <!-- Header -->
-      <header class="flex items-center justify-between px-5 py-3.5 border-b border-gray-100 gap-3">
+      <header class="flex flex-col lg:flex-row lg:items-center justify-between px-5 py-3.5 border-b border-gray-100 gap-3">
         <h1 class="text-[14px] font-semibold text-gray-800 flex-shrink-0">Pod Management</h1>
 
-        <div class="flex items-center gap-2 flex-1 justify-end">
+        <div class="flex items-center gap-2 flex-wrap flex-1 justify-start lg:justify-end">
           <!-- Last Activity sort shortcut -->
           <button
             class="flex items-center gap-1 text-[11px] font-medium bg-gray-50 border border-gray-100 rounded-lg px-2.5 py-1.5 text-gray-500 hover:bg-gray-100 transition-colors"
@@ -319,7 +319,7 @@ function safetyColor(source: string): string {
 
       <!-- Table -->
       <div class="flex-1 overflow-auto">
-        <table class="w-full text-[11px] border-collapse">
+        <table class="w-full text-[11px] border-collapse min-w-[900px]">
           <thead class="sticky top-0 z-10 bg-white border-b border-gray-100">
             <tr>
               <th class="text-left px-3 py-2.5 font-semibold text-gray-400 w-8">#</th>

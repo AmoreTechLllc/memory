@@ -442,7 +442,7 @@ async function onRepostClick() {
 
 <template>
   <div
-    class="flex flex-col gap-3.5 transition-all"
+    class="flex flex-col gap-3.5 transition-colors duration-200"
     :class="isThreadView ? 'bg-transparent border-none p-1 sm:p-2' : 'rounded-[28px] sm:rounded-[32px] bg-[#f6f5f2] p-5 sm:p-6 shadow-xs border border-black/[0.03] hover:border-black/[0.06]'"
   >
     <!-- Repost Header Banner -->

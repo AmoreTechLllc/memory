@@ -81,8 +81,14 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: path => path.replace(/^\/social/, '')
       },
+      // AT records API on the ActivityPods backend (used when XRPC server is disabled)
+      '/pod-at': {
+        target: 'http://localhost:3000',
+        changeOrigin: true,
+        rewrite: path => path.replace(/^\/pod-at/, '/atproto')
+      },
       '/at': {
-        target: 'http://localhost:8089',
+        target: 'http://localhost:8080',
         changeOrigin: true
       }
     }
