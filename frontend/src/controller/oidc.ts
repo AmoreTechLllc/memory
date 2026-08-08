@@ -160,26 +160,56 @@ export async function finishOidcSignIn(search: string): Promise<OidcCallbackResu
   let atprotoDid: string | null = null
   let atprotoHandle: string | null = null
 
-  // Fetch the user's WebID profile to resolve metadata if possible
-  try {
-    const fetchWebIdUrl = isLocalPod
-      ? webId.replace(/^(https?:\/\/)?(localhost|127\.0\.0\.1):3000/, '/social')
-      : webId
+  // Fetch the user's WebID profile (for display metadata) and their
+  // atprotoDid/atprotoHandle (for AT-side identity) in parallel — the DID
+  // isn't stored on the profile document itself (see atproto-identity-api
+  // .service.js for why), so this is a second, independent lookup rather
+  // than something the profile fetch could give us. Running both
+  // concurrently keeps sign-in from getting any slower than it already
+  // was with just the profile fetch.
+  const fetchWebIdUrl = isLocalPod
+    ? webId.replace(/^(https?:\/\/)?(localhost|127\.0\.0\.1):3000/, '/social')
+    : webId
+  const identityUrl = isLocalPod
+    ? '/social/.well-known/atproto-identity'
+    : `${normalizedProvider}/.well-known/atproto-identity`
 
-    const profileResponse = await fetch(fetchWebIdUrl, {
+  const [profileResult, identityResult] = await Promise.allSettled([
+    fetch(fetchWebIdUrl, {
       headers: {
         Authorization: `Bearer ${tokenData.access_token}`,
         Accept: 'application/ld+json, application/json'
       }
+    }),
+    fetch(identityUrl, {
+      headers: {
+        Authorization: `Bearer ${tokenData.access_token}`,
+        Accept: 'application/json'
+      }
     })
-    if (profileResponse.ok) {
-      const profile = await profileResponse.json()
+  ])
+
+  if (profileResult.status === 'fulfilled' && profileResult.value.ok) {
+    try {
+      const profile = await profileResult.value.json()
       name = profile.name || profile['vcard:fn'] || profile['foaf:name'] || profile['schema:name'] || name
-      atprotoDid = profile.atprotoDid || profile['schema:sameAs'] || profile['alsoKnownAs'] || null
-      atprotoHandle = profile.atprotoHandle || profile['foaf:account'] || null
+    } catch (profileError) {
+      console.warn('Failed to parse profile metadata from WebID:', profileError)
     }
-  } catch (profileError) {
-    console.warn('Failed to fetch profile metadata from WebID:', profileError)
+  } else if (profileResult.status === 'rejected') {
+    console.warn('Failed to fetch profile metadata from WebID:', profileResult.reason)
+  }
+
+  if (identityResult.status === 'fulfilled' && identityResult.value.ok) {
+    try {
+      const identity = await identityResult.value.json()
+      atprotoDid = identity.atprotoDid || null
+      atprotoHandle = identity.atprotoHandle || null
+    } catch (identityError) {
+      console.warn('Failed to parse atproto identity:', identityError)
+    }
+  } else if (identityResult.status === 'rejected') {
+    console.warn('Failed to fetch atproto identity:', identityResult.reason)
   }
 
   return {
