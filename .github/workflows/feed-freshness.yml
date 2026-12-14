@@ -1,0 +1,27 @@
+name: Feed freshness
+on:
+  pull_request:
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/feed-freshness.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/feed-freshness.yml'
+permissions:
+  contents: read
+jobs:
+  feed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.2.15
+      - run: bun install --cwd frontend --ignore-scripts
+      - run: bun --cwd frontend test:unit run src/stores/__tests__/atBridgeFreshness.spec.ts
