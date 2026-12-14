@@ -1263,7 +1263,7 @@ export async function changeRepost(user: User, target: string, desired: boolean)
   let delivery: Delivery
   try {
     const id = await ActivityPod.publishRepost(user, target, claim.undoId)
-    delivery = claim.undoId ? { state: 'undone' }
+    delivery = claim.undoId ? { state: 'undone', announceId: claim.undoId }
       : id ? { state: 'announced', announceId: id } : { state: 'unknown' }
   } catch {
     delivery = claim.undoId ? { state: 'undo_failed', announceId: claim.undoId } : { state: 'unknown' }

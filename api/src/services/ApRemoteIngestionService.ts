@@ -185,6 +185,12 @@ async function recordAnnounceActivity(
   if (!actorUri) return
 
   const createdAt = parsePublished(activity['published'])
+  // Arrival time is not evidence of a later repost. Require a distinct
+  // activity with an explicit, non-future publication time after removal.
+  const eventId = extractString(activity, 'id')
+  const published = activity['published']
+  const datedEvent = isHttpsUrl(eventId) && typeof published === 'string'
+    && Date.parse(published) === createdAt.getTime()
   const repostId = stableRepostId(actorUri, objectUri)
   const repostUri = `canonical://share/${repostId}`
   const record = {
@@ -206,7 +212,7 @@ async function recordAnnounceActivity(
     visibility: { public: true },
     provenance: {
       originProtocol: 'activitypub',
-      originEventId: extractString(activity, 'id') ?? repostUri,
+      originEventId: eventId ?? repostUri,
       projectionMode: 'native',
     },
     warnings: [],
@@ -231,8 +237,13 @@ async function recordAnnounceActivity(
     })
     .onConflictDoUpdate({
       target: atRecords.atUri,
-      // Relay echoes must not replace a local receipt or resurrect an Undo.
-      setWhere: sql`${atRecords.record}->>'_ingestContract' IS DISTINCT FROM 'MemoryRepost'`,
+      setWhere: sql`(
+        (${atRecords.record}->>'_ingestContract' IS DISTINCT FROM 'MemoryRepost'
+          AND excluded.created_at > ${atRecords.createdAt})
+        OR (${datedEvent} AND NOT ${atRecords.isActive}
+          AND excluded.created_at > ${atRecords.createdAt}
+          AND ${atRecords.record}->'delivery'->>'announceId' IS DISTINCT FROM ${eventId}::text)
+      )`,
       set: {
         operation: 'create',
         record,

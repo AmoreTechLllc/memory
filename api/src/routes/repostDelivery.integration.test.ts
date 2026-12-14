@@ -79,3 +79,46 @@ test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')('URI boosts require a 
     await db.delete(apRemotePosts).where(eq(apRemotePosts.objectUri, object))
   }
 })
+
+test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')('relay echoes cannot revive a removal, but a later distinct Announce can', async () => {
+  const user = new User()
+  user.endpoint = 'https://pod.example'
+  user.userName = crypto.randomUUID()
+  const actor = user.getWebId()
+  const object = 'https://social.example/posts/' + crypto.randomUUID()
+  const oldId = actor + '/activities/1'
+  const newId = actor + '/activities/2'
+  const removed = new Date(Date.now() - 60000)
+  const later = new Date(removed.getTime() + 10000).toISOString()
+  const boost = { type: 'Announce', actor, object, to: ['https://www.w3.org/ns/activitystreams#Public'] }
+  try {
+    await db.insert(apRemotePosts).values({
+      objectUri: object, authorName: 'test', authorWebId: actor, isPublic: true,
+      content: 'fixture', createdAt: removed,
+    })
+    const response = await changeRepost(user, object, false)
+    assert.ok('result' in response && response.result)
+    const uri = response.result.repostUri
+    await db.insert(atRecords).values({
+      authorDid: actor, collection: 'canonical.share', rkey: uri.split('/').pop()!, atUri: uri,
+      operation: 'delete', isActive: false, createdAt: removed,
+      record: { _ingestContract: 'MemoryRepost', delivery: { state: 'undone', announceId: oldId } },
+    })
+    const read = async () => (await db.select().from(atRecords).where(eq(atRecords.atUri, uri)))[0]
+    await ingestApRemoteActivities([
+      { ...boost, id: oldId, published: later },
+      { ...boost, id: newId, published: removed.toISOString() },
+      { ...boost, id: newId },
+      { ...boost, id: newId, published: 'invalid' },
+      { ...boost, published: later },
+    ])
+    assert.equal((await read()).isActive, false)
+    await ingestApRemoteActivities({ ...boost, id: newId, published: later })
+    assert.equal((await read()).isActive, true)
+    await ingestApRemoteActivities({ ...boost, id: oldId, published: removed.toISOString() })
+    assert.equal((await read()).createdAt?.toISOString(), later)
+  } finally {
+    await db.delete(atRecords).where(eq(atRecords.authorDid, actor))
+    await db.delete(apRemotePosts).where(eq(apRemotePosts.objectUri, object))
+  }
+})
