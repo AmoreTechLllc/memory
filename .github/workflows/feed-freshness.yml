@@ -25,3 +25,5 @@ jobs:
           bun-version: 1.2.15
       - run: bun install --cwd frontend --ignore-scripts
       - run: bun --cwd frontend test:unit run src/stores/__tests__/atBridgeFreshness.spec.ts
+      - run: bun install --cwd api --frozen-lockfile
+      - run: bun --cwd frontend build-only

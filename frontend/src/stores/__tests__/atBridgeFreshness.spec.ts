@@ -87,3 +87,20 @@ it('clears cached thread bodies during a full feed refresh', async () => {
   await store.fetchUnifiedFeed()
   expect(store.threadContextCache).toEqual({})
 })
+
+it('only serves static GETs from the service worker cache', async () => {
+  const { isStaticRequest } = await import('../../staticCache')
+  const origin = 'https://memory.example'
+  const files = new Set([origin + '/', origin + '/icons/logo.png'])
+  const eligible = (path: string, init?: RequestInit) =>
+    isStaticRequest(new Request(new URL(path, origin).href, init), origin, files)
+  expect(eligible('/')).toBe(true)
+  expect(eligible('/icons/logo.png')).toBe(true)
+  expect(eligible('/assets/runtime.wasm')).toBe(true)
+  for (const url of ['/api/at/feed', '/at/thread', '/posts', '/custom/feed', 'https://other.example/assets/app.js']) {
+    expect(eligible(url)).toBe(false)
+  }
+  expect(eligible('/', { headers: { auth: 'fixture' } })).toBe(false)
+  expect(eligible('/', { cache: 'no-store' })).toBe(false)
+  expect(eligible('/', { method: 'POST' })).toBe(false)
+})

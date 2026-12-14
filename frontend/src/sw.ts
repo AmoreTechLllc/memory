@@ -12,7 +12,9 @@ interface SyncEvent extends ExtendableEvent {
   readonly tag: string
 }
 
-const CACHE = 'memory-v2'
+import { isStaticRequest } from './staticCache'
+
+const CACHE = 'memory-v3'
 
 // Merge build-time injected asset URLs with the required shell entries.
 // Deduplicate so '/' and '/index.html' don't appear twice if already in the manifest.
@@ -39,7 +41,7 @@ self.addEventListener('activate', event => {
   event.waitUntil(
     caches
       .keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => /^memory-v\d+$/.test(k) && k !== CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim()),
   )
 })
@@ -48,30 +50,24 @@ self.addEventListener('activate', event => {
 // Fetch — network-only for API, stale-while-revalidate for static assets
 // ---------------------------------------------------------------------------
 
+const assets = new Set(PRECACHE_URLS.map(path => new URL(path, self.location.href).href))
+
 self.addEventListener('fetch', event => {
-  const url = new URL(event.request.url)
+  const request = event.request
+  if (!isStaticRequest(request, self.location.origin, assets)) return
 
-  // Network-only: API calls are handled by PGlite at the app layer
-  if (
-    url.pathname.startsWith('/at/') ||
-    url.pathname.startsWith('/posts') ||
-    url.port === '8796'
-  ) {
-    return
-  }
-
-  // Stale-while-revalidate: serve cached immediately, refresh in background
-  event.respondWith(
-    caches.match(event.request).then(cached => {
-      const network = fetch(event.request).then(res => {
-        if (res.ok && event.request.method === 'GET') {
-          caches.open(CACHE).then(cache => cache.put(event.request, res.clone()))
-        }
-        return res
-      })
-      return cached ?? network
-    }),
-  )
+  const cache = caches.open(CACHE)
+  const cached = cache.then(store => store.match(request)).catch(() => undefined)
+  const network = fetch(request)
+  // Clone before returning the network response, and keep revalidation alive
+  // even when an offline cache hit satisfies the navigation immediately.
+  event.waitUntil(network.then(async response => {
+    if (!response.ok || response.redirected || response.status === 206 ||
+        /no-store|private/i.test(response.headers.get('cache-control') ?? '')) return
+    const copy = response.clone()
+    await (await cache).put(request, copy)
+  }).catch(() => undefined))
+  event.respondWith(cached.then(hit => hit ?? network))
 })
 
 // ---------------------------------------------------------------------------
