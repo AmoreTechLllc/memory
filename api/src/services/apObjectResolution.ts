@@ -56,10 +56,12 @@ async function loadSubject(uri: string, fetcher: typeof secureFetch): Promise<Do
   return { object: doc }
 }
 
+const BATCH_SIZE = 8
+
 async function claimBatch() {
   return db.transaction(async tx => {
     const due = await tx.select({ key: jobs.jobKey }).from(jobs)
-      .where(sql`${jobs.dueAt} <= now()`).orderBy(jobs.dueAt).limit(8)
+      .where(sql`${jobs.dueAt} <= now()`).orderBy(jobs.dueAt).limit(BATCH_SIZE)
       .for('update', { skipLocked: true })
     if (!due.length) return []
     return tx.update(jobs).set({
@@ -84,6 +86,7 @@ async function finish(job: Job, retry: boolean) {
 // Reuse one subject read for different announcers in the same batch.
 export async function resolveBatch(persist: Persist, fetcher = secureFetch) {
   const batch = await claimBatch()
+  const full = batch.length === BATCH_SIZE
   const reads = new Map<string, ReturnType<typeof loadSubject>>()
   async function worker() {
     for (;;) {
@@ -105,5 +108,7 @@ export async function resolveBatch(persist: Persist, fetcher = secureFetch) {
       await finish(job, retry)
     }
   }
-  await Promise.all([worker(), worker(), worker(), worker()])
+  const workers = await Promise.allSettled(Array.from({ length: Math.min(batch.length, 4) }, () => worker()))
+  if (workers.some(worker => worker.status === 'rejected')) throw new Error('Failed to finalize AP resolution')
+  return full
 }

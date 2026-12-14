@@ -681,12 +681,13 @@ export function resolvePendingSubjects(fetcher = secureFetch) {
 
 export function startSubjectResolution() {
   const run = async () => {
+    let delay = 5000
     try {
-      await resolvePendingSubjects()
+      if (await resolvePendingSubjects()) delay = 250
     } catch {
       console.error('[AP resolution] batch failed')
     } finally {
-      setTimeout(run, 5000).unref()
+      setTimeout(run, delay).unref()
     }
   }
   void run()

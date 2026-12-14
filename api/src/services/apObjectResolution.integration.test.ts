@@ -75,3 +75,28 @@ test.skipIf(!enabled)('unavailable, private, mismatched, oversized and foreign-a
     await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [...uris, actor + '/different']))
   }
 })
+
+test.skipIf(!enabled)('a live lease excludes another worker and an expired final attempt is reclaimed', async () => {
+  const actor = 'https://social.example/' + crypto.randomUUID()
+  const object = actor + '/note'
+  const boost = { id: actor + '/share', actor, object, to, type: 'Announce' }
+  let calls = 0
+  const unavailable = async (uri: string) => {
+    calls++
+    return { finalUrl: uri, response: new Response(null, { status: 429 }) }
+  }
+  try {
+    assert.equal((await ingestApRemoteActivities(boost)).queued, 1)
+    await db.update(jobs).set({
+      lease: crypto.randomUUID(), dueAt: new Date(Date.now() + 60000), attempts: 4,
+    }).where(eq(jobs.objectUri, object))
+    await resolvePendingSubjects(unavailable)
+    assert.equal(calls, 0)
+    await db.update(jobs).set({ dueAt: new Date(0) }).where(eq(jobs.objectUri, object))
+    await Promise.all([resolvePendingSubjects(unavailable), resolvePendingSubjects(unavailable)])
+    assert.equal(calls, 1)
+    assert.equal((await db.select().from(jobs).where(eq(jobs.objectUri, object))).length, 0)
+  } finally {
+    await db.delete(jobs).where(eq(jobs.objectUri, object))
+  }
+})
