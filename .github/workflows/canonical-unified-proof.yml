@@ -2,10 +2,8 @@ name: Canonical Unified Proof
 
 on:
   workflow_dispatch:
+  # Branch protection requires this job even for frontend-only PRs.
   pull_request:
-    paths:
-      - "api/**"
-      - ".github/workflows/canonical-unified-proof.yml"
   push:
     branches:
       - main
@@ -52,7 +50,7 @@ jobs:
 
     steps:
       - name: Check Out Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set Up Bun
         uses: oven-sh/setup-bun@v2

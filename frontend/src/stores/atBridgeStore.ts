@@ -16,7 +16,7 @@
  */
 
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { buildApiHeaders, getApiBaseUrl } from '@/controller/http'
 import { useAuthStore } from './authStore'
 import type { CarouselMediaItem } from '@/components/PostMediaCarousel.vue'
@@ -323,7 +323,12 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
   const timelineMode = ref<TimelineMode>('balanced')
   const protocolWeights = ref<ProtocolWeights>({ activitypods: 50, atproto: 50 })
   const hashtagFilter = ref('')
-  const isLoading = ref(false)
+  const isLoadingAt = ref(false)
+  const isLoadingFeed = ref(false)
+  const isLoading = computed(() => isLoadingAt.value || isLoadingFeed.value)
+  let session = new AbortController()
+  let feedRequest: AbortController | undefined
+  const threadRequests = new Map<string, AbortController>()
   const isStoriesLoading = ref(false)
   const error = ref<string | null>(null)
   const storiesError = ref<string | null>(null)
@@ -367,28 +372,7 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
   }
 
   function getThreadCacheKey(rootUri: string, limit: number, cursor?: string): string {
-    return `${rootUri}::${limit}::${cursor ?? 'first'}`
-  }
-
-  function writeThreadCacheToStorage(): void {
-    try {
-      sessionStorage.setItem(THREAD_CACHE_STORAGE_KEY, JSON.stringify(threadContextCache.value))
-    } catch {
-      // Ignore storage failures and keep runtime cache only.
-    }
-  }
-
-  function loadThreadCacheFromStorage(): void {
-    try {
-      const raw = sessionStorage.getItem(THREAD_CACHE_STORAGE_KEY)
-      if (!raw) return
-      const parsed = JSON.parse(raw) as Record<string, ThreadCacheEntry>
-      if (parsed && typeof parsed === 'object') {
-        threadContextCache.value = parsed
-      }
-    } catch {
-      // Ignore invalid or unavailable storage data.
-    }
+    return JSON.stringify([rootUri, limit, cursor])
   }
 
   function getCachedThreadContext(rootUri: string, limit: number, cursor?: string): ThreadContextResponse | null {
@@ -397,7 +381,6 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     if (!entry) return null
     if (Date.now() - entry.cachedAt > THREAD_CACHE_TTL_MS) {
       delete threadContextCache.value[key]
-      writeThreadCacheToStorage()
       return null
     }
     return entry.value
@@ -406,10 +389,13 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
   function setCachedThreadContext(rootUri: string, limit: number, cursor: string | undefined, value: ThreadContextResponse): void {
     const key = getThreadCacheKey(rootUri, limit, cursor)
     threadContextCache.value[key] = { value, cachedAt: Date.now() }
-    writeThreadCacheToStorage()
+    const keys = Object.keys(threadContextCache.value)
+    if (keys.length > 32) delete threadContextCache.value[keys[0]]
   }
 
   function clearThreadCache(): void {
+    for (const request of threadRequests.values()) request.abort()
+    threadRequests.clear()
     threadContextCache.value = {}
     try {
       sessionStorage.removeItem(THREAD_CACHE_STORAGE_KEY)
@@ -419,45 +405,41 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
   }
 
   async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
-    let lastError: unknown = null
-
-    for (let attempt = 0; attempt <= API_MAX_RETRIES; attempt += 1) {
+    const scope = session.signal
+    const caller = options?.signal
+    const headers = getHeaders(options?.headers)
+    const maxRetries = (options?.method ?? 'GET').toUpperCase() === 'GET' ? API_MAX_RETRIES : 0
+    for (let attempt = 0; ; attempt++) {
+      scope.throwIfAborted()
+      caller?.throwIfAborted()
       const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS)
-
+      const abort = () => controller.abort()
+      scope.addEventListener('abort', abort)
+      caller?.addEventListener('abort', abort)
+      const timeout = setTimeout(abort, API_TIMEOUT_MS)
+      let retryable = true
       try {
         const response = await fetch(`${getApiBase()}${path}`, {
-          ...options,
-          signal: controller.signal,
-          headers: getHeaders(options?.headers),
+          ...options, cache: 'no-store', signal: controller.signal, headers,
         })
-
-        clearTimeout(timeout)
-
         if (!response.ok) {
+          retryable = response.status >= 500 || response.status === 408
           const text = await response.text().catch(() => 'Unknown error')
-          const shouldRetry = response.status >= 500 && attempt < API_MAX_RETRIES
-          if (shouldRetry) {
-            const jitter = Math.floor(Math.random() * 60)
-            await sleep(API_RETRY_BASE_MS * (2 ** attempt) + jitter)
-            continue
-          }
           throw new Error(`API error ${response.status}: ${text}`)
         }
-
-        return response.json() as Promise<T>
+        retryable = false
+        const payload = await response.json() as T
+        controller.signal.throwIfAborted()
+        return payload
       } catch (err) {
+        if (scope.aborted || caller?.aborted || !retryable || attempt >= maxRetries) throw err
+      } finally {
         clearTimeout(timeout)
-        lastError = err
-        if (attempt >= API_MAX_RETRIES) {
-          break
-        }
-        const jitter = Math.floor(Math.random() * 60)
-        await sleep(API_RETRY_BASE_MS * (2 ** attempt) + jitter)
+        scope.removeEventListener('abort', abort)
+        caller?.removeEventListener('abort', abort)
       }
+      await sleep(API_RETRY_BASE_MS * (2 ** attempt) + Math.floor(Math.random() * 60))
     }
-
-    throw (lastError instanceof Error ? lastError : new Error('Request failed'))
   }
 
   // -------------------------------------------------------------------------
@@ -469,9 +451,14 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
    * Appends to existing items for infinite scroll.
    */
   async function fetchUnifiedFeed(append = false): Promise<void> {
-    if (isLoading.value) return
-
-    isLoading.value = true
+    if (append && feedRequest) return
+    if (!append) {
+      feedRequest?.abort()
+      clearThreadCache()
+    }
+    const request = new AbortController()
+    feedRequest = request
+    isLoadingFeed.value = true
     error.value = null
 
     try {
@@ -484,7 +471,9 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
 
       const items = await apiFetch<UnifiedFeedItem[]>(
         `/at/feed?limit=${PAGE_SIZE}&offset=${offset}${sourceParam}${hashtagParam}${modeParam}${weightsParam}${viewershipParam}`,
+        { signal: request.signal },
       )
+      if (request !== feedRequest) return
 
       if (append) {
         unifiedFeed.value.push(...items)
@@ -495,10 +484,14 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
 
       unifiedFeedOffset.value = offset + items.length
     } catch (err) {
+      if (request !== feedRequest) return
       error.value = err instanceof Error ? err.message : 'Failed to fetch unified feed'
       console.error('[AtBridgeStore] fetchUnifiedFeed error:', err)
     } finally {
-      isLoading.value = false
+      if (request === feedRequest) {
+        feedRequest = undefined
+        isLoadingFeed.value = false
+      }
     }
   }
 
@@ -506,9 +499,9 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
    * Fetch AT Protocol posts only.
    */
   async function fetchAtPosts(append = false): Promise<void> {
-    if (isLoading.value) return
-
-    isLoading.value = true
+    if (isLoadingAt.value) return
+    const owner = session
+    isLoadingAt.value = true
     error.value = null
 
     try {
@@ -526,10 +519,11 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
 
       atPostsOffset.value = offset + posts.length
     } catch (err) {
+      if (owner !== session) return
       error.value = err instanceof Error ? err.message : 'Failed to fetch AT posts'
       console.error('[AtBridgeStore] fetchAtPosts error:', err)
     } finally {
-      isLoading.value = false
+      if (owner === session) isLoadingAt.value = false
     }
   }
 
@@ -547,9 +541,9 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
       includeRaw?: boolean
     },
   ): Promise<void> {
-    if (isLoading.value) return
-
-    isLoading.value = true
+    if (isLoadingAt.value) return
+    const owner = session
+    isLoadingAt.value = true
     error.value = null
 
     try {
@@ -577,10 +571,11 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
 
       atRecordsOffset.value = offset + records.length
     } catch (err) {
+      if (owner !== session) return
       error.value = err instanceof Error ? err.message : 'Failed to fetch AT records'
       console.error('[AtBridgeStore] fetchAtRecords error:', err)
     } finally {
-      isLoading.value = false
+      if (owner === session) isLoadingAt.value = false
     }
   }
 
@@ -598,6 +593,7 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
 
   async function fetchStories(mode: 'following' | 'all' = 'following'): Promise<void> {
     if (isStoriesLoading.value) return
+    const owner = session
 
     isStoriesLoading.value = true
     storiesError.value = null
@@ -608,24 +604,29 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
       )
       storyGroups.value = payload.groups
     } catch (err) {
+      if (owner !== session) return
       storiesError.value = err instanceof Error ? err.message : 'Failed to fetch stories'
       console.error('[AtBridgeStore] fetchStories error:', err)
     } finally {
-      isStoriesLoading.value = false
+      if (owner === session) isStoriesLoading.value = false
     }
   }
 
   async function createStory(input: CreateStoryInput): Promise<StoryItem | null> {
     storiesError.value = null
 
+    const owner = session
     try {
       const response = await apiFetch<{ story: StoryItem | null }>('/at/stories', {
         method: 'POST',
         body: JSON.stringify(input),
       })
+      if (owner !== session) return null
       await fetchStories()
+      if (owner !== session) return null
       return response.story
     } catch (err) {
+      if (owner !== session) return null
       storiesError.value = err instanceof Error ? err.message : 'Failed to create story'
       console.error('[AtBridgeStore] createStory error:', err)
       return null
@@ -635,17 +636,21 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
   async function deleteStory(uri: string): Promise<boolean> {
     storiesError.value = null
 
+    const owner = session
     try {
       await apiFetch<{ ok: boolean }>(`/at/stories?uri=${encodeURIComponent(uri)}`, {
         method: 'DELETE',
       })
+      if (owner !== session) return false
       for (const group of storyGroups.value) {
         group.items = group.items.filter(item => item.uri !== uri)
       }
       storyGroups.value = storyGroups.value.filter(group => group.items.length > 0)
       await fetchStories()
+      if (owner !== session) return false
       return true
     } catch (err) {
+      if (owner !== session) return false
       storiesError.value = err instanceof Error ? err.message : 'Failed to delete story'
       console.error('[AtBridgeStore] deleteStory error:', err)
       return false
@@ -687,11 +692,16 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     const cursor = options?.cursor
     const forceRefresh = options?.forceRefresh === true
 
+    const key = getThreadCacheKey(normalizedRootUri, limit, cursor)
+    if (forceRefresh) delete threadContextCache.value[key]
     if (!forceRefresh) {
       const cached = getCachedThreadContext(normalizedRootUri, limit, cursor)
       if (cached) return cached
     }
 
+    threadRequests.get(key)?.abort()
+    const request = new AbortController()
+    threadRequests.set(key, request)
     try {
       const query = new URLSearchParams({
         rootUri: normalizedRootUri,
@@ -699,18 +709,21 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
       })
       if (cursor) query.set('cursor', cursor)
 
-      const payload = await apiFetch<ThreadContextResponse>(`/at/thread?${query.toString()}`)
+      const payload = await apiFetch<ThreadContextResponse>(`/at/thread?${query.toString()}`, { signal: request.signal })
+      if (threadRequests.get(key) !== request) return null
       setCachedThreadContext(normalizedRootUri, limit, cursor, payload)
       return payload
     } catch (err) {
+      if (threadRequests.get(key) !== request) return null
       error.value = err instanceof Error ? err.message : 'Failed to fetch thread context'
-      console.error('[AtBridgeStore] fetchThreadContext error:', err)
-      const cached = getCachedThreadContext(normalizedRootUri, limit, cursor)
-      return cached
+      return null
+    } finally {
+      if (threadRequests.get(key) === request) threadRequests.delete(key)
     }
   }
 
   async function moderateAuthor(item: UnifiedFeedItem, action: ViewerModerationAction): Promise<boolean> {
+    const owner = session
     try {
       await apiFetch<ViewerModerationResponse>('/at/moderation/author', {
         method: 'POST',
@@ -722,11 +735,13 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
         }),
       })
 
+      if (owner !== session) return false
       clearThreadCache()
       moderationRevision.value += 1
       await fetchUnifiedFeed(false)
-      return true
+      return owner === session
     } catch (err) {
+      if (owner !== session) return false
       error.value = err instanceof Error ? err.message : `Failed to ${action} author`
       console.error(`[AtBridgeStore] moderateAuthor(${action}) error:`, err)
       return false
@@ -819,14 +834,17 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     const isReposted = item.viewerHasReposted || item.repostGroup?.viewerHasReposted
     const path = isReposted ? '/at/reposts/remove' : '/at/reposts'
 
+    const owner = session
     try {
       const response = await apiFetch<RepostResponse>(path, {
         method: 'POST',
         body: JSON.stringify(target),
       })
+      if (owner !== session) return false
       applyLocalRepostState(item, response)
       return true
     } catch (err) {
+      if (owner !== session) return false
       error.value = err instanceof Error ? err.message : 'Unable to update repost'
       console.error('[AtBridgeStore] toggleRepost error:', err)
       return false
@@ -893,6 +911,12 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
    * Reset all state (e.g. on logout).
    */
   function reset(): void {
+    session.abort()
+    session = new AbortController()
+    feedRequest = undefined
+    isLoadingFeed.value = false
+    isLoadingAt.value = false
+    isStoriesLoading.value = false
     atPosts.value = []
     atRecords.value = []
     unifiedFeed.value = []
@@ -911,7 +935,9 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     atRecordsOffset.value = 0
   }
 
-  loadThreadCacheFromStorage()
+  // Retire the old, unscoped browser cache. Keep thread bodies in memory only.
+  clearThreadCache()
+  watch(() => authStore.token, reset, { flush: 'sync' })
 
   return {
     // State
