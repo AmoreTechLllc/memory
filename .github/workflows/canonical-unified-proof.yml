@@ -70,7 +70,7 @@ jobs:
         working-directory: api
         env:
           MEMORY_REPOST_DB_TEST: "true"
-        run: bun test src/services/repostDelivery.test.ts src/routes/repostDelivery.integration.test.ts src/services/apObjectResolution.integration.test.ts src/services/apLifecycle.integration.test.ts
+        run: bun test src/services/repostDelivery.test.ts src/routes/repostDelivery.integration.test.ts src/services/apObjectResolution.integration.test.ts src/services/apLifecycle.integration.test.ts src/services/sidecarApProjection.test.ts
 
       - name: Type-check Memory API
         run: bun --cwd api typecheck
