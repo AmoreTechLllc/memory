@@ -387,6 +387,36 @@ async function cacheApActorIfStale(actorUri: string): Promise<void> {
 // Main ingestion logic
 // ---------------------------------------------------------------------------
 
+// Tombstones retain only identity and ordering metadata. Keeping the unique
+// object URI makes deletion win over a concurrent Create or a delayed boost.
+async function withdrawObject(uri: string, author: string, revision: Date | null, published?: Date) {
+  const now = new Date()
+  const cleared = {
+    isPublic: false, content: '', title: null, summary: null, canonicalUrl: null,
+    hashtags: [], replyParentUri: null, replyRootUri: null, quotedPostUri: null,
+    authorName: '', authorDomain: null, sourceRelay: null, ingestedAt: now,
+    deletedAt: revision ? null : now, revisedAt: revision,
+  }
+  const rows = await db.insert(apRemotePosts).values({
+    ...cleared, objectUri: uri, authorWebId: author, createdAt: published ?? revision ?? now,
+  }).onConflictDoUpdate({
+    target: apRemotePosts.objectUri,
+    set: cleared,
+    setWhere: and(
+      eq(apRemotePosts.authorWebId, author), isNull(apRemotePosts.deletedAt),
+      revision ? sql`excluded.revised_at >= COALESCE(${apRemotePosts.revisedAt}, ${apRemotePosts.createdAt})` : undefined,
+    ),
+  }).returning({ id: apRemotePosts.id })
+  return rows.length > 0
+}
+
+function objectRevision(doc: Record<string, unknown>) {
+  const updated = doc['updated']
+  if (typeof updated !== 'string' || !/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(updated)) return null
+  const value = Date.parse(updated)
+  return Number.isFinite(value) && value <= Date.now() ? new Date(value) : null
+}
+
 export interface ApIngestResult {
   queued?: number
   ingested: number
@@ -401,7 +431,20 @@ export interface ApIngestResult {
 async function ingestSingleActivity(
   activity: Record<string, unknown>,
   sourceRelayUri?: string,
+  fromOrigin = false,
 ): Promise<boolean | 'queued'> {
+  const editing = activity['type'] === 'Update'
+  if (editing || activity['type'] === 'Delete') {
+    const raw = activity['object']
+    const uri = typeof raw === 'string' ? raw : asObject(raw)?.['id']
+    const actor = extractActorUri(activity)
+    if (!actor || !isHttpsUrl(uri)) return false
+    if (!fromOrigin) {
+      return await queueReference(activity, actor, uri, sourceRelayUri) ? 'queued' : false
+    }
+    if (!editing) return withdrawObject(uri, actor, null)
+  }
+
   const object = displayObject(activity)
   if (activity['type'] === 'Announce' && typeof object === 'string' && isHttpsUrl(object)) {
     const [known] = await db.select({ visible: apRemotePosts.isPublic }).from(apRemotePosts)
@@ -421,7 +464,9 @@ async function ingestSingleActivity(
   if (!isHttpsUrl(objectId)) return false
 
   // A public boost cannot grant a wider audience to its subject.
-  if (!isPublicActivity(noteObject) && (activity['type'] === 'Announce' || !isPublicActivity(activity))) return false
+  const visible = isPublicActivity(noteObject)
+  if (!editing && !visible && (activity['type'] === 'Announce' || !isPublicActivity(activity)
+      || 'to' in noteObject || 'cc' in noteObject)) return false
 
   const attributedTo = noteObject['attributedTo']
   let authorWebId: string | null = null
@@ -431,6 +476,14 @@ async function ingestSingleActivity(
     authorWebId = isHttpsUrl(attributedTo[0]) ? (attributedTo[0] as string) : null
   }
   if (!authorWebId) return false
+  const publishedAt = parsePublished(noteObject['published'])
+  const revisedAt = objectRevision(noteObject)
+  if (editing) {
+    if (authorWebId !== extractActorUri(activity)) return false
+    // Absence of an edit timestamp must never keep private content public.
+    if (!visible) return withdrawObject(objectId, authorWebId, revisedAt ?? new Date(), publishedAt)
+    if (!revisedAt) return false
+  }
 
   const rawContent =
     extractString(noteObject, 'content') ??
@@ -445,7 +498,6 @@ async function ingestSingleActivity(
   const title = postType === 'article' ? extractString(noteObject, 'name') : null
   const summary = extractString(noteObject, 'summary')
   const canonicalUrl = extractString(noteObject, 'url') ?? null
-  const publishedAt = parsePublished(noteObject['published'])
   const hashtags = extractTags(noteObject)
   const replyParentUri = extractInReplyTo(noteObject)
   const quotedPostUri = extractQuotedPostUri(noteObject)
@@ -471,27 +523,33 @@ async function ingestSingleActivity(
     }
   }
 
-  await db
-    .insert(apRemotePosts)
-    .values({
-      objectUri: objectId,
-      authorWebId,
-      authorName,
-      authorDomain,
-      content,
-      postType,
-      title,
-      summary,
-      canonicalUrl,
-      isPublic: true,
-      replyParentUri,
-      replyRootUri: null,
-      quotedPostUri,
-      hashtags,
-      createdAt: publishedAt,
-      sourceRelay: sourceRelayUri ?? null,
-    })
-    .onConflictDoNothing({ target: apRemotePosts.objectUri })
+  const fields = {
+    content, postType, title, summary, canonicalUrl, hashtags, replyParentUri,
+    replyRootUri: null, quotedPostUri, isPublic: true,
+    revisedAt, ingestedAt: new Date(), sourceRelay: sourceRelayUri ?? null,
+  }
+  const insert = db.insert(apRemotePosts).values({
+    ...fields, objectUri: objectId, authorWebId, authorName, authorDomain, createdAt: publishedAt,
+  })
+  if (editing) {
+    const changed = await insert.onConflictDoUpdate({
+      target: apRemotePosts.objectUri,
+      set: { ...fields, authorName, authorDomain },
+      setWhere: and(
+        eq(apRemotePosts.authorWebId, authorWebId), isNull(apRemotePosts.deletedAt),
+        sql`excluded.revised_at > COALESCE(${apRemotePosts.revisedAt}, ${apRemotePosts.createdAt})`,
+      ),
+    }).returning({ id: apRemotePosts.id })
+    if (!changed.length) return false
+  } else {
+    const added = await insert.onConflictDoNothing({ target: apRemotePosts.objectUri })
+      .returning({ id: apRemotePosts.id })
+    if (!added.length) {
+      const [prior] = await db.select({ visible: apRemotePosts.isPublic, author: apRemotePosts.authorWebId })
+        .from(apRemotePosts).where(eq(apRemotePosts.objectUri, objectId)).limit(1)
+      if (!prior?.visible || prior.author !== authorWebId) return false
+    }
+  }
   await recordAnnounceActivity(activity, objectId, sourceRelayUri)
   // Fire-and-forget: refresh actor profile cache in the background.
   cacheApActorIfStale(authorWebId).catch(() => undefined)
@@ -567,7 +625,7 @@ async function resolveReplyRoot(startParentUri: string): Promise<string | null> 
         replyParentUri: apRemotePosts.replyParentUri,
       })
       .from(apRemotePosts)
-      .where(eq(apRemotePosts.objectUri, currentUri))
+      .where(and(eq(apRemotePosts.objectUri, currentUri), eq(apRemotePosts.isPublic, true)))
       .limit(1)
 
     const row = rows[0]
@@ -630,6 +688,8 @@ export async function reconcileApRemoteReplyRoots(): Promise<number> {
         .where(
           and(
             eq(apRemotePosts.id, row.id),
+            eq(apRemotePosts.replyParentUri, row.replyParentUri),
+            eq(apRemotePosts.isPublic, true),
             isNull(apRemotePosts.replyRootUri), // idempotency guard
           ),
         )
@@ -676,7 +736,7 @@ export function startApRemoteReconciliationService(intervalMs = 5 * 60 * 1000): 
 }
 
 export function resolvePendingSubjects(fetcher = secureFetch) {
-  return resolveBatch(ingestSingleActivity, fetcher)
+  return resolveBatch((activity, relay) => ingestSingleActivity(activity, relay, true), fetcher)
 }
 
 export function startSubjectResolution() {

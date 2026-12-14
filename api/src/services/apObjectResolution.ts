@@ -16,24 +16,27 @@ export async function queueReference(
 ): Promise<boolean> {
   if (!object.startsWith('https://') || !isPublicHttpUrl(object) || new URL(object).hash) return false
   if (!isPublicHttpUrl(actor) || actor.length > 2048) return false
+  const type = activity['type']
+  const refresh = type === 'Update' || type === 'Delete'
+  if (refresh && new URL(actor).origin !== new URL(object).origin) return false
   const id = activity['id']
   if (!isPublicHttpUrl(id) || id.length > 3072) return false
   const published = activity['published']
-  const jobKey = createHash('sha256').update(JSON.stringify([actor, object, id])).digest('hex')
+  const jobKey = createHash('sha256').update(JSON.stringify([type, actor, object, id])).digest('hex')
   await db.insert(jobs).values({
     jobKey, objectUri: object, sourceRelay: relay?.slice(0, 512),
-    // The caller verifies the public wrapper before enqueueing. Retain
-    // only the fields we need to reconstruct it, never an arbitrary payload.
-    activity: { type: 'Announce', actor, id, to: [PUBLIC],
+    // Never carry an unverified edit body or audience into the worker.
+    activity: { type, actor, id, to: refresh ? undefined : [PUBLIC],
       published: typeof published === 'string' && published.length <= 64 ? published : undefined },
   }).onConflictDoNothing()
   return true
 }
 
-async function loadSubject(uri: string, fetcher: typeof secureFetch): Promise<Document | null> {
-  const [cached] = await db.select({ visible: apRemotePosts.isPublic }).from(apRemotePosts)
+async function loadSubject(uri: string, fetcher: typeof secureFetch, refresh: boolean): Promise<Document | null> {
+  const [cached] = await db.select({ visible: apRemotePosts.isPublic, deleted: apRemotePosts.deletedAt }).from(apRemotePosts)
     .where(eq(apRemotePosts.objectUri, uri)).limit(1)
-  if (cached) return cached.visible ? { cached: true } : null
+  if (cached?.deleted) return null
+  if (cached && !refresh) return cached.visible ? { cached: true } : null
 
   const signal = AbortSignal.timeout(6000)
   const { response, finalUrl } = await fetcher(uri, {
@@ -44,11 +47,13 @@ async function loadSubject(uri: string, fetcher: typeof secureFetch): Promise<Do
   if (response.status !== 200 || finalUrl !== new URL(uri).href ||
       !['application/activity+json', 'application/ld+json', 'application/json'].includes(mime ?? '')) {
     await response.body?.cancel().catch(() => {})
-    if (response.status === 429 || response.status === 408 || response.status >= 500) throw new Error('retry')
+    if (refresh && finalUrl === new URL(uri).href && response.status === 410) return { gone: true }
+    if ((refresh && response.status === 404) || response.status === 429 || response.status === 408 || response.status >= 500) throw new Error('retry')
     return null
   }
   const doc = await readJsonBodyCapped(response, 512_000)
   if (!doc || doc['id'] !== uri) return null
+  if (refresh && doc['type'] === 'Tombstone') return { gone: true }
   const attribution = doc['attributedTo']
   const author = Array.isArray(attribution) ? attribution[0] : attribution
   if (!isPublicHttpUrl(author) || author.length > 2048 || new URL(author).origin !== new URL(uri).origin) return null
@@ -95,12 +100,22 @@ export async function resolveBatch(persist: Persist, fetcher = secureFetch) {
       let retry = false
       try {
         const uri = job.objectUri
-        const read = reads.get(uri) ?? loadSubject(uri, fetcher)
-        reads.set(uri, read)
+        const refresh = job.activity['type'] !== 'Announce'
+        const key = refresh ? 'refresh:' + uri : uri
+        const read = reads.get(key) ?? loadSubject(uri, fetcher, refresh)
+        reads.set(key, read)
         const result = await read
         if (result) {
-          const object = result['cached'] ? uri : result['object']
-          await persist({ ...job.activity, object }, job.sourceRelay ?? undefined)
+          const relay = job.sourceRelay ?? undefined
+          if (result['gone']) {
+            await persist({ ...job.activity, type: 'Delete', object: uri }, relay)
+          } else if (refresh) {
+            // Give a Delete time to propagate if the origin still serves the post.
+            if (job.activity['type'] === 'Delete') retry = true
+            else await persist({ ...job.activity, object: result['object'] }, relay)
+          } else {
+            await persist({ ...job.activity, object: result['cached'] ? uri : result['object'] }, relay)
+          }
         }
       } catch {
         retry = true
