@@ -18,6 +18,8 @@
  *     the sidecar does not retry on transient write failures.
  */
 
+import { queueReference, resolveBatch } from './apObjectResolution'
+import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { db } from '../db/client'
 import { apRemotePosts, atRecords, apActorCache } from '../db/atBridgeSchema'
 import { eq, and, sql, isNull, isNotNull } from 'drizzle-orm'
@@ -114,56 +116,6 @@ function parsePublished(value: unknown): Date {
   const parsed = new Date(value)
   if (Number.isNaN(parsed.getTime())) return new Date()
   return clampToNow(parsed)
-}
-
-async function readJsonBodyCapped(response: Response, maxBytes: number): Promise<Record<string, unknown> | null> {
-  const contentLengthHeader = response.headers.get('content-length')
-  if (contentLengthHeader) {
-    const contentLength = Number.parseInt(contentLengthHeader, 10)
-    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-      return null
-    }
-  }
-
-  const body = response.body
-  if (!body) return null
-
-  const reader = body.getReader()
-  const chunks: Uint8Array[] = []
-  let bytesRead = 0
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done || !value) break
-
-      bytesRead += value.byteLength
-      if (bytesRead > maxBytes) {
-        return null
-      }
-
-      chunks.push(value)
-    }
-  } finally {
-    try { await reader.cancel() } catch { /* ignore */ }
-  }
-
-  const merged = new Uint8Array(bytesRead)
-  let offset = 0
-  for (const chunk of chunks) {
-    merged.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-
-  try {
-    const raw = new TextDecoder().decode(merged)
-    const parsed = JSON.parse(raw)
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : null
-  } catch {
-    return null
-  }
 }
 
 function stableRepostId(actorUri: string, objectUri: string): string {
@@ -436,6 +388,7 @@ async function cacheApActorIfStale(actorUri: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export interface ApIngestResult {
+  queued?: number
   ingested: number
   skipped: number
   errors: number
@@ -443,17 +396,21 @@ export interface ApIngestResult {
 
 /**
  * Process a single raw AP activity.  Returns `true` if a row was inserted
- * (or already existed), `false` if the activity should be skipped.
+ * (or already existed), false for skipped activities and 'queued' for durable resolution.
  */
 async function ingestSingleActivity(
   activity: Record<string, unknown>,
   sourceRelayUri?: string,
-): Promise<boolean> {
+): Promise<boolean | 'queued'> {
   const object = displayObject(activity)
   if (activity['type'] === 'Announce' && typeof object === 'string' && isHttpsUrl(object)) {
-    const [known] = await db.select({ id: apRemotePosts.id }).from(apRemotePosts)
-      .where(and(eq(apRemotePosts.objectUri, object), eq(apRemotePosts.isPublic, true))).limit(1)
-    if (!known) return false
+    const [known] = await db.select({ visible: apRemotePosts.isPublic }).from(apRemotePosts)
+      .where(eq(apRemotePosts.objectUri, object)).limit(1)
+    if (!known) {
+      const actor = extractActorUri(activity)
+      return actor && await queueReference(activity, actor, object, sourceRelayUri) ? 'queued' : false
+    }
+    if (!known.visible) return false
     await recordAnnounceActivity(activity, object, sourceRelayUri)
     return true
   }
@@ -514,36 +471,31 @@ async function ingestSingleActivity(
     }
   }
 
-  try {
-    await db
-      .insert(apRemotePosts)
-      .values({
-        objectUri: objectId,
-        authorWebId,
-        authorName,
-        authorDomain,
-        content,
-        postType,
-        title,
-        summary,
-        canonicalUrl,
-        isPublic: true,
-        replyParentUri,
-        replyRootUri: null,
-        quotedPostUri,
-        hashtags,
-        createdAt: publishedAt,
-        sourceRelay: sourceRelayUri ?? null,
-      })
-      .onConflictDoNothing({ target: apRemotePosts.objectUri })
-    await recordAnnounceActivity(activity, objectId, sourceRelayUri)
-    // Fire-and-forget: refresh actor profile cache in the background.
-    cacheApActorIfStale(authorWebId).catch(() => undefined)
-    return true
-  } catch (err) {
-    console.error('[ApRemoteIngestion] DB insert error:', err)
-    return false
-  }
+  await db
+    .insert(apRemotePosts)
+    .values({
+      objectUri: objectId,
+      authorWebId,
+      authorName,
+      authorDomain,
+      content,
+      postType,
+      title,
+      summary,
+      canonicalUrl,
+      isPublic: true,
+      replyParentUri,
+      replyRootUri: null,
+      quotedPostUri,
+      hashtags,
+      createdAt: publishedAt,
+      sourceRelay: sourceRelayUri ?? null,
+    })
+    .onConflictDoNothing({ target: apRemotePosts.objectUri })
+  await recordAnnounceActivity(activity, objectId, sourceRelayUri)
+  // Fire-and-forget: refresh actor profile cache in the background.
+  cacheApActorIfStale(authorWebId).catch(() => undefined)
+  return true
 }
 
 /**
@@ -570,7 +522,9 @@ export async function ingestApRemoteActivities(
         raw as Record<string, unknown>,
         sourceRelayUri,
       )
-      if (inserted) {
+      if (inserted === 'queued') {
+        result.queued = (result.queued ?? 0) + 1
+      } else if (inserted) {
         result.ingested++
       } else {
         result.skipped++
@@ -719,4 +673,21 @@ export function startApRemoteReconciliationService(intervalMs = 5 * 60 * 1000): 
   console.info('[ApRemoteIngestion] Reply root reconciliation service started', { intervalMs })
 
   return timer
+}
+
+export function resolvePendingSubjects(fetcher = secureFetch) {
+  return resolveBatch(ingestSingleActivity, fetcher)
+}
+
+export function startSubjectResolution() {
+  const run = async () => {
+    try {
+      await resolvePendingSubjects()
+    } catch {
+      console.error('[AP resolution] batch failed')
+    } finally {
+      setTimeout(run, 5000).unref()
+    }
+  }
+  void run()
 }

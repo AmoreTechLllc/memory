@@ -19,7 +19,7 @@
  *   - No user credentials are stored in this schema.
  */
 
-import { text, serial, pgTable as table, timestamp, boolean, integer, varchar, jsonb, pgView } from 'drizzle-orm/pg-core'
+import { index, text, serial, pgTable as table, timestamp, boolean, integer, varchar, jsonb, pgView } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import { users } from './schema'
 
@@ -581,3 +581,14 @@ export const unifiedFeedCandidatesView = pgView('unified_feed_candidates_view', 
   LEFT JOIN thread_edges te ON te.item_uri = COALESCE(ufv.at_uri, ufv.object_uri)
   LEFT JOIN thread_stats ts ON ts.root_uri = COALESCE(te.root_uri, COALESCE(ufv.at_uri, ufv.object_uri))
 `)
+
+// Durable work for public ActivityPub references, separate from visible posts.
+export const apObjectResolution = table('ap_object_resolution', {
+  jobKey: varchar('job_key', { length: 64 }).primaryKey(),
+  objectUri: varchar('object_uri', { length: 3072 }).notNull(),
+  activity: jsonb('activity').$type<Record<string, unknown>>().notNull(),
+  sourceRelay: varchar('source_relay', { length: 512 }),
+  attempts: integer('attempts').notNull().default(0),
+  dueAt: timestamp('due_at', { withTimezone: true }).notNull().defaultNow(),
+  lease: varchar('lease', { length: 36 }),
+}, row => [index('ap_object_resolution_due').on(row.dueAt)])
