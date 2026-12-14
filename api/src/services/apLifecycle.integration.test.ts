@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apActorCache, apObjectResolution as jobs, apRemotePosts as posts, unifiedFeedView } from '../db/atBridgeSchema'
-import { ingestApRemoteActivities as receive, resolvePendingSubjects as drain } from './ApRemoteIngestionService'
+import { ingestApRemoteActivities as receive, resolvePendingSubjects as drain, ingestSidecarProjection } from './ApRemoteIngestionService'
+import { parseSidecarProjection } from './sidecarApProjection'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 const to = ['https://www.w3.org/ns/activitystreams#Public']
@@ -120,5 +121,38 @@ integration('private edit before Create preserves the publication time on restor
     await f.resolve({ ...f.note, to: [f.actor] })
     assert.equal((await f.feed()).length, 0)
     assert.equal((await f.read()).content, '')
+  } finally { await f.clear() }
+})
+
+integration('sidecar projections converge without creating a duplicate resolution job', async () => {
+  const f = fixture()
+  const project = async (kind: string, fields: Record<string, unknown> = {}) => {
+    const parsed = parseSidecarProjection({ schema: 'memory.ap.v1', actor: f.actor, subject: f.uri, kind, ...fields })
+    assert.ok(parsed)
+    return ingestSidecarProjection(parsed)
+  }
+  try {
+    await db.insert(apActorCache).values({ actorUri: f.actor })
+    assert.equal(await project('Create', { post: f.note }), 'applied')
+    assert.equal(await project('Update', { post: { ...f.note, updated: first, content: 'edited' } }), 'applied')
+    assert.equal((await f.feed())[0].content, 'edited')
+    assert.equal(await project('Withdraw', { updated: second, published }), 'applied')
+    assert.equal((await f.feed()).length, 0)
+    assert.equal(await project('Update', { post: { ...f.note, updated: first, content: 'stale' } }), 'skipped')
+    assert.equal(await project('Delete'), 'applied')
+    assert.equal(await project('Create', { post: f.note }), 'skipped')
+    assert.ok((await f.read()).deletedAt)
+    assert.equal((await db.select().from(jobs).where(eq(jobs.objectUri, f.uri))).length, 0)
+  } finally { await f.clear() }
+})
+
+integration('sidecar announces of missing subjects do not schedule a second network fetch', async () => {
+  const f = fixture()
+  try {
+    const parsed = parseSidecarProjection({ schema: 'memory.ap.v1', kind: 'Announce',
+      actor: f.actor, subject: f.uri, activityId: f.actor + '/announce', published })
+    assert.ok(parsed)
+    assert.equal(await ingestSidecarProjection(parsed), 'missing-subject')
+    assert.equal((await db.select().from(jobs).where(eq(jobs.objectUri, f.uri))).length, 0)
   } finally { await f.clear() }
 })
