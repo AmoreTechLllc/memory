@@ -19,6 +19,7 @@
  */
 
 import { queueReference, resolveBatch } from './apObjectResolution'
+import type { SidecarProjection } from './sidecarApProjection'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { db } from '../db/client'
 import { apRemotePosts, atRecords, apActorCache } from '../db/atBridgeSchema'
@@ -554,6 +555,43 @@ async function ingestSingleActivity(
   // Fire-and-forget: refresh actor profile cache in the background.
   cacheApActorIfStale(authorWebId).catch(() => undefined)
   return true
+}
+
+/**
+ * Apply a validated, authenticated sidecar projection using the existing local
+ * persistence rules. Unlike raw ingress, this never schedules object hydration.
+ * A missing boost subject is reported to the producer rather than fetched here.
+ */
+export async function ingestSidecarProjection(
+  projection: SidecarProjection,
+  sourceRelayUri?: string,
+): Promise<'applied' | 'skipped' | 'missing-subject'> {
+  const { kind, actor, subject } = projection
+  if (kind === 'Delete') {
+    return await withdrawObject(subject, actor, null) ? 'applied' : 'skipped'
+  }
+  if (kind === 'Withdraw') {
+    const revision = projection.updated === undefined ? new Date()
+      : objectRevision({ updated: projection.updated })
+    if (!revision) return 'skipped'
+    const published = projection.published === undefined ? undefined : parsePublished(projection.published)
+    return await withdrawObject(subject, actor, revision, published) ? 'applied' : 'skipped'
+  }
+  if (kind === 'Announce') {
+    const [known] = await db.select({ visible: apRemotePosts.isPublic }).from(apRemotePosts)
+      .where(eq(apRemotePosts.objectUri, subject)).limit(1)
+    if (!known) return 'missing-subject'
+    if (!known.visible) return 'skipped'
+    await recordAnnounceActivity({
+      type: 'Announce', actor, object: subject, id: projection.activityId,
+      published: projection.published, to: [AS_PUBLIC],
+    }, subject, sourceRelayUri)
+    return 'applied'
+  }
+  const applied = await ingestSingleActivity({
+    type: kind, actor, object: projection.post, to: [AS_PUBLIC],
+  }, sourceRelayUri, true)
+  return applied === true ? 'applied' : 'skipped'
 }
 
 /**
