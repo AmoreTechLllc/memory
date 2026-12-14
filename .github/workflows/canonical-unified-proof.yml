@@ -63,13 +63,18 @@ jobs:
         run: bun install --cwd api --frozen-lockfile
 
       - name: Apply Database Schema
-        run: bun --cwd api drizzle:push
+        run: |
+          bun --cwd api drizzle:push
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -c 'SELECT * FROM unified_feed_view LIMIT 0; SELECT * FROM unified_feed_candidates_view LIMIT 0;'
 
       - name: Verify repost delivery
         working-directory: api
         env:
           MEMORY_REPOST_DB_TEST: "true"
         run: bun test src/services/repostDelivery.test.ts src/routes/repostDelivery.integration.test.ts
+
+      - name: Type-check Memory API
+        run: bun --cwd api typecheck
 
       - name: Start Memory API
         run: |

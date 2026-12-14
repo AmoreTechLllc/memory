@@ -280,26 +280,19 @@ export function extractQuotedPostUri(noteObject: Record<string, unknown>): strin
   return null
 }
 
-function extractNoteObject(activity: Record<string, unknown>): Record<string, unknown> | null {
+function asObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : null
+}
+
+// Follow at most one embedded Create. No network fetch on the webhook path.
+function displayObject(activity: Record<string, unknown>): unknown {
   const type = activity['type']
-  const object = activity['object']
-
-  const allowedTypes = new Set(['Create', 'Announce', 'Update'])
-  const noteTypes = new Set(['Note', 'Article', 'Page'])
-
-  if (typeof type !== 'string' || !allowedTypes.has(type)) return null
-
-  // object is an inline Note
-  if (typeof object === 'object' && object !== null && !Array.isArray(object)) {
-    const obj = object as Record<string, unknown>
-    if (typeof obj['type'] === 'string' && noteTypes.has(obj['type'])) return obj
-    // For Announce wrapping a non-Note object, skip
-    return null
-  }
-
-  // object is just a URI string — caller would need to fetch it; we skip here
-  // (the sidecar should send the resolved object when possible)
-  return null
+  if (type === 'Create' || type === 'Update') return activity['object']
+  if (type !== 'Announce' || !isPublicActivity(activity) || !extractActorUri(activity)) return null
+  const inner = asObject(activity['object'])
+  if (inner?.['type'] !== 'Create') return activity['object']
+  return isPublicActivity(inner) ? inner['object'] : null
 }
 
 // ---------------------------------------------------------------------------
@@ -445,14 +438,22 @@ async function ingestSingleActivity(
   activity: Record<string, unknown>,
   sourceRelayUri?: string,
 ): Promise<boolean> {
-  const noteObject = extractNoteObject(activity)
-  if (!noteObject) return false
+  const object = displayObject(activity)
+  if (activity['type'] === 'Announce' && typeof object === 'string' && isHttpsUrl(object)) {
+    const [known] = await db.select({ id: apRemotePosts.id }).from(apRemotePosts)
+      .where(and(eq(apRemotePosts.objectUri, object), eq(apRemotePosts.isPublic, true))).limit(1)
+    if (!known) return false
+    await recordAnnounceActivity(activity, object, sourceRelayUri)
+    return true
+  }
+  const noteObject = asObject(object)
+  if (!noteObject || typeof noteObject['type'] !== 'string' || !['Note', 'Article', 'Page'].includes(noteObject['type'])) return false
 
   const objectId = extractString(noteObject, 'id')
   if (!isHttpsUrl(objectId)) return false
 
-  // Determine public visibility from either the wrapping activity or the Note
-  if (!isPublicActivity(activity) && !isPublicActivity(noteObject)) return false
+  // A public boost cannot grant a wider audience to its subject.
+  if (!isPublicActivity(noteObject) && (activity['type'] === 'Announce' || !isPublicActivity(activity))) return false
 
   const attributedTo = noteObject['attributedTo']
   let authorWebId: string | null = null

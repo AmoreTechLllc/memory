@@ -421,34 +421,9 @@ export const threadStats = table('thread_stats', {
 // Unified Feed View (AT + ActivityPods posts)
 // ---------------------------------------------------------------------------
 
-/**
- * A unified view combining ActivityPods posts and AT Protocol posts for the
- * memory UI's home feed.  Both sources are normalised to the same shape.
- */
-export const unifiedFeedView = pgView('unified_feed_view', {
-  id: serial().primaryKey(),
-  content: text('content').notNull(),
-  hashtags: text('hashtags').array().notNull(),
-  postType: varchar('post_type', { length: 16 }).notNull(),
-  title: text('title'),
-  summary: text('summary'),
-  canonicalUrl: varchar('canonical_url', { length: 3072 }),
-  createdAt: timestamp('created_at', { withTimezone: true }),
-  isPublic: boolean('is_public').notNull(),
-  authorId: integer('author_id'),
-  authorName: text('author_name').notNull(),
-  authorWebId: text('author_web_id').notNull(),
-  authorProviderEndpoint: text('author_provider_endpoint').notNull(),
-  authorAvatar: varchar('author_avatar', { length: 3072 }),
-  /** 'activitypods' | 'atproto' */
-  source: varchar('source', { length: 32 }).notNull(),
-  /** AT URI for ATProto posts, null for ActivityPods posts. */
-  atUri: varchar('at_uri', { length: 3072 }),
-  /** ActivityPub object URI for ActivityPods posts, null for ATProto posts. */
-  objectUri: text('object_uri'),
-  replyParentUri: varchar('reply_parent_uri', { length: 3072 }),
-  replyRootUri: varchar('reply_root_uri', { length: 3072 }),
-}).as(sql`
+// Drizzle may create the candidates view first on an empty database.
+// Share the projection without requiring either view to exist beforehand.
+const unifiedFeedSql = sql`
   SELECT
     posts.id,
     posts.content,
@@ -532,7 +507,36 @@ export const unifiedFeedView = pgView('unified_feed_view', {
   FROM ap_remote_posts
   LEFT JOIN ap_actor_cache ON ap_remote_posts.author_web_id = ap_actor_cache.actor_uri
   WHERE ap_remote_posts.is_public = true
-`)
+`
+
+/**
+ * A unified view combining ActivityPods posts and AT Protocol posts for the
+ * memory UI's home feed.  Both sources are normalised to the same shape.
+ */
+export const unifiedFeedView = pgView('unified_feed_view', {
+  id: serial().primaryKey(),
+  content: text('content').notNull(),
+  hashtags: text('hashtags').array().notNull(),
+  postType: varchar('post_type', { length: 16 }).notNull(),
+  title: text('title'),
+  summary: text('summary'),
+  canonicalUrl: varchar('canonical_url', { length: 3072 }),
+  createdAt: timestamp('created_at', { withTimezone: true }),
+  isPublic: boolean('is_public').notNull(),
+  authorId: integer('author_id'),
+  authorName: text('author_name').notNull(),
+  authorWebId: text('author_web_id').notNull(),
+  authorProviderEndpoint: text('author_provider_endpoint').notNull(),
+  authorAvatar: varchar('author_avatar', { length: 3072 }),
+  /** 'activitypods' | 'atproto' */
+  source: varchar('source', { length: 32 }).notNull(),
+  /** AT URI for ATProto posts, null for ActivityPods posts. */
+  atUri: varchar('at_uri', { length: 3072 }),
+  /** ActivityPub object URI for ActivityPods posts, null for ATProto posts. */
+  objectUri: text('object_uri'),
+  replyParentUri: varchar('reply_parent_uri', { length: 3072 }),
+  replyRootUri: varchar('reply_root_uri', { length: 3072 }),
+}).as(unifiedFeedSql)
 
 /**
  * Feed-candidate enriched view combining unified feed rows with thread graph
@@ -573,7 +577,7 @@ export const unifiedFeedCandidatesView = pgView('unified_feed_candidates_view', 
     ts.reply_count AS thread_reply_count,
     ts.participant_count AS thread_participant_count,
     ts.last_activity_at AS thread_last_activity_at
-  FROM unified_feed_view ufv
+  FROM (${unifiedFeedSql}) ufv
   LEFT JOIN thread_edges te ON te.item_uri = COALESCE(ufv.at_uri, ufv.object_uri)
   LEFT JOIN thread_stats ts ON ts.root_uri = COALESCE(te.root_uri, COALESCE(ufv.at_uri, ufv.object_uri))
 `)
