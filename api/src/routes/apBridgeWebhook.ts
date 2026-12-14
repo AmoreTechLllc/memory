@@ -19,7 +19,8 @@
  */
 
 import Elysia, { t } from 'elysia'
-import { ingestApRemoteActivities } from '../services/ApRemoteIngestionService'
+import { ingestApRemoteActivities, ingestSidecarProjection } from '../services/ApRemoteIngestionService'
+import { hasProjectionSchema, parseSidecarProjection } from '../services/sidecarApProjection'
 import crypto from 'crypto'
 
 function safeCompare(a: string, b: string): boolean {
@@ -46,6 +47,30 @@ const apBridgeWebhookPlugin = new Elysia({ name: 'ap-bridge-webhook', prefix: '/
 
       const sourceRelay = headers['x-source-relay'] as string | undefined
 
+      // Versioned envelopes must never fall back to the raw ActivityPub path.
+      if (hasProjectionSchema(body)) {
+        const projection = parseSidecarProjection(body)
+        if (!projection) {
+          set.status = 400
+          return 'Invalid sidecar projection'
+        }
+        try {
+          const outcome = await ingestSidecarProjection(projection, sourceRelay)
+          if (outcome === 'missing-subject') {
+            set.status = 409
+            return 'Projection subject not yet available'
+          }
+          return { received: true, ingested: outcome === 'applied' ? 1 : 0,
+            skipped: outcome === 'skipped' ? 1 : 0, errors: 0 }
+        } catch {
+          console.error('[ApBridgeWebhook] Sidecar projection persistence failed')
+          set.status = 503
+          return 'Projection persistence unavailable'
+        }
+      }
+
+      // Compatibility window: old producers still deliver raw activities.
+      // Remove only after the sidecar rollout and outstanding queue recovery.
       try {
         const result = await ingestApRemoteActivities(body, sourceRelay)
         return { received: true, ...result }
