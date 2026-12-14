@@ -615,14 +615,18 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
   async function createStory(input: CreateStoryInput): Promise<StoryItem | null> {
     storiesError.value = null
 
+    const owner = session
     try {
       const response = await apiFetch<{ story: StoryItem | null }>('/at/stories', {
         method: 'POST',
         body: JSON.stringify(input),
       })
+      if (owner !== session) return null
       await fetchStories()
+      if (owner !== session) return null
       return response.story
     } catch (err) {
+      if (owner !== session) return null
       storiesError.value = err instanceof Error ? err.message : 'Failed to create story'
       console.error('[AtBridgeStore] createStory error:', err)
       return null
@@ -632,17 +636,21 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
   async function deleteStory(uri: string): Promise<boolean> {
     storiesError.value = null
 
+    const owner = session
     try {
       await apiFetch<{ ok: boolean }>(`/at/stories?uri=${encodeURIComponent(uri)}`, {
         method: 'DELETE',
       })
+      if (owner !== session) return false
       for (const group of storyGroups.value) {
         group.items = group.items.filter(item => item.uri !== uri)
       }
       storyGroups.value = storyGroups.value.filter(group => group.items.length > 0)
       await fetchStories()
+      if (owner !== session) return false
       return true
     } catch (err) {
+      if (owner !== session) return false
       storiesError.value = err instanceof Error ? err.message : 'Failed to delete story'
       console.error('[AtBridgeStore] deleteStory error:', err)
       return false
@@ -715,6 +723,7 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
   }
 
   async function moderateAuthor(item: UnifiedFeedItem, action: ViewerModerationAction): Promise<boolean> {
+    const owner = session
     try {
       await apiFetch<ViewerModerationResponse>('/at/moderation/author', {
         method: 'POST',
@@ -726,11 +735,13 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
         }),
       })
 
+      if (owner !== session) return false
       clearThreadCache()
       moderationRevision.value += 1
       await fetchUnifiedFeed(false)
-      return true
+      return owner === session
     } catch (err) {
+      if (owner !== session) return false
       error.value = err instanceof Error ? err.message : `Failed to ${action} author`
       console.error(`[AtBridgeStore] moderateAuthor(${action}) error:`, err)
       return false
@@ -823,14 +834,17 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     const isReposted = item.viewerHasReposted || item.repostGroup?.viewerHasReposted
     const path = isReposted ? '/at/reposts/remove' : '/at/reposts'
 
+    const owner = session
     try {
       const response = await apiFetch<RepostResponse>(path, {
         method: 'POST',
         body: JSON.stringify(target),
       })
+      if (owner !== session) return false
       applyLocalRepostState(item, response)
       return true
     } catch (err) {
+      if (owner !== session) return false
       error.value = err instanceof Error ? err.message : 'Unable to update repost'
       console.error('[AtBridgeStore] toggleRepost error:', err)
       return false

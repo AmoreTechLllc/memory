@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import PostAudioPlayer from '@/components/PostAudioPlayer.vue'
 import PostPoll from '@/components/PostPoll.vue'
@@ -148,28 +148,43 @@ const replies = computed<ThreadPost[]>(() => {
 // Load
 // -----------------------------------------------------------------------
 
-onMounted(async () => {
-  const rootUri = Array.isArray(route.params.id) ? route.params.id[0] : route.params.id
-  if (!rootUri) {
-    error.value = 'No thread URI provided.'
+const resume = ref(0)
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible') resume.value++
+}
+onMounted(() => document.addEventListener('visibilitychange', onVisibilityChange))
+onUnmounted(() => document.removeEventListener('visibilitychange', onVisibilityChange))
+
+watch([() => route.params.id, () => authStore.token, resume], async ([id, token], _, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  rootItem.value = null
+  replyItems.value = []
+  error.value = null
+  loading.value = true
+  const rootUri = Array.isArray(id) ? id[0] : id
+  if (!rootUri || !token) {
+    error.value = rootUri ? 'Sign in to view this thread.' : 'No thread URI provided.'
     loading.value = false
     return
   }
   try {
-    const ctx = await store.fetchThreadContext(rootUri)
+    const ctx = await store.fetchThreadContext(rootUri, { forceRefresh: true })
+    if (!current) return
     if (!ctx) {
       error.value = 'Thread not found.'
-    } else {
-      rootItem.value = ctx.root
-      replyItems.value = ctx.items
-      await hydrateThreadLinkPreviews([...(ctx.root ? [ctx.root] : []), ...ctx.items])
+      return
     }
+    rootItem.value = ctx.root
+    replyItems.value = ctx.items
+    // Optional previews should never hold up or replace a valid thread.
+    void hydrateThreadLinkPreviews([...(ctx.root ? [ctx.root] : []), ...ctx.items]).catch(() => {})
   } catch {
-    error.value = 'Failed to load thread.'
+    if (current) error.value = 'Failed to load thread.'
   } finally {
-    loading.value = false
+    if (current) loading.value = false
   }
-})
+}, { immediate: true })
 
 function formatCount(n: string | undefined): string {
   return n ?? '0'

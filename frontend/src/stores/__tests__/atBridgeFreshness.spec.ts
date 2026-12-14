@@ -104,3 +104,27 @@ it('only serves static GETs from the service worker cache', async () => {
   expect(eligible('/', { cache: 'no-store' })).toBe(false)
   expect(eligible('/', { method: 'POST' })).toBe(false)
 })
+
+it('discards mutation failures arriving after a switch to another account', async () => {
+  const store = useAtBridgeStore()
+  const item = {
+    id: 1, content: 'fixture', postType: 'note', createdAt: null, isPublic: true, authorId: null,
+    authorName: 'Fixture', authorWebId: 'https://social.example/user', authorProviderEndpoint: 'https://social.example',
+    source: 'activitypods', objectUri: 'https://social.example/post', atUri: null,
+  } as const
+  const pending = Array.from({ length: 4 }, () => delayed())
+  const writes = [
+    store.toggleRepost(item), store.moderateAuthor(item, 'mute'),
+    store.createStory({ mediaAttachmentId: 'fixture', alt: 'description' }), store.deleteStory('fixture'),
+  ]
+  auth.token = 'second'
+  fetchMock.mockResolvedValueOnce(Response.json([{ id: 10 }]))
+  await store.fetchUnifiedFeed()
+  for (const release of pending) release({ ok: true })
+  expect(await Promise.all(writes)).toEqual([false, false, null, false])
+  expect(store.unifiedFeed).toEqual([{ id: 10 }])
+  expect(store.error).toBeNull()
+  expect(store.storiesError).toBeNull()
+  expect(store.moderationRevision).toBe(0)
+  expect(fetchMock).toHaveBeenCalledTimes(5)
+})
