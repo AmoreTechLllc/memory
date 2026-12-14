@@ -104,3 +104,21 @@ integration('a confirmed 410 before Create blocks delayed delivery', async () =>
     assert.equal((await f.feed()).length, 0)
   } finally { await f.clear() }
 })
+
+integration('private edit before Create preserves the publication time on restoration', async () => {
+  const f = fixture()
+  try {
+    await db.insert(apActorCache).values({ actorUri: f.actor })
+    await receive(f.signal('Update'))
+    await f.resolve({ ...f.note, updated: first, to: [f.actor] })
+    assert.equal((await f.read()).createdAt.getTime(), Date.parse(published))
+    assert.equal((await receive(f.create)).skipped, 1)
+    await receive(f.signal('Update'))
+    await f.resolve({ ...f.note, updated: second })
+    assert.equal((await f.feed())[0].createdAt?.getTime(), Date.parse(published))
+    await receive(f.signal('Update'))
+    await f.resolve({ ...f.note, to: [f.actor] })
+    assert.equal((await f.feed()).length, 0)
+    assert.equal((await f.read()).content, '')
+  } finally { await f.clear() }
+})

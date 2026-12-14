@@ -389,7 +389,7 @@ async function cacheApActorIfStale(actorUri: string): Promise<void> {
 
 // Tombstones retain only identity and ordering metadata. Keeping the unique
 // object URI makes deletion win over a concurrent Create or a delayed boost.
-async function withdrawObject(uri: string, author: string, revision: Date | null) {
+async function withdrawObject(uri: string, author: string, revision: Date | null, published?: Date) {
   const now = new Date()
   const cleared = {
     isPublic: false, content: '', title: null, summary: null, canonicalUrl: null,
@@ -398,7 +398,7 @@ async function withdrawObject(uri: string, author: string, revision: Date | null
     deletedAt: revision ? null : now, revisedAt: revision,
   }
   const rows = await db.insert(apRemotePosts).values({
-    ...cleared, objectUri: uri, authorWebId: author, createdAt: revision ?? now,
+    ...cleared, objectUri: uri, authorWebId: author, createdAt: published ?? revision ?? now,
   }).onConflictDoUpdate({
     target: apRemotePosts.objectUri,
     set: cleared,
@@ -476,10 +476,13 @@ async function ingestSingleActivity(
     authorWebId = isHttpsUrl(attributedTo[0]) ? (attributedTo[0] as string) : null
   }
   if (!authorWebId) return false
+  const publishedAt = parsePublished(noteObject['published'])
   const revisedAt = objectRevision(noteObject)
   if (editing) {
-    if (!revisedAt || authorWebId !== extractActorUri(activity)) return false
-    if (!visible) return withdrawObject(objectId, authorWebId, revisedAt)
+    if (authorWebId !== extractActorUri(activity)) return false
+    // Absence of an edit timestamp must never keep private content public.
+    if (!visible) return withdrawObject(objectId, authorWebId, revisedAt ?? new Date(), publishedAt)
+    if (!revisedAt) return false
   }
 
   const rawContent =
@@ -495,7 +498,6 @@ async function ingestSingleActivity(
   const title = postType === 'article' ? extractString(noteObject, 'name') : null
   const summary = extractString(noteObject, 'summary')
   const canonicalUrl = extractString(noteObject, 'url') ?? null
-  const publishedAt = parsePublished(noteObject['published'])
   const hashtags = extractTags(noteObject)
   const replyParentUri = extractInReplyTo(noteObject)
   const quotedPostUri = extractQuotedPostUri(noteObject)
