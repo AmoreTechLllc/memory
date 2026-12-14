@@ -20,7 +20,7 @@
 
 import { db } from '../db/client'
 import { apRemotePosts, atRecords, apActorCache } from '../db/atBridgeSchema'
-import { eq, and, isNull, isNotNull } from 'drizzle-orm'
+import { eq, and, sql, isNull, isNotNull } from 'drizzle-orm'
 import crypto from 'crypto'
 import { secureFetch } from '../utils/secureFetch'
 import { isPublicHttpUrl } from '../utils/urlGuards'
@@ -231,6 +231,8 @@ async function recordAnnounceActivity(
     })
     .onConflictDoUpdate({
       target: atRecords.atUri,
+      // Relay echoes must not replace a local receipt or resurrect an Undo.
+      setWhere: sql`${atRecords.record}->>'_ingestContract' IS DISTINCT FROM 'MemoryRepost'`,
       set: {
         operation: 'create',
         record,

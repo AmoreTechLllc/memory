@@ -65,6 +65,12 @@ jobs:
       - name: Apply Database Schema
         run: bun --cwd api drizzle:push
 
+      - name: Verify repost delivery
+        working-directory: api
+        env:
+          MEMORY_REPOST_DB_TEST: "true"
+        run: bun test src/services/repostDelivery.test.ts src/routes/repostDelivery.integration.test.ts
+
       - name: Start Memory API
         run: |
           bun --cwd api src/index.ts > /tmp/memory-api.log 2>&1 &

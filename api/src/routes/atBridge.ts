@@ -47,6 +47,8 @@ import {
   type RepostGroup,
   type RepostRecordInput,
 } from '../utils/repostGroups'
+import type User from '../decorater/User'
+import { activityId, planRepost, type Delivery } from '../services/repostDelivery'
 import ActivityPod from '../services/ActivityPod'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 
@@ -1202,6 +1204,85 @@ function buildCanonicalShareRecord(
   }
 }
 
+export async function changeRepost(user: User, target: string, desired: boolean) {
+  const actor = normalizeString(user.atprotoDid) ?? user.getWebId()
+  const uri = canonicalRepostUri(actor, target)
+  const attempt = crypto.randomUUID()
+  const local = target.startsWith('at://')
+  const result = (active: boolean, state: string) => ({
+    ok: true, subjectUri: target, repostUri: uri, reposted: active,
+    nativeAnnounced: state === 'announced', delivery: state,
+  })
+
+  // Serialize only the claim. No network request holds a database connection.
+  const claim = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${uri}, 0))`)
+    const [row] = await tx.select({ record: atRecords.record, active: atRecords.isActive })
+      .from(atRecords).where(eq(atRecords.atUri, uri)).for('update')
+    const existing = row?.record as {
+      _ingestContract?: string
+      sourceAccountRef?: { webId?: string }
+      delivery?: Delivery
+    } | null
+    const owned = existing?._ingestContract === 'MemoryRepost'
+    const previous = owned ? existing.delivery : undefined
+    const now = new Date()
+    const plan = planRepost(row?.active ?? false, desired, previous, now.getTime())
+    if (plan === 'busy') return { error: 'Repost operation in progress' } as const
+    if (plan === 'unchanged' && (!row || owned)) {
+      const state = previous?.state === 'pending' ? 'unknown' : previous?.state
+      return { result: result(desired, state ?? (local || !row ? 'local_only' : 'unknown')) } as const
+    }
+
+    const undoId = plan === 'undo' && existing?.sourceAccountRef?.webId === user.getWebId()
+      ? activityId(previous?.announceId, `${user.endpoint}/${user.userName}/outbox`, target)
+      : undefined
+    const publish = !local && (plan === 'announce' || !!undoId)
+    const delivery: Delivery = publish
+      ? { state: 'pending', attempt, started: now.getTime(), announceId: undoId }
+      : { state: local ? 'local_only' : 'unknown' }
+    // Keep an existing share visible until its Undo has been accepted.
+    const active = desired || !!undoId
+    const record = {
+      ...buildCanonicalShareRecord(user, target, active ? 'ShareAdd' : 'ShareRemove', now),
+      delivery,
+    }
+    const fields = {
+      operation: active ? 'create' : 'delete', record, isActive: active,
+      createdAt: now, ingestedAt: now, sourceRelay: 'memory:ui',
+    }
+    await tx.insert(atRecords).values({
+      authorDid: actor, collection: 'canonical.share', rkey: stableRepostId(actor, target),
+      atUri: uri, ...fields,
+    }).onConflictDoUpdate({ target: atRecords.atUri, set: fields })
+    if (!publish) return { result: result(active, delivery.state) } as const
+    return { undoId, now } as const
+  })
+  if (!claim.now) return claim
+
+  let delivery: Delivery
+  try {
+    const id = await ActivityPod.publishRepost(user, target, claim.undoId)
+    delivery = claim.undoId ? { state: 'undone' }
+      : id ? { state: 'announced', announceId: id } : { state: 'unknown' }
+  } catch {
+    delivery = claim.undoId ? { state: 'undo_failed', announceId: claim.undoId } : { state: 'unknown' }
+  }
+
+  const active = desired || delivery.state === 'undo_failed'
+  const record = {
+    ...buildCanonicalShareRecord(user, target, active ? 'ShareAdd' : 'ShareRemove', claim.now),
+    delivery,
+  }
+  const updated = await db.update(atRecords).set({
+    record, isActive: active, operation: active ? 'create' : 'delete', ingestedAt: new Date(),
+  }).where(and(eq(atRecords.atUri, uri), sql`${atRecords.record}->'delivery'->>'attempt' = ${attempt}`))
+    .returning({ id: atRecords.id })
+  if (!updated.length) return { error: 'Repost changed during delivery' } as const
+  if (delivery.state === 'undo_failed') return { failed: true } as const
+  return { result: result(active, delivery.state) } as const
+}
+
 function getLexiconFamily(collection: string): LexiconFamily {
   if (collection.startsWith('app.bsky.')) return 'bsky'
   if (collection.startsWith('standard.site.')) return 'standard.site'
@@ -2015,56 +2096,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return status(400, 'Choose a valid ActivityPub object URL or AT URI to repost')
       }
 
-      const actorId = normalizeString(user.atprotoDid) ?? user.getWebId()
-      const now = new Date()
-      const repostUri = canonicalRepostUri(actorId, targetUri)
-      const record = buildCanonicalShareRecord(user, targetUri, 'ShareAdd', now)
-      let nativeAnnounced = false
-
-      if (!targetUri.startsWith('at://')) {
-        try {
-          await ActivityPod.announceObject(user, targetUri)
-          nativeAnnounced = true
-        } catch (err) {
-          console.warn('[AT Bridge] Native ActivityPub announce failed; preserving canonical repost:', err)
-        }
-      }
-
-      await db
-        .insert(atRecords)
-        .values({
-          authorDid: actorId,
-          collection: 'canonical.share',
-          rkey: stableRepostId(actorId, targetUri),
-          atUri: repostUri,
-          cid: null,
-          operation: 'create',
-          record,
-          isActive: true,
-          createdAt: now,
-          ingestedAt: now,
-          sourceRelay: 'memory:ui',
-          firehoseSeq: null,
-        })
-        .onConflictDoUpdate({
-          target: atRecords.atUri,
-          set: {
-            operation: 'create',
-            record,
-            isActive: true,
-            createdAt: now,
-            ingestedAt: now,
-            sourceRelay: 'memory:ui',
-          },
-        })
-
-      return {
-        ok: true,
-        subjectUri: targetUri,
-        repostUri,
-        reposted: true,
-        nativeAnnounced,
-      }
+      const outcome = await changeRepost(user, targetUri, true)
+      if ("error" in outcome && outcome.error) return status(409, outcome.error)
+      if ("failed" in outcome) return status(502, 'Pod did not confirm removal. Try again.')
+      return outcome.result!
     },
     {
       body: repostBody,
@@ -2077,8 +2112,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           repostUri: t.String(),
           reposted: t.Boolean(),
           nativeAnnounced: t.Boolean(),
+          delivery: t.String(),
         }),
         400: t.String(),
+        409: t.String(),
+        502: t.String(),
       },
     },
   )
@@ -2095,45 +2133,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return status(400, 'Choose a valid ActivityPub object URL or AT URI to remove from reposts')
       }
 
-      const actorId = normalizeString(user.atprotoDid) ?? user.getWebId()
-      const now = new Date()
-      const repostUri = canonicalRepostUri(actorId, targetUri)
-      const record = buildCanonicalShareRecord(user, targetUri, 'ShareRemove', now)
-
-      await db
-        .insert(atRecords)
-        .values({
-          authorDid: actorId,
-          collection: 'canonical.share',
-          rkey: stableRepostId(actorId, targetUri),
-          atUri: repostUri,
-          cid: null,
-          operation: 'delete',
-          record,
-          isActive: false,
-          createdAt: now,
-          ingestedAt: now,
-          sourceRelay: 'memory:ui',
-          firehoseSeq: null,
-        })
-        .onConflictDoUpdate({
-          target: atRecords.atUri,
-          set: {
-            operation: 'delete',
-            record,
-            isActive: false,
-            createdAt: now,
-            ingestedAt: now,
-            sourceRelay: 'memory:ui',
-          },
-        })
-
-      return {
-        ok: true,
-        subjectUri: targetUri,
-        repostUri,
-        reposted: false,
-      }
+      const outcome = await changeRepost(user, targetUri, false)
+      if ("error" in outcome && outcome.error) return status(409, outcome.error)
+      if ("failed" in outcome) return status(502, 'Pod did not confirm removal. Try again.')
+      return outcome.result!
     },
     {
       body: repostBody,
@@ -2145,8 +2148,12 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           subjectUri: t.String(),
           repostUri: t.String(),
           reposted: t.Boolean(),
+          nativeAnnounced: t.Boolean(),
+          delivery: t.String(),
         }),
         400: t.String(),
+        409: t.String(),
+        502: t.String(),
       },
     },
   )

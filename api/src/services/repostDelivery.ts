@@ -1,0 +1,55 @@
+export type Delivery = {
+  state: 'pending' | 'announced' | 'undone' | 'unknown' | 'undo_failed' | 'local_only'
+  announceId?: string
+  attempt?: string
+  started?: number
+}
+
+export function activityId(value: unknown, outbox: string, target: string): string | undefined {
+  if (typeof value !== 'string' || !value || value.length > 3072) return
+  try {
+    const url = new URL(value, outbox)
+    if (url.origin !== new URL(outbox).origin || url.username || url.password) return
+    if (url.href === new URL(target).href || url.href === outbox) return
+    return url.href
+  } catch {
+    return
+  }
+}
+
+// A Location header may be the only receipt. The nested object is the
+// original post, never an identifier for the Announce.
+export async function announceReceipt(response: Response, outbox: string, target: string, actor: string) {
+  const location = response.headers.get('location')
+  const body = await response.json().catch(() => null)
+  if (body?.actor && (body.actor.id ?? body.actor) !== actor) return
+  const type = body?.type ?? body?.['@type']
+  if (type && !['Announce', 'as:Announce', 'https://www.w3.org/ns/activitystreams#Announce'].includes(type)) return
+  const id = body?.id ?? body?.['@id']
+  const headerId = location && activityId(location, outbox, target)
+  const bodyId = typeof id === 'string' && /^https?:\/\//i.test(id) && activityId(id, outbox, target)
+  if (location && id && headerId !== bodyId) return
+  return headerId || bodyId || undefined
+}
+
+export function planRepost(
+  active: boolean, desired: boolean, previous: Delivery | undefined, now: number,
+): 'busy' | 'unchanged' | 'announce' | 'undo' | 'local_only' {
+  // A crashed request may already have reached the Pod. Never replay an
+  // Announce simply because the response was lost.
+  if (previous?.state === 'pending' && now - (previous.started ?? 0) < 60_000) return 'busy'
+  if (active === desired) return 'unchanged'
+  if (desired) return 'announce'
+  return previous?.announceId ? 'undo' : 'local_only'
+}
+
+export function repostActivity(actor: string, followers: string, target: string, announceId?: string) {
+  return {
+    '@context': 'https://www.w3.org/ns/activitystreams',
+    type: announceId ? 'Undo' : 'Announce',
+    actor,
+    attributedTo: actor,
+    object: announceId ?? target,
+    to: [followers, 'https://www.w3.org/ns/activitystreams#Public'],
+  }
+}
