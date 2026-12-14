@@ -7,7 +7,7 @@ import apBridgeWebhookPlugin from './routes/apBridgeWebhook'
 import { db } from './db/client'
 import { applyLocaleHeaders, localeFromHeaders, translate } from './i18n'
 import { startAtBridgeRetentionService } from './services/AtBridgeRetentionService'
-import { startApRemoteReconciliationService } from './services/ApRemoteIngestionService'
+import { startApRemoteReconciliationService, startSubjectResolution } from './services/ApRemoteIngestionService'
 import { hydrateUserPodToken } from './services/PodTokenService'
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
 import { isCurrentSessionToken } from './services/jwt'
@@ -95,5 +95,6 @@ console.info(`Listening on port ${process.env.API_PORT}`)
 
 startAtBridgeRetentionService()
 startApRemoteReconciliationService()
+startSubjectResolution()
 
 export type App = typeof app
