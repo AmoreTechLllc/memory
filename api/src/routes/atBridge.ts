@@ -908,7 +908,7 @@ async function queryFeedCandidates(params: {
         apr.quoted_post_uri AS subject_uri,
         COUNT(*)::integer AS quote_count
       FROM ap_remote_posts apr
-      WHERE apr.quoted_post_uri IS NOT NULL
+      WHERE apr.is_public = true AND apr.quoted_post_uri IS NOT NULL
         AND apr.quoted_post_uri IN (SELECT candidate_uri FROM candidate_uris)
       GROUP BY 1
     ) sub

@@ -210,6 +210,8 @@ export const atRecords = table('at_records', {
  * Deduplication is on object_uri (the canonical AP object ID).
  */
 export const apRemotePosts = table('ap_remote_posts', {
+  revisedAt: timestamp('revised_at', { withTimezone: true }),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
   id: serial().primaryKey(),
 
   /** Canonical AP object URI (e.g. https://mastodon.social/users/alice/statuses/123). */
