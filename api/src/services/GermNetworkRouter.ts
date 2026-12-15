@@ -99,7 +99,7 @@ export type RouteOutcome =
 // ---------------------------------------------------------------------------
 
 export interface GermNetworkRouterOptions {
-  /** Base URL of the Memory API, e.g. `http://localhost:8796`. */
+  /** Base URL of the Memory API, e.g. `http://localhost:8794`. */
   memoryApiBase: string
   /**
    * Bearer token injected into the `Authorization` header for service-to-service

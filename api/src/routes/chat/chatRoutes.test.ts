@@ -152,16 +152,15 @@ const ALICE_BOB_WEBID_CONVO_ID = deriveConvoId([ALICE_WEBID, BOB_WEBID])
 function createAuthenticatedChatApp(userDid = ALICE_DID) {
   return new Elysia({ aot: false })
     .use(setupPlugin)
-    // No-op macro so the chatRoutes guard({isSignedIn:true}) resolves without error.
-    // Actual user injection is via onBeforeHandle below, which is guaranteed to fire
-    // for all child-plugin routes with {as:'global'}.
-    .macro({ isSignedIn: (_enabled: boolean) => ({}) })
-    .onBeforeHandle({ as: 'global' }, ({ user }: any) => {
+    // Signs a synthetic user in during derive, before the isSignedIn guard runs.
+    .derive({ as: 'global' }, ({ user }: any) => {
+      user.userId = 1
       user.atprotoDid = userDid
       user.getWebId = () => userDid
       user.endpoint = 'https://pods.example'
       user.userName = 'alice'
       user.token = 'pod-token'
+      return {}
     })
     .use(chatRoutes)
 }
@@ -170,11 +169,6 @@ function unauthenticatedApp() {
   // App where every request is rejected before reaching the route handler.
   return new Elysia({ aot: false })
     .use(setupPlugin)
-    .macro({ isSignedIn: (_enabled: boolean) => ({}) })
-    .onBeforeHandle({ as: 'global' }, ({ set }: any) => {
-      set.status = 401
-      return 'Unauthorized'
-    })
     .use(chatRoutes)
 }
 

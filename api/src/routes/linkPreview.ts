@@ -1,8 +1,10 @@
 import Elysia, { t } from 'elysia'
 import { signedIn } from './elysiaCompat'
 import { fetchLinkPreview } from '../services/LinkPreviewService'
+import setupPlugin from './setup'
 
 const linkPreviewPlugin = new Elysia({ name: 'link-preview' })
+  .use(setupPlugin)
   .get(
     '/link-preview',
     async ({ query, set }) => {

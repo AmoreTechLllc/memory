@@ -1,27 +1,21 @@
 import { Elysia } from 'elysia'
+import { swagger } from '@elysiajs/swagger'
 import { _createPost, _selectUsers } from './types'
 import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin } from './routes'
 import atBridgeWebhookPlugin from './routes/atBridgeWebhook'
 import { xrpcFeedPlugin } from './routes/atBridge'
 import apBridgeWebhookPlugin from './routes/apBridgeWebhook'
 import { db } from './db/client'
-import { applyLocaleHeaders, localeFromHeaders, translate } from './i18n'
 import { startAtBridgeRetentionService } from './services/AtBridgeRetentionService'
 import { startApRemoteReconciliationService, startSubjectResolution } from './services/ApRemoteIngestionService'
-import { hydrateUserPodToken } from './services/PodTokenService'
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
-import { isCurrentSessionToken } from './services/jwt'
+import { signInFromHeaders } from './services/session'
+import { toApiError } from './errors'
+import { API_PREFIX, DOCS_PATH, withApiPrefix } from './apiPrefix'
 
 export { db }
 
 assertTokenVaultReadyForProduction()
-
-async function loadSessionUser(authValue: { user?: unknown } | false | null, user: any) {
-  if (!isCurrentSessionToken(authValue)) return false
-  user.loadUser(JSON.parse(authValue.user))
-  await hydrateUserPodToken(user)
-  return true
-}
 
 const publicRoutes = new Elysia({ aot: false })
   .use(setupPlugin)
@@ -36,32 +30,9 @@ const publicRoutes = new Elysia({ aot: false })
 
 const protectedRoutes = new Elysia({ aot: false })
   .use(setupPlugin)
+  // Signs the user in when a valid token is sent; routes that require it use the isSignedIn macro from setupPlugin.
   .onBeforeHandle(async ({ headers, jwt, user }: any) => {
-    const token = (headers as any)['auth']
-    if (token) {
-      const authValue = await jwt.verify(token)
-      if (authValue) {
-        await loadSessionUser(authValue as { user?: unknown }, user)
-      }
-    }
-  })
-  .macro({
-    isSignedIn: enabled => {
-      if (!enabled) return
-
-      return {
-        async beforeHandle({ headers, jwt, set, user }) {
-          const locale = localeFromHeaders(headers)
-          applyLocaleHeaders(set, locale)
-          const auth = headers.auth
-          const authValue = await jwt.verify(auth)
-          if (!authValue || (!user.userId && !(await loadSessionUser(authValue as { user?: unknown }, user)))) {
-            set.status = 401
-            return translate(locale, 'common.mustBeSignedIn')
-          }
-        }
-      }
-    }
+    await signInFromHeaders(headers, jwt, user)
   })
   .use(postsPlugin)
   .use(atBridgePlugin)
@@ -79,19 +50,52 @@ const protectedRoutes = new Elysia({ aot: false })
   .use(chatPlugin)
   .use(wallPlugin)
 
-export const app = new Elysia({ aot: false })
-  // Top-level health check — used by Docker healthcheck and the Mastopod harness
-  .get('/health', () => ({ status: 'ok', timestamp: new Date().toISOString() }))
+const apiRoutes = new Elysia({ aot: false, prefix: API_PREFIX })
   .use(publicRoutes)
   .use(protectedRoutes)
-  .listen({
-    port: Number(process.env.API_PORT || 8796),
-    // Unified feed aggregation can exceed Bun's short default request timeout
-    // during local cold-start and large replay windows.
-    idleTimeout: 30,
-  })
 
-console.info(`Listening on port ${process.env.API_PORT}`)
+export const app = new Elysia({ aot: false })
+  .use(
+    swagger({
+      path: DOCS_PATH,
+      exclude: ['/health'],
+      documentation: {
+        info: {
+          title: 'Memory API',
+          version: '1.0.0',
+          description:
+            'Backend API for the Memory social app on ActivityPods. Send the session token from ' +
+            'sign-in as `Authorization: Bearer <token>`. Errors use `{ error: { code, message, details? } }`.'
+        },
+        components: {
+          securitySchemes: {
+            bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }
+          }
+        }
+      }
+    })
+  )
+  .onError({ as: 'global' }, ({ code, error, set }) => {
+    const { status, body } = toApiError(code, error)
+    if (status >= 500) console.error('[api] unhandled error', error)
+    set.status = status
+    return body
+  })
+  // Top-level health check — used by Docker healthcheck and the Mastopod harness
+  .get('/health', () => ({ status: 'ok', timestamp: new Date().toISOString() }))
+  .use(apiRoutes)
+
+const port = Number(process.env.API_PORT || 8794)
+
+Bun.serve({
+  port,
+  // Unified feed aggregation can exceed Bun's short default request timeout
+  // during local cold-start and large replay windows.
+  idleTimeout: 30,
+  fetch: request => withApiPrefix(request, req => app.handle(req))
+})
+
+console.info(`Listening on port ${port}`)
 
 startAtBridgeRetentionService()
 startApRemoteReconciliationService()

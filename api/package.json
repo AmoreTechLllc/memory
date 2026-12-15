@@ -28,6 +28,7 @@
   "dependencies": {
     "@elysiajs/cors": "^1.2.0",
     "@elysiajs/jwt": "^1.2.0",
+    "@elysiajs/swagger": "1.2.2",
     "@sinclair/typebox": "^0.34.14",
     "drizzle-orm": "^0.45.2",
     "drizzle-typebox": "^0.2.1",
@@ -35,5 +36,8 @@
     "ky": "^1.7.4",
     "luxon": "^3.5.0",
     "pg": "^8.13.1"
+  },
+  "overrides": {
+    "esbuild": "^0.25.4"
   }
 }
