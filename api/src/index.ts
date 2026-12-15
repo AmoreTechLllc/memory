@@ -9,6 +9,7 @@ import { db } from './db/client'
 import { startAtBridgeRetentionService } from './services/AtBridgeRetentionService'
 import { startApRemoteReconciliationService, startSubjectResolution } from './services/ApRemoteIngestionService'
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
+import { assertJwtSecretReadyForProduction } from './services/jwtSecret'
 import { signInFromHeaders } from './services/session'
 import { toApiError } from './errors'
 import { API_PREFIX, DOCS_PATH, withApiPrefix } from './apiPrefix'
@@ -16,6 +17,7 @@ import { API_PREFIX, DOCS_PATH, withApiPrefix } from './apiPrefix'
 export { db }
 
 assertTokenVaultReadyForProduction()
+assertJwtSecretReadyForProduction()
 
 const publicRoutes = new Elysia({ aot: false })
   .use(setupPlugin)

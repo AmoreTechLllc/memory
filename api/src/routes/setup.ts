@@ -5,8 +5,9 @@ import Elysia from 'elysia'
 import { applyLocaleHeaders, localeFromHeaders, translate } from '../i18n'
 import { apiError } from '../errors'
 import { signInFromHeaders } from '../services/session'
+import { getJwtSecret } from '../services/jwtSecret'
 
-const JWT_SECRET = process.env.JWT_SECRET || 'secret'
+const JWT_SECRET = getJwtSecret()
 
 // Shared by every route module: jwt, CORS, `status`, a per-request `user` and the `isSignedIn` macro.
 const setupPlugin = new Elysia({ name: 'setup' })
