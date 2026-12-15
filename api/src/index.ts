@@ -11,8 +11,8 @@ import { startApRemoteReconciliationService, startSubjectResolution } from './se
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
 import { assertJwtSecretReadyForProduction } from './services/jwtSecret'
 import { signInFromHeaders } from './services/session'
-import { toApiError } from './errors'
-import { API_PREFIX, DOCS_PATH, withApiPrefix } from './apiPrefix'
+import { normalizeErrorResponse, toApiError } from './errors'
+import { API_PREFIX, DOCS_PATH, isProtocolPath, withApiPrefix } from './apiPrefix'
 
 export { db }
 
@@ -67,9 +67,29 @@ export const app = new Elysia({ aot: false })
           version: '1.0.0',
           description:
             'Backend API for the Memory social app on ActivityPods. Send the session token from ' +
-            'sign-in as `Authorization: Bearer <token>`. Errors use `{ error: { code, message, details? } }`.'
+            'sign-in as `Authorization: Bearer <token>`. Every 4xx and 5xx response has the body ' +
+            '`{ error: { code, message, details? } }` (schema `ApiError`), even where a route lists its error ' +
+            'response as a string. The Mastodon-compatible `/api/v1`, `/oauth`, `/xrpc` and webhook paths keep ' +
+            'their own protocol error formats.'
         },
         components: {
+          schemas: {
+            ApiError: {
+              type: 'object',
+              required: ['error'],
+              properties: {
+                error: {
+                  type: 'object',
+                  required: ['code', 'message'],
+                  properties: {
+                    code: { type: 'string', example: 'UNAUTHORIZED' },
+                    message: { type: 'string', example: 'You must be signed in to do that' },
+                    details: {}
+                  }
+                }
+              }
+            }
+          },
           securitySchemes: {
             bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }
           }
@@ -87,6 +107,12 @@ export const app = new Elysia({ aot: false })
   .get('/health', () => ({ status: 'ok', timestamp: new Date().toISOString() }))
   .use(apiRoutes)
 
+// Every app error leaves in the standard body; protocol paths keep their own error formats.
+export async function handleRequest(request: Request): Promise<Response> {
+  const response = await withApiPrefix(request, req => app.handle(req))
+  return isProtocolPath(new URL(request.url).pathname) ? response : normalizeErrorResponse(response)
+}
+
 const port = Number(process.env.API_PORT || 8794)
 
 Bun.serve({
@@ -94,7 +120,7 @@ Bun.serve({
   // Unified feed aggregation can exceed Bun's short default request timeout
   // during local cold-start and large replay windows.
   idleTimeout: 30,
-  fetch: request => withApiPrefix(request, req => app.handle(req))
+  fetch: handleRequest
 })
 
 console.info(`Listening on port ${port}`)

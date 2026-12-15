@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { apiError, toApiError } from './errors'
-import { withApiPrefix } from './apiPrefix'
+import { apiError, normalizeErrorResponse, toApiError } from './errors'
+import { isProtocolPath, withApiPrefix } from './apiPrefix'
 import { sessionTokenFromHeaders } from './services/jwt'
 
 describe('sessionTokenFromHeaders', () => {
@@ -83,5 +83,55 @@ describe('withApiPrefix', () => {
   test('does not treat lookalike paths as versioned', async () => {
     const response = await withApiPrefix(new Request('http://api/v10/x'), echo)
     expect(await response.text()).toBe('/v1/v10/x')
+  })
+})
+
+describe('normalizeErrorResponse', () => {
+  const run = async (response: Response) => {
+    const out = await normalizeErrorResponse(response)
+    return { status: out.status, type: out.headers.get('content-type'), body: await out.json() }
+  }
+
+  test('wraps a plain-text error', async () => {
+    expect(await run(new Response('That profile was not found', { status: 404 }))).toEqual({
+      status: 404,
+      type: 'application/json; charset=utf-8',
+      body: apiError('NOT_FOUND', 'That profile was not found')
+    })
+  })
+
+  test('wraps a legacy { error } body and keeps extra fields as details', async () => {
+    const legacy = Response.json({ error: 'Already a member', convoId: 'c1' }, { status: 409 })
+    expect((await run(legacy)).body).toEqual(apiError('CONFLICT', 'Already a member', { convoId: 'c1' }))
+  })
+
+  test('leaves a standard error body unchanged', async () => {
+    const standard = apiError('UNAUTHORIZED', 'You must be signed in to do that')
+    expect((await run(Response.json(standard, { status: 401 }))).body).toEqual(standard)
+  })
+
+  test('gives an empty error a message from its status', async () => {
+    expect((await run(new Response(null, { status: 503 }))).body).toEqual(apiError('SERVICE_UNAVAILABLE', 'SERVICE_UNAVAILABLE'))
+  })
+
+  test('keeps headers such as Deprecation', async () => {
+    const out = await normalizeErrorResponse(new Response('x', { status: 400, headers: { Deprecation: 'true' } }))
+    expect(out.headers.get('Deprecation')).toBe('true')
+  })
+
+  test('does not touch successes or non-text bodies', async () => {
+    const ok = Response.json({ fine: true })
+    expect(await normalizeErrorResponse(ok)).toBe(ok)
+    const image = new Response(new Uint8Array([1, 2]), { status: 415, headers: { 'content-type': 'image/png' } })
+    expect(await normalizeErrorResponse(image)).toBe(image)
+  })
+})
+
+describe('isProtocolPath', () => {
+  test('matches protocol paths with or without /v1', () => {
+    for (const path of ['/api/v1/accounts/verify_credentials', '/v1/api/v1/profile', '/xrpc/x', '/v1/at/webhook/ingress']) {
+      expect(isProtocolPath(path)).toBe(true)
+    }
+    for (const path of ['/v1/bookmarks', '/bookmarks', '/v1/at/feed', '/apiary']) expect(isProtocolPath(path)).toBe(false)
   })
 })
