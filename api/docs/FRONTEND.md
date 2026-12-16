@@ -164,19 +164,11 @@ bun run dev            # http://localhost:8794, docs at /docs
 
 Create test users through `POST /v1/signup` against the local pod provider; they exist only on your machine.
 
-## Known limits and open pull requests
+## Known limits
 
-Some behaviour in this guide depends on pull requests that were open when it was written. Build for the behaviour described here; until each one merges, `master` behaves as its last column says. Remove a row once its pull request merges.
+Plan around these when designing screens:
 
-| Pull request | What it brings | Until it merges |
-| --- | --- | --- |
-| [AmoreTechLllc/memory#77](https://github.com/AmoreTechLllc/memory/pull/77) | Expiring sessions, working logout, `expiresAt`, the sign-up and sign-in error codes, the 400 for bad JSON, `CORS_ORIGINS` | Tokens never expire, logout doesn't end a session, and taken usernames come back as 500 |
-| [Lawhacknifemi/activitypods-demo-bridge#1](https://github.com/Lawhacknifemi/activitypods-demo-bridge/pull/1) | Bluesky writes no longer wait on the event stream | When the event stream is down, a like or reply on a Bluesky post can take about 13 seconds |
-
-**Gaps the frontend should plan around**
-
-- **Feed paging:** `cursor=start` works once [AmoreTechLllc/memory#78](https://github.com/AmoreTechLllc/memory/pull/78) merges; its branch is `fix/feed-cursor-paging`. Until then, page with `limit` and `offset`. Threads page by cursor normally.
 - **Like counts:** feed like counts leave out likes that arrive from ActivityPub.
-- **Older accounts:** accounts whose Bluesky identity was created before [Lawhacknifemi/activitypods-demo-bridge#2](https://github.com/Lawhacknifemi/activitypods-demo-bridge/pull/2) merged won't have it linked until a one-time backfill runs.
+- **Older accounts:** accounts whose Bluesky identity was created before [Lawhacknifemi/activitypods-demo-bridge#2](https://github.com/Lawhacknifemi/activitypods-demo-bridge/pull/2) merged won't have it linked until a one-time backfill runs. For them, `user.atprotoDid` stays `null`, and actions on Bluesky posts stay in the app.
 - **Account management:** there are no routes for password reset, changing a password, email verification or deleting an account. Ask the backend team before designing those screens.
 - **Error codes:** routes other than sign-up and sign-in return codes based on the HTTP status only, such as `BAD_REQUEST` and `CONFLICT`; rely on `message` for the detail.
