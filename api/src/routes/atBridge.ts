@@ -234,6 +234,9 @@ function encodeFeedCursor(row: UnifiedFeedRow): string | null {
   return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
 }
 
+/** The cursor value that asks /feed for its first page in cursor mode. */
+export const FEED_CURSOR_START = 'start'
+
 function decodeFeedCursor(cursor: string | undefined): FeedCursorPayload | null {
   if (!cursor) return null
 
@@ -1699,6 +1702,17 @@ function preferDifferentAuthor(
   return items.splice(nextIndex, 1)[0]
 }
 
+// Removes and returns the first post not by lastAuthor, or undefined when every post is theirs.
+function takeDifferentAuthor(items: UnifiedFeedRow[], lastAuthor: string): UnifiedFeedRow | undefined {
+  const index = items.findIndex(item => item.authorWebId !== lastAuthor)
+  return index === -1 ? undefined : items.splice(index, 1)[0]
+}
+
+// Newest first, ties by id: the order a feed cursor compares with (isBeforeFeedCursor).
+function compareFeedRowsNewestFirst(a: UnifiedFeedRow, b: UnifiedFeedRow): number {
+  return feedSortTimestamp(b) - feedSortTimestamp(a) || b.id - a.id
+}
+
 function buildBalancedFeed(
   items: UnifiedFeedRow[],
   limit: number,
@@ -1740,7 +1754,8 @@ function buildBalancedFeed(
 
     // Prevent long consecutive runs from a single author where possible.
     if (lastAuthor && picked.authorWebId === lastAuthor && sameAuthorRun >= 2) {
-      const alternate = preferDifferentAuthor(secondary, lastAuthor)
+      // Only a post by someone else breaks the run; otherwise the run continues in order.
+      const alternate: UnifiedFeedRow | undefined = takeDifferentAuthor(secondary, lastAuthor)
       if (alternate) {
         if (picked.source === 'activitypods') apQueue.unshift(picked)
         else atQueue.unshift(picked)
@@ -1793,7 +1808,7 @@ const recordsQuery = t.Object({
 const feedQuery = t.Object({
   limit: t.Integer({ default: 20, maximum: 50, minimum: 1 }),
   offset: t.Integer({ default: 0, minimum: 0 }),
-  cursor: t.Optional(t.String({ minLength: 1, maxLength: 512 })),
+  cursor: t.Optional(t.String({ minLength: 1, maxLength: 512, description: '`start` for the first page, then the previous response\'s `nextCursor`' })),
   source: t.Optional(t.Union([t.Literal('activitypods'), t.Literal('atproto'), t.Literal('all')])),
   hashtag: t.Optional(t.String({ minLength: 2, maxLength: 65 })),
   mode: t.Optional(t.Union([t.Literal('chronological'), t.Literal('balanced'), t.Literal('following')])),
@@ -1849,8 +1864,15 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/feed',
-    async ({ query: { limit, offset, cursor, source, hashtag, mode, apWeight, atWeight, excludeViewed, since }, user }) => {
+    async ({ query: { limit, offset, cursor, source, hashtag, mode, apWeight, atWeight, excludeViewed, since }, user, status }) => {
       const feedStartTime = Date.now()
+      // cursor=start begins cursor paging from the newest item; any other cursor must be one this route issued.
+      const startsCursorPaging = cursor === FEED_CURSOR_START
+      const keysetCursor = startsCursorPaging ? null : decodeFeedCursor(cursor)
+      if (cursor && !startsCursorPaging && !keysetCursor) {
+        return status(400, 'That feed cursor is not valid. Start again with cursor=start.')
+      }
+      const useCursorPaging = startsCursorPaging || keysetCursor !== null
       try {
         console.log('[AT Bridge /feed] Request started', { limit, offset, cursor: !!cursor, source, hashtag, mode })
 
@@ -1858,8 +1880,6 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const timelineMode: TimelineMode = mode ?? 'balanced'
         const normalizedApWeight = apWeight ?? 50
         const normalizedAtWeight = atWeight ?? 50
-        const keysetCursor = decodeFeedCursor(cursor)
-        const useCursorPaging = keysetCursor !== null
         // Keep the initial candidate window modest for local dev responsiveness.
         const fetchLimit = useCursorPaging
           ? Math.min(300, Math.max(60, limit * 6))
@@ -1938,20 +1958,27 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           }
         }
 
-        const cursorScopedResults = useCursorPaging
-          ? postViewershipResults.filter(row => isBeforeFeedCursor(row, keysetCursor!))
+        const cursorScopedResults = keysetCursor
+          ? postViewershipResults.filter(row => isBeforeFeedCursor(row, keysetCursor))
           : postViewershipResults
 
-        const rawPage = timelineMode === 'chronological' || timelineMode === 'following' || source === 'activitypods' || source === 'atproto'
-          ? (useCursorPaging
-            ? cursorScopedResults.slice(0, limit + 1)
-            : cursorScopedResults.slice(offset, offset + limit))
-          : (useCursorPaging
-            ? buildBalancedFeed(cursorScopedResults, limit + 1, 0, normalizedApWeight, normalizedAtWeight)
-            : buildBalancedFeed(cursorScopedResults, limit, offset, normalizedApWeight, normalizedAtWeight))
+        // Chronological views keep the order as it is; the balanced view mixes sources and spaces out authors.
+        const keepsOrder = timelineMode === 'chronological' || timelineMode === 'following' || source === 'activitypods' || source === 'atproto'
+        // A cursor marks a point in time, so in cursor mode a page is the next posts by time, mixed only within
+        // the page: mixing across pages would push posts behind the cursor, where they would never be shown.
+        const rawPage = useCursorPaging
+          ? [...cursorScopedResults].sort(compareFeedRowsNewestFirst).slice(0, limit + 1)
+          : keepsOrder
+            ? cursorScopedResults.slice(offset, offset + limit)
+            : buildBalancedFeed(cursorScopedResults, limit, offset, normalizedApWeight, normalizedAtWeight)
 
         const hasMore = useCursorPaging ? rawPage.length > limit : false
-        const output = useCursorPaging ? rawPage.slice(0, limit) : rawPage
+        const pageRows = useCursorPaging ? rawPage.slice(0, limit) : rawPage
+        const output = useCursorPaging && !keepsOrder
+          ? buildBalancedFeed(pageRows, pageRows.length, 0, normalizedApWeight, normalizedAtWeight)
+          : pageRows
+        // The oldest post on the page, by the same order the cursor compares with.
+        const cursorRow = useCursorPaging ? pageRows[pageRows.length - 1] : undefined
 
         let metricsByRootUri = new Map<string, ViewerThreadMetrics>()
         try {
@@ -1966,8 +1993,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
 
         const finalOutput = applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse)
-        const nextCursor = useCursorPaging && hasMore && output.length > 0
-          ? encodeFeedCursor(output[output.length - 1])
+        const nextCursor = useCursorPaging && hasMore && cursorRow
+          ? encodeFeedCursor(cursorRow)
           : null
 
         const totalDuration = Date.now() - feedStartTime
@@ -1999,7 +2026,13 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
     },
     {
       query: feedQuery,
-      detail: { description: 'Returns a unified feed of ActivityPods and AT Protocol posts' },
+      detail: {
+        description:
+          'Returns a unified feed of ActivityPods and AT Protocol posts. Two ways to page: ' +
+          'with `limit` and `offset`, the response is a plain array; with `cursor=start` for the first page, ' +
+          'the response is `{ items, nextCursor, hasMore }` and each next page passes `nextCursor` back as `cursor`. ' +
+          'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400.'
+      },
       ...signedIn,
     },
   )

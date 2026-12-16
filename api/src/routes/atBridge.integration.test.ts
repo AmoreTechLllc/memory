@@ -66,6 +66,53 @@ function createAuthenticatedTestApp() {
     .use(atBridgePlugin)
 }
 
+type FeedPage = { items: Array<{ content: string }>, nextCursor: string | null, hasMore: boolean }
+
+function feedRow(n: number, author: string): Record<string, unknown> {
+  return {
+    id: 200 + n,
+    content: `Post ${n}`,
+    hashtags: [],
+    post_type: 'note',
+    title: null,
+    summary: null,
+    canonical_url: null,
+    created_at: new Date(Date.UTC(2026, 3, 28, 12, n)),
+    is_public: true,
+    author_id: null,
+    author_name: author,
+    author_web_id: author,
+    author_provider_endpoint: '',
+    source: 'atproto',
+    at_uri: `at://${author}/app.bsky.feed.post/p${n}`,
+    object_uri: null,
+    reply_parent_uri: null,
+    reply_root_uri: null,
+    candidate_uri: `at://${author}/app.bsky.feed.post/p${n}`,
+    thread_parent_author_id: null,
+    thread_root_author_id: null,
+    thread_reply_count: 0,
+    thread_participant_count: 0,
+    thread_last_activity_at: null,
+    like_count: 0,
+    quote_count: 0,
+  }
+}
+
+// Follows nextCursor from cursor=start to the last page.
+async function walkFeed(app: { handle: (request: Request) => Promise<Response> }, query: string): Promise<FeedPage[]> {
+  const pages: FeedPage[] = []
+  let cursor: string | null = 'start'
+  while (cursor && pages.length < 20) {
+    const response = await app.handle(new Request(`http://localhost/at/feed?${query}&cursor=${encodeURIComponent(cursor)}`))
+    expect(response.status).toBe(200)
+    const page = await response.json() as FeedPage
+    pages.push(page)
+    cursor = page.nextCursor
+  }
+  return pages
+}
+
 describe('atBridge integration: GET /at/feed', () => {
   let restoreDb: (() => void) | null = null
 
@@ -227,5 +274,54 @@ describe('atBridge integration: GET /at/feed', () => {
     expect(Array.isArray(payload)).toBe(true)
     expect(payload).toHaveLength(1)
     expect(payload[0]?.quoteCount).toBe(3)
+  })
+
+  it('pages with cursor=start and nextCursor until the end, without repeats', async () => {
+    const rows = [5, 4, 3, 2, 1].map(n => feedRow(n, 'did:plc:alice'))
+    const dbMock = mockDbForFeed(rows)
+    restoreDb = dbMock.restore
+    const app = createAuthenticatedTestApp()
+
+    const pages = await walkFeed(app, 'mode=chronological&limit=2')
+    expect(pages.map(page => page.items.map(item => item.content))).toEqual([
+      ['Post 5', 'Post 4'],
+      ['Post 3', 'Post 2'],
+      ['Post 1'],
+    ])
+    expect(pages.map(page => page.hasMore)).toEqual([true, true, false])
+  })
+
+  it('balanced cursor pages show every post once, even when author spacing reorders them', async () => {
+    // Alice posts in a run; spacing her out used to push her posts behind the cursor.
+    const rows = [9, 8, 7, 6, 5, 4, 3, 2, 1].map(n => feedRow(n, n % 3 === 0 ? 'did:plc:bob' : 'did:plc:alice'))
+    const dbMock = mockDbForFeed(rows)
+    restoreDb = dbMock.restore
+    const app = createAuthenticatedTestApp()
+
+    for (const limit of [2, 3, 4]) {
+      const shown = (await walkFeed(app, `mode=balanced&limit=${limit}`)).flatMap(page => page.items.map(item => item.content))
+      expect(shown).toHaveLength(9)
+      expect(new Set(shown).size).toBe(9)
+    }
+  })
+
+  it('balanced offset pages keep a single author\'s posts in order', async () => {
+    const dbMock = mockDbForFeed([5, 4, 3, 2, 1].map(n => feedRow(n, 'did:plc:alice')))
+    restoreDb = dbMock.restore
+    const app = createAuthenticatedTestApp()
+
+    const response = await app.handle(new Request('http://localhost/at/feed?limit=10&offset=0&mode=balanced'))
+    const items = await response.json() as Array<{ content: string }>
+    expect(items.map(item => item.content)).toEqual(['Post 5', 'Post 4', 'Post 3', 'Post 2', 'Post 1'])
+  })
+
+  it('answers 400 for a cursor it did not issue', async () => {
+    const dbMock = mockDbForFeed([])
+    restoreDb = dbMock.restore
+    const app = createAuthenticatedTestApp()
+
+    const response = await app.handle(new Request('http://localhost/at/feed?limit=2&cursor=not-a-cursor'))
+    expect(response.status).toBe(400)
+    expect(dbMock.getExecuteCalls()).toBe(0)
   })
 })
