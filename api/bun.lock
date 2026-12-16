@@ -21,6 +21,7 @@
         "@types/luxon": "^3.4.2",
         "@types/pg": "^8.11.11",
         "drizzle-kit": "^0.31.10",
+        "marked": "15.0.12",
         "prettier-plugin-tailwindcss": "^0.6.11",
         "typescript": "^5.7.3",
       },
@@ -144,6 +145,8 @@
     "ky": ["ky@1.7.4", "", {}, ""],
 
     "luxon": ["luxon@3.5.0", "", {}, ""],
+
+    "marked": ["marked@15.0.12", "", { "bin": { "marked": "bin/marked.js" } }, "sha512-8dD6FusOQSrpv9Z1rdNMdlSgQOIP880DHqnohobOmYLElGEqAL/JvxvuxZO16r4HtjTlfPRDC1hbvxC9dPN2nA=="],
 
     "memoirist": ["memoirist@0.2.0", "", {}, ""],
 

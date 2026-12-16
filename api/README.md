@@ -14,6 +14,12 @@ bun run index.ts
 
 This project was created using `bun init` in bun v1.1.45. [Bun](https://bun.sh) is a fast all-in-one JavaScript runtime.
 
+## Docs for frontend developers
+
+- **Guide:** [docs/FRONTEND.md](docs/FRONTEND.md) covers sign-in, sessions, errors, feeds and media. Update it in the same pull request as any API change it describes.
+- **API reference:** any running API serves it at `/docs`, and the OpenAPI file at `/docs/json`.
+- **Docs site:** `bun run docs:build` writes both to `docs-site/` as static pages. The `API docs site` workflow publishes them to GitHub Pages on every merge to `master`, once Pages is enabled for the repo (Settings → Pages → Source: GitHub Actions).
+
 ## Database migrations
 
 Migrations live in `drizzle/` and start from one baseline, `0000_baseline.sql`.
