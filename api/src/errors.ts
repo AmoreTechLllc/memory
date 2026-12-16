@@ -108,3 +108,19 @@ export async function normalizeErrorResponse(response: Response): Promise<Respon
     headers
   })
 }
+
+// A 400 for an app request whose JSON body does not parse; null when the body is fine or not JSON.
+// Elysia reports a bad body as a bare SyntaxError, which would otherwise become a 500.
+export async function invalidJsonResponse(request: Request): Promise<Response | null> {
+  if (request.method === 'GET' || request.method === 'HEAD') return null
+  const contentType = request.headers.get('content-type') ?? ''
+  if (!/^application\/([a-z.+-]*\+)?json\b/i.test(contentType)) return null
+  const text = await request.clone().text()
+  if (!text.trim()) return null
+  try {
+    JSON.parse(text)
+    return null
+  } catch {
+    return Response.json(apiError('BAD_REQUEST', 'The request body is not valid JSON'), { status: 400 })
+  }
+}

@@ -318,3 +318,33 @@ function extractHandle(values: string[]): string | null {
   }
   return null
 }
+
+const LINK_RETRY_MS = 60_000
+const lastLinkAttempt = new Map<number, number>()
+
+/**
+ * Links a signed-in user's ATProto identity in the background when it is still missing.
+ * ActivityPods creates the DID after sign-up, so the first attempt often finds nothing;
+ * this retries at most once a minute per user and never delays the request.
+ */
+export function linkAtprotoIdentityInBackground(
+  user: { userId?: number | null, atprotoDid?: string | null, webId?: string | null, token?: string | null },
+  now = Date.now(),
+): boolean {
+  const userId = user.userId
+  if (!userId || user.atprotoDid || !user.webId || !user.token) return false
+  const last = lastLinkAttempt.get(userId)
+  if (last !== undefined && now - last < LINK_RETRY_MS) return false
+  lastLinkAttempt.set(userId, now)
+
+  const webId = user.webId
+  const token = user.token
+  void (async () => {
+    const [dbUser] = await db.select().from(users).where(eq(users.id, userId)).limit(1)
+    if (!dbUser || dbUser.atprotoDid) return
+    await syncAtprotoIdentity(dbUser, webId, token)
+  })().catch(error => {
+    console.warn('[WebIdProfileService] Background ATProto link failed:', String(error))
+  })
+  return true
+}
