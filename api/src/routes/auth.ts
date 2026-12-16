@@ -11,7 +11,7 @@ import { eq } from "drizzle-orm"
 import Elysia, { t } from "elysia"
 import { db } from "../db/client"
 import setupPlugin from "./setup"
-import { getTokenObject, isCurrentSessionToken } from "../services/jwt"
+import { getTokenObject, isCurrentSessionToken, sessionTokenFromHeaders } from "../services/jwt"
 import User from "../decorater/User"
 import { syncAtprotoIdentity } from '../services/WebIdProfileService'
 import { localeFromHeaders, translate } from "../i18n"
@@ -44,7 +44,7 @@ const authPlugin = new Elysia({name: 'auth'})
         return message
       }
       const locale = localeFromHeaders(headers)
-      const auth = headers.auth
+      const auth = sessionTokenFromHeaders(headers)
       // check if user is already logged in
       if (auth && isCurrentSessionToken(await jwt.verify(auth))) {
         return status(204, translate(locale, 'auth.alreadyLoggedIn'))
@@ -140,7 +140,7 @@ const authPlugin = new Elysia({name: 'auth'})
         return message
       }
       const locale = localeFromHeaders(headers)
-      const auth = headers.auth
+      const auth = sessionTokenFromHeaders(headers)
       // check if user is already logged in
       if (auth && isCurrentSessionToken(await jwt.verify(auth))) {
         return translate(locale, 'auth.alreadyLoggedIn')

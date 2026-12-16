@@ -1,6 +1,6 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { announceReceipt, planRepost, repostActivity } from './repostDelivery.ts'
+import { activityReceipt, announceReceipt, engagementActivity, planRepost, repostActivity } from './repostDelivery.ts'
 
 const actor = 'https://pod.example/alice'
 const outbox = actor + '/outbox'
@@ -45,4 +45,21 @@ test('only undoes known receipts, including explicit retry after rejection', () 
   assert.equal(planRepost(true, false, undefined, 0), 'local_only')
   assert.equal(planRepost(true, false, { state: 'unknown' }, 0), 'local_only')
   assert.equal(planRepost(true, false, { state: 'undo_failed', announceId: id }, 0), 'undo')
+})
+
+test('likes use the same receipts, but only accept a Like', async () => {
+  const like = (data: unknown) => activityReceipt(new Response(JSON.stringify(data)), outbox, target, actor, 'like')
+  assert.equal(await like({ id, type: 'Like', actor, object: target }), id)
+  assert.equal(await like({ id, type: 'https://www.w3.org/ns/activitystreams#Like', actor }), id)
+  assert.equal(await like({ id, type: 'Announce', actor, object: target }), undefined)
+  assert.equal(await receipt({ id, type: 'Like', actor, object: target }), undefined)
+})
+
+test('a Like and its Undo keep the same recipients as a repost', () => {
+  const add = engagementActivity('like', actor, actor + '/followers', target)
+  const undo = engagementActivity('like', actor, actor + '/followers', target, id)
+  assert.equal(add.type, 'Like')
+  assert.equal(add.object, target)
+  assert.deepEqual(undo, { ...add, type: 'Undo', object: id })
+  assert.deepEqual(add.to, repostActivity(actor, actor + '/followers', target).to)
 })

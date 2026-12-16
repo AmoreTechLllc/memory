@@ -14,6 +14,26 @@ bun run index.ts
 
 This project was created using `bun init` in bun v1.1.45. [Bun](https://bun.sh) is a fast all-in-one JavaScript runtime.
 
+## Database migrations
+
+Migrations live in `drizzle/` and start from one baseline, `0000_baseline.sql`.
+Older migration files are in `migrations-archive/` for history only.
+
+- **New database:** `DB_URL=... bun run drizzle:migrate`
+- **Existing database** (built before the baseline): run these once, in order.
+  `drizzle:push` brings the database up to the current schema and asks before
+  any destructive change; `db:adopt-baseline` then records the baseline as
+  applied. It refuses an empty database or one that is missing a baseline table.
+
+  ```bash
+  DB_URL=... bun run drizzle:push
+  DB_URL=... bun run db:adopt-baseline
+  ```
+
+  After that, use `drizzle:migrate` as for a new database.
+- **Changing the schema:** edit `src/db/*.ts`, then `bun run drizzle:generate`
+  to add a migration.
+
 ## ActivityPods Notification Interop
 
 The API exposes ActivityPods interoperability resources and notification webhook endpoints used by Memory app registration and inbox notification delivery.
@@ -22,7 +42,7 @@ The API exposes ActivityPods interoperability resources and notification webhook
 
 - `API_URL`: public URL of the Memory API (used in app metadata and webhook callback URLs).
 - `FRONTEND_URL`: public URL of the Memory frontend (used for authorization callback endpoint metadata).
-- `JWT_SECRET`: used to sign local Memory JWTs and, by default, webhook callback signatures.
+- `JWT_SECRET`: used to sign local Memory JWTs and, by default, webhook callback signatures. Required when `NODE_ENV=production`: the API refuses to start if it is missing, shorter than 32 characters, or a placeholder from this repo. Generate one with `openssl rand -base64 48`.
 - `ACTIVITYPODS_WEBHOOK_SECRET` (optional, recommended): dedicated secret for webhook callback signatures.
 - `ACTIVITYPODS_ENABLE_REGISTRATION_RESET_FALLBACK` (optional, default `false`): guarded self-healing fallback for persistent app-registration staleness.
 - `EXPECTED_FRONTEND_SESSION_MAX_AGE_MS` (optional, default `28800000`): expected frontend trusted-session max age surfaced by notification status.

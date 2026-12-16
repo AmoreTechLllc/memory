@@ -1,0 +1,258 @@
+import { test } from 'bun:test'
+import assert from 'node:assert/strict'
+import { eq, inArray, like } from 'drizzle-orm'
+import User from '../decorater/User'
+import { db } from '../db/client'
+import { atPosts, atRecords } from '../db/atBridgeSchema'
+import { changeLike, changeRepost, queryFeedCandidates } from './atBridge'
+import { replyToAtPost } from './reply'
+
+const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
+
+type Call = { method: string, path: string, body?: { record?: Record<string, any> } }
+
+// ActivityPods' record routes: POST creates under the given key, DELETE removes; both need the user's token.
+function fakeActivityPods() {
+  const calls: Call[] = []
+  const repo = new Set<string>()
+  const fail = { create: false, createAfterWrite: false, delete: false }
+  const server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch(request) {
+      const path = decodeURIComponent(new URL(request.url).pathname)
+      const body = request.method === 'POST' ? await request.json() as Call['body'] : undefined
+      calls.push({ method: request.method, path, body })
+      if (request.headers.get('authorization') !== 'Bearer fixture') return new Response(null, { status: 401 })
+      const match = /^\/atproto\/record\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path)
+      if (!match) return new Response(null, { status: 404 })
+      const uri = `at://${match[1]}/${match[2]}/${match[3]}`
+      if (request.method === 'POST') {
+        if (fail.create) return new Response(null, { status: 500 })
+        repo.add(uri)
+        if (fail.createAfterWrite) return new Response(null, { status: 502 })
+        return Response.json({ uri, cid: 'bafyreply' + match[3] }, { status: 201 })
+      }
+      if (request.method === 'DELETE') {
+        if (fail.delete) return new Response(null, { status: 500 })
+        if (!repo.delete(uri)) return Response.json({ error: 'RECORD_NOT_FOUND' }, { status: 404 })
+        return Response.json({ ok: true })
+      }
+      return new Response(null, { status: 405 })
+    },
+  })
+  const user = new User()
+  user.endpoint = server.url.origin
+  user.userName = 'alice'
+  user.token = 'fixture'
+  user.atprotoDid = `did:plc:alice${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+  return { calls, repo, fail, server, user }
+}
+
+const recordCalls = (calls: Call[]) => calls.filter(call => call.path.startsWith('/atproto/record/'))
+
+async function blueskyPost(fields: {
+  replyParentUri?: string, replyRootUri?: string, cid?: string | null, embeds?: unknown
+} = {}) {
+  const did = `did:plc:bob${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+  const rkey = '3kpost' + crypto.randomUUID().slice(0, 6)
+  const atUri = `at://${did}/app.bsky.feed.post/${rkey}`
+  await db.insert(atPosts).values({
+    authorDid: did, rkey, atUri, cid: fields.cid === undefined ? 'bafy' + rkey : fields.cid,
+    content: 'fixture', isPublic: true, createdAt: new Date(),
+    replyParentUri: fields.replyParentUri ?? null, replyRootUri: fields.replyRootUri ?? null,
+    embeds: fields.embeds ?? null,
+  })
+  return atUri
+}
+
+async function cleanup(user: User, postUris: string[]) {
+  await db.delete(atRecords).where(like(atRecords.authorDid, user.atprotoDid!))
+  await db.delete(atPosts).where(inArray(atPosts.atUri, postUris))
+  await db.delete(atPosts).where(eq(atPosts.authorDid, user.atprotoDid!))
+}
+
+integration('a like on a Bluesky post creates a like record with the post\'s CID, and unlike deletes it', async () => {
+  const ap = fakeActivityPods()
+  const post = await blueskyPost()
+  try {
+    const liked = await changeLike(ap.user, post, true)
+    assert.ok('result' in liked)
+    assert.equal(liked.result.delivery, 'announced')
+    assert.equal(liked.result.nativeDelivered, true)
+    const [create] = recordCalls(ap.calls)
+    assert.equal(create.method, 'POST')
+    assert.match(create.path, new RegExp(`^/atproto/record/${ap.user.atprotoDid}/app\\.bsky\\.feed\\.like/[2-7a-z]{13}$`))
+    assert.deepEqual(create.body?.record?.subject, { uri: post, cid: 'bafy' + post.split('/').pop() })
+    assert.equal(create.body?.record?.$type, 'app.bsky.feed.like')
+
+    const unliked = await changeLike(ap.user, post, false)
+    assert.ok('result' in unliked)
+    assert.equal(unliked.result.liked, false)
+    assert.equal(unliked.result.delivery, 'undone')
+    const del = recordCalls(ap.calls)[1]
+    assert.deepEqual([del.method, del.path], ['DELETE', create.path])
+    assert.equal(ap.repo.size, 0)
+  } finally {
+    ap.server.stop(true)
+    await cleanup(ap.user, [post])
+  }
+})
+
+integration('concurrent likes create one record; a repost uses app.bsky.feed.repost', async () => {
+  const ap = fakeActivityPods()
+  const post = await blueskyPost()
+  try {
+    await Promise.all([changeLike(ap.user, post, true), changeLike(ap.user, post, true)])
+    const repost = await changeRepost(ap.user, post, true)
+    assert.ok('result' in repost && repost.result.nativeAnnounced)
+    const creates = recordCalls(ap.calls).filter(call => call.method === 'POST')
+    assert.deepEqual(creates.map(call => call.path.split('/')[4]), ['app.bsky.feed.like', 'app.bsky.feed.repost'])
+  } finally {
+    ap.server.stop(true)
+    await cleanup(ap.user, [post])
+  }
+})
+
+integration('a like whose reply was lost can still be removed, even after the post leaves the cache', async () => {
+  const ap = fakeActivityPods()
+  const post = await blueskyPost()
+  try {
+    ap.fail.createAfterWrite = true
+    const liked = await changeLike(ap.user, post, true)
+    assert.ok('result' in liked)
+    assert.equal(liked.result.delivery, 'unknown')
+    assert.equal(liked.result.liked, true)
+    assert.equal(ap.repo.size, 1)
+
+    await db.delete(atPosts).where(eq(atPosts.atUri, post))
+    const unliked = await changeLike(ap.user, post, false)
+    assert.ok('result' in unliked && unliked.result.delivery === 'undone')
+    const [create, del] = recordCalls(ap.calls)
+    assert.deepEqual([del.method, del.path], ['DELETE', create.path])
+    assert.equal(ap.repo.size, 0)
+  } finally {
+    ap.server.stop(true)
+    await cleanup(ap.user, [post])
+  }
+})
+
+integration('a failed delete keeps the like; a record already gone counts as removed', async () => {
+  const ap = fakeActivityPods()
+  const post = await blueskyPost()
+  try {
+    await changeLike(ap.user, post, true)
+    ap.fail.delete = true
+    assert.ok('failed' in await changeLike(ap.user, post, false))
+    const [row] = await db.select().from(atRecords).where(eq(atRecords.authorDid, ap.user.atprotoDid!))
+    assert.equal(row.isActive, true)
+
+    ap.fail.delete = false
+    ap.repo.clear()
+    const unliked = await changeLike(ap.user, post, false)
+    assert.ok('result' in unliked && unliked.result.delivery === 'undone' && !unliked.result.liked)
+  } finally {
+    ap.server.stop(true)
+    await cleanup(ap.user, [post])
+  }
+})
+
+integration('without a Bluesky identity or a known CID, likes stay in the app', async () => {
+  const ap = fakeActivityPods()
+  const unknownCid = await blueskyPost({ cid: null })
+  const post = await blueskyPost()
+  try {
+    const noCid = await changeLike(ap.user, unknownCid, true)
+    assert.ok('result' in noCid && noCid.result.delivery === 'local_only' && noCid.result.liked)
+
+    const withoutDid = new User()
+    withoutDid.endpoint = ap.user.endpoint
+    withoutDid.userName = 'carol' + crypto.randomUUID().slice(0, 6)
+    withoutDid.token = 'fixture'
+    const noDid = await changeLike(withoutDid, post, true)
+    assert.ok('result' in noDid && noDid.result.delivery === 'local_only')
+    await db.delete(atRecords).where(eq(atRecords.authorDid, withoutDid.getWebId()))
+    assert.equal(recordCalls(ap.calls).length, 0)
+  } finally {
+    ap.server.stop(true)
+    await cleanup(ap.user, [unknownCid, post])
+  }
+})
+
+integration('feeds (Bluesky-only and the default) count a like and its Bluesky echo once', async () => {
+  const ap = fakeActivityPods()
+  const post = await blueskyPost({ embeds: { $type: 'app.bsky.embed.images', images: [{ alt: '' }] } })
+  try {
+    const liked = await changeLike(ap.user, post, true)
+    assert.ok('result' in liked)
+    const [create] = recordCalls(ap.calls)
+    const echo = 'at://' + create.path.slice('/atproto/record/'.length)
+    await db.insert(atRecords).values({
+      authorDid: ap.user.atprotoDid!, collection: 'app.bsky.feed.like', rkey: echo.split('/').pop()!,
+      atUri: echo, operation: 'create', isActive: true, createdAt: new Date(),
+      record: { $type: 'app.bsky.feed.like', subject: { uri: post, cid: 'x' } },
+    })
+    for (const source of ['atproto', null]) {
+      const rows = await queryFeedCandidates({
+        fetchLimit: 500, source, viewerIds: new Set([ap.user.atprotoDid!]),
+      })
+      const row = rows.find(candidate => candidate.atUri === post)
+      assert.equal(row?.likeCount, 1)
+      assert.equal(row?.viewerHasLiked, true)
+      assert.equal(row?.hasMedia, true)
+    }
+  } finally {
+    ap.server.stop(true)
+    await cleanup(ap.user, [post])
+  }
+})
+
+integration('a reply to a Bluesky post references its thread root and parent, and is stored', async () => {
+  const ap = fakeActivityPods()
+  const root = await blueskyPost()
+  const parent = await blueskyPost({ replyParentUri: root, replyRootUri: root })
+  try {
+    const outcome = await replyToAtPost(ap.user, parent, 'Agreed!')
+    assert.ok('result' in outcome)
+    const [create] = recordCalls(ap.calls)
+    assert.match(create.path, /\/app\.bsky\.feed\.post\/[2-7a-z]{13}$/)
+    assert.equal(create.body?.record?.text, 'Agreed!')
+    assert.deepEqual(create.body?.record?.reply, {
+      root: { uri: root, cid: 'bafy' + root.split('/').pop() },
+      parent: { uri: parent, cid: 'bafy' + parent.split('/').pop() },
+    })
+    const [stored] = await db.select().from(atPosts).where(eq(atPosts.atUri, outcome.result.atUri))
+    assert.equal(stored.replyParentUri, parent)
+    assert.equal(stored.replyRootUri, root)
+    assert.equal(stored.authorDid, ap.user.atprotoDid)
+    assert.equal(stored.cid, outcome.result.cid)
+  } finally {
+    ap.server.stop(true)
+    await cleanup(ap.user, [root, parent])
+  }
+})
+
+integration('Bluesky replies are refused when they cannot be valid, and nothing is stored on failure', async () => {
+  const ap = fakeActivityPods()
+  const post = await blueskyPost()
+  const orphan = await blueskyPost({ replyRootUri: 'at://did:plc:gone/app.bsky.feed.post/3kgone' })
+  try {
+    const status = async (user: User, uri: string, text: string) => {
+      const outcome = await replyToAtPost(user, uri, text)
+      return 'status' in outcome ? `${outcome.status} ${outcome.messageKey}` : 'ok'
+    }
+    assert.equal(await status(ap.user, 'at://did:plc:nobody/app.bsky.feed.post/3kx', 'hi'), '422 reply.atParentUnknown')
+    assert.equal(await status(ap.user, orphan, 'hi'), '422 reply.atParentUnknown')
+    assert.equal(await status(ap.user, post, 'x'.repeat(301)), '400 reply.atTooLong')
+    assert.equal(await status(ap.user, post, '👍🏽'.repeat(300)), 'ok')
+    const withoutDid = new User()
+    assert.equal(await status(withoutDid, post, 'hi'), '422 reply.atIdentityMissing')
+
+    ap.fail.create = true
+    assert.equal(await status(ap.user, post, 'hi'), '502 reply.atSubmitFailed')
+    const mine = await db.select().from(atPosts).where(eq(atPosts.authorDid, ap.user.atprotoDid!))
+    assert.equal(mine.length, 1)
+  } finally {
+    ap.server.stop(true)
+    await cleanup(ap.user, [post, orphan])
+  }
+})

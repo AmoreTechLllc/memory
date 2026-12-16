@@ -8,6 +8,17 @@ export interface TokenObject {
 
 export const SESSION_TOKEN_VERSION = 2
 
+// Session token from `Authorization: Bearer <token>`, falling back to the legacy `auth` header.
+export function sessionTokenFromHeaders(headers: Record<string, string | undefined>): string {
+  const authorization = headers.authorization
+  if (typeof authorization === 'string') {
+    const match = /^Bearer\s+(.+)$/i.exec(authorization.trim())
+    if (match?.[1]) return match[1].trim()
+  }
+
+  return typeof headers.auth === 'string' ? headers.auth.trim() : ''
+}
+
 export function isCurrentSessionToken(value: unknown): value is TokenObject {
   if (!value || typeof value !== 'object') return false
   const payload = value as Record<string, unknown>

@@ -4,7 +4,7 @@ import ActivityPod from '../services/ActivityPod'
 import { localeFromHeaders, translate } from '../i18n'
 import setupPlugin from './setup'
 import { hydrateUserPodToken } from '../services/PodTokenService'
-import { isCurrentSessionToken } from '../services/jwt'
+import { isCurrentSessionToken, sessionTokenFromHeaders } from '../services/jwt'
 import {
   MastodonApiValidationError,
   applyMastodonProfileUpdate,
@@ -16,21 +16,11 @@ type AuthenticatedContext = {
   user: User
 }
 
-function bearerToken(headers: Record<string, string | undefined>): string {
-  const authorization = headers.authorization
-  if (typeof authorization === 'string') {
-    const match = /^Bearer\s+(.+)$/i.exec(authorization.trim())
-    if (match?.[1]) return match[1].trim()
-  }
-
-  return typeof headers.auth === 'string' ? headers.auth.trim() : ''
-}
-
 async function authenticate(
   headers: Record<string, string | undefined>,
   jwt: { verify: (token: string) => Promise<unknown> }
 ): Promise<AuthenticatedContext | null> {
-  const token = bearerToken(headers)
+  const token = sessionTokenFromHeaders(headers)
   if (!token) return null
 
   const verified = await jwt.verify(token)

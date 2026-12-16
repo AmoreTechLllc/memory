@@ -54,20 +54,14 @@ function mockDbForFeed(rows: Record<string, unknown>[]) {
 function createAuthenticatedTestApp() {
   return new Elysia({ aot: false })
     .use(setupPlugin)
-    .macro({
-      isSignedIn: enabled => {
-        if (!enabled) return
-
-        return {
-          beforeHandle({ user }) {
-            // Keep the route in authenticated mode while avoiding external dashboard lookups.
-            ;(user as unknown as { endpoint?: string; token?: string; atprotoDid?: string | null; getWebId?: () => string }).endpoint = ''
-            ;(user as unknown as { endpoint?: string; token?: string; atprotoDid?: string | null; getWebId?: () => string }).token = ''
-            ;(user as unknown as { endpoint?: string; token?: string; atprotoDid?: string | null; getWebId?: () => string }).atprotoDid = null
-            ;(user as unknown as { endpoint?: string; token?: string; atprotoDid?: string | null; getWebId?: () => string }).getWebId = () => ''
-          },
-        }
-      },
+    // Signs a synthetic user in during derive, before the isSignedIn guard runs, without external lookups.
+    .derive({ as: 'global' }, ({ user }: any) => {
+      user.userId = 1
+      user.endpoint = ''
+      user.token = ''
+      user.atprotoDid = null
+      user.getWebId = () => ''
+      return {}
     })
     .use(atBridgePlugin)
 }
