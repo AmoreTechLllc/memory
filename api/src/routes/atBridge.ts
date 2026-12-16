@@ -48,7 +48,7 @@ import {
   type RepostRecordInput,
 } from '../utils/repostGroups'
 import type User from '../decorater/User'
-import { activityId, planRepost, type Delivery } from '../services/repostDelivery'
+import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import ActivityPod from '../services/ActivityPod'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 
@@ -88,6 +88,7 @@ type UnifiedFeedRow = {
   likeCount?: number | null
   quoteCount?: number | null
   viewerHasReposted?: boolean
+  viewerHasLiked?: boolean
   feedSortAt?: Date | null
 }
 
@@ -570,6 +571,7 @@ function mapDbRowToFeedRow(row: Record<string, unknown>): UnifiedFeedRow {
     threadLastActivityAt: parseDate(row['thread_last_activity_at']),
     likeCount: metrics.likeCount,
     quoteCount: metrics.quoteCount,
+    viewerHasLiked: row['viewer_has_liked'] === true,
   }
 }
 
@@ -719,7 +721,7 @@ async function loadRepostCandidateRows(params: {
  * Prevents PostgreSQL from scanning all 3M+ rows before applying LIMIT — a
  * 530× improvement over the equivalent view-based query (36 s → ~70 ms).
  */
-async function queryFeedCandidates(params: {
+export async function queryFeedCandidates(params: {
   fetchLimit: number
   source?: string | null
   hashtag?: string | null
@@ -864,13 +866,22 @@ async function queryFeedCandidates(params: {
     WHERE c.candidate_uri IS NOT NULL
   )`)
 
+  // Native Bluesky likes plus likes made in this app (canonical.reaction rows owned by MemoryLike).
+  const viewerIdList = [...(viewerIds ?? [])].map(id => id.toLowerCase())
+  const viewerLiked = viewerIdList.length
+    ? sql`BOOL_OR(LOWER(ar.author_did) IN (${sql.join(viewerIdList.map(id => sql`${id}`), sql`, `)}))`
+    : sql`false`
   cteFragments.push(sql`like_counts AS MATERIALIZED (
     SELECT
       ar.record #>> '{subject,uri}' AS subject_uri,
-      COUNT(*)::integer AS like_count
+      COUNT(*)::integer AS like_count,
+      ${viewerLiked} AS viewer_liked
     FROM at_records ar
     WHERE ar.is_active = true
-      AND ar.collection = 'app.bsky.feed.like'
+      AND (
+        ar.collection = 'app.bsky.feed.like'
+        OR (ar.collection = 'canonical.reaction' AND ar.record->>'_ingestContract' = 'MemoryLike')
+      )
       AND (ar.record #>> '{subject,uri}') IN (SELECT candidate_uri FROM candidate_uris)
     GROUP BY 1
   )`)
@@ -925,6 +936,7 @@ async function queryFeedCandidates(params: {
       ts.participant_count AS thread_participant_count,
       ts.last_activity_at AS thread_last_activity_at,
       COALESCE(lc.like_count, 0)::integer AS like_count,
+      COALESCE(lc.viewer_liked, false) AS viewer_has_liked,
       COALESCE(qc.quote_count, 0)::integer AS quote_count
     FROM combined c
     LEFT JOIN thread_edges te ON te.item_uri = c.candidate_uri
@@ -1153,7 +1165,21 @@ function normalizeRepostTarget(body: { objectUri?: string | null; atUri?: string
   return target
 }
 
-function stableRepostId(actorId: string, subjectUri: string): string {
+// How each kind of engagement is stored. Likes carry `subject.uri` so feeds count them with native likes.
+const ENGAGEMENT = {
+  repost: {
+    collection: 'canonical.share', contract: ENGAGEMENT_CONTRACT.repost, uriKind: 'share',
+    add: 'ShareAdd', remove: 'ShareRemove', label: 'Repost',
+  },
+  like: {
+    collection: 'canonical.reaction', contract: ENGAGEMENT_CONTRACT.like, uriKind: 'reaction',
+    add: 'ReactionAdd', remove: 'ReactionRemove', label: 'Like',
+  },
+} as const satisfies Record<EngagementKind, {
+  collection: string, contract: string, uriKind: string, add: string, remove: string, label: string
+}>
+
+function stableEngagementId(actorId: string, subjectUri: string): string {
   return crypto
     .createHash('sha256')
     .update(`${actorId}\0${subjectUri}`)
@@ -1161,24 +1187,26 @@ function stableRepostId(actorId: string, subjectUri: string): string {
     .slice(0, 32)
 }
 
-function canonicalRepostUri(actorId: string, subjectUri: string): string {
-  return `canonical://share/${stableRepostId(actorId, subjectUri)}`
+function canonicalEngagementUri(kind: EngagementKind, actorId: string, subjectUri: string): string {
+  return `canonical://${ENGAGEMENT[kind].uriKind}/${stableEngagementId(actorId, subjectUri)}`
 }
 
-function buildCanonicalShareRecord(
+function buildCanonicalEngagementRecord(
+  kind: EngagementKind,
   user: { atprotoDid?: string | null; userName?: string | null; getWebId?: (() => string) | undefined },
   subjectUri: string,
-  kind: 'ShareAdd' | 'ShareRemove',
+  active: boolean,
   createdAt: Date,
 ): Record<string, unknown> {
+  const config = ENGAGEMENT[kind]
   const actorWebId = typeof user.getWebId === 'function' ? user.getWebId() : null
   const actorIdentity = normalizeString(user.atprotoDid) ?? normalizeString(actorWebId) ?? 'unknown-actor'
   const actorHandle = normalizeString(user.userName) ?? normalizeString(actorWebId) ?? actorIdentity
 
   return {
-    kind,
+    kind: active ? config.add : config.remove,
     sourceProtocol: subjectUri.startsWith('at://') ? 'atproto' : 'activitypub',
-    sourceEventId: canonicalRepostUri(actorIdentity, subjectUri),
+    sourceEventId: canonicalEngagementUri(kind, actorIdentity, subjectUri),
     sourceAccountRef: {
       canonicalAccountId: actorIdentity,
       did: normalizeString(user.atprotoDid),
@@ -1191,6 +1219,7 @@ function buildCanonicalShareRecord(
       atUri: subjectUri.startsWith('at://') ? subjectUri : null,
       activityPubObjectId: subjectUri.startsWith('at://') ? null : subjectUri,
     },
+    ...(kind === 'like' ? { reactionType: 'like', subject: { uri: subjectUri } } : {}),
     createdAt: createdAt.toISOString(),
     observedAt: createdAt.toISOString(),
     visibility: { public: true },
@@ -1200,22 +1229,31 @@ function buildCanonicalShareRecord(
       projectionMode: 'native',
     },
     warnings: [],
-    _ingestContract: 'MemoryRepost',
+    _ingestContract: config.contract,
   }
 }
 
-export async function changeRepost(user: User, target: string, desired: boolean) {
+type EngagementOutcome =
+  | { error: string }
+  | { failed: true }
+  | { result: { uri: string, active: boolean, state: Delivery['state'] } }
+
+// Adds or removes the user's repost or like. The claim is serialized in the database; the
+// Pod request runs outside any transaction, and its outcome is kept only if no newer attempt replaced it.
+async function changeEngagement(
+  kind: EngagementKind, user: User, target: string, desired: boolean,
+): Promise<EngagementOutcome> {
+  const config = ENGAGEMENT[kind]
   const actor = normalizeString(user.atprotoDid) ?? user.getWebId()
-  const uri = canonicalRepostUri(actor, target)
+  const uri = canonicalEngagementUri(kind, actor, target)
   const attempt = crypto.randomUUID()
   const local = target.startsWith('at://')
-  const result = (active: boolean, state: string) => ({
-    ok: true, subjectUri: target, repostUri: uri, reposted: active,
-    nativeAnnounced: state === 'announced', delivery: state,
-  })
+  const result = (active: boolean, state: Delivery['state']): EngagementOutcome => ({ result: { uri, active, state } })
+
+  type Claim = EngagementOutcome | { claimed: true, undoId: string | undefined, now: Date }
 
   // Serialize only the claim. No network request holds a database connection.
-  const claim = await db.transaction(async tx => {
+  const claim = await db.transaction(async (tx): Promise<Claim> => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${uri}, 0))`)
     const [row] = await tx.select({ record: atRecords.record, active: atRecords.isActive })
       .from(atRecords).where(eq(atRecords.atUri, uri)).for('update')
@@ -1224,14 +1262,14 @@ export async function changeRepost(user: User, target: string, desired: boolean)
       sourceAccountRef?: { webId?: string }
       delivery?: Delivery
     } | null
-    const owned = existing?._ingestContract === 'MemoryRepost'
+    const owned = existing?._ingestContract === config.contract
     const previous = owned ? existing.delivery : undefined
     const now = new Date()
     const plan = planRepost(row?.active ?? false, desired, previous, now.getTime())
-    if (plan === 'busy') return { error: 'Repost operation in progress' } as const
+    if (plan === 'busy') return { error: `${config.label} operation in progress` }
     if (plan === 'unchanged' && (!row || owned)) {
       const state = previous?.state === 'pending' ? 'unknown' : previous?.state
-      return { result: result(desired, state ?? (local || !row ? 'local_only' : 'unknown')) } as const
+      return result(desired, state ?? (local || !row ? 'local_only' : 'unknown'))
     }
 
     const undoId = plan === 'undo' && existing?.sourceAccountRef?.webId === user.getWebId()
@@ -1241,28 +1279,25 @@ export async function changeRepost(user: User, target: string, desired: boolean)
     const delivery: Delivery = publish
       ? { state: 'pending', attempt, started: now.getTime(), announceId: undoId }
       : { state: local ? 'local_only' : 'unknown' }
-    // Keep an existing share visible until its Undo has been accepted.
+    // Keep an existing engagement visible until its Undo has been accepted.
     const active = desired || !!undoId
-    const record = {
-      ...buildCanonicalShareRecord(user, target, active ? 'ShareAdd' : 'ShareRemove', now),
-      delivery,
-    }
+    const record = { ...buildCanonicalEngagementRecord(kind, user, target, active, now), delivery }
     const fields = {
       operation: active ? 'create' : 'delete', record, isActive: active,
       createdAt: now, ingestedAt: now, sourceRelay: 'memory:ui',
     }
     await tx.insert(atRecords).values({
-      authorDid: actor, collection: 'canonical.share', rkey: stableRepostId(actor, target),
+      authorDid: actor, collection: config.collection, rkey: stableEngagementId(actor, target),
       atUri: uri, ...fields,
     }).onConflictDoUpdate({ target: atRecords.atUri, set: fields })
-    if (!publish) return { result: result(active, delivery.state) } as const
-    return { undoId, now } as const
+    if (!publish) return result(active, delivery.state)
+    return { claimed: true, undoId, now }
   })
-  if (!claim.now) return claim
+  if (!('claimed' in claim)) return claim
 
   let delivery: Delivery
   try {
-    const id = await ActivityPod.publishRepost(user, target, claim.undoId)
+    const id = await ActivityPod.publishEngagement(kind, user, target, claim.undoId)
     delivery = claim.undoId ? { state: 'undone', announceId: claim.undoId }
       : id ? { state: 'announced', announceId: id } : { state: 'unknown' }
   } catch {
@@ -1270,17 +1305,38 @@ export async function changeRepost(user: User, target: string, desired: boolean)
   }
 
   const active = desired || delivery.state === 'undo_failed'
-  const record = {
-    ...buildCanonicalShareRecord(user, target, active ? 'ShareAdd' : 'ShareRemove', claim.now),
-    delivery,
-  }
+  const record = { ...buildCanonicalEngagementRecord(kind, user, target, active, claim.now), delivery }
   const updated = await db.update(atRecords).set({
     record, isActive: active, operation: active ? 'create' : 'delete', ingestedAt: new Date(),
   }).where(and(eq(atRecords.atUri, uri), sql`${atRecords.record}->'delivery'->>'attempt' = ${attempt}`))
     .returning({ id: atRecords.id })
-  if (!updated.length) return { error: 'Repost changed during delivery' } as const
-  if (delivery.state === 'undo_failed') return { failed: true } as const
-  return { result: result(active, delivery.state) } as const
+  if (!updated.length) return { error: `${config.label} changed during delivery` }
+  if (delivery.state === 'undo_failed') return { failed: true }
+  return result(active, delivery.state)
+}
+
+export async function changeRepost(user: User, target: string, desired: boolean) {
+  const outcome = await changeEngagement('repost', user, target, desired)
+  if (!('result' in outcome)) return outcome
+  const { uri, active, state } = outcome.result
+  return {
+    result: {
+      ok: true, subjectUri: target, repostUri: uri, reposted: active,
+      nativeAnnounced: state === 'announced', delivery: state as string,
+    },
+  }
+}
+
+export async function changeLike(user: User, target: string, desired: boolean) {
+  const outcome = await changeEngagement('like', user, target, desired)
+  if (!('result' in outcome)) return outcome
+  const { uri, active, state } = outcome.result
+  return {
+    result: {
+      ok: true, subjectUri: target, likeUri: uri, liked: active,
+      nativeDelivered: state === 'announced', delivery: state as string,
+    },
+  }
 }
 
 function getLexiconFamily(collection: string): LexiconFamily {
@@ -1726,6 +1782,15 @@ const repostBody = t.Object({
   atUri: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 3072 }), t.Null()])),
 })
 
+const likeResponse = t.Object({
+  ok: t.Boolean(),
+  subjectUri: t.String(),
+  likeUri: t.String(),
+  liked: t.Boolean(),
+  nativeDelivered: t.Boolean(),
+  delivery: t.String(),
+})
+
 const subscribeBody = t.Object({
   sourceId: t.String({ minLength: 1, maxLength: 512 }),
   url: t.String({ minLength: 7, maxLength: 512 }),
@@ -2097,9 +2162,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       }
 
       const outcome = await changeRepost(user, targetUri, true)
-      if ("error" in outcome && outcome.error) return status(409, outcome.error)
-      if ("failed" in outcome) return status(502, 'Pod did not confirm removal. Try again.')
-      return outcome.result!
+      if ('error' in outcome) return status(409, outcome.error)
+      if ('failed' in outcome) return status(502, 'Pod did not confirm removal. Try again.')
+      return outcome.result
     },
     {
       body: repostBody,
@@ -2134,9 +2199,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       }
 
       const outcome = await changeRepost(user, targetUri, false)
-      if ("error" in outcome && outcome.error) return status(409, outcome.error)
-      if ("failed" in outcome) return status(502, 'Pod did not confirm removal. Try again.')
-      return outcome.result!
+      if ('error' in outcome) return status(409, outcome.error)
+      if ('failed' in outcome) return status(502, 'Pod did not confirm removal. Try again.')
+      return outcome.result
     },
     {
       body: repostBody,
@@ -2155,6 +2220,67 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         409: t.String(),
         502: t.String(),
       },
+    },
+  )
+
+  .post(
+    '/likes',
+    async ({ body, user, set }) => {
+      const targetUri = normalizeRepostTarget(body)
+      if (!targetUri) {
+        set.status = 400
+        return 'Choose a valid ActivityPub object URL or AT URI to like'
+      }
+      const outcome = await changeLike(user, targetUri, true)
+      if ('error' in outcome) {
+        set.status = 409
+        return outcome.error
+      }
+      if ('failed' in outcome) {
+        set.status = 502
+        return 'Pod did not confirm the change. Try again.'
+      }
+      return outcome.result
+    },
+    {
+      body: repostBody,
+      detail: {
+        description:
+          'Like a feed object as the current viewer. ActivityPub objects get a Like from the user\'s outbox; ' +
+          'AT URIs are recorded locally (delivery "local_only").',
+      },
+      ...signedIn,
+      response: { 200: likeResponse, 400: t.String(), 409: t.String(), 502: t.String() },
+    },
+  )
+
+  .post(
+    '/likes/remove',
+    async ({ body, user, set }) => {
+      const targetUri = normalizeRepostTarget(body)
+      if (!targetUri) {
+        set.status = 400
+        return 'Choose a valid ActivityPub object URL or AT URI to unlike'
+      }
+      const outcome = await changeLike(user, targetUri, false)
+      if ('error' in outcome) {
+        set.status = 409
+        return outcome.error
+      }
+      if ('failed' in outcome) {
+        set.status = 502
+        return 'Pod did not confirm removal. Try again.'
+      }
+      return outcome.result
+    },
+    {
+      body: repostBody,
+      detail: {
+        description:
+          'Remove the current viewer\'s like. A Like delivered to ActivityPub is undone; it stays liked until the Pod accepts the Undo.',
+      },
+      ...signedIn,
+      response: { 200: likeResponse, 400: t.String(), 409: t.String(), 502: t.String() },
     },
   )
 

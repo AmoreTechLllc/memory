@@ -1,6 +1,7 @@
 import { and, eq, inArray, lt, notInArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { atPosts, atRecords } from '../db/atBridgeSchema'
+import { ENGAGEMENT_CONTRACT } from './repostDelivery'
 
 const PROTECTED_ACTIVE_RECORD_COLLECTIONS = [
   'app.bsky.graph.follow',
@@ -103,6 +104,10 @@ async function collectActiveRecordIds(cutoff: Date, batchSize: number): Promise<
         lt(atRecords.ingestedAt, cutoff),
         notInArray(atRecords.collection, [...PROTECTED_ACTIVE_RECORD_COLLECTIONS]),
         sql`${atRecords.collection} <> ${STORY_COLLECTION}`,
+        // A user's own active repost or like is their state, not cached network activity.
+        sql`COALESCE(${atRecords.record}->>'_ingestContract', '') NOT IN (${sql.join(
+          Object.values(ENGAGEMENT_CONTRACT).map(contract => sql`${contract}`), sql`, `,
+        )})`,
       ),
     )
     .orderBy(atRecords.ingestedAt, atRecords.id)

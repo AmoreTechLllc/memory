@@ -1,4 +1,4 @@
-import { announceReceipt, repostActivity } from './repostDelivery'
+import { activityReceipt, engagementActivity, type EngagementKind } from './repostDelivery'
 import ky, { type Options as KyOptions } from 'ky'
 import type { NoteCreateRequest, PodProviderSignInResponse } from '../types'
 import type User from '../decorater/User'
@@ -295,19 +295,24 @@ export default abstract class ActivityPod {
     }
   }
 
-  static async publishRepost(user: User, target: string, announceId?: string) {
+  // Sends an Announce or Like (or its Undo) from the user's outbox; returns the activity id when the Pod confirms one.
+  static async publishEngagement(kind: EngagementKind, user: User, target: string, activityToUndo?: string) {
     const actor = user.getWebId()
     const base = `${user.endpoint}/${user.userName}`
     const outbox = `${base}/outbox`
     const response = await ky.post(outbox, {
       headers: { Authorization: `Bearer ${user.token}` },
-      json: repostActivity(actor, `${base}/followers`, target, announceId),
+      json: engagementActivity(kind, actor, `${base}/followers`, target, activityToUndo),
       timeout: DEFAULT_TIMEOUT,
       retry: 0,
       redirect: 'error',
     })
-    if (announceId) return announceId
-    return announceReceipt(response, outbox, target, actor)
+    if (activityToUndo) return activityToUndo
+    return activityReceipt(response, outbox, target, actor, kind)
+  }
+
+  static async publishRepost(user: User, target: string, announceId?: string) {
+    return ActivityPod.publishEngagement('repost', user, target, announceId)
   }
 
   static async getProfile(user: User) {
