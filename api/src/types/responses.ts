@@ -8,15 +8,25 @@ const {createSelectSchema} = createSchemaFactory({typeboxInstance: t})
 
 // Auth
 // SignIn
+// The standard error body every app route returns.
+export const apiErrorBody = t.Object({
+  error: t.Object({
+    code: t.String(),
+    message: t.String(),
+    details: t.Optional(t.Unknown()),
+  }),
+})
+
 export const signinBody = t.Object({
-  username: t.String(),
-  password: t.String(),
+  username: t.String({ minLength: 1, maxLength: 256, description: 'Username, or the email address used at sign-up' }),
+  password: t.String({ minLength: 1, maxLength: 1024 }),
   providerEndpoint: viablePodProviders
 })
 export type SignInBody = Static<typeof signinBody>
 
 export const signinResponse = t.Object({
-  token: t.String(),
+  token: t.String({ description: 'Session token: send it as Authorization: Bearer <token>' }),
+  expiresAt: t.String({ format: 'date-time', description: 'When the session token stops working' }),
   user: t.Object({
     id: t.Number(),
     name: t.String(),
@@ -62,9 +72,9 @@ export const oidcCallbackBody = t.Object({
 export type OidcCallbackBody = Static<typeof oidcCallbackBody>
 
 export const signUpBody = t.Object({
-  username: t.String(),
-  password: t.String(),
-  email: t.String(),
+  username: t.String({ minLength: 1, maxLength: 64, description: 'Lowercase letters, numbers, - and _' }),
+  password: t.String({ minLength: 8, maxLength: 1024, description: 'At least 8 characters' }),
+  email: t.String({ minLength: 3, maxLength: 320 }),
   providerEndpoint: viablePodProviders
 })
 export type SignUpBody = Static<typeof signUpBody>

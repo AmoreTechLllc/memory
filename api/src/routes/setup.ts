@@ -1,5 +1,7 @@
 import User from '../decorater/User'
 import cors from '@elysiajs/cors'
+import { corsOrigins } from '../services/corsOrigins'
+import { sessionTtlSeconds } from '../services/jwt'
 import jwt from '@elysiajs/jwt'
 import Elysia from 'elysia'
 import { applyLocaleHeaders, localeFromHeaders, translate } from '../i18n'
@@ -14,10 +16,12 @@ const setupPlugin = new Elysia({ name: 'setup' })
   .use(
     jwt({
       name: 'jwt',
-      secret: JWT_SECRET
+      secret: JWT_SECRET,
+      // The plugin ignores exp passed to sign(), so the session lifetime is set here.
+      exp: `${sessionTtlSeconds()}s`
     })
   )
-  .use(cors())
+  .use(cors({ origin: corsOrigins() }))
   // Scoped so it reaches the routes of every module that uses this plugin, not only its own.
   .derive({ as: 'scoped' }, context => {
     const { headers, set } = context
