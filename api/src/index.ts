@@ -11,7 +11,7 @@ import { startApRemoteReconciliationService, startSubjectResolution } from './se
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
 import { assertJwtSecretReadyForProduction } from './services/jwtSecret'
 import { signInFromHeaders } from './services/session'
-import { normalizeErrorResponse, toApiError } from './errors'
+import { invalidJsonResponse, normalizeErrorResponse, toApiError } from './errors'
 import { API_PREFIX, DOCS_PATH, isProtocolPath, withApiPrefix } from './apiPrefix'
 
 export { db }
@@ -60,7 +60,8 @@ export const app = new Elysia({ aot: false })
   .use(
     swagger({
       path: DOCS_PATH,
-      exclude: ['/health'],
+      // Protocol routes live at their unprefixed paths (/api/v1, /oauth, /xrpc, webhooks); they are not for the frontend.
+      exclude: ['/health', /^\/v1\/(api\/v1|oauth|xrpc|activitypods\/webhooks|ap\/webhook|at\/webhook|media\/sidecar)(\/|$)/],
       documentation: {
         info: {
           title: 'Memory API',
@@ -109,8 +110,13 @@ export const app = new Elysia({ aot: false })
 
 // Every app error leaves in the standard body; protocol paths keep their own error formats.
 export async function handleRequest(request: Request): Promise<Response> {
+  const protocol = isProtocolPath(new URL(request.url).pathname)
+  if (!protocol) {
+    const badJson = await invalidJsonResponse(request)
+    if (badJson) return badJson
+  }
   const response = await withApiPrefix(request, req => app.handle(req))
-  return isProtocolPath(new URL(request.url).pathname) ? response : normalizeErrorResponse(response)
+  return protocol ? response : normalizeErrorResponse(response)
 }
 
 const port = Number(process.env.API_PORT || 8794)

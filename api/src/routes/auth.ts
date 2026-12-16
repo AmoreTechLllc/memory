@@ -3,20 +3,24 @@ import ActivityPod from "../services/ActivityPod"
 import {
   type PodProviderSignInResponse,
   type SelectUsers,
+  apiErrorBody,
   signinResponse,
   signUpBody,
   signinBody
 } from "../types"
 import { eq } from "drizzle-orm"
 import Elysia, { t } from "elysia"
+import { HTTPError } from "ky"
 import { db } from "../db/client"
 import setupPlugin from "./setup"
-import { getTokenObject, isCurrentSessionToken, sessionTokenFromHeaders } from "../services/jwt"
+import { expiresAtOf, getTokenObject } from "../services/jwt"
+import { revokeSession, sessionFromHeaders } from "../services/session"
 import User from "../decorater/User"
 import { syncAtprotoIdentity } from '../services/WebIdProfileService'
-import { localeFromHeaders, translate } from "../i18n"
+import { type ApiLocale, localeFromHeaders, translate } from "../i18n"
 import { toPublicUser } from "../services/PodTokenService"
 import { encryptToken } from "../services/TokenVault"
+import { apiError } from "../errors"
 
 const ATPROTO_LINK_DEADLINE_MS = 1_500
 
@@ -34,182 +38,169 @@ async function maybeSyncAtprotoIdentity(
   return synced ?? dbUser
 }
 
+type Failure = { status: number, code: string, messageKey: string }
+
+// ActivityPods' sign-up error keys, as the API reports them.
+const SIGNUP_FAILURES: Record<string, Omit<Failure, 'status'> & { status: number }> = {
+  'username.already.exists': { status: 409, code: 'USERNAME_TAKEN', messageKey: 'auth.usernameTaken' },
+  'email.already.exists': { status: 409, code: 'EMAIL_TAKEN', messageKey: 'auth.emailTaken' },
+  'username.invalid': { status: 400, code: 'USERNAME_INVALID', messageKey: 'auth.usernameInvalid' },
+  'username.too-short': { status: 400, code: 'USERNAME_TOO_SHORT', messageKey: 'auth.usernameTooShort' },
+  'username.reserved': { status: 400, code: 'USERNAME_RESERVED', messageKey: 'auth.usernameReserved' },
+  'email.invalid': { status: 400, code: 'EMAIL_INVALID', messageKey: 'auth.emailInvalid' },
+  'password.too-short': { status: 400, code: 'PASSWORD_TOO_SHORT', messageKey: 'auth.passwordTooShort' },
+}
+
+const PROVIDER_UNAVAILABLE: Failure = { status: 502, code: 'PROVIDER_UNAVAILABLE', messageKey: 'auth.providerUnavailable' }
+
+// What a failed sign-up call to the pod provider means for the client.
+export async function signupFailure(error: unknown): Promise<Failure> {
+  if (!(error instanceof HTTPError)) return PROVIDER_UNAVAILABLE
+  const body = await error.response.clone().json().catch(() => null) as { message?: unknown } | null
+  const key = typeof body?.message === 'string' ? body.message : ''
+  return SIGNUP_FAILURES[key] ?? PROVIDER_UNAVAILABLE
+}
+
+// What a failed sign-in call to the pod provider means: a 4xx is wrong credentials, anything else an outage.
+export function signinFailure(error: unknown): Failure {
+  if (error instanceof HTTPError && error.response.status >= 400 && error.response.status < 500) {
+    return { status: 401, code: 'INVALID_CREDENTIALS', messageKey: 'auth.invalidCredentials' }
+  }
+  return PROVIDER_UNAVAILABLE
+}
+
+// Stores (or refreshes) the local user for a pod sign-in and issues a session token.
+async function startSession(
+  jwt: { sign: (payload: any) => Promise<string> },
+  provider: PodProviderSignInResponse,
+  fields: { name: string, email: string, providerEndpoint: string },
+) {
+  const [existing] = await db.select().from(users).where(eq(users.webId, provider.webId))
+  const [dbUser] = existing
+    ? await db.update(users).set({ podToken: encryptToken(provider.token) })
+      .where(eq(users.webId, provider.webId)).returning()
+    : await db.insert(users).values({
+      name: fields.name,
+      email: fields.email,
+      webId: provider.webId,
+      providerEndpoint: fields.providerEndpoint,
+      podToken: encryptToken(provider.token),
+    }).returning()
+
+  const linkedUser = await maybeSyncAtprotoIdentity(dbUser, provider.webId, provider.token)
+  const token = await jwt.sign(getTokenObject(new User(linkedUser)))
+  return { token, expiresAt: expiresAtOf(token), user: toPublicUser(linkedUser) }
+}
+
+function fail(set: { status?: number | string }, locale: ApiLocale, failure: Failure) {
+  set.status = failure.status
+  return apiError(failure.code, translate(locale, failure.messageKey))
+}
+
+const errorResponses = {
+  400: apiErrorBody,
+  401: apiErrorBody,
+  409: apiErrorBody,
+  422: apiErrorBody,
+  500: apiErrorBody,
+  502: apiErrorBody,
+}
+
+const sessionErrors = { 401: apiErrorBody }
+
 const authPlugin = new Elysia({name: 'auth'})
   .use(setupPlugin)
   .post(
     '/signin',
     async ({ body, jwt, headers, set }) => {
-      const status = (code: number, message: string) => {
-        set.status = code
-        return message
-      }
       const locale = localeFromHeaders(headers)
-      const auth = sessionTokenFromHeaders(headers)
-      // check if user is already logged in
-      if (auth && isCurrentSessionToken(await jwt.verify(auth))) {
-        return status(204, translate(locale, 'auth.alreadyLoggedIn'))
-      }
       const { username, password, providerEndpoint } = body
 
-      let providerResponse: PodProviderSignInResponse
-
-      // try to signIn to the endpoint
+      let provider: PodProviderSignInResponse
       try {
-        providerResponse = await ActivityPod.signIn(providerEndpoint, username, password)
-      } catch (e) {
-        console.error('Error while logging in to endpoint: ', e)
-        return status(400, translate(locale, 'auth.endpointBadStatus'))
+        provider = await ActivityPod.signIn(providerEndpoint, username, password)
+      } catch (error) {
+        const failure = signinFailure(error)
+        if (failure.status >= 500) console.error('Sign-in: pod provider failed', error)
+        return fail(set, locale, failure)
+      }
+      if (!provider?.token || !provider.webId) {
+        console.error('Sign-in: pod provider returned no token')
+        return fail(set, locale, PROVIDER_UNAVAILABLE)
       }
 
-      // check if the endpoint returned a token
-      if (providerResponse.token === undefined) {
-        return status(400, translate(locale, 'auth.endpointNoToken'))
-      } else {
-        let dbUser: SelectUsers[] = []
-        // the endpoint returned like expected now check if the user is already in the database
-        try {
-          dbUser = await db.select().from(users).where(eq(users.webId, providerResponse.webId))
-          if (dbUser.length === 0) {
-            // the user is not in the database yet, so we need to create a new user
-            dbUser = await db
-              .insert(users)
-              .values({
-                name: username as string,
-                email: username as string,
-                webId: providerResponse.webId,
-                providerEndpoint: providerEndpoint,
-                podToken: encryptToken(providerResponse.token)
-              })
-              .returning()
-          } else {
-            // User exists: refresh the stored pod-native token so OIDC sign-ins
-            // can retrieve it for outbox writes.
-            dbUser = await db
-              .update(users)
-              .set({ podToken: encryptToken(providerResponse.token) })
-              .where(eq(users.webId, providerResponse.webId))
-              .returning()
-          }
-        } catch (e) {
-          console.error('Error while checking if user is in the database: ', e)
-          return status(500, translate(locale, 'auth.userCheckFailed'))
-        }
-        const linkedUser = await maybeSyncAtprotoIdentity(
-          dbUser[0],
-          providerResponse.webId,
-          providerResponse.token,
-        )
-
-        // generate signed token for signIn
-        const tokenObject = getTokenObject(new User(linkedUser))
-        const token = await jwt.sign(tokenObject)
-
-        return {
-          token,
-          user: toPublicUser(linkedUser)
-        }
-      }
+      return startSession(jwt, provider, { name: username, email: username, providerEndpoint })
     },
     {
       body: signinBody,
-      response: {
-        200: signinResponse,
-        204: t.String(),
-        400: t.String(),
-        500: t.String()
-      },
-      detail: { description: 'Logs in a with a pod provider and sets an auth cookie for the user' }
-    }
-  )
-  .get(
-    '/logout',
-    async ({ cookie: { auth }, headers }) => {
-      const locale = localeFromHeaders(headers)
-      auth.remove()
-      return translate(locale, 'auth.loggedOut')
-    },
-    {
-      detail: { description: 'Removes the auth cookie' }
+      response: { 200: signinResponse, ...errorResponses },
+      detail: {
+        description:
+          'Signs in with the pod provider and returns a session token and the user. ' +
+          'Send the token as `Authorization: Bearer <token>`; it expires at `expiresAt`. ' +
+          'Any token already sent with the request is ignored, so this also replaces a session. ' +
+          'Errors: 401 INVALID_CREDENTIALS, 422 VALIDATION, 502 PROVIDER_UNAVAILABLE.'
+      }
     }
   )
   .post(
     '/signup',
     async ({ body, headers, jwt, set }) => {
-      const status = (code: number, message: string) => {
-        set.status = code
-        return message
-      }
       const locale = localeFromHeaders(headers)
-      const auth = sessionTokenFromHeaders(headers)
-      // check if user is already logged in
-      if (auth && isCurrentSessionToken(await jwt.verify(auth))) {
-        return translate(locale, 'auth.alreadyLoggedIn')
-      }
       const { username, password, email, providerEndpoint } = body
 
-      // try to sign up the user with the current provider
+      let provider: PodProviderSignInResponse
       try {
-        const providerResponse = await ActivityPod.signup(providerEndpoint, username, password, email)
-        let userResponse: SelectUsers[] = []
-
-        if (providerResponse.token === undefined) {
-          return status(400, translate(locale, 'auth.providerNoToken'))
-        } else {
-          // the provider created a new user, so we need to create a new user in the database
-          try {
-            const user = await db.select().from(users).where(eq(users.webId, providerResponse.webId))
-            if (user.length === 0) {
-              // the user is not in the database yet, so we need to create a new user
-              userResponse = await db.insert(users).values({
-                name: username as string,
-                email,
-                webId: providerResponse.webId,
-                providerEndpoint: providerEndpoint,
-                podToken: encryptToken(providerResponse.token)
-              }).returning()
-            } else {
-              userResponse = await db
-                .update(users)
-                .set({ podToken: encryptToken(providerResponse.token) })
-                .where(eq(users.webId, providerResponse.webId))
-                .returning()
-            }
-          } catch (e) {
-            console.error('Error while checking if user is in the database: ', e)
-            return status(500, translate(locale, 'auth.userCheckFailed'))
-          }
-          const linkedUser = await maybeSyncAtprotoIdentity(
-            userResponse[0],
-            providerResponse.webId,
-            providerResponse.token,
-          )
-
-          const authToken = await jwt.sign(getTokenObject(new User(linkedUser)))
-
-          return {
-            token: authToken,
-            user: toPublicUser(linkedUser)
-          }
-        }
-      } catch (e: any) {
-        if (e.name === 'HTTPError') {
-          const errorJson = await e.response.json()
-          console.error('Error while signing up the user', errorJson)
-          return status(errorJson.code, errorJson.message)
-        }
-        console.error('Error while signing up the user', e)
-        return status(400, translate(locale, 'auth.providerError'))
+        provider = await ActivityPod.signup(providerEndpoint, username, password, email)
+      } catch (error) {
+        const failure = await signupFailure(error)
+        if (failure.status >= 500) console.error('Sign-up: pod provider failed', error)
+        return fail(set, locale, failure)
       }
+      if (!provider?.token || !provider.webId) {
+        console.error('Sign-up: pod provider returned no token')
+        return fail(set, locale, PROVIDER_UNAVAILABLE)
+      }
+
+      return startSession(jwt, provider, { name: username, email, providerEndpoint })
     },
     {
-      detail: { description: 'Signs up a new user' },
       body: signUpBody,
-      response: {
-        200: signinResponse,
-        400: t.String(),
-        500: t.String(),
+      response: { 200: signinResponse, ...errorResponses },
+      detail: {
+        description:
+          'Creates an account and its pod with the pod provider, then signs in. This can take several seconds. ' +
+          'Returns the same session as /signin. The Bluesky identity (`atprotoDid`) is created in the background ' +
+          'and is usually still null here; it is linked on a later request. ' +
+          'Errors: 409 USERNAME_TAKEN / EMAIL_TAKEN; 400 USERNAME_INVALID, USERNAME_TOO_SHORT, USERNAME_RESERVED, ' +
+          'EMAIL_INVALID, PASSWORD_TOO_SHORT; 422 VALIDATION (for example a password under 8 characters); ' +
+          '502 PROVIDER_UNAVAILABLE.'
       }
     }
   )
 
-export default authPlugin
+// Ends the session in the request: its token stops working at once.
+async function logout({ headers, jwt, set }: any) {
+  const session = await sessionFromHeaders(headers, jwt)
+  if (!session) {
+    set.status = 401
+    return apiError('UNAUTHORIZED', translate(localeFromHeaders(headers), 'common.mustBeSignedIn'))
+  }
+  await revokeSession(session)
+  return { ok: true as const }
+}
+
+const logoutResponse = { 200: t.Object({ ok: t.Literal(true) }), ...sessionErrors }
+
+export const logoutPlugin = new Elysia({ name: 'auth-logout' })
+  .use(setupPlugin)
+  .post('/logout', logout, {
+    response: logoutResponse,
+    detail: { description: 'Ends the current session: the token sent with the request stops working at once.' },
+  })
+  .get('/logout', logout, {
+    response: logoutResponse,
+    detail: { description: 'Deprecated: use POST /logout. Ends the current session.', deprecated: true },
+  })
+
+export default new Elysia({ name: 'auth-all' }).use(authPlugin).use(logoutPlugin)

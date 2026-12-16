@@ -3,8 +3,7 @@ import User from '../decorater/User'
 import ActivityPod from '../services/ActivityPod'
 import { localeFromHeaders, translate } from '../i18n'
 import setupPlugin from './setup'
-import { hydrateUserPodToken } from '../services/PodTokenService'
-import { isCurrentSessionToken, sessionTokenFromHeaders } from '../services/jwt'
+import { loadSessionUser, sessionFromHeaders } from '../services/session'
 import {
   MastodonApiValidationError,
   applyMastodonProfileUpdate,
@@ -18,19 +17,14 @@ type AuthenticatedContext = {
 
 async function authenticate(
   headers: Record<string, string | undefined>,
-  jwt: { verify: (token: string) => Promise<unknown> }
+  jwt: { verify: (token?: string) => Promise<unknown> }
 ): Promise<AuthenticatedContext | null> {
-  const token = sessionTokenFromHeaders(headers)
-  if (!token) return null
-
-  const verified = await jwt.verify(token)
-  if (!isCurrentSessionToken(verified)) return null
+  const session = await sessionFromHeaders(headers, jwt)
+  if (!session) return null
 
   try {
-    const parsed = JSON.parse(verified.user) as User
     const user = new User()
-    user.loadUser(parsed)
-    await hydrateUserPodToken(user)
+    await loadSessionUser(session, user)
     if (!user.endpoint || !user.userName || !user.token) return null
     return { user }
   } catch {
