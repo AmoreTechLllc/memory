@@ -60,10 +60,18 @@ jobs:
       - name: Install API Dependencies
         run: bun install --cwd api --frozen-lockfile
 
-      - name: Apply Database Schema
+      - name: Check migrations match the schema
         run: |
-          bun --cwd api drizzle:push
-          psql "$DB_URL" -v ON_ERROR_STOP=1 -f api/src/db/migrations/0006_ap_object_resolution.sql -f api/src/db/migrations/0007_ap_remote_lifecycle.sql
+          bun --cwd api drizzle:generate
+          if [ -n "$(git status --porcelain api/drizzle)" ]; then
+            echo "src/db changed without a migration; run 'bun run drizzle:generate' in api/ and commit the result."
+            git status --porcelain api/drizzle
+            exit 1
+          fi
+
+      - name: Apply Database Migrations
+        run: |
+          bun --cwd api drizzle:migrate
           psql "$DB_URL" -v ON_ERROR_STOP=1 -c 'SELECT * FROM unified_feed_view LIMIT 0; SELECT * FROM unified_feed_candidates_view LIMIT 0;'
 
       - name: Verify federation delivery and lifecycle

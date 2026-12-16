@@ -11,7 +11,8 @@
     "proof:canonical:unified": "bun scripts/canonical-unified-proof.ts",
     "drizzle:push": "drizzle-kit push",
     "drizzle:migrate": "drizzle-kit migrate",
-    "drizzle:generate": "drizzle-kit generate"
+    "drizzle:generate": "drizzle-kit generate",
+    "db:adopt-baseline": "bun scripts/adopt-baseline.ts"
   },
   "type": "module",
   "devDependencies": {

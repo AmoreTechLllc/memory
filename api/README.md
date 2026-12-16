@@ -14,6 +14,26 @@ bun run index.ts
 
 This project was created using `bun init` in bun v1.1.45. [Bun](https://bun.sh) is a fast all-in-one JavaScript runtime.
 
+## Database migrations
+
+Migrations live in `drizzle/` and start from one baseline, `0000_baseline.sql`.
+Older migration files are in `migrations-archive/` for history only.
+
+- **New database:** `DB_URL=... bun run drizzle:migrate`
+- **Existing database** (built before the baseline): run these once, in order.
+  `drizzle:push` brings the database up to the current schema and asks before
+  any destructive change; `db:adopt-baseline` then records the baseline as
+  applied. It refuses an empty database or one that is missing a baseline table.
+
+  ```bash
+  DB_URL=... bun run drizzle:push
+  DB_URL=... bun run db:adopt-baseline
+  ```
+
+  After that, use `drizzle:migrate` as for a new database.
+- **Changing the schema:** edit `src/db/*.ts`, then `bun run drizzle:generate`
+  to add a migration.
+
 ## ActivityPods Notification Interop
 
 The API exposes ActivityPods interoperability resources and notification webhook endpoints used by Memory app registration and inbox notification delivery.
