@@ -74,11 +74,12 @@ jobs:
           bun --cwd api drizzle:migrate
           psql "$DB_URL" -v ON_ERROR_STOP=1 -c 'SELECT * FROM unified_feed_view LIMIT 0; SELECT * FROM unified_feed_candidates_view LIMIT 0;'
 
-      - name: Verify federation delivery and lifecycle
+      # The whole suite, with the database tests switched on.
+      - name: Run API tests
         working-directory: api
         env:
           MEMORY_REPOST_DB_TEST: "true"
-        run: bun test src/services/repostDelivery.test.ts src/routes/repostDelivery.integration.test.ts src/services/apObjectResolution.integration.test.ts src/services/apLifecycle.integration.test.ts
+        run: bun test
 
       - name: Type-check Memory API
         run: bun --cwd api typecheck
