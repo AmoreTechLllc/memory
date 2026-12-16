@@ -12,7 +12,8 @@
     "drizzle:push": "drizzle-kit push",
     "drizzle:migrate": "drizzle-kit migrate",
     "drizzle:generate": "drizzle-kit generate",
-    "db:adopt-baseline": "bun scripts/adopt-baseline.ts"
+    "db:adopt-baseline": "bun scripts/adopt-baseline.ts",
+    "docs:build": "bun scripts/build-docs-site.ts"
   },
   "type": "module",
   "devDependencies": {
@@ -20,6 +21,7 @@
     "@types/luxon": "^3.4.2",
     "@types/pg": "^8.11.11",
     "drizzle-kit": "^0.31.10",
+    "marked": "15.0.12",
     "prettier-plugin-tailwindcss": "^0.6.11",
     "typescript": "^5.7.3"
   },

@@ -1,0 +1,48 @@
+name: API docs site
+
+# Builds the frontend guide and API reference; publishes them to GitHub Pages on every merge to master.
+on:
+  push:
+    branches: [master]
+    paths: ['api/**', '.github/workflows/api-docs.yml']
+  pull_request:
+    paths: ['api/**', '.github/workflows/api-docs.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.2.15
+      - run: bun install --cwd api --frozen-lockfile
+      - name: Build the docs site
+        working-directory: api
+        run: bun run docs:build
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: api/docs-site
+
+  deploy:
+    # Pull requests only check that the site builds.
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

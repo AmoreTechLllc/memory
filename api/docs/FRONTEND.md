@@ -1,0 +1,182 @@
+# Memory API: frontend handoff
+
+This guide is for frontend developers building on the Memory API. It covers what the API reference can't: the sign-in flow, error handling, and how the two networks behave. Edit it in the same pull request as any API change it describes.
+
+## Start here
+
+The Memory API is the backend the new frontend talks to. It signs users in through their ActivityPods pod provider and serves one social app across ActivityPub (Mastodon and the wider Fediverse) and Bluesky.
+
+| What | Where |
+| --- | --- |
+| Base path | Every app route starts with `/v1`, for example `POST /v1/signin`. Locally the API runs at `http://localhost:8794`. |
+| API reference | The published docs site, built from `master` on every merge. Any running API also serves it at `/docs`, and the raw OpenAPI file at `/docs/json`, for generating a client. |
+| Typed client | The API exports `type App` from `api/src/index.ts`, so a TypeScript frontend can use Elysia's Eden client with autocomplete. |
+| Request format | JSON bodies with `Content-Type: application/json`, except media uploads (multipart). |
+| Auth | A session token from sign-in, sent as `Authorization: Bearer <token>`. |
+| Errors | Always `{ "error": { "code", "message", "details?" } }`. |
+
+Treat the API reference as the source of truth for exact fields; this guide covers what `/docs` does not explain: the sign-in flow, error handling, and how the two networks behave.
+
+Unversioned paths (`/signin` without `/v1`) still work but return a `Deprecation` header. Paths for outside software (`/api/v1` for Mastodon apps, `/oauth`, `/xrpc`, webhooks) are not for the frontend and are left out of `/docs`.
+
+## Signing up, signing in and sessions
+
+A session is one token that lasts 30 days. There is no refresh token: when it expires, or any request returns 401, send the user back to sign-in.
+
+1. **Sign up** with `POST /v1/signup` and `{ username, password, email, providerEndpoint }`. This creates the user's pod, so it takes about 6 to 9 seconds: show progress, and don't let the user submit twice.
+2. **Sign in** with `POST /v1/signin` and `{ username, password, providerEndpoint }`. `username` can also be the email used at sign-up. It answers in about 0.1 seconds.
+3. **Both return the same session:** `{ token, expiresAt, user }`. Store `token` and `expiresAt`. `user` holds `id`, `name`, `email`, `webId` (the user's ActivityPub identity) and `atprotoDid` (their Bluesky identity).
+4. **Send the token** on every request as `Authorization: Bearer <token>`. Signing in while already signed in simply returns a new session.
+5. **Log out** with `POST /v1/logout` and the token. The token stops working at once; the user's other sessions, on other devices, keep working. Then drop the stored token.
+
+```json
+POST /v1/signin
+{ "username": "dana", "password": "…", "providerEndpoint": "http://localhost:3000" }
+
+200
+{ "token": "eyJhbGciOi…", "expiresAt": "2027-01-15T10:26:47.000Z",
+  "user": { "id": 1, "name": "dana", "webId": "http://localhost:3000/dana", "atprotoDid": "did:plc:6pqsd6ym642s7rs2nw7njlho", … } }
+```
+
+**Things to know**
+
+- `providerEndpoint` is the user's pod provider. It must be one the API allows: `/docs` lists the accepted values for each deployment. Anything else is a 422.
+- Passwords must be at least 8 characters at sign-up.
+- `atprotoDid` can be `null` right after sign-up: the Bluesky identity is created in the background, usually within seconds, sometimes a few minutes. The API links it on the user's next requests, and the next sign-in returns it. Until then, likes, reposts and replies on Bluesky posts stay in the app only.
+- The token is a JWT, but treat it as opaque: read the expiry from `expiresAt`, not from inside the token.
+- `GET /v1/logout` also works but is deprecated: use `POST`.
+
+## Errors
+
+Every error from an app route has the same body, so one handler covers the whole API: branch on `code`, and show `message`, which is written for users.
+
+```json
+{ "error": { "code": "USERNAME_TAKEN", "message": "That username is already taken" } }
+```
+
+`details` appears on validation errors, listing each bad field as `{ path, message }`, for example `/password`. Some routes in `/docs` list their error response as a plain string; the actual body is always this shape. Messages follow the `Accept-Language` header (English and Spanish).
+
+| Status | Code | When | What the frontend does |
+| --- | --- | --- | --- |
+| 400 | `BAD_REQUEST` | Malformed JSON, or a request the route rejects | Fix the request; show `message` |
+| 400 | `USERNAME_INVALID`, `USERNAME_TOO_SHORT`, `USERNAME_RESERVED`, `EMAIL_INVALID`, `PASSWORD_TOO_SHORT` | Sign-up: the pod provider refused that value | Show `message` on the matching field |
+| 401 | `UNAUTHORIZED` | No token, an expired or logged-out token | Clear the session; go to sign-in |
+| 401 | `INVALID_CREDENTIALS` | Sign-in: wrong username or password | Show `message` on the form |
+| 404 | `NOT_FOUND` | Unknown route or item | Show not found |
+| 409 | `USERNAME_TAKEN`, `EMAIL_TAKEN` | Sign-up: already in use | Show `message` on the matching field |
+| 409 | `CONFLICT` | A like or repost that can't be applied, an idempotency key reused with different content, or notifications that need the user to approve an upgrade | Show message; refresh the item |
+| 422 | `VALIDATION` | A field missing or out of range | Show each `details` entry on its field |
+| 502 | `PROVIDER_UNAVAILABLE` | The pod provider can't be reached, or the user's pod did not confirm a change | Offer a retry |
+| 500 | `INTERNAL_ERROR` | A bug or outage | Generic error; never shows internals |
+
+Other codes come from the HTTP status (`FORBIDDEN`, `GONE`, `PAYLOAD_TOO_LARGE`, `SERVICE_UNAVAILABLE` and so on), so a handler that falls back on the status always works.
+
+## Routes by area
+
+The API has 55 frontend paths, grouped below; `/docs` has each one's fields. Every route needs the token except sign-up, sign-in, the two ActivityPods app routes and the public wall pages. A request with a bad body is answered 422 before the token is checked.
+
+| Area | Routes (all under `/v1`) | Notes |
+| --- | --- | --- |
+| Sessions | `POST /signup`, `POST /signin`, `POST /logout` | See the sign-in section |
+| Home feed | `GET /at/feed`, `POST /at/feed/viewed`, `GET /at/thread` | One feed across ActivityPub and Bluesky |
+| Posting | `POST /posts`, `GET /posts`, `POST /replies`, `POST /replies/resolve` | `POST /posts` takes an `idempotencyKey`, so a retry never posts twice |
+| Likes and reposts | `POST /at/likes`, `POST /at/likes/remove`, `POST /at/reposts`, `POST /at/reposts/remove` | Body is `objectUri` (ActivityPub) or `atUri` (Bluesky) |
+| Following | `POST /follows`, `POST /follows/resolve` |  |
+| Profile | `GET /profile`, `PUT /profile` | The signed-in user's ActivityPub profile |
+| Walls | `GET /wall/{targetWebId}`, `GET /wall/{targetWebId}/posts`, `POST /wall/{targetWebId}`, `DELETE /wall/posts/{postId}` | Reading a wall is public |
+| Stories | `GET /at/stories`, `POST /at/stories`, `DELETE /at/stories`, `POST /at/stories/viewed` |  |
+| Bookmarks | `GET /bookmarks`, `POST /bookmarks`, `DELETE /bookmarks` |  |
+| Notifications | `GET /activitypods/notifications`, `GET …/notifications/grouped`, `GET …/notifications/status`, `POST …/notifications/bootstrap`, `POST …/notifications/read-all`, `POST …/notifications/groups/read`, `PATCH …/notifications/{id}/read` | `status` says whether the user must approve the app in their pod first |
+| Direct messages | `GET /chat/listConvos`, `GET /chat/getConvo`, `GET /chat/getMessages`, `POST /chat/sendMessage`, `POST /chat/getConvoForMembers`, `POST /chat/createGroup`, `POST /chat/addMember`, `POST /chat/removeMember`, `GET /chat/memberAutocomplete` | Members are Bluesky DIDs |
+| Group conversations | `GET /conversations`, `GET /conversations/{id}`, `POST /conversations`, `POST /conversations/{id}/messages` | A second messaging API, separate from /chat: confirm with the backend team which one to build on |
+| Media | `POST /media/uploads`, `GET /media/uploads/{id}`, `DELETE /media/uploads/{id}` | See the media section |
+| Bluesky extras | `GET /at/status`, `GET /at/identities`, `GET /at/posts`, `GET /at/records`, `POST /at/subscribe`, `POST /at/moderation/author` | Mostly for settings and admin screens |
+| Utilities | `GET /link-preview`, `POST /actor-metadata/verify`, `POST /actor-metadata/verify-link` | Link cards; profile link verification |
+| Pod app setup | `GET /activitypods/app`, `GET /activitypods/access-needs/required` | Public; used when the user approves the app in their pod |
+
+## Feeds, posts and cross-network actions
+
+One feed mixes posts from both networks. Each item says where it came from, and that decides which identifier you send back when the user acts on it.
+
+**Reading the home feed** (`GET /v1/at/feed`)
+
+- **Paging:** use `limit` and `offset`; the response is a plain array of items. For infinite scroll, send `cursor=start` instead: the response becomes `{ items, nextCursor, hasMore }`, and each next page passes `nextCursor` back as `cursor` until it is `null`. Cursor pages never repeat or skip a post when new ones arrive; a cursor the API didn't issue gets a 400.
+- **Filters:** `source` = `all`, `activitypods` or `atproto`; `mode` = `chronological`, `balanced` or `following`; `hashtag`; `excludeViewed`, with `POST /v1/at/feed/viewed` to mark items seen.
+- **Threads:** `GET /v1/at/thread?rootUri=…` returns `{ root, items, nextCursor, hasMore, replyCount, participantCount }`; pass `nextCursor` back as `cursor`.
+
+**The fields a post card needs**
+
+| Field | Meaning |
+| --- | --- |
+| `source` | `activitypods` (ActivityPub) or `atproto` (Bluesky) |
+| `objectUri` / `atUri` | The post's id on its network: `objectUri` for ActivityPub, `atUri` for Bluesky |
+| `authorName`, `authorAvatar`, `authorWebId` | Who wrote it |
+| `content`, `createdAt`, `hashtags` | The post itself |
+| `postType`, `title`, `summary` | `note` for short posts; `article` for long-form, which also has a title and summary |
+| `likeCount`, `repostCount`, `quoteCount` | Engagement counts |
+| `viewerHasLiked`, `viewerHasReposted` | Whether the signed-in user already did; use them for the button state |
+| `replyParentUri`, `replyRootUri` | Set when the post is a reply |
+| `moderationWarning` | When set, blur the post and show its `message` |
+
+**Acting on a post**
+
+- **Like, repost and reply** all take the post's own id: `objectUri` for an ActivityPub post, `atUri` for a Bluesky one. The API delivers the action to the right network.
+- **On a Bluesky post**, the action becomes a real Bluesky record in the user's account, once their Bluesky identity exists (`user.atprotoDid` is set). Before that, likes and reposts are kept in the app only, and replies are refused with a message.
+- **Bluesky replies** are limited to 300 characters; longer replies get a 400 with a message.
+- **Undoing** uses `POST /v1/at/likes/remove` and `POST /v1/at/reposts/remove` with the same body.
+- **Retrying is safe:** a like sent twice is applied once, and `POST /v1/posts` takes an `idempotencyKey` (send a new one per post, and the same one on retries).
+
+## Media uploads
+
+Upload the file first, then attach it by id when posting.
+
+1. **Upload** with `POST /v1/media/uploads` as `multipart/form-data`, the file in a field named `file`. The file goes into the user's pod.
+2. **Read the response:** `{ id, state, url, mediaType, size, media, attachment }`. `media.previewUrl` is the image to show while composing.
+3. **Attach** the `id` in `attachmentIds` on `POST /v1/posts`, or as `mediaAttachmentId` on `POST /v1/at/stories`.
+4. **Remove** an upload the user discards with `DELETE /v1/media/uploads/{id}`.
+
+- **Accepted types:** JPEG, PNG, GIF, WebP and AVIF images; MP4, MOV and WebM video. The API checks the file's actual bytes, so a renamed file is refused (415).
+- **Size:** 50 MB by default; the server can change it (`MEMORY_MEDIA_UPLOAD_MAX_BYTES`).
+- **State:** an upload moves through `uploading`, `uploaded`, `processing`, `ready`, or `failed`. Video may still be `processing` after posting; `GET /v1/media/uploads/{id}` returns the current state.
+- **Errors:** upload errors still use the standard error body, but their codes come from the status only (`BAD_REQUEST`, `UNSUPPORTED_MEDIA_TYPE`, `BAD_GATEWAY`).
+
+## Running it locally
+
+The API needs two things running beside it: Postgres, and an ActivityPods pod provider at `http://localhost:3000`. The federation repo's `LOCAL-DEVELOPMENT.md` starts the whole stack with one script, `fedify-sidecar/activitypods-integration/scripts/bootstrap-local-dev.sh`.
+
+To run the API on its own, from the memory repo's `api/` folder:
+
+```bash
+bun install
+cp .env.example .env   # then set the values below
+bun run drizzle:migrate
+bun run dev            # http://localhost:8794, docs at /docs
+```
+
+| Setting | Local value | Notes |
+| --- | --- | --- |
+| `DB_URL` | `postgres://…/memory` | Postgres connection |
+| `JWT_SECRET` | any value | Production needs 32+ random characters, or the API won't start |
+| `API_PORT` | `8794` |  |
+| `POD_PROVIDER_BASE_URL` | `http://localhost:3000` | Adds this provider to the accepted `providerEndpoint` values |
+| `CORS_ORIGINS` | your dev server, such as `http://localhost:5173` | Unset allows any website; set it in production |
+| `SESSION_TTL_DAYS` | `30` | Session length |
+
+Create test users through `POST /v1/signup` against the local pod provider; they exist only on your machine.
+
+## Known limits and open pull requests
+
+Some behaviour in this guide depends on pull requests that were open when it was written. Build for the behaviour described here; until each one merges, `master` behaves as its last column says. Remove a row once its pull request merges.
+
+| Pull request | What it brings | Until it merges |
+| --- | --- | --- |
+| [AmoreTechLllc/memory#77](https://github.com/AmoreTechLllc/memory/pull/77) | Expiring sessions, working logout, `expiresAt`, the sign-up and sign-in error codes, the 400 for bad JSON, `CORS_ORIGINS` | Tokens never expire, logout doesn't end a session, and taken usernames come back as 500 |
+| [Lawhacknifemi/activitypods-demo-bridge#1](https://github.com/Lawhacknifemi/activitypods-demo-bridge/pull/1) | Bluesky writes no longer wait on the event stream | When the event stream is down, a like or reply on a Bluesky post can take about 13 seconds |
+
+**Gaps the frontend should plan around**
+
+- **Feed paging:** `cursor=start` works once [AmoreTechLllc/memory#78](https://github.com/AmoreTechLllc/memory/pull/78) merges; its branch is `fix/feed-cursor-paging`. Until then, page with `limit` and `offset`. Threads page by cursor normally.
+- **Like counts:** feed like counts leave out likes that arrive from ActivityPub.
+- **Older accounts:** accounts whose Bluesky identity was created before [Lawhacknifemi/activitypods-demo-bridge#2](https://github.com/Lawhacknifemi/activitypods-demo-bridge/pull/2) merged won't have it linked until a one-time backfill runs.
+- **Account management:** there are no routes for password reset, changing a password, email verification or deleting an account. Ask the backend team before designing those screens.
+- **Error codes:** routes other than sign-up and sign-in return codes based on the HTTP status only, such as `BAD_REQUEST` and `CONFLICT`; rely on `message` for the detail.
