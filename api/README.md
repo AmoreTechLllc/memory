@@ -49,6 +49,8 @@ The API exposes ActivityPods interoperability resources and notification webhook
 - `API_URL`: public URL of the Memory API (used in app metadata and webhook callback URLs).
 - `FRONTEND_URL`: public URL of the Memory frontend (used for authorization callback endpoint metadata).
 - `JWT_SECRET`: used to sign local Memory JWTs and, by default, webhook callback signatures. Required when `NODE_ENV=production`: the API refuses to start if it is missing, shorter than 32 characters, or a placeholder from this repo. Generate one with `openssl rand -base64 48`.
+- `SESSION_TTL_DAYS`: how long a session token from sign-in or sign-up stays valid (default 30). The response's `expiresAt` says when it ends; after that the frontend signs in again. `POST /v1/logout` ends a session at once.
+- `CORS_ORIGINS`: comma-separated browser origins allowed to call the API, such as `https://app.example.com`. Unset allows any origin, which suits local development; set it in production.
 - `ACTIVITYPODS_WEBHOOK_SECRET` (optional, recommended): dedicated secret for webhook callback signatures.
 - `ACTIVITYPODS_ENABLE_REGISTRATION_RESET_FALLBACK` (optional, default `false`): guarded self-healing fallback for persistent app-registration staleness.
 - `EXPECTED_FRONTEND_SESSION_MAX_AGE_MS` (optional, default `28800000`): expected frontend trusted-session max age surfaced by notification status.

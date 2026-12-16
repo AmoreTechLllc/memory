@@ -32,6 +32,12 @@ export const usersRelations = relations(users, ({one}) => ({
   posts: one(posts),
 }))
 
+/** Session tokens ended by logout. Rows can be dropped once the token would have expired anyway. */
+export const revokedSessions = table('revoked_sessions', {
+  jti: varchar('jti', { length: 64 }).primaryKey(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+}, table => [index('revoked_sessions_expires_at_idx').on(table.expiresAt)])
+
 export const posts = table('posts', {
   id: serial().primaryKey(),
   content: text().notNull(),

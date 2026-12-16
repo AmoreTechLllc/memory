@@ -6,6 +6,7 @@ import ActivityPod from '../services/ActivityPod'
 import setupPlugin from './setup'
 import mastodonApiPlugin from './mastodonApi'
 import { db } from '../db/client'
+import { revokedSessions } from '../db/schema'
 
 const originalGetProfile = ActivityPod.getProfile
 const originalUpdateProfile = ActivityPod.updateProfile
@@ -48,10 +49,12 @@ describe('Mastodon API routes', () => {
       return null
     }
     ;(db as unknown as Record<string, unknown>).select = () => {
+      let table: unknown
       const chain = {
-        from: () => chain,
+        from: (from: unknown) => { table = from; return chain },
         where: () => chain,
-        limit: () => Promise.resolve([{
+        // No session has been logged out; every other lookup finds alice.
+        limit: () => Promise.resolve(table === revokedSessions ? [] : [{
           id: 1,
           name: 'alice',
           email: 'alice@example.com',
