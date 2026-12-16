@@ -80,7 +80,8 @@ function feedRow(n: number, author: string): Record<string, unknown> {
     created_at: new Date(Date.UTC(2026, 3, 28, 12, n)),
     is_public: true,
     author_id: null,
-    author_name: author,
+    // A resolved name: a bare DID would make the feed look the author up on the public Bluesky API.
+    author_name: author.replace('did:plc:', ''),
     author_web_id: author,
     author_provider_endpoint: '',
     source: 'atproto',
@@ -134,7 +135,7 @@ describe('atBridge integration: GET /at/feed', () => {
         created_at: new Date('2026-04-28T12:00:00.000Z'),
         is_public: true,
         author_id: null,
-        author_name: 'did:plc:alice',
+        author_name: 'alice',
         author_web_id: 'did:plc:alice',
         author_provider_endpoint: '',
         source: 'atproto',
