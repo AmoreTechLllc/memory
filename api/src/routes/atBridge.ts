@@ -49,6 +49,7 @@ import {
 } from '../utils/repostGroups'
 import type User from '../decorater/User'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
+import { createAtRecord, deleteAtRecord, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 
@@ -790,7 +791,7 @@ export async function queryFeedCandidates(params: {
         ap.post_type, ap.title, ap.summary, ap.canonical_url,
         (CASE
           WHEN jsonb_typeof(ap.embeds) = 'array' THEN jsonb_array_length(ap.embeds) > 0
-          WHEN jsonb_typeof(ap.embeds) = 'object' THEN jsonb_object_length(ap.embeds) > 0
+          WHEN jsonb_typeof(ap.embeds) = 'object' THEN ap.embeds <> '{}'::jsonb
           ELSE false
         END) AS has_media,
         ap.created_at, ap.is_public,
@@ -807,7 +808,7 @@ export async function queryFeedCandidates(params: {
       WHERE ${atWhere}
       ORDER BY LEAST(ap.created_at, NOW()) DESC
       LIMIT ${fetchLimit}
-    `)
+    )`)
     unionArms.push(sql`SELECT * FROM at_limited`)
   }
 
@@ -874,7 +875,8 @@ export async function queryFeedCandidates(params: {
   cteFragments.push(sql`like_counts AS MATERIALIZED (
     SELECT
       ar.record #>> '{subject,uri}' AS subject_uri,
-      COUNT(*)::integer AS like_count,
+      -- One per person: an app like and its Bluesky echo share the same author.
+      COUNT(DISTINCT LOWER(ar.author_did))::integer AS like_count,
       ${viewerLiked} AS viewer_liked
     FROM at_records ar
     WHERE ar.is_active = true
@@ -1165,6 +1167,12 @@ function normalizeRepostTarget(body: { objectUri?: string | null; atUri?: string
   return target
 }
 
+// The Bluesky record type for each engagement, when its subject is a Bluesky post.
+const AT_ENGAGEMENT_COLLECTION: Record<EngagementKind, string> = {
+  repost: 'app.bsky.feed.repost',
+  like: 'app.bsky.feed.like',
+}
+
 // How each kind of engagement is stored. Likes carry `subject.uri` so feeds count them with native likes.
 const ENGAGEMENT = {
   repost: {
@@ -1247,10 +1255,16 @@ async function changeEngagement(
   const actor = normalizeString(user.atprotoDid) ?? user.getWebId()
   const uri = canonicalEngagementUri(kind, actor, target)
   const attempt = crypto.randomUUID()
-  const local = target.startsWith('at://')
+  const atTarget = target.startsWith('at://')
+  const did = normalizeString(user.atprotoDid)
+  const atCollection = AT_ENGAGEMENT_COLLECTION[kind]
+  // A Bluesky record needs the subject's CID; without one (or without a Bluesky identity) it stays in-app.
+  const subject = atTarget && did && desired ? await postRef(target) : null
   const result = (active: boolean, state: Delivery['state']): EngagementOutcome => ({ result: { uri, active, state } })
 
-  type Claim = EngagementOutcome | { claimed: true, undoId: string | undefined, now: Date }
+  type Claim = EngagementOutcome | {
+    claimed: true, undoId: string | undefined, plannedId: string | undefined, now: Date
+  }
 
   // Serialize only the claim. No network request holds a database connection.
   const claim = await db.transaction(async (tx): Promise<Claim> => {
@@ -1269,16 +1283,19 @@ async function changeEngagement(
     if (plan === 'busy') return { error: `${config.label} operation in progress` }
     if (plan === 'unchanged' && (!row || owned)) {
       const state = previous?.state === 'pending' ? 'unknown' : previous?.state
-      return result(desired, state ?? (local || !row ? 'local_only' : 'unknown'))
+      return result(desired, state ?? (atTarget || !row ? 'local_only' : 'unknown'))
     }
 
-    const undoId = plan === 'undo' && existing?.sourceAccountRef?.webId === user.getWebId()
-      ? activityId(previous?.announceId, `${user.endpoint}/${user.userName}/outbox`, target)
-      : undefined
-    const publish = !local && (plan === 'announce' || !!undoId)
+    const ownsRow = existing?.sourceAccountRef?.webId === user.getWebId()
+    const undoId = plan !== 'undo' || !ownsRow ? undefined
+      : atTarget ? (did ? ownRecordUri(previous?.announceId, did, atCollection) : undefined)
+      : activityId(previous?.announceId, `${user.endpoint}/${user.userName}/outbox`, target)
+    // The record key is chosen and saved before the request, so it can be deleted even if the reply is lost.
+    const plannedId = plan === 'announce' && subject && did ? `at://${did}/${atCollection}/${newTid()}` : undefined
+    const publish = plan === 'announce' ? !atTarget || !!plannedId : !!undoId
     const delivery: Delivery = publish
-      ? { state: 'pending', attempt, started: now.getTime(), announceId: undoId }
-      : { state: local ? 'local_only' : 'unknown' }
+      ? { state: 'pending', attempt, started: now.getTime(), announceId: undoId ?? plannedId }
+      : { state: atTarget ? 'local_only' : 'unknown' }
     // Keep an existing engagement visible until its Undo has been accepted.
     const active = desired || !!undoId
     const record = { ...buildCanonicalEngagementRecord(kind, user, target, active, now), delivery }
@@ -1291,17 +1308,39 @@ async function changeEngagement(
       atUri: uri, ...fields,
     }).onConflictDoUpdate({ target: atRecords.atUri, set: fields })
     if (!publish) return result(active, delivery.state)
-    return { claimed: true, undoId, now }
+    return { claimed: true, undoId, plannedId, now }
   })
   if (!('claimed' in claim)) return claim
 
   let delivery: Delivery
-  try {
-    const id = await ActivityPod.publishEngagement(kind, user, target, claim.undoId)
-    delivery = claim.undoId ? { state: 'undone', announceId: claim.undoId }
-      : id ? { state: 'announced', announceId: id } : { state: 'unknown' }
-  } catch {
-    delivery = claim.undoId ? { state: 'undo_failed', announceId: claim.undoId } : { state: 'unknown' }
+  if (atTarget) {
+    // Bluesky: create or delete the user's own like/repost record through ActivityPods.
+    try {
+      if (claim.undoId) {
+        await deleteAtRecord(user, parseAtRecordUri(claim.undoId)!)
+        delivery = { state: 'undone', announceId: claim.undoId }
+      } else {
+        await createAtRecord(user, parseAtRecordUri(claim.plannedId)!, {
+          $type: atCollection,
+          subject: { uri: subject!.uri, cid: subject!.cid },
+          createdAt: claim.now.toISOString(),
+        })
+        delivery = { state: 'announced', announceId: claim.plannedId }
+      }
+    } catch {
+      // Keep the planned key: if the record was created after all, a later removal still deletes it.
+      delivery = claim.undoId
+        ? { state: 'undo_failed', announceId: claim.undoId }
+        : { state: 'unknown', announceId: claim.plannedId }
+    }
+  } else {
+    try {
+      const id = await ActivityPod.publishEngagement(kind, user, target, claim.undoId)
+      delivery = claim.undoId ? { state: 'undone', announceId: claim.undoId }
+        : id ? { state: 'announced', announceId: id } : { state: 'unknown' }
+    } catch {
+      delivery = claim.undoId ? { state: 'undo_failed', announceId: claim.undoId } : { state: 'unknown' }
+    }
   }
 
   const active = desired || delivery.state === 'undo_failed'
@@ -2168,7 +2207,12 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
     },
     {
       body: repostBody,
-      detail: { description: 'Create a canonical repost/boost for a feed object' },
+      detail: {
+        description:
+          'Repost a feed object as the current viewer. ActivityPub objects get an Announce from the user\'s outbox. ' +
+          'Bluesky posts get an app.bsky.feed.repost record in the user\'s repo when the user has a Bluesky identity ' +
+          'and the post\'s CID is known; otherwise the repost stays in the app (delivery "local_only").',
+      },
       ...signedIn,
       response: {
         200: t.Object({
@@ -2205,7 +2249,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
     },
     {
       body: repostBody,
-      detail: { description: 'Remove the current viewer canonical repost/boost for a feed object' },
+      detail: {
+        description:
+          'Remove the current viewer\'s repost. A delivered repost is undone (an ActivityPub Undo, or deleting the Bluesky record); ' +
+          'it stays reposted until that succeeds.',
+      },
       ...signedIn,
       response: {
         200: t.Object({
@@ -2246,8 +2294,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       body: repostBody,
       detail: {
         description:
-          'Like a feed object as the current viewer. ActivityPub objects get a Like from the user\'s outbox; ' +
-          'AT URIs are recorded locally (delivery "local_only").',
+          'Like a feed object as the current viewer. ActivityPub objects get a Like from the user\'s outbox. ' +
+          'Bluesky posts get an app.bsky.feed.like record in the user\'s repo when the user has a Bluesky identity ' +
+          'and the post\'s CID is known; otherwise the like stays in the app (delivery "local_only").',
       },
       ...signedIn,
       response: { 200: likeResponse, 400: t.String(), 409: t.String(), 502: t.String() },
@@ -2277,7 +2326,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       body: repostBody,
       detail: {
         description:
-          'Remove the current viewer\'s like. A Like delivered to ActivityPub is undone; it stays liked until the Pod accepts the Undo.',
+          'Remove the current viewer\'s like. A delivered like is undone (an ActivityPub Undo, or deleting the Bluesky record); ' +
+          'it stays liked until that succeeds.',
       },
       ...signedIn,
       response: { 200: likeResponse, 400: t.String(), 409: t.String(), 502: t.String() },
