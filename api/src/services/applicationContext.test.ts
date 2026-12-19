@@ -9,6 +9,8 @@ import { MEMORY_ACCESS_NEEDS } from './accessNeeds'
 
 const termDefinitions = APP_CONTEXT[0] as Record<string, unknown>
 const LINK_TYPES = new Set(['@id', '@vocab'])
+// Read as plain strings by the Pod (see APP_CONTEXT).
+const PLAIN_STRING_PROPERTIES = new Set(['interop:hasAuthorizationCallbackEndpoint'])
 
 function isLinkValue(value: unknown): boolean {
   return typeof value === 'string' && /^(https?:\/\/|[a-z]+:[A-Za-z])/.test(value)
@@ -20,7 +22,8 @@ function isLinkValue(value: unknown): boolean {
 function undeclaredLinkProperties(document: Record<string, unknown>): string[] {
   const missing: string[] = []
   for (const [key, raw] of Object.entries(document)) {
-    if (key.startsWith('@') || key === 'id' || key === 'type' || key === 'dc:modified') continue
+    if (key.startsWith('@') || key.startsWith('oidc:') || key === 'id' || key === 'type' || key === 'dc:modified') continue
+    if (PLAIN_STRING_PROPERTIES.has(key)) continue
     const values = Array.isArray(raw) ? raw : [raw]
     if (!values.some(isLinkValue)) continue
     const definition = termDefinitions[key] as { '@type'?: string } | undefined
@@ -54,6 +57,11 @@ describe('Memory application JSON-LD context', () => {
 })
 
 describe('Memory application documents', () => {
+  test('keep the authorization callback a plain string for the Pod', () => {
+    expect(termDefinitions['interop:hasAuthorizationCallbackEndpoint']).toBeUndefined()
+    expect(typeof getMemoryApplicationDocument()['interop:hasAuthorizationCallbackEndpoint']).toBe('string')
+  })
+
   test('never carry both id and @id, or type and @type', () => {
     const documents = [
       getMemoryApplicationDocument(),

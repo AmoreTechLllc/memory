@@ -24,6 +24,11 @@ const NOTIFY_CONTEXT = {
  * fetch another document. Since id and type are aliases of @id and @type,
  * a document must not carry both spellings: JSON-LD rejects that as colliding
  * keywords, and the Pod's authorization screen then stays blank.
+ *
+ * interop:hasAuthorizationCallbackEndpoint and the oidc: properties stay plain
+ * strings on purpose: the Pod's authorization screen reads the callback as a
+ * string, and a declared link reaches it as an object it refuses to follow.
+ * The OIDC client document (oidcClientDocument.ts) carries the OIDC values.
  */
 export const APP_CONTEXT = [
   {
@@ -37,7 +42,6 @@ export const APP_CONTEXT = [
     acl: 'http://www.w3.org/ns/auth/acl#',
     as: 'https://www.w3.org/ns/activitystreams#',
     dc: 'http://purl.org/dc/terms/',
-    'interop:hasAuthorizationCallbackEndpoint': { '@type': '@id' },
     'interop:hasAccessNeedGroup': { '@type': '@id' },
     'interop:hasAccessNeed': { '@type': '@id' },
     'interop:registeredShapeTree': { '@type': '@id' },
@@ -46,9 +50,6 @@ export const APP_CONTEXT = [
     'interop:accessScenario': { '@type': '@id' },
     'interop:authenticatedAs': { '@type': '@id' },
     'apods:hasSpecialRights': { '@type': '@id' },
-    'oidc:client_uri': { '@type': '@id' },
-    'oidc:redirect_uris': { '@type': '@id' },
-    'oidc:post_logout_redirect_uris': { '@type': '@id' },
   },
 ]
 // Bump whenever the application document changes, so Pods offer the upgrade.
