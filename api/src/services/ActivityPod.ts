@@ -70,6 +70,38 @@ const extractObjectUri = (response: any): string | null => {
   return null
 }
 
+const AS_NAMESPACE = 'https://www.w3.org/ns/activitystreams#'
+
+/**
+ * Wraps a post in the Create activity the outbox expects.
+ *
+ * SemApps only wraps a bare object itself when its type is a short
+ * ActivityStreams name such as "Note". A post typed with the full IRI was
+ * taken for an activity: it was stored in the activities container with no
+ * Create, so it could not be edited (activities are read-only) and was never
+ * delivered as a Create. Memory now always sends the Create, with the
+ * audience and any `target` (wall posts) on the activity.
+ */
+export function toCreateActivity(post: Record<string, unknown>): Record<string, unknown> {
+  const rawType = post.type
+  const types = (Array.isArray(rawType) ? rawType : [rawType]).filter((t): t is string => typeof t === 'string')
+  if (types.some(t => t === 'Create' || t === `${AS_NAMESPACE}Create` || t === 'as:Create')) return post
+
+  const { '@context': context, target, ...object } = post
+  object.type = types.length === 1
+    ? types[0].replace(AS_NAMESPACE, '')
+    : types.map(t => t.replace(AS_NAMESPACE, ''))
+  return {
+    '@context': context ?? 'https://www.w3.org/ns/activitystreams',
+    type: 'Create',
+    actor: object.attributedTo,
+    ...(object.to !== undefined ? { to: object.to } : {}),
+    ...(object.cc !== undefined ? { cc: object.cc } : {}),
+    ...(target !== undefined ? { target } : {}),
+    object,
+  }
+}
+
 const isHttpUrl = (value: string): boolean => {
   try {
     const parsed = new URL(value)
@@ -260,7 +292,7 @@ export default abstract class ActivityPod {
     const outbox = `${user.endpoint}/${user.userName}/outbox`
     const response = await ky.post(outbox, {
       headers: { Authorization: `Bearer ${user.token}` },
-      json: post,
+      json: toCreateActivity(post as unknown as Record<string, unknown>),
       timeout: DEFAULT_TIMEOUT,
       // No retry: posting to an outbox is not idempotent.
     })

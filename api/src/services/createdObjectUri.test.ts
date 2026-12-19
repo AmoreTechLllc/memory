@@ -45,3 +45,31 @@ describe('ActivityPod.resolveCreatedObjectUri', () => {
     expect(await ActivityPod.resolveCreatedObjectUri(alice(), '/alice/data/as/create/1', outbox)).toBeNull()
   })
 })
+
+describe('toCreateActivity', () => {
+  test('wraps a post typed with the full IRI in a Create, audience on the activity', async () => {
+    const { toCreateActivity } = await import('./ActivityPod')
+    const activity = toCreateActivity({
+      '@context': 'https://www.w3.org/ns/activitystreams',
+      type: 'https://www.w3.org/ns/activitystreams#Note',
+      attributedTo: 'https://pod.example/alice',
+      content: 'Hello',
+      to: ['https://pod.example/alice/followers'],
+      target: 'https://pod.example/bob',
+    })
+    expect(activity.type).toBe('Create')
+    expect(activity.actor).toBe('https://pod.example/alice')
+    expect(activity.to).toEqual(['https://pod.example/alice/followers'])
+    expect(activity.target).toBe('https://pod.example/bob')
+    const object = activity.object as Record<string, unknown>
+    expect(object.type).toBe('Note')
+    expect(object.target).toBeUndefined()
+    expect(object['@context']).toBeUndefined()
+  })
+
+  test('leaves a Create as it is', async () => {
+    const { toCreateActivity } = await import('./ActivityPod')
+    const create = { type: 'Create', object: { type: 'Note' } }
+    expect(toCreateActivity(create)).toBe(create)
+  })
+})
