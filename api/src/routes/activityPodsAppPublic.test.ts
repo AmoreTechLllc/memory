@@ -59,7 +59,7 @@ describe('ActivityPods application routes', () => {
 
     const noteResponse = await plugin.handle(new Request(noteUri))
     const note = await noteResponse.json() as Record<string, unknown>
-    expect(note['@type']).toBe('interop:AccessNeed')
+    expect(note.type).toBe('interop:AccessNeed')
     expect(note['interop:registeredShapeTree']).toBe('https://shapes.activitypods.org/shapetrees/as/Note')
     expect(note['interop:accessMode']).toEqual(['acl:Read', 'acl:Write'])
   })
