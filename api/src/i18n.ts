@@ -117,8 +117,7 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'onboarding.noEmail': 'This account has no email address to verify',
     'onboarding.podSessionExpired': 'Your Pod session has ended. Sign in again',
     'onboarding.providerUnavailable': 'Your Pod provider did not answer. Try again in a few minutes',
-    'onboarding.suggestionInvalid': 'A suggestion needs an interest and an https actor address',
-    'onboarding.suggestionNotFound': 'That suggestion was not found',
+    'onboarding.suggestionsUnavailable': 'Suggestions are not available right now. Try again in a moment.',
   },
   es: {
     'common.mustBeSignedIn': 'Debes iniciar sesión para hacer eso',
@@ -231,8 +230,7 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'onboarding.noEmail': 'Esta cuenta no tiene una dirección de correo que verificar',
     'onboarding.podSessionExpired': 'Tu sesión del Pod terminó. Vuelve a iniciar sesión',
     'onboarding.providerUnavailable': 'Tu proveedor de Pod no respondió. Inténtalo en unos minutos',
-    'onboarding.suggestionInvalid': 'Una sugerencia necesita un interés y una dirección de actor https',
-    'onboarding.suggestionNotFound': 'No se encontró esa sugerencia',
+    'onboarding.suggestionsUnavailable': 'Las sugerencias no están disponibles ahora. Inténtalo de nuevo en un momento.',
   },
 }
 

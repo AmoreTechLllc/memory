@@ -116,3 +116,16 @@ export async function applySafetyChoices(user: User, choices: SafetyChoices) {
   }
   return { sensitiveMedia: choices.sensitiveMedia, keywordFiltersAdded: added }
 }
+
+/**
+ * Follows hashtags on the Pod, the same followed-hashtag list the provider's own pages keep, so they apply on
+ * both protocols. Tags already followed are left as they are. Interest tags are followed without a notification
+ * for each post; the person can turn one on later.
+ */
+export async function followHashtags(user: User, tags: string[]) {
+  if (!tags.length) return { added: 0 }
+  const result = await call(user, 'post', '/api/dashboard/hashtags/follows/import', {
+    data: { tags, options: { notify: false } },
+  }) as { added?: unknown } | undefined
+  return { added: typeof result?.added === 'number' ? result.added : 0 }
+}

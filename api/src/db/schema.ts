@@ -274,23 +274,3 @@ export const onboardingPreferences = table('onboarding_preferences', {
 }, t => [
   check('onboarding_preferences_content_warnings_check', sql`${t.contentWarnings} IN ('collapsed', 'expanded')`),
 ])
-
-/**
- * Accounts that admins suggest to new accounts for an interest. Only accounts an admin added are ever
- * suggested: Memory never suggests its own members from what they did or chose, so nobody's activity or
- * interests are shown to strangers. The display fields are what the admin saw when adding the account.
- * interest is kept in lower case, so "Photography" and "photography" are one interest.
- */
-export const onboardingSuggestions = table('onboarding_suggestions', {
-  id: serial().primaryKey(),
-  interest: varchar('interest', { length: 40 }).notNull(),
-  actorUri: varchar('actor_uri', { length: 2048 }).notNull(),
-  name: varchar('name', { length: 200 }),
-  handle: varchar('handle', { length: 320 }),
-  avatarUrl: varchar('avatar_url', { length: 2048 }),
-  note: varchar('note', { length: 280 }),
-  addedBy: integer('added_by').references(() => users.id, { onDelete: 'set null' }),
-  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-}, t => [
-  uniqueIndex('onboarding_suggestions_interest_actor_idx').on(t.interest, t.actorUri),
-])

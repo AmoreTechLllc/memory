@@ -9,10 +9,12 @@
  *   Memory's own app preferences (onboarding_preferences).
  */
 
+import { INTERESTS, interestById } from './interests'
+
 export const REGIONS = ['europe', 'north_america', 'south_america', 'asia', 'africa', 'oceania'] as const
 export type Region = (typeof REGIONS)[number]
 
-export const MAX_INTERESTS = 30
+export const MAX_INTERESTS = INTERESTS.length
 export const MAX_INTEREST_LENGTH = 40
 export const MAX_REGIONS = 2
 export const MAX_KEYWORD_FILTERS = 50
@@ -121,7 +123,7 @@ export function normalizeOnboardingPreferences(body: unknown): OnboardingPrefere
   if (!reach.approveFollowers) reach.followBack = DEFAULT_REACH.followBack
 
   return {
-    interests: cleanTextList(input.interests, 'interests', MAX_INTERESTS, MAX_INTEREST_LENGTH),
+    interests: interestIds(input.interests),
     language: language.trim(),
     regions: regions as Region[],
     notifications: booleans(input.notifications, DEFAULT_NOTIFICATIONS, 'notifications'),
@@ -167,21 +169,18 @@ export function newKeywordFilters(wanted: string[], existing: unknown[]): string
   return wanted.filter(term => !have.has(term.toLocaleLowerCase()))
 }
 
-/** Interests from a query string (comma separated), checked like the saved list. */
-export function interestsFromQuery(value: unknown): string[] {
-  if (typeof value !== 'string' || !value.trim()) return []
-  return cleanTextList(value.split(','), 'interests', MAX_INTERESTS, MAX_INTEREST_LENGTH)
+/** Interest ids from the catalog (interests.ts), without repeats. An id that isn't in the catalog is refused. */
+export function interestIds(value: unknown): string[] {
+  const ids = cleanTextList(value, 'interests', MAX_INTERESTS, MAX_INTEREST_LENGTH).map(id => id.toLowerCase())
+  for (const id of ids) {
+    if (!interestById(id)) fail('interests', `Unknown interest ${id}`)
+  }
+  return [...new Set(ids)]
 }
 
-/** A follow suggestion's actor: an https URI with no credentials, which /follows can follow. */
-export function normalizeSuggestionActor(value: unknown): string | null {
-  if (typeof value !== 'string' || value.length > 2048) return null
-  try {
-    const url = new URL(value.trim())
-    if (url.protocol !== 'https:' || url.username || url.password) return null
-    url.hash = ''
-    return url.toString()
-  } catch {
-    return null
-  }
+/** Interest ids from a query string (comma separated), checked like the saved list. */
+export function interestsFromQuery(value: unknown): string[] {
+  if (typeof value !== 'string' || !value.trim()) return []
+  return interestIds(value.split(','))
 }
+

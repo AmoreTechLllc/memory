@@ -7,7 +7,6 @@ import {
   newKeywordFilters,
   normalizeOnboardingPreferences,
   normalizeSafetyChoices,
-  normalizeSuggestionActor,
   OnboardingValidationError,
   PROVIDER_SENSITIVE_MEDIA,
   providerFilterFor,
@@ -37,9 +36,10 @@ describe('onboarding preferences', () => {
     })
   })
 
-  test('cleans interests: trimmed, collapsed, deduplicated without regard to case', () => {
-    const prefs = normalizeOnboardingPreferences({ interests: ['  Open   Source ', 'open source', 'Photography', ''] })
-    expect(prefs.interests).toEqual(['Open Source', 'Photography'])
+  test('interests are catalog ids, trimmed and deduplicated without regard to case', () => {
+    const prefs = normalizeOnboardingPreferences({ interests: ['  open-source ', 'OPEN-SOURCE', 'photography', ''] })
+    expect(prefs.interests).toEqual(['open-source', 'photography'])
+    expect(invalidField(() => normalizeOnboardingPreferences({ interests: ['Open Source'] }))).toBe('interests')
   })
 
   test('limits interests and their length', () => {
@@ -95,15 +95,8 @@ describe('onboarding safety', () => {
 
 describe('suggestions', () => {
   test('interests from a query string', () => {
-    expect(interestsFromQuery('Music, music,Tech')).toEqual(['Music', 'Tech'])
+    expect(interestsFromQuery('music, MUSIC,tech')).toEqual(['music', 'tech'])
     expect(interestsFromQuery(undefined)).toEqual([])
-  })
-
-  test('actors must be https without credentials', () => {
-    expect(normalizeSuggestionActor('https://mastodon.example/users/ada#main')).toBe('https://mastodon.example/users/ada')
-    expect(normalizeSuggestionActor('http://mastodon.example/users/ada')).toBeNull()
-    expect(normalizeSuggestionActor('https://user:pw@mastodon.example/users/ada')).toBeNull()
-    expect(normalizeSuggestionActor('did:plc:abc')).toBeNull()
   })
 })
 

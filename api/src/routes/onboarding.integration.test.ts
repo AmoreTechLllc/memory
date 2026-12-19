@@ -2,7 +2,7 @@ import { afterAll, expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { inArray } from 'drizzle-orm'
 import { db } from '../db/client'
-import { onboardingPreferences, onboardingSuggestions, users } from '../db/schema'
+import { onboardingPreferences, users } from '../db/schema'
 import User from '../decorater/User'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
@@ -15,6 +15,27 @@ const run = crypto.randomUUID().slice(0, 8)
 const calls: { auth: string | null, method: string, path: string, body: unknown }[] = []
 const podSettings: Record<string, Record<string, unknown>[]> = { preferences: [], filters: [] }
 let verified = false
+const followedTags: string[] = []
+const sidecarCalls: { auth: string | null, body: any }[] = []
+
+// A stand-in sidecar: its discovery index answers with one account on each protocol and one it should not keep.
+const sidecar = enabled ? Bun.serve({
+  hostname: '127.0.0.1', port: 0,
+  async fetch(request) {
+    const body = await request.json().catch(() => null) as any
+    sidecarCalls.push({ auth: request.headers.get('authorization'), body })
+    if (new URL(request.url).pathname !== '/internal/discovery/suggestions') return Response.json({}, { status: 404 })
+    return Response.json({ accounts: [
+      { protocol: 'ap', actorUri: 'https://a.example/users/x', handle: '@x@a.example', displayName: 'X', reason: 'featured_tag', tags: ['art'] },
+      { protocol: 'ap', actorUri: 'http://insecure.example/users/y', reason: 'popular' },
+      { protocol: 'at', did: 'did:plc:abc123', handle: 'z.bsky.social', displayName: 'Z', reason: 'posts_tag', tags: ['music'] },
+    ] })
+  },
+}) : null
+if (sidecar) {
+  process.env.FEDIFY_SIDECAR_URL = sidecar.url.origin
+  process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN = `sidecar-${run}`
+}
 
 // A stand-in Pod provider: its email verification and moderation settings routes.
 const pod = enabled ? Bun.serve({
@@ -43,6 +64,9 @@ const pod = enabled ? Bun.serve({
       case 'POST /api/dashboard/settings/filters':
         podSettings.filters.push({ '@id': `${url.origin}/settings/f${podSettings.filters.length}`, ...body.data })
         return json({ data: body.data })
+      case 'POST /api/dashboard/hashtags/follows/import':
+        followedTags.push(...body.data.tags)
+        return json({ added: body.data.tags.length, total: followedTags.length })
       case 'PUT /api/dashboard/settings': {
         const entry = podSettings.preferences.find(item => item['@id'] === body.resourceUri)
         if (entry) Object.assign(entry, body.data)
@@ -64,14 +88,14 @@ const app = new Elysia({ aot: false })
   })
   .use(onboardingPlugin)
 
-const names = [`new-${run}`, `admin-${run}`]
+const names = [`new-${run}`]
 afterAll(async () => {
   pod?.stop(true)
+  sidecar?.stop(true)
   if (!enabled) return
   const ids = (await db.select({ id: users.id }).from(users).where(inArray(users.name, names))).map(row => row.id)
   if (ids.length) {
     await db.delete(onboardingPreferences).where(inArray(onboardingPreferences.userId, ids))
-    await db.delete(onboardingSuggestions).where(inArray(onboardingSuggestions.addedBy, ids))
   }
   await db.delete(users).where(inArray(users.name, names))
 })
@@ -93,7 +117,6 @@ const request = (method: string, path: string, token?: string, body?: unknown) =
 
 integration('onboarding end to end, with the provider holding the email proof and moderation settings', async () => {
   const me = await account(`new-${run}`)
-  const admin = await account(`admin-${run}`, 'admin')
 
   expect((await request('GET', '/onboarding')).status).toBe(401)
   expect(await (await request('GET', '/onboarding', me.token)).json()).toEqual({
@@ -109,11 +132,21 @@ integration('onboarding end to end, with the provider holding the email proof an
   expect(await (await request('POST', '/onboarding/email/confirm', me.token, { code: '123456' })).json()).toMatchObject({ verified: true })
   expect(calls.filter(call => call.path.startsWith('/api/email-verification')).every(call => call.auth === `Bearer pod-token-new-${run}`)).toBe(true)
 
-  // App preferences are saved, and saved again on a second PUT.
-  const saved = await request('PUT', '/onboarding/preferences', me.token, { interests: ['Music', 'music', 'Tech'], language: 'es', regions: ['europe'] })
-  expect(await saved.json()).toMatchObject({ interests: ['Music', 'Tech'], language: 'es', regions: ['europe'], completedAt: null })
-  expect(await (await request('PUT', '/onboarding/preferences', me.token, { interests: ['Art'], contentWarnings: 'expanded' })).json())
-    .toMatchObject({ interests: ['Art'], language: 'en', contentWarnings: 'expanded' })
+  // The interests are open before sign-up, each with its hashtags.
+  const catalog = await (await request('GET', '/onboarding/interests')).json() as any
+  expect(catalog.interests.find((interest: any) => interest.id === 'ai')).toMatchObject({ label: 'AI', tags: expect.arrayContaining(['ai', 'artificialintelligence']) })
+  expect((await request('PUT', '/onboarding/preferences', me.token, { interests: ['Open Source'] })).status).toBe(400)
+
+  // Saving interests follows their hashtags on the Pod once; a dropped interest leaves its tags followed.
+  const saved = await request('PUT', '/onboarding/preferences', me.token, { interests: ['music', 'MUSIC', 'tech'], language: 'es', regions: ['europe'] })
+  expect(await saved.json()).toMatchObject({ interests: ['music', 'tech'], language: 'es', regions: ['europe'], completedAt: null, hashtagsFollowed: true })
+  expect(followedTags).toEqual(expect.arrayContaining(['music', 'nowplaying', 'tech', 'technology']))
+  const followedOnce = followedTags.length
+  expect(await (await request('PUT', '/onboarding/preferences', me.token, { interests: ['art', 'music'], contentWarnings: 'expanded' })).json())
+    .toMatchObject({ interests: ['art', 'music'], language: 'en', contentWarnings: 'expanded', hashtagsFollowed: true })
+  expect(followedTags.slice(followedOnce)).toEqual(expect.arrayContaining(['art', 'mastoart']))
+  expect(followedTags.slice(followedOnce)).not.toContain('music')
+  expect(calls.find(call => call.path === '/api/dashboard/hashtags/follows/import')?.body).toMatchObject({ data: { options: { notify: false } } })
   expect((await request('PUT', '/onboarding/preferences', me.token, { regions: ['mars'] })).status).toBe(400)
 
   // Safety lands in the Pod's moderation settings; repeating it changes nothing twice.
@@ -125,19 +158,13 @@ integration('onboarding end to end, with the provider holding the email proof an
   expect(podSettings.preferences).toEqual([expect.objectContaining({ category: 'sensitive-media-display', value: 'off' })])
   expect(podSettings.filters.map(filter => filter.pattern)).toEqual(['crypto', 'Spoilers'])
 
-  // Suggestions: only what an admin added, once per account, for the asked or saved interests.
-  expect((await request('POST', '/admin/onboarding/suggestions', me.token, { interest: 'Art', actorUri: 'https://a.example/users/x' })).status).toBe(403)
-  expect((await request('POST', '/admin/onboarding/suggestions', admin.token, { interest: 'Art', actorUri: 'http://a.example/users/x' })).status).toBe(400)
-  const added = await (await request('POST', '/admin/onboarding/suggestions', admin.token, { interest: 'Art', actorUri: 'https://a.example/users/x', name: 'X' })).json() as any
-  expect(added).toMatchObject({ interest: 'art', actorUri: 'https://a.example/users/x', name: 'X' })
-  await request('POST', '/admin/onboarding/suggestions', admin.token, { interest: 'music', actorUri: 'https://a.example/users/x', name: 'X' })
-  await request('POST', '/admin/onboarding/suggestions', admin.token, { interest: 'Music', actorUri: 'https://b.example/@y', name: 'Y' })
-  expect((await (await request('GET', '/onboarding/suggestions', me.token)).json() as any).accounts.map((a: any) => a.actorUri))
-    .toEqual(['https://a.example/users/x'])
-  expect((await (await request('GET', '/onboarding/suggestions?interests=Art,Music', me.token)).json() as any).accounts.map((a: any) => a.actorUri))
-    .toEqual(['https://a.example/users/x', 'https://b.example/@y'])
+  // Suggestions: from the sidecar, sent only the interests' hashtags, one entry per account, unsafe entries dropped.
+  const suggested = await (await request('GET', '/onboarding/suggestions', me.token)).json() as any
+  expect(suggested.accounts.map((a: any) => a.actorUri ?? a.did)).toEqual(['https://a.example/users/x', 'did:plc:abc123'])
+  expect(suggested.accounts[1]).toMatchObject({ protocol: 'at', actorUri: null, handle: 'z.bsky.social' })
+  expect(sidecarCalls.at(-1)).toMatchObject({ auth: `Bearer sidecar-${run}`, body: { tags: expect.arrayContaining(['art', 'music']), limit: 30 } })
+  expect(Object.keys(sidecarCalls.at(-1)!.body).sort()).toEqual(['limit', 'tags'])
+  expect((await request('GET', '/onboarding/suggestions?interests=nope', me.token)).status).toBe(400)
 
-  expect(await (await request('POST', '/onboarding/complete', me.token)).json()).toMatchObject({ interests: ['Art'], completedAt: expect.any(String) })
-  expect((await request('DELETE', `/admin/onboarding/suggestions/${added.id}`, admin.token)).status).toBe(200)
-  expect((await request('DELETE', `/admin/onboarding/suggestions/${added.id}`, admin.token)).status).toBe(404)
+  expect(await (await request('POST', '/onboarding/complete', me.token)).json()).toMatchObject({ interests: ['art', 'music'], completedAt: expect.any(String) })
 })

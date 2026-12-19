@@ -1,5 +1,5 @@
 {
-  "id": "3c0cbac0-a9d5-401c-b5c1-cc1ecb854adb",
+  "id": "93631f62-11a9-427b-97df-9953c9e7d822",
   "prevId": "f8c33a86-d2a0-4bae-92ca-aad7533e3b91",
   "version": "7",
   "dialect": "postgresql",
@@ -868,110 +868,6 @@
           "value": "\"onboarding_preferences\".\"content_warnings\" IN ('collapsed', 'expanded')"
         }
       },
-      "isRLSEnabled": false
-    },
-    "public.onboarding_suggestions": {
-      "name": "onboarding_suggestions",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "serial",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "interest": {
-          "name": "interest",
-          "type": "varchar(40)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "actor_uri": {
-          "name": "actor_uri",
-          "type": "varchar(2048)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "name": {
-          "name": "name",
-          "type": "varchar(200)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "handle": {
-          "name": "handle",
-          "type": "varchar(320)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "avatar_url": {
-          "name": "avatar_url",
-          "type": "varchar(2048)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "note": {
-          "name": "note",
-          "type": "varchar(280)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "added_by": {
-          "name": "added_by",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "onboarding_suggestions_interest_actor_idx": {
-          "name": "onboarding_suggestions_interest_actor_idx",
-          "columns": [
-            {
-              "expression": "interest",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "actor_uri",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "onboarding_suggestions_added_by_users_id_fk": {
-          "name": "onboarding_suggestions_added_by_users_id_fk",
-          "tableFrom": "onboarding_suggestions",
-          "tableTo": "users",
-          "columnsFrom": [
-            "added_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.posts": {
