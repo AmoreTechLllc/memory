@@ -21,7 +21,6 @@ const sidebarOpen = ref(false)
 const navSections = computed<NavItem[]>(() => {
   const items: NavItem[] = [
     { id: 'network',      label: 'Network',      route: '/dashboard/network' },
-    { id: 'applications', label: 'Applications', route: '/dashboard/applications' },
     { id: 'data',         label: 'Data Explorer',route: '/dashboard/data' },
   ]
 
@@ -33,12 +32,6 @@ const navSections = computed<NavItem[]>(() => {
       route: null,
       children: [
         { id: 'overview',      label: 'Server Overview',         route: '/dashboard' },
-        { id: 'pods',          label: 'Pods Management',         route: '/dashboard/pods' },
-        { id: 'federation',    label: 'Federation Control',     route: '/dashboard/federation' },
-        { id: 'incidents',     label: 'Global Incidents',       route: '/dashboard/incidents' },
-        { id: 'system-config', label: 'System Configuration',   route: '/dashboard/system-config' },
-        { id: 'billing',       label: 'Billing & Subscription', route: '/dashboard/billing' },
-        { id: 'audit',         label: 'Audit & Compliance',     route: '/dashboard/audit' },
       ],
     })
   }
