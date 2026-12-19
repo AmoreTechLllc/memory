@@ -26,7 +26,15 @@ export const users = table('users', {
    * It is decrypted only inside API handlers that must commit to the user's Pod.
    */
   podToken: text('pod_token'),
-})
+  /**
+   * What the account may do in Memory: 'user' (default), 'moderator' or
+   * 'admin'. Read from here on every admin request, never from the session
+   * token. MEMORY_ADMIN_WEBIDS can also make listed WebIDs admins.
+   */
+  role: text('role').notNull().default('user'),
+}, t => [
+  check('users_role_check', sql`${t.role} IN ('user', 'moderator', 'admin')`),
+])
 
 export const usersRelations = relations(users, ({one}) => ({
   posts: one(posts),

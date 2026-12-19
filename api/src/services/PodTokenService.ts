@@ -3,17 +3,21 @@ import User from '../decorater/User'
 import { db } from '../db/client'
 import { users } from '../db/schema'
 import type { SelectUsers } from '../types'
+import { effectiveRole, type Role } from './roles'
 import {
   decryptToken,
   encryptToken,
   shouldReencryptSecret,
 } from './TokenVault'
 
-export type PublicUser = Omit<SelectUsers, 'podToken'>
+export type PublicUser = Omit<SelectUsers, 'podToken' | 'role'> & { role: Role }
 
+// What the browser may see of an account: no Pod token, and the role it actually has
+// (MEMORY_ADMIN_WEBIDS included), for showing or hiding admin screens. The server
+// still checks the role itself on every admin request.
 export function toPublicUser(user: SelectUsers): PublicUser {
   const { podToken: _podToken, ...publicUser } = user
-  return publicUser
+  return { ...publicUser, role: effectiveRole(user) }
 }
 
 async function opportunisticallyReencryptPodToken(userId: number, storedToken: string, plainToken: string) {

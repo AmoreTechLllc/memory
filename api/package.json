@@ -13,6 +13,7 @@
     "drizzle:migrate": "drizzle-kit migrate",
     "drizzle:generate": "drizzle-kit generate",
     "db:adopt-baseline": "bun scripts/adopt-baseline.ts",
+    "db:set-role": "bun scripts/set-role.ts",
     "docs:build": "bun scripts/build-docs-site.ts"
   },
   "type": "module",
