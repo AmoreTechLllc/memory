@@ -17,6 +17,26 @@ const pageQuery = t.Object({
   before: t.Optional(t.Numeric({ minimum: 1, description: 'Return items older than this id (from nextBefore)' })),
 })
 
+/** The Pod's username: the last path segment of its WebID (https://provider/alice). */
+export function podUsername(webId: string): string | null {
+  try {
+    const url = new URL(webId)
+    const segments = url.pathname.split('/').filter(Boolean)
+    return segments.length === 1 ? decodeURIComponent(segments[0]) : null
+  } catch {
+    return null
+  }
+}
+
+/** The Pod provider's export address for this WebID: POST <provider>/.account/<username>/export. */
+export function podExportUrl(webId: string): string | null {
+  const username = podUsername(webId)
+  if (!username) return null
+  const url = new URL(webId)
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
+  return `${url.origin}/.account/${encodeURIComponent(username)}/export`
+}
+
 export function preview(text: string | null | undefined, length = PREVIEW_CHARS): string {
   const value = (text ?? '').replace(/\s+/g, ' ').trim()
   return value.length > length ? `${value.slice(0, length - 1)}…` : value
@@ -89,33 +109,39 @@ const myDataPlugin = new Elysia({ name: 'my-data' })
       set.status = 409
       return apiError('CONFLICT', 'Sign in again so Memory can reach your Pod')
     }
-    // Runs on your own Pod with your own Pod token, which never leaves the server.
-    const response = await fetch(`${user.getWebId()}/sparql`, {
+    // The Pod provider's own export (management.exportAccount in our ActivityPods fork): everything the Pod
+    // holds, its files included, and never private keys or other secrets. It needs the owner's own sign-in,
+    // which Memory keeps on the server; the browser never sees it.
+    const url = podExportUrl(user.getWebId())
+    if (!url) {
+      set.status = 409
+      return apiError('CONFLICT', 'Memory could not work out where your Pod is')
+    }
+    const response = await fetch(url, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${user.token}`,
-        'Content-Type': 'application/sparql-query',
-        Accept: 'text/turtle',
-      },
-      body: 'CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }',
+      headers: { Authorization: `Bearer ${user.token}`, Accept: 'application/zip' },
       redirect: 'error',
       signal: AbortSignal.timeout(EXPORT_TIMEOUT_MS),
     }).catch(() => null)
+    if (response && (response.status === 401 || response.status === 403)) {
+      set.status = 409
+      return apiError('CONFLICT', 'Sign in again so Memory can reach your Pod')
+    }
     if (!response?.ok || !response.body) {
       set.status = 502
       return apiError('BAD_GATEWAY', 'Your Pod did not return its data')
     }
-    const name = (user.userName || 'pod').replace(/[^A-Za-z0-9._-]/g, '_')
+    const name = podUsername(user.getWebId())?.replace(/[^A-Za-z0-9._-]/g, '_') || 'pod'
     return new Response(response.body, {
       headers: {
-        'Content-Type': 'text/turtle; charset=utf-8',
-        'Content-Disposition': `attachment; filename="${name}-pod-export.ttl"`,
+        'Content-Type': 'application/zip',
+        'Content-Disposition': `attachment; filename="${name}-pod-export.zip"`,
         'Cache-Control': 'no-store',
       },
     })
   }, {
     ...signedIn,
-    detail: { description: 'Your whole Pod as RDF Turtle, fetched from the Pod with your stored Pod token.' },
+    detail: { description: "Your whole Pod as the Pod provider's own export (a zip of rdf.nq and your files, no private keys), fetched with your stored Pod sign-in." },
   })
 
 export default myDataPlugin

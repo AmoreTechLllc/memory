@@ -5,7 +5,7 @@
  * Your own data, from Memory's API:
  *   GET /me/data/posts       → the posts you wrote in Memory
  *   GET /me/data/at-records  → your ATProto records held by Memory
- *   GET /me/data/export      → your whole Pod as RDF Turtle (the API uses your stored Pod token)
+ *   GET /me/data/export      → your Pod provider's own export: a zip of your data and files, no private keys
  */
 import { computed, onMounted, ref } from 'vue'
 import { useAuthStore } from '@/stores/authStore'
@@ -120,7 +120,7 @@ async function exportPod() {
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = match?.[1] ?? 'pod-export.ttl'
+    link.download = match?.[1] ?? 'pod-export.zip'
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -176,7 +176,7 @@ onMounted(() => {
           :disabled="exporting"
           @click="exportPod"
         >
-          {{ exporting ? 'Exporting…' : 'Export my Pod (Turtle)' }}
+          {{ exporting ? 'Exporting…' : 'Export my Pod' }}
         </button>
       </div>
     </header>
