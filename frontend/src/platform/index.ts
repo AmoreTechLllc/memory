@@ -80,10 +80,9 @@ export {
   useKeyboardHeight,
   isKeyboardVisible,
   getKeyboardHeight,
-  hideKeyboard,
-  showKeyboard,
   setAccessoryBarVisible,
 } from './capacitorKeyboard'
+// hideKeyboard/showKeyboard are exported from './keyboardPolicy' above.
 
 // Capacitor Network utilities
 export {
