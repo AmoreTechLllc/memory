@@ -111,6 +111,24 @@ export async function normalizeErrorResponse(response: Response): Promise<Respon
 
 // A 400 for an app request whose JSON body does not parse; null when the body is fine or not JSON.
 // Elysia reports a bad body as a bare SyntaxError, which would otherwise become a 500.
+/**
+ * A POST with a JSON content type and no body (the frontend sends these for
+ * actions without parameters) makes Elysia's JSON parser throw, which answered
+ * 500. Such a request is passed on with no content type, so the route sees an
+ * empty body.
+ */
+export async function withoutEmptyJsonBody(request: Request): Promise<Request> {
+  if (request.method === 'GET' || request.method === 'HEAD') return request
+  const contentType = request.headers.get('content-type') ?? ''
+  if (!/^application\/([a-z.+-]*\+)?json\b/i.test(contentType)) return request
+  const text = await request.clone().text()
+  if (text.trim()) return request
+  const headers = new Headers(request.headers)
+  headers.delete('content-type')
+  headers.delete('content-length')
+  return new Request(request.url, { method: request.method, headers })
+}
+
 export async function invalidJsonResponse(request: Request): Promise<Response | null> {
   if (request.method === 'GET' || request.method === 'HEAD') return null
   const contentType = request.headers.get('content-type') ?? ''

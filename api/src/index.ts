@@ -11,7 +11,7 @@ import { startApRemoteReconciliationService, startSubjectResolution } from './se
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
 import { assertJwtSecretReadyForProduction } from './services/jwtSecret'
 import { signInFromHeaders } from './services/session'
-import { invalidJsonResponse, normalizeErrorResponse, toApiError } from './errors'
+import { invalidJsonResponse, normalizeErrorResponse, toApiError, withoutEmptyJsonBody } from './errors'
 import { API_PREFIX, DOCS_PATH, isProtocolPath, withApiPrefix } from './apiPrefix'
 
 export { db }
@@ -109,11 +109,13 @@ export const app = new Elysia({ aot: false })
   .use(apiRoutes)
 
 // Every app error leaves in the standard body; protocol paths keep their own error formats.
-export async function handleRequest(request: Request): Promise<Response> {
-  const protocol = isProtocolPath(new URL(request.url).pathname)
+export async function handleRequest(incoming: Request): Promise<Response> {
+  const protocol = isProtocolPath(new URL(incoming.url).pathname)
+  let request = incoming
   if (!protocol) {
     const badJson = await invalidJsonResponse(request)
     if (badJson) return badJson
+    request = await withoutEmptyJsonBody(request)
   }
   const response = await withApiPrefix(request, req => app.handle(req))
   return protocol ? response : normalizeErrorResponse(response)

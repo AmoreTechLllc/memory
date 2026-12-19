@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { HTTPError } from 'ky'
 import { expiresAtOf, isCurrentSessionToken, SESSION_TOKEN_VERSION, sessionTtlSeconds } from './services/jwt'
 import { corsOrigins } from './services/corsOrigins'
-import { invalidJsonResponse } from './errors'
+import { invalidJsonResponse, withoutEmptyJsonBody } from './errors'
 import { signinFailure, signupFailure } from './routes/auth'
 import { linkAtprotoIdentityInBackground } from './services/WebIdProfileService'
 
@@ -118,5 +118,31 @@ describe('linkAtprotoIdentityInBackground', () => {
     expect(linkAtprotoIdentityInBackground({ ...base, userId: 0 })).toBe(false)
     expect(linkAtprotoIdentityInBackground({ ...base, webId: '' })).toBe(false)
     expect(linkAtprotoIdentityInBackground({ ...base, token: '' })).toBe(false)
+  })
+})
+
+describe('withoutEmptyJsonBody', () => {
+  const post = (body: string, type = 'application/json') =>
+    new Request('http://localhost/v1/activitypods/notifications/bootstrap', {
+      method: 'POST',
+      headers: { 'content-type': type, authorization: 'Bearer t' },
+      body,
+    })
+
+  test('drops the JSON content type from a POST with no body, keeping other headers', async () => {
+    const request = await withoutEmptyJsonBody(post(''))
+    expect(request.headers.get('content-type')).toBeNull()
+    expect(request.headers.get('authorization')).toBe('Bearer t')
+    expect(request.method).toBe('POST')
+    expect(await request.text()).toBe('')
+  })
+
+  test('leaves requests with a body, non-JSON requests and GETs as they are', async () => {
+    const withBody = post('{"a":1}')
+    expect(await withoutEmptyJsonBody(withBody)).toBe(withBody)
+    const form = post('', 'application/x-www-form-urlencoded')
+    expect(await withoutEmptyJsonBody(form)).toBe(form)
+    const get = new Request('http://localhost/v1/feed')
+    expect(await withoutEmptyJsonBody(get)).toBe(get)
   })
 })
