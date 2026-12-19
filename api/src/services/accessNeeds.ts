@@ -37,12 +37,18 @@ export function findAccessNeed(slug: string): AccessNeedSpec | undefined {
 }
 
 /**
+ * Bump when the way these documents are written changes (their JSON-LD
+ * context, for instance), so Pods holding the old copies fetch new ones.
+ */
+export const ACCESS_NEEDS_DOCUMENT_REVISION = 2
+
+/**
  * Pods keep the copy of an access need group or access need they fetched at
  * registration and never fetch the same URI again, so a changed set must get
  * new URIs. The version is a hash of the whole set: any change makes new URIs,
  * and the unchanged set keeps its URIs from one deploy to the next.
  */
 export const ACCESS_NEEDS_VERSION = createHash('sha256')
-  .update(JSON.stringify({ needs: MEMORY_ACCESS_NEEDS, rights: MEMORY_SPECIAL_RIGHTS }))
+  .update(JSON.stringify({ revision: ACCESS_NEEDS_DOCUMENT_REVISION, needs: MEMORY_ACCESS_NEEDS, rights: MEMORY_SPECIAL_RIGHTS }))
   .digest('hex')
   .slice(0, 12)

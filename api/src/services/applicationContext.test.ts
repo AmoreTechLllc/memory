@@ -1,0 +1,52 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  APP_CONTEXT,
+  getAccessNeedDocument,
+  getMemoryApplicationDocument,
+  getRequiredAccessNeedGroupDocument,
+} from './ActivityPodsNotifications'
+import { MEMORY_ACCESS_NEEDS } from './accessNeeds'
+
+const termDefinitions = APP_CONTEXT[1] as Record<string, unknown>
+const LINK_TYPES = new Set(['@id', '@vocab'])
+
+function isLinkValue(value: unknown): boolean {
+  return typeof value === 'string' && /^(https?:\/\/|[a-z]+:[A-Za-z])/.test(value)
+}
+
+// Every property that holds a link must be declared as one in the context.
+// Otherwise JSON-LD reads it as a plain string and the Pod's authorization
+// screen sees no access needs at all.
+function undeclaredLinkProperties(document: Record<string, unknown>): string[] {
+  const missing: string[] = []
+  for (const [key, raw] of Object.entries(document)) {
+    if (key.startsWith('@') || key === 'id' || key === 'type' || key === 'dc:modified') continue
+    const values = Array.isArray(raw) ? raw : [raw]
+    if (!values.some(isLinkValue)) continue
+    const definition = termDefinitions[key] as { '@type'?: string } | undefined
+    if (!definition || !LINK_TYPES.has(definition['@type'] ?? '')) missing.push(key)
+  }
+  return missing
+}
+
+describe('Memory application JSON-LD context', () => {
+  test('starts with the ActivityStreams context, which defines id and type', () => {
+    expect(APP_CONTEXT[0]).toBe('https://www.w3.org/ns/activitystreams')
+  })
+
+  test('declares every link in the application document', () => {
+    expect(undeclaredLinkProperties(getMemoryApplicationDocument() as Record<string, unknown>)).toEqual([])
+  })
+
+  test('declares every link in the access need group', () => {
+    expect(undeclaredLinkProperties(getRequiredAccessNeedGroupDocument() as Record<string, unknown>)).toEqual([])
+  })
+
+  test('declares every link in each access need, and defines the acl prefix', () => {
+    expect(termDefinitions.acl).toBe('http://www.w3.org/ns/auth/acl#')
+    for (const need of MEMORY_ACCESS_NEEDS) {
+      const document = getAccessNeedDocument(need.slug) as Record<string, unknown>
+      expect(undeclaredLinkProperties(document)).toEqual([])
+    }
+  })
+})

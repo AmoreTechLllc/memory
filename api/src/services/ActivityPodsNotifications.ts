@@ -12,15 +12,41 @@ const JSON_LD_ACCEPT = 'application/ld+json, application/json;q=0.9'
 const NOTIFY_CONTEXT = {
   notify: 'http://www.w3.org/ns/solid/notifications#',
 }
-const APP_CONTEXT = {
-  interop: 'http://www.w3.org/ns/solid/interop#',
-  oidc: 'http://openid.net/specs/openid-connect-core-1_0#',
-  apods: 'http://activitypods.org/ns/core#',
-  as: 'https://www.w3.org/ns/activitystreams#',
-  dc: 'http://purl.org/dc/terms/',
-}
+/**
+ * Context for the application, access need group and access need documents.
+ *
+ * Every property whose value is a URI (or a vocabulary term such as
+ * acl:Write) must be declared as @id. Without that, JSON-LD reads the value as
+ * a plain string: the Pod's authorization screen then finds no access need
+ * group on the app, asks for nothing, and an upgrade keeps only the rights the
+ * app already had. The ActivityStreams context defines id, type, name and
+ * summary, which would otherwise be dropped.
+ */
+export const APP_CONTEXT = [
+  'https://www.w3.org/ns/activitystreams',
+  {
+    interop: 'http://www.w3.org/ns/solid/interop#',
+    oidc: 'http://openid.net/specs/openid-connect-core-1_0#',
+    apods: 'http://activitypods.org/ns/core#',
+    acl: 'http://www.w3.org/ns/auth/acl#',
+    as: 'https://www.w3.org/ns/activitystreams#',
+    dc: 'http://purl.org/dc/terms/',
+    'interop:hasAuthorizationCallbackEndpoint': { '@type': '@id' },
+    'interop:hasAccessNeedGroup': { '@type': '@id' },
+    'interop:hasAccessNeed': { '@type': '@id' },
+    'interop:registeredShapeTree': { '@type': '@id' },
+    'interop:accessMode': { '@type': '@vocab' },
+    'interop:accessNecessity': { '@type': '@vocab' },
+    'interop:accessScenario': { '@type': '@vocab' },
+    'interop:authenticatedAs': { '@type': '@vocab' },
+    'apods:hasSpecialRights': { '@type': '@vocab' },
+    'oidc:client_uri': { '@type': '@id' },
+    'oidc:redirect_uris': { '@type': '@id' },
+    'oidc:post_logout_redirect_uris': { '@type': '@id' },
+  },
+]
 // Bump whenever the application document changes, so Pods offer the upgrade.
-const APP_MODIFIED_AT = '2026-12-19T11:00:00.000Z'
+const APP_MODIFIED_AT = '2026-12-19T12:00:00.000Z'
 const POD_REQUEST_TIMEOUT_MS = 12_000
 const ENABLE_REGISTRATION_RESET_FALLBACK = process.env.ACTIVITYPODS_ENABLE_REGISTRATION_RESET_FALLBACK === 'true'
 const DEFAULT_FRONTEND_SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000
