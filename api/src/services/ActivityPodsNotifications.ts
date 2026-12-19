@@ -21,8 +21,9 @@ const NOTIFY_CONTEXT = {
  * group on the app, asks for nothing, and an upgrade keeps only the rights the
  * app already had. id, type, name and summary are defined here rather than
  * by loading the remote ActivityStreams context, so a reader never has to
- * fetch another document (the Pod's authorization screen does not render when
- * it has to).
+ * fetch another document. Since id and type are aliases of @id and @type,
+ * a document must not carry both spellings: JSON-LD rejects that as colliding
+ * keywords, and the Pod's authorization screen then stays blank.
  */
 export const APP_CONTEXT = [
   {
@@ -467,7 +468,6 @@ export function getMemoryApplicationDocument() {
 
   return {
     '@context': APP_CONTEXT,
-    '@id': appUri,
     id: appUri,
     type: ['as:Application', 'interop:Application'],
     name: 'Memory',
@@ -492,9 +492,8 @@ export function getRequiredAccessNeedGroupDocument() {
   const resourceUri = getRequiredAccessNeedGroupUri()
   return {
     '@context': APP_CONTEXT,
-    '@id': resourceUri,
     id: resourceUri,
-    '@type': 'interop:AccessNeedGroup',
+    type: 'interop:AccessNeedGroup',
     'interop:accessNecessity': 'interop:AccessRequired',
     'interop:accessScenario': 'interop:PersonalAccess',
     'interop:authenticatedAs': 'interop:SocialAgent',
@@ -514,9 +513,8 @@ export function getAccessNeedDocument(slug: string) {
   const resourceUri = getAccessNeedUri(need.slug)
   return {
     '@context': APP_CONTEXT,
-    '@id': resourceUri,
     id: resourceUri,
-    '@type': 'interop:AccessNeed',
+    type: 'interop:AccessNeed',
     'interop:registeredShapeTree': `${getShapeRepositoryUrl()}/${need.shapeTree}`,
     'interop:accessMode': need.accessModes,
     'interop:accessNecessity': 'interop:AccessRequired',

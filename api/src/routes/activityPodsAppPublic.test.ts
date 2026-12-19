@@ -50,7 +50,7 @@ describe('ActivityPods application routes', () => {
     expect(groupUri).toBe(`${API_URL}/activitypods/access-needs/required/${ACCESS_NEEDS_VERSION}`)
     const response = await plugin.handle(new Request(groupUri))
     const group = await response.json() as Record<string, unknown>
-    expect(group['@id']).toBe(groupUri)
+    expect(group.id).toBe(groupUri)
 
     expect(group['apods:hasSpecialRights']).toEqual(['apods:ReadInbox', 'apods:ReadOutbox', 'apods:PostOutbox'])
     const needs = group['interop:hasAccessNeed'] as string[]

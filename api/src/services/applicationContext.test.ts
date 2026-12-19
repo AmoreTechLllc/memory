@@ -52,3 +52,19 @@ describe('Memory application JSON-LD context', () => {
     }
   })
 })
+
+describe('Memory application documents', () => {
+  test('never carry both id and @id, or type and @type', () => {
+    const documents = [
+      getMemoryApplicationDocument(),
+      getRequiredAccessNeedGroupDocument(),
+      ...MEMORY_ACCESS_NEEDS.map(need => getAccessNeedDocument(need.slug)),
+    ] as Array<Record<string, unknown>>
+    for (const document of documents) {
+      expect('@id' in document).toBe(false)
+      expect('@type' in document).toBe(false)
+      expect(typeof document.id).toBe('string')
+      expect(document.type).toBeDefined()
+    }
+  })
+})
