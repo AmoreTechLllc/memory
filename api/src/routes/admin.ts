@@ -2,7 +2,7 @@ import Elysia from 'elysia'
 import { gte, isNotNull, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
-import { apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
+import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
 import setupPlugin from './setup'
 
 const SIDECAR_BASE_URL = (process.env.FEDIFY_SIDECAR_URL || process.env.ACTIVITYPODS_SIDECAR_URL || '').replace(/\/+$/, '')
@@ -53,12 +53,13 @@ const adminPlugin = new Elysia({ name: 'admin' })
   .get('/admin/overview', async () => {
     const since = new Date(Date.now() - ACTIVE_WINDOW_DAYS * 86_400_000)
     const [
-      [accounts], [linked], [active], [localPosts], [remotePosts], [atIdentityCount], [atPostCount], [atRecordCount], sidecar,
+      [accounts], [withDid], [active], [localPosts], [apActorCount], [apPostCount], [atIdentityCount], [atPostCount], [atRecordCount], sidecar,
     ] = await Promise.all([
       db.select({ count }).from(users),
       db.select({ count }).from(users).where(isNotNull(users.atprotoDid)),
       db.select({ count: sql<number>`count(distinct ${posts.authorId})::int` }).from(posts).where(gte(posts.createdAt, since)),
       db.select({ count }).from(posts),
+      db.select({ count }).from(apActorCache),
       db.select({ count }).from(apRemotePosts),
       db.select({ count }).from(atIdentities),
       db.select({ count }).from(atPosts),
@@ -67,12 +68,17 @@ const adminPlugin = new Elysia({ name: 'admin' })
     ])
     return {
       generatedAt: new Date().toISOString(),
+      // Every account is one identity on both protocols: a WebID and an ATProto DID made together at sign-up.
+      // withAtprotoDid counts the accounts whose DID Memory has already picked up from the Pod.
       accounts: {
         total: accounts?.count ?? 0,
-        withAtprotoIdentity: linked?.count ?? 0,
+        withAtprotoDid: withDid?.count ?? 0,
         activeLast30Days: active?.count ?? 0,
       },
-      posts: { local: localPosts?.count ?? 0, remoteActivityPub: remotePosts?.count ?? 0 },
+      // Written in Memory, published on both protocols.
+      posts: { local: localPosts?.count ?? 0 },
+      // What Memory holds from each network, side by side.
+      activitypub: { actors: apActorCount?.count ?? 0, posts: apPostCount?.count ?? 0 },
       atproto: { identities: atIdentityCount?.count ?? 0, posts: atPostCount?.count ?? 0, records: atRecordCount?.count ?? 0 },
       sidecar,
     }

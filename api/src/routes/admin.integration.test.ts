@@ -37,8 +37,11 @@ integration('the overview answers admins with real counts and refuses everyone e
 
   const response = await overview()
   expect(response.status).toBe(200)
-  const body = await response.json() as { accounts: { total: number }, sidecar: { status: string } }
+  const body = await response.json() as any
   expect(body.accounts.total).toBeGreaterThanOrEqual(1)
+  // Both protocols are reported the same way, side by side.
+  expect(Object.keys(body.activitypub).sort()).toEqual(['actors', 'posts'])
+  expect(Object.keys(body.atproto).sort()).toEqual(['identities', 'posts', 'records'])
   expect(['ok', 'degraded', 'unreachable', 'not_configured']).toContain(body.sidecar.status)
 
   // A demotion applies to the very next request, with the same session.

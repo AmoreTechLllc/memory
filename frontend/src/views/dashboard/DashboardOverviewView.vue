@@ -6,8 +6,9 @@ import { buildApiHeaders, getApiBaseUrl } from '@/controller/http'
 // Server-wide figures from GET /admin/overview (admins only; the API checks the role).
 interface AdminOverview {
   generatedAt: string
-  accounts: { total: number, withAtprotoIdentity: number, activeLast30Days: number }
-  posts: { local: number, remoteActivityPub: number }
+  accounts: { total: number, withAtprotoDid: number, activeLast30Days: number }
+  posts: { local: number }
+  activitypub: { actors: number, posts: number }
   atproto: { identities: number, posts: number, records: number }
   sidecar: {
     reachable: boolean
@@ -56,12 +57,13 @@ const cards = computed(() => {
   return [
     { label: 'Accounts', value: o?.accounts.total, note: 'Signed up to Memory' },
     { label: 'Active accounts', value: o?.accounts.activeLast30Days, note: 'Posted in the last 30 days' },
-    { label: 'With ATProto identity', value: o?.accounts.withAtprotoIdentity, note: 'Accounts with a linked DID' },
-    { label: 'Posts', value: o?.posts.local, note: 'Written in Memory' },
-    { label: 'Remote ActivityPub posts', value: o?.posts.remoteActivityPub, note: 'Cached from other servers' },
-    { label: 'ATProto identities', value: o?.atproto.identities, note: 'Known DIDs' },
-    { label: 'ATProto posts', value: o?.atproto.posts, note: 'Ingested posts' },
-    { label: 'ATProto records', value: o?.atproto.records, note: 'Likes, reposts and other records' },
+    { label: 'DIDs picked up', value: o?.accounts.withAtprotoDid, note: 'Accounts whose ATProto DID Memory has from the Pod' },
+    { label: 'Posts', value: o?.posts.local, note: 'Written in Memory, published on both protocols' },
+    { label: 'ActivityPub actors', value: o?.activitypub.actors, note: 'Actors Memory holds' },
+    { label: 'ActivityPub posts', value: o?.activitypub.posts, note: 'Posts Memory holds from other servers' },
+    { label: 'ATProto identities', value: o?.atproto.identities, note: 'DIDs Memory holds' },
+    { label: 'ATProto posts', value: o?.atproto.posts, note: 'Posts Memory holds from the network' },
+    { label: 'ATProto records', value: o?.atproto.records, note: 'Likes, reposts and other records Memory holds' },
   ]
 })
 
