@@ -1,0 +1,111 @@
+/**
+ * Reads an account's ATProto records from its own repository, on the PDS its DID document names.
+ *
+ * The account's repository is the origin and has the accurate state; Memory's at_records table is
+ * only what the firehose has shown Memory so far. Every address is public and goes through
+ * secureFetch (no private hosts, bounded redirects and time).
+ */
+import { eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { atIdentities } from '../db/atBridgeSchema'
+import { secureFetch } from '../utils/secureFetch'
+
+export type JsonFetch = (url: string) => Promise<unknown>
+
+export interface OwnRecord {
+  uri: string
+  cid: string
+  collection: string
+  rkey: string
+  value: unknown
+}
+
+export interface OwnRecordsPage {
+  pds: string
+  collections: string[]
+  collection: string
+  items: OwnRecord[]
+  cursor: string | null
+}
+
+export class AtprotoRepoError extends Error {
+  constructor(readonly code: 'NO_PDS' | 'UPSTREAM', message: string) {
+    super(message)
+  }
+}
+
+const NSID = /^[a-zA-Z]([a-zA-Z0-9-]{0,62})(\.[a-zA-Z0-9-]{1,63}){2,}$/
+export const isNsid = (value: string) => value.length <= 317 && NSID.test(value)
+
+/** The #atproto_pds service endpoint of a DID document, if it is a public https origin. */
+export function pdsFromDidDocument(doc: unknown, did: string): string | null {
+  const services = (doc as { service?: unknown })?.service
+  if (!Array.isArray(services)) return null
+  for (const service of services) {
+    const id = typeof service?.id === 'string' ? service.id : ''
+    if ((id === '#atproto_pds' || id === `${did}#atproto_pds`) && service.type === 'AtprotoPersonalDataServer'
+      && typeof service.serviceEndpoint === 'string') {
+      try {
+        const url = new URL(service.serviceEndpoint)
+        if (url.protocol === 'https:' && !url.username && !url.password) return url.origin
+      } catch { /* not a URL */ }
+    }
+  }
+  return null
+}
+
+/** Where a DID's document lives: the PLC directory for did:plc, /.well-known/did.json for did:web. */
+export function didDocumentUrl(did: string, plcDirectory = 'https://plc.directory'): string | null {
+  if (/^did:plc:[a-z2-7]{24}$/.test(did)) return `${plcDirectory}/${did}`
+  const web = /^did:web:([a-z0-9.-]+)$/i.exec(did)
+  if (web) return `https://${web[1]}/.well-known/did.json`
+  return null
+}
+
+export async function publicJson(url: string): Promise<unknown> {
+  const { response } = await secureFetch(url, { headers: { Accept: 'application/json' }, timeoutMs: 8_000 })
+  if (!response.ok) throw new AtprotoRepoError('UPSTREAM', `HTTP ${response.status}`)
+  return response.json()
+}
+
+async function cachedDidDocument(did: string): Promise<unknown> {
+  const [row] = await db.select({ doc: atIdentities.didDocument }).from(atIdentities).where(eq(atIdentities.did, did)).limit(1)
+  return row?.doc ?? null
+}
+
+export async function resolvePds(did: string, fetchJson: JsonFetch = publicJson,
+  cached: (did: string) => Promise<unknown> = cachedDidDocument): Promise<string> {
+  const fromCache = pdsFromDidDocument(await cached(did).catch(() => null), did)
+  if (fromCache) return fromCache
+  const url = didDocumentUrl(did)
+  const fresh = url ? pdsFromDidDocument(await fetchJson(url).catch(() => null), did) : null
+  if (!fresh) throw new AtprotoRepoError('NO_PDS', 'Your DID document names no PDS')
+  return fresh
+}
+
+/**
+ * One page of the account's own records in one collection, plus the collections its repository holds
+ * (com.atproto.repo.describeRepo and com.atproto.repo.listRecords, both public).
+ */
+export async function listOwnRecords(did: string, options: { collection?: string, cursor?: string, limit: number },
+  fetchJson: JsonFetch = publicJson, cached?: (did: string) => Promise<unknown>): Promise<OwnRecordsPage> {
+  const pds = await resolvePds(did, fetchJson, cached)
+  const repo = encodeURIComponent(did)
+  const described = await fetchJson(`${pds}/xrpc/com.atproto.repo.describeRepo?repo=${repo}`)
+    .catch(() => { throw new AtprotoRepoError('UPSTREAM', 'Your PDS did not describe your repository') }) as { collections?: unknown }
+  const collections = Array.isArray(described?.collections)
+    ? described.collections.filter((c): c is string => typeof c === 'string' && isNsid(c)).sort()
+    : []
+  const collection = options.collection ?? (collections.includes('app.bsky.feed.post') ? 'app.bsky.feed.post' : collections[0])
+  if (!collection) return { pds, collections, collection: 'app.bsky.feed.post', items: [], cursor: null }
+  const params = new URLSearchParams({ repo: did, collection, limit: String(options.limit) })
+  if (options.cursor) params.set('cursor', options.cursor)
+  const listed = await fetchJson(`${pds}/xrpc/com.atproto.repo.listRecords?${params}`)
+    .catch(() => { throw new AtprotoRepoError('UPSTREAM', 'Your PDS did not list your records') }) as { records?: unknown, cursor?: unknown }
+  const prefix = `at://${did}/${collection}/`
+  const items = (Array.isArray(listed?.records) ? listed.records : [])
+    .filter((r: any) => typeof r?.uri === 'string' && r.uri.startsWith(prefix) && typeof r.cid === 'string')
+    .map((r: any) => ({ uri: r.uri, cid: r.cid, collection, rkey: r.uri.slice(prefix.length), value: r.value }))
+  const cursor = typeof listed?.cursor === 'string' && listed.cursor && items.length ? listed.cursor : null
+  return { pds, collections, collection, items, cursor }
+}
