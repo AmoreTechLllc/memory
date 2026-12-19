@@ -23,10 +23,12 @@
         "@vueuse/core": "^14.3.0",
         "drizzle-orm": "^0.45.2",
         "framework7": "^9.4.0",
+        "framework7-icons": "^5.0.5",
         "framework7-vue": "^9.4.0",
         "ionicons": "^8.0.13",
         "ky": "^1.7.4",
         "luxon": "^3.5.0",
+        "material-icons": "^1.13.14",
         "pinia": "^2.3.1",
         "tailwindcss": "^4.0.0",
         "vue": "^3.5.13",
@@ -1056,6 +1058,8 @@
 
     "framework7": ["framework7@9.4.0", "", { "dependencies": { "dom7": "^4.0.6", "htm": "^3.1.1", "path-to-regexp": "^6.3.0", "skeleton-elements": "^4.0.1", "ssr-window": "^5.0.1", "swiper": "^12.1.2" } }, "sha512-c8LmfzJt8PbJ8nS0ujf1OJb8j0MzGgOT0nVjJCVl+Muem+xCbh90wiarWqhpqw6bFJERjgQVarHoaOc1bSIn0Q=="],
 
+    "framework7-icons": ["framework7-icons@5.0.5", "", {}, "sha512-bvHMLyujV9TFuudehd3ORZ/EvNp19Ir3ckVzYAOf3MkLymHba/9oHLsgopCh0x5UsrYZUpkrE+fd7ggj5y4wRw=="],
+
     "framework7-vue": ["framework7-vue@9.4.0", "", {}, "sha512-+lYdozHjZkzNIpPX9ZfbjqAJJ+m6ttNSCr4Sv3iyA/tNOEIgrW5Z3CuKS0htBVytIWor6b8hX/RXnywMkr2Hkw=="],
 
     "fs-extra": ["fs-extra@11.3.5", "", { "dependencies": { "graceful-fs": "^4.2.0", "jsonfile": "^6.0.1", "universalify": "^2.0.0" } }, "sha512-eKpRKAovdpZtR1WopLHxlBWvAgPny3c4gX1G5Jhwmmw4XJj0ifSD5qB5TOo8hmA0wlRKDAOAhEE1yVPgs6Fgcg=="],
@@ -1325,6 +1329,8 @@
     "magic-string": ["magic-string@0.30.21", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.5" } }, "sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ=="],
 
     "matcher": ["matcher@3.0.0", "", { "dependencies": { "escape-string-regexp": "^4.0.0" } }, "sha512-OkeDaAZ/bQCxeFAozM55PKcKU0yJMPGifLwV4Qgjitu+5MoAfSQN4lsLJeXZ1b8w0x+/Emda6MZgXS1jvsapng=="],
+
+    "material-icons": ["material-icons@1.13.14", "", {}, "sha512-kZOfc7xCC0rAT8Q3DQixYAeT+tBqZnxkseQtp2bxBxz7q5pMAC+wmit7vJn1g/l7wRU+HEPq23gER4iPjGs5Cg=="],
 
     "math-intrinsics": ["math-intrinsics@1.1.0", "", {}, "sha512-/IXtbwEk5HTPyEwyKX6hGkYXxM9nbj64B+ilVJnC/R6B0pH5G4V3b0pVbL7DBj4tkhBAppbQUlf6F6Xl9LHu1g=="],
 
