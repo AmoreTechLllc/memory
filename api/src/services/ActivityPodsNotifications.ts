@@ -18,7 +18,8 @@ const APP_CONTEXT = {
   as: 'https://www.w3.org/ns/activitystreams#',
   dc: 'http://purl.org/dc/terms/',
 }
-const APP_MODIFIED_AT = '2026-04-06T00:00:00.000Z'
+// Bump whenever the application document changes, so Pods offer the upgrade.
+const APP_MODIFIED_AT = '2026-12-19T00:00:00.000Z'
 const POD_REQUEST_TIMEOUT_MS = 12_000
 const ENABLE_REGISTRATION_RESET_FALLBACK = process.env.ACTIVITYPODS_ENABLE_REGISTRATION_RESET_FALLBACK === 'true'
 const DEFAULT_FRONTEND_SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000
@@ -131,7 +132,17 @@ function getRequiredAccessNeedGroupUri() {
   return `${getApiUrl()}/activitypods/access-needs/required`
 }
 
+/**
+ * Where the Pod sends the user after they register Memory. ActivityPods only
+ * follows an authorization callback on the application URI's own origin, so
+ * it points at the API, which redirects to the frontend.
+ */
 function getAuthorizationCallbackEndpoint() {
+  return `${getApiUrl()}/activitypods/authorization-callback`
+}
+
+/** The frontend page that finishes app registration. */
+export function getFrontendRegistrationCallbackUrl() {
   return `${getFrontendUrl()}/auth/callback?register_app=true`
 }
 

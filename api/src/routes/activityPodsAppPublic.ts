@@ -1,7 +1,7 @@
 import Elysia, { t } from 'elysia'
 import { applyLocaleHeaders, localeFromHeaders, translate } from '../i18n'
 import { buildOidcClientDocument, isSolidOidcContextRequest } from '../services/oidcClientDocument'
-import { getMemoryAppUri, getMemoryApplicationDocument, getRequiredAccessNeedGroupDocument, getUserById, maybePersistDirectMessage, recordNotificationDelivery, verifyWebhookTarget } from '../services/ActivityPodsNotifications'
+import { getFrontendRegistrationCallbackUrl, getMemoryAppUri, getMemoryApplicationDocument, getRequiredAccessNeedGroupDocument, getUserById, maybePersistDirectMessage, recordNotificationDelivery, verifyWebhookTarget } from '../services/ActivityPodsNotifications'
 
 const MAX_WEBHOOK_BODY_BYTES = 200_000
 
@@ -17,6 +17,7 @@ const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public'
     }
     return getMemoryApplicationDocument()
   })
+  .get('/activitypods/authorization-callback', ({ redirect }) => redirect(getFrontendRegistrationCallbackUrl(), 302))
   .get('/activitypods/access-needs/required', ({ set }) => {
     set.headers['Content-Type'] = 'application/ld+json'
     set.headers['Access-Control-Allow-Origin'] = '*'
