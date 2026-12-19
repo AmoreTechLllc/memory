@@ -1,3 +1,6 @@
+import { installConsoleRedaction } from './services/logRedaction'
+installConsoleRedaction()
+
 import { Elysia } from 'elysia'
 import { swagger } from '@elysiajs/swagger'
 import { _createPost, _selectUsers } from './types'
