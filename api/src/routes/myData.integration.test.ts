@@ -94,14 +94,18 @@ integration("the export streams the Pod provider's own export, using your stored
   expect(exported.at(-1)).toEqual({ auth: `Bearer pod-token-${names[0]}`, method: 'POST', path: `/.account/${names[0]}/export` })
 })
 
-test('the export address is the Pod provider account export for that WebID', async () => {
+test('the export address is the Pod provider account export, only on the provider the account signed in with', async () => {
   const { podExportUrl, podUsername } = await import('./myData')
-  expect(podExportUrl('https://pods.example/alice')).toBe('https://pods.example/.account/alice/export')
-  expect(podExportUrl('https://pods.example/alice/')).toBe('https://pods.example/.account/alice/export')
+  const provider = 'https://pods.example'
+  expect(podExportUrl('https://pods.example/alice', provider)).toBe('https://pods.example/.account/alice/export')
+  expect(podExportUrl('https://pods.example/alice/', `${provider}/`)).toBe('https://pods.example/.account/alice/export')
   expect(podUsername('https://pods.example/a%20b')).toBe('a b')
-  expect(podExportUrl('https://pods.example/a%20b')).toBe('https://pods.example/.account/a%20b/export')
-  expect(podExportUrl('https://pods.example/alice/profile')).toBeNull()
-  expect(podExportUrl('https://pods.example/')).toBeNull()
-  expect(podExportUrl('ftp://pods.example/alice')).toBeNull()
-  expect(podExportUrl('not a url')).toBeNull()
+  expect(podExportUrl('https://pods.example/a%20b', provider)).toBe('https://pods.example/.account/a%20b/export')
+  expect(podExportUrl('https://elsewhere.example/alice', provider)).toBeNull()
+  expect(podExportUrl('https://user:pass@pods.example/alice', provider)).toBeNull()
+  expect(podExportUrl('https://pods.example/alice/profile', provider)).toBeNull()
+  expect(podExportUrl('https://pods.example/', provider)).toBeNull()
+  expect(podExportUrl('ftp://pods.example/alice', 'ftp://pods.example')).toBeNull()
+  expect(podExportUrl('not a url', provider)).toBeNull()
+  expect(podExportUrl('https://pods.example/alice', 'not a url')).toBeNull()
 })

@@ -28,12 +28,23 @@ export function podUsername(webId: string): string | null {
   }
 }
 
-/** The Pod provider's export address for this WebID: POST <provider>/.account/<username>/export. */
-export function podExportUrl(webId: string): string | null {
+/**
+ * The Pod provider's export address for this WebID: POST <provider>/.account/<username>/export.
+ * Only on the provider the account signed in with: the Pod sign-in is that provider's, so it is never
+ * sent to any other origin, whatever the WebID says.
+ */
+export function podExportUrl(webId: string, providerEndpoint: string): string | null {
   const username = podUsername(webId)
   if (!username) return null
-  const url = new URL(webId)
+  let url: URL, provider: URL
+  try {
+    url = new URL(webId)
+    provider = new URL(providerEndpoint)
+  } catch {
+    return null
+  }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
+  if (url.origin !== provider.origin || url.username || url.password) return null
   return `${url.origin}/.account/${encodeURIComponent(username)}/export`
 }
 
@@ -105,7 +116,7 @@ const myDataPlugin = new Elysia({ name: 'my-data' })
     // The Pod provider's own export (management.exportAccount in our ActivityPods fork): everything the Pod
     // holds, its files included, and never private keys or other secrets. It needs the owner's own sign-in,
     // which Memory keeps on the server; the browser never sees it.
-    const url = podExportUrl(user.getWebId())
+    const url = podExportUrl(user.getWebId(), user.endpoint)
     if (!url) {
       set.status = 409
       return apiError('CONFLICT', 'Memory could not work out where your Pod is')
