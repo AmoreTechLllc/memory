@@ -6,6 +6,7 @@ import { notifications, users } from '../db/schema'
 import { chatConvos, chatMembers, chatMessages } from '../db/chatSchema'
 import type { SelectUsers } from '../types'
 import { decryptPodTokenForUser } from './PodTokenService'
+import { MEMORY_ACCESS_NEEDS, MEMORY_SPECIAL_RIGHTS, findAccessNeed, getShapeRepositoryUrl } from './accessNeeds'
 
 const JSON_LD_ACCEPT = 'application/ld+json, application/json;q=0.9'
 const NOTIFY_CONTEXT = {
@@ -19,7 +20,7 @@ const APP_CONTEXT = {
   dc: 'http://purl.org/dc/terms/',
 }
 // Bump whenever the application document changes, so Pods offer the upgrade.
-const APP_MODIFIED_AT = '2026-12-19T00:00:00.000Z'
+const APP_MODIFIED_AT = '2026-12-19T10:45:00.000Z'
 const POD_REQUEST_TIMEOUT_MS = 12_000
 const ENABLE_REGISTRATION_RESET_FALLBACK = process.env.ACTIVITYPODS_ENABLE_REGISTRATION_RESET_FALLBACK === 'true'
 const DEFAULT_FRONTEND_SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000
@@ -466,7 +467,28 @@ export function getRequiredAccessNeedGroupDocument() {
     'interop:accessNecessity': 'interop:AccessRequired',
     'interop:accessScenario': 'interop:PersonalAccess',
     'interop:authenticatedAs': 'interop:SocialAgent',
-    'apods:hasSpecialRights': ['apods:ReadInbox'],
+    'interop:hasAccessNeed': MEMORY_ACCESS_NEEDS.map(need => getAccessNeedUri(need.slug)),
+    'apods:hasSpecialRights': [...MEMORY_SPECIAL_RIGHTS],
+  }
+}
+
+function getAccessNeedUri(slug: string) {
+  return `${getApiUrl()}/activitypods/access-need/${slug}`
+}
+
+/** One access need of the required group, or null for an unknown slug. */
+export function getAccessNeedDocument(slug: string) {
+  const need = findAccessNeed(slug)
+  if (!need) return null
+  const resourceUri = getAccessNeedUri(need.slug)
+  return {
+    '@context': APP_CONTEXT,
+    '@id': resourceUri,
+    id: resourceUri,
+    '@type': 'interop:AccessNeed',
+    'interop:registeredShapeTree': `${getShapeRepositoryUrl()}/${need.shapeTree}`,
+    'interop:accessMode': need.accessModes,
+    'interop:accessNecessity': 'interop:AccessRequired',
   }
 }
 

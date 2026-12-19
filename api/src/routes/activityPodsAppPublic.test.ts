@@ -42,4 +42,25 @@ describe('ActivityPods application routes', () => {
     expect(response.status).toBe(302)
     expect(response.headers.get('location')).toBe(`${FRONTEND_URL}/auth/callback?register_app=true`)
   })
+
+  it('asks for the special rights and access needs Memory uses to post', async () => {
+    const response = await plugin.handle(new Request(`${API_URL}/activitypods/access-needs/required`))
+    const group = await response.json() as Record<string, unknown>
+
+    expect(group['apods:hasSpecialRights']).toEqual(['apods:ReadInbox', 'apods:ReadOutbox', 'apods:PostOutbox'])
+    const needs = group['interop:hasAccessNeed'] as string[]
+    expect(needs).toContain(`${API_URL}/activitypods/access-need/notes`)
+
+    const noteResponse = await plugin.handle(new Request(`${API_URL}/activitypods/access-need/notes`))
+    const note = await noteResponse.json() as Record<string, unknown>
+    expect(note['@type']).toBe('interop:AccessNeed')
+    expect(note['interop:registeredShapeTree']).toBe('https://shapes.activitypods.org/shapetrees/as/Note')
+    expect(note['interop:accessMode']).toEqual(['acl:Read', 'acl:Write'])
+  })
+
+  it('answers 404 for an access need it does not have', async () => {
+    const response = await plugin.handle(new Request(`${API_URL}/activitypods/access-need/everything`))
+    expect(response.status).toBe(404)
+  })
 })
+
