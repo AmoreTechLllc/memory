@@ -2,7 +2,7 @@ import Elysia, { t } from 'elysia'
 import { and, desc, eq, lt, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { posts } from '../db/schema'
-import { atRecords } from '../db/atBridgeSchema'
+import { AtprotoRepoError, listOwnRecords } from '../services/AtprotoRepoReader'
 import { apiError } from '../errors'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -75,34 +75,27 @@ const myDataPlugin = new Elysia({ name: 'my-data' })
     query: pageQuery,
     detail: { description: 'Your own posts, newest first, with a short preview of each.' },
   })
-  .get('/me/data/at-records', async ({ user, query }: any) => {
-    const limit = query.limit ?? DEFAULT_LIMIT
+  .get('/me/data/at-records', async ({ user, query, set }: any) => {
     const did: string | null = user.atprotoDid
-    if (!did) return { did: null, items: [], nextBefore: null }
-    const rows = await db.select({
-      id: atRecords.id,
-      atUri: atRecords.atUri,
-      collection: atRecords.collection,
-      rkey: atRecords.rkey,
-      cid: atRecords.cid,
-      record: atRecords.record,
-      createdAt: atRecords.createdAt,
-      ingestedAt: atRecords.ingestedAt,
-    }).from(atRecords)
-      .where(and(
-        eq(atRecords.authorDid, did),
-        eq(atRecords.isActive, true),
-        query.collection ? eq(atRecords.collection, query.collection) : undefined,
-        query.before ? lt(atRecords.id, query.before) : undefined,
-      ))
-      .orderBy(desc(atRecords.id))
-      .limit(limit + 1)
-    const page = rows.slice(0, limit)
-    return { did, items: page, nextBefore: rows.length > limit ? page[page.length - 1].id : null }
+    if (!did) return { did: null, pds: null, collections: [], collection: null, items: [], cursor: null }
+    try {
+      // Read from the account's own repository, the origin, not Memory's firehose copy.
+      const page = await listOwnRecords(did, { collection: query.collection, cursor: query.cursor, limit: query.limit ?? DEFAULT_LIMIT })
+      return { did, ...page }
+    } catch (error) {
+      set.status = 502
+      return apiError('BAD_GATEWAY', error instanceof AtprotoRepoError && error.code === 'NO_PDS'
+        ? 'Your DID document does not name a PDS yet'
+        : 'Your PDS did not answer')
+    }
   }, {
     ...signedIn,
-    query: t.Composite([pageQuery, t.Object({ collection: t.Optional(t.String({ maxLength: 512 })) })]),
-    detail: { description: "Your ATProto records held by Memory (posts, likes, reposts and others), newest first." },
+    query: t.Object({
+      limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_LIMIT })),
+      cursor: t.Optional(t.String({ maxLength: 512, description: 'From the previous page' })),
+      collection: t.Optional(t.String({ maxLength: 317, pattern: '^[a-zA-Z][a-zA-Z0-9-]{0,62}(\\.[a-zA-Z0-9-]{1,63}){2,}$' })),
+    }),
+    detail: { description: "Your ATProto records, read from your own repository on your PDS (describeRepo and listRecords), one collection a page." },
   })
   .get('/me/data/export', async ({ user, set }: any) => {
     if (!user.token) {

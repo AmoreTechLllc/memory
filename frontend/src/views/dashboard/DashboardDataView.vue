@@ -4,7 +4,7 @@
  *
  * Your own data, from Memory's API:
  *   GET /me/data/posts       → the posts you wrote in Memory
- *   GET /me/data/at-records  → your ATProto records held by Memory
+ *   GET /me/data/at-records  → your ATProto records, read from your own repository on your PDS
  *   GET /me/data/export      → your Pod provider's own export: a zip of your data and files, no private keys
  */
 import { computed, onMounted, ref } from 'vue'
@@ -28,14 +28,20 @@ interface MyPost {
 }
 
 interface MyAtRecord {
-  id: number
-  atUri: string
+  uri: string
+  cid: string
   collection: string
   rkey: string
-  cid: string | null
-  record: unknown
-  createdAt: string | null
-  ingestedAt: string | null
+  value: unknown
+}
+
+interface RecordsPage {
+  did: string | null
+  pds: string | null
+  collections: string[]
+  collection: string | null
+  items: MyAtRecord[]
+  cursor: string | null
 }
 
 interface Page<T> { items: T[], nextBefore: number | null }
@@ -49,12 +55,13 @@ const postsLoading = ref(false)
 const postsError = ref('')
 
 const atRecords = ref<MyAtRecord[]>([])
-const atNext = ref<number | null>(null)
+const atCursor = ref<string | null>(null)
+const collections = ref<string[]>([])
 const atLoading = ref(false)
 const atError = ref('')
 const atDid = ref<string | null>(null)
 const collectionFilter = ref('')
-const expandedRecord = ref<number | null>(null)
+const expandedRecord = ref<string | null>(null)
 
 const exporting = ref(false)
 const exportError = ref('')
@@ -91,12 +98,14 @@ async function loadAtRecords(more = false) {
   atError.value = ''
   try {
     const params = new URLSearchParams({ limit: '50' })
-    if (more && atNext.value) params.set('before', String(atNext.value))
+    if (more && atCursor.value) params.set('cursor', atCursor.value)
     if (collectionFilter.value) params.set('collection', collectionFilter.value)
-    const page = await getJson<Page<MyAtRecord> & { did: string | null }>(`/me/data/at-records?${params}`)
+    const page = await getJson<RecordsPage>(`/me/data/at-records?${params}`)
     atDid.value = page.did
+    collections.value = page.collections
+    if (page.collection) collectionFilter.value = page.collection
     atRecords.value = more ? [...atRecords.value, ...page.items] : page.items
-    atNext.value = page.nextBefore
+    atCursor.value = page.cursor
   } catch (error) {
     atError.value = `Your ATProto records could not be loaded (${error instanceof Error ? error.message : String(error)}).`
   } finally {
@@ -141,10 +150,13 @@ const filteredPosts = computed(() => {
     || (post.objectUri ?? '').toLowerCase().includes(term))
 })
 
-const collections = computed(() => [...new Set(atRecords.value.map(record => record.collection))].sort())
-
 function formatDate(value: string | null) {
   return value ? new Date(value).toLocaleString() : '—'
+}
+
+function recordDate(value: unknown) {
+  const createdAt = (value as { createdAt?: unknown } | null)?.createdAt
+  return typeof createdAt === 'string' ? formatDate(createdAt) : '—'
 }
 
 function recordJson(record: unknown) {
@@ -240,27 +252,26 @@ onMounted(() => {
               class="rounded-lg border border-gray-100 bg-gray-50 px-2 py-1 text-gray-600"
               @change="selectCollection(($event.target as HTMLSelectElement).value)"
             >
-              <option value="">All collections</option>
               <option v-for="collection in collections" :key="collection" :value="collection">{{ collection }}</option>
             </select>
           </div>
           <p v-if="!atLoading && atRecords.length === 0" class="text-[12px] text-gray-400">No records.</p>
           <div
             v-for="record in atRecords"
-            :key="record.id"
+            :key="record.uri"
             class="rounded-2xl border border-gray-100 bg-white px-4 py-3 shadow-sm"
           >
-            <button class="w-full text-left" @click="expandedRecord = expandedRecord === record.id ? null : record.id">
+            <button class="w-full text-left" @click="expandedRecord = expandedRecord === record.uri ? null : record.uri">
               <div class="flex items-center justify-between gap-2 text-[10px] text-gray-400">
                 <span class="font-semibold">{{ record.collection }}</span>
-                <span>{{ formatDate(record.createdAt ?? record.ingestedAt) }}</span>
+                <span>{{ recordDate(record.value) }}</span>
               </div>
-              <p class="mt-1 truncate text-[11px] text-gray-600">{{ record.atUri }}</p>
+              <p class="mt-1 truncate text-[11px] text-gray-600">{{ record.uri }}</p>
             </button>
-            <pre v-if="expandedRecord === record.id" class="mt-2 max-h-64 overflow-auto rounded-lg bg-gray-50 p-2 text-[10px] text-gray-600">{{ recordJson(record.record) }}</pre>
+            <pre v-if="expandedRecord === record.uri" class="mt-2 max-h-64 overflow-auto rounded-lg bg-gray-50 p-2 text-[10px] text-gray-600">{{ recordJson(record.value) }}</pre>
           </div>
           <button
-            v-if="atNext"
+            v-if="atCursor"
             class="text-[11px] font-medium text-gray-500 bg-gray-50 rounded-lg px-3 py-1.5 hover:bg-gray-100 disabled:opacity-50"
             :disabled="atLoading"
             @click="loadAtRecords(true)"

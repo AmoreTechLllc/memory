@@ -3,7 +3,6 @@ import { Elysia } from 'elysia'
 import { eq, inArray } from 'drizzle-orm'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
-import { atRecords } from '../db/atBridgeSchema'
 import User from '../decorater/User'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
@@ -37,20 +36,19 @@ const app = new Elysia({ aot: false })
   })
   .use(myDataPlugin)
 
-const names = [`mine-${run}`, `other-${run}`]
+const names = [`mine-${run}`, `other-${run}`, `nodid-${run}`]
 afterAll(async () => {
   pod?.stop(true)
   if (!enabled) return
   const ids = (await db.select({ id: users.id }).from(users).where(inArray(users.name, names))).map(row => row.id)
   if (ids.length) await db.delete(posts).where(inArray(posts.authorId, ids))
-  await db.delete(atRecords).where(inArray(atRecords.authorDid, [`did:plc:mine${run}`, `did:plc:other${run}`]))
   await db.delete(users).where(inArray(users.name, names))
 })
 
 async function account(name: string, did: string) {
   const [row] = await db.insert(users).values({
     name, email: `${name}@example.com`, webId: `${pod!.url.origin}/${name}`, providerEndpoint: pod!.url.origin,
-    atprotoDid: did, podToken: encryptToken(`pod-token-${name}`),
+    atprotoDid: did || null, podToken: encryptToken(`pod-token-${name}`),
   }).returning()
   const token = await (await app.handle(new Request(`http://localhost/token?id=${row.id}&name=${name}&did=${did}`))).text()
   return { row, token }
@@ -60,19 +58,13 @@ const get = (path: string, token?: string) => app.handle(new Request(`http://loc
   headers: token ? { authorization: `Bearer ${token}` } : {},
 }))
 
-integration('each account sees only its own posts and ATProto records, a page at a time', async () => {
+integration('each account sees only its own posts, a page at a time', async () => {
   const mine = await account(names[0], `did:plc:mine${run}`)
   const other = await account(names[1], `did:plc:other${run}`)
   for (let i = 0; i < 3; i++) {
     await db.insert(posts).values({ content: `mine ${i} ${'x'.repeat(400)}`, isPublic: true, authorId: mine.row.id })
   }
   await db.insert(posts).values({ content: 'not mine', isPublic: true, authorId: other.row.id })
-  await db.insert(atRecords).values([
-    { authorDid: `did:plc:mine${run}`, collection: 'app.bsky.feed.like', rkey: `a${run}`, atUri: `at://did:plc:mine${run}/app.bsky.feed.like/a${run}`, record: { $type: 'app.bsky.feed.like' } },
-    { authorDid: `did:plc:mine${run}`, collection: 'app.bsky.feed.post', rkey: `b${run}`, atUri: `at://did:plc:mine${run}/app.bsky.feed.post/b${run}`, record: { text: 'hi' }, isActive: false },
-    { authorDid: `did:plc:other${run}`, collection: 'app.bsky.feed.like', rkey: `c${run}`, atUri: `at://did:plc:other${run}/app.bsky.feed.like/c${run}`, record: {} },
-  ])
-
   const first = await (await get('/me/data/posts?limit=2', mine.token)).json() as any
   expect(first.items).toHaveLength(2)
   expect(first.items.every((item: any) => item.contentPreview.startsWith('mine'))).toBe(true)
@@ -83,8 +75,10 @@ integration('each account sees only its own posts and ATProto records, a page at
   expect(second.items).toHaveLength(1)
   expect(second.nextBefore).toBeNull()
 
-  const records = await (await get('/me/data/at-records', mine.token)).json() as any
-  expect(records.items.map((item: any) => item.collection)).toEqual(['app.bsky.feed.like'])
+  // Records come from the account's own repository (AtprotoRepoReader.test.ts); with no DID there is none to read.
+  const noDid = await account(`nodid-${run}`, '')
+  expect(await (await get('/me/data/at-records', noDid.token)).json()).toEqual({ did: null, pds: null, collections: [], collection: null, items: [], cursor: null })
+  expect((await get('/me/data/at-records')).status).toBe(401)
 
   expect((await get('/me/data/posts')).status).toBe(401)
 })
