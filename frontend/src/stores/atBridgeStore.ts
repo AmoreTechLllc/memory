@@ -750,13 +750,13 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
 
   /** True for a post the signed-in user published through Memory, the only posts Memory can edit. */
   function canEditPost(item: UnifiedFeedItem): boolean {
-    const currentUserId = authStore.user?.id
-    return item.source === 'activitypods'
-      && item.type !== 'thread_summary'
-      && item.authorId != null
-      && currentUserId != null
-      && item.authorId === currentUserId
-      && Boolean(item.objectUri)
+    if (item.source !== 'activitypods' || item.type === 'thread_summary' || !item.objectUri) return false
+    // Only posts stored by Memory carry an authorId; remote ActivityPub posts have none.
+    if (item.authorId == null) return false
+    const currentUser = authStore.user
+    if (!currentUser) return false
+    if (currentUser.id != null && Number(item.authorId) === Number(currentUser.id)) return true
+    return Boolean(currentUser.webId) && item.authorWebId === currentUser.webId
   }
 
   /** Edits one of the user's own posts on their Pod and updates it in the feed. */
