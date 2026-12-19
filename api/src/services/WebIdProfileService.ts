@@ -320,7 +320,8 @@ function extractHandle(values: string[]): string | null {
 }
 
 const LINK_RETRY_MS = 60_000
-const lastLinkAttempt = new Map<number, number>()
+// Keyed by account (user id and WebID together), so one account's attempt never holds back another's.
+const lastLinkAttempt = new Map<string, number>()
 
 /**
  * Links a signed-in user's ATProto identity in the background when it is still missing.
@@ -333,9 +334,10 @@ export function linkAtprotoIdentityInBackground(
 ): boolean {
   const userId = user.userId
   if (!userId || user.atprotoDid || !user.webId || !user.token) return false
-  const last = lastLinkAttempt.get(userId)
+  const key = `${userId} ${user.webId}`
+  const last = lastLinkAttempt.get(key)
   if (last !== undefined && now - last < LINK_RETRY_MS) return false
-  lastLinkAttempt.set(userId, now)
+  lastLinkAttempt.set(key, now)
 
   const webId = user.webId
   const token = user.token
