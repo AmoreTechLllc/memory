@@ -46,6 +46,10 @@ function makeErrResponse(status: number): Response {
   return new Response(JSON.stringify({ error: 'fail' }), { status })
 }
 
+// makeRouter() swaps in a fake fetch; put the real one back after every test so
+// later test files (which share this process) don't send their requests to it.
+const realFetch = globalThis.fetch
+
 // Suppress backoff delays during tests
 const realSetTimeout = globalThis.setTimeout
 beforeEach(() => {
@@ -58,6 +62,7 @@ beforeEach(() => {
 
 afterEach(() => {
   ;(globalThis as unknown as { setTimeout: unknown }).setTimeout = realSetTimeout
+  globalThis.fetch = realFetch
 })
 
 // ---------------------------------------------------------------------------

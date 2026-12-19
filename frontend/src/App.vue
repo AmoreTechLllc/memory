@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watchEffect, provide } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
-import { Capacitor } from '@capacitor/core'
-import { App as CapApp } from '@capacitor/app'
-import { StatusBar, Style } from '@capacitor/status-bar'
-import { kApp } from 'konsta/vue'
-import AppTopBar from '@/design/components/AppTopBar.vue'
-import AppTabBar from '@/design/components/AppTabBar.vue'
-import { useKonstaTheme } from '@/design/composables/useKonstaTheme'
-import { useNetworkStatus } from '@/composables/useNetworkStatus'
-import { useKeyboard } from '@/composables/useKeyboard'
+import AppRoot from '@/design/semantic/AppRoot.vue'
+import AppShell from '@/design/semantic/AppShell.vue'
+import AppPage from '@/design/semantic/AppPage.vue'
+import {
+  initCapacitorStatusBar,
+  initCapacitorBackButton,
+  initNetwork,
+  initKeyboard,
+  useKeyboardHeight,
+} from '@/platform'
 import { useI18n } from '@/i18n'
 
 const mainRef = ref<HTMLElement | null>(null)
@@ -18,11 +19,19 @@ provide('scrollEl', mainRef)
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
-const konstaTheme = useKonstaTheme()
 
-// Initialize application-wide singletons
-useNetworkStatus()
-useKeyboard()
+// Initialize Capacitor platform utilities
+initCapacitorStatusBar()
+initCapacitorBackButton((canGoBack) => {
+  if (canGoBack) {
+    router.back()
+  }
+})
+initNetwork().catch(() => {})
+initKeyboard().catch(() => {})
+
+// Initialize keyboard height (needed for safe area calculations)
+useKeyboardHeight()
 
 // ── Route transition ────────────────────────────────────────────────────────
 
@@ -49,6 +58,9 @@ onMounted(() => {
 onUnmounted(() => {
   motionMq?.removeEventListener('change', onMotionChange)
 })
+
+// Capacitor initialization is now handled by platform utilities in the imports above
+// The status bar, back button, network, and keyboard are all set up
 
 router.beforeEach((to, from) => {
   // Initial page load — no animation
@@ -90,8 +102,6 @@ router.afterEach(() => {
 
 // ── App shell ───────────────────────────────────────────────────────────────
 
-const isAuthRoute = computed(() => AUTH_ROUTES.has(String(route.name)))
-
 const documentTitle = computed(() => {
   const titleKey = typeof route.meta.titleKey === 'string' ? route.meta.titleKey : 'app.name'
   return `${t(titleKey)} · ${t('app.name')}`
@@ -100,62 +110,27 @@ const documentTitle = computed(() => {
 watchEffect(() => {
   document.title = documentTitle.value
 })
-
-onMounted(() => {
-  if (!Capacitor.isNativePlatform()) return
-
-  // Configure status bar for a full-bleed native feel
-  StatusBar.setStyle({ style: Style.Light }).catch(() => {})
-  StatusBar.setOverlaysWebView({ overlay: false }).catch(() => {})
-
-  // Handle Android hardware back button
-  if (Capacitor.getPlatform() === 'android') {
-    CapApp.addListener('backButton', ({ canGoBack }) => {
-      if (canGoBack) {
-        router.back()
-      } else {
-        CapApp.exitApp()
-      }
-    }).catch(() => {})
-  }
-})
 </script>
 
 <template>
-  <!--
-    kApp sets the Konsta theme context (ios or material) for all child
-    components. dark=false keeps Memory in its default light-mode palette.
-    The flex-col + h-lvh layout gives us a three-row shell:
-      top bar (shrink-0) / scrollable content (flex-1) / tab bar (shrink-0)
-  -->
-  <kApp
-    :theme="konstaTheme"
-    :dark="false"
-    component="div"
-    class="flex flex-col overflow-hidden bg-background h-lvh"
-  >
-    <!-- Auth routes: full-screen, no shell, simple fade -->
-    <RouterView v-if="isAuthRoute" v-slot="{ Component }">
-      <Transition name="route-fade" mode="out-in">
-        <component :is="Component" :key="route.path" class="flex-1" />
-      </Transition>
-    </RouterView>
-
-    <!-- App shell: top bar + scrollable content + tab bar -->
-    <template v-else>
-      <AppTopBar class="shrink-0" />
-      <!--
-        overflow-x-hidden clips the entering/leaving view during slide transitions
-        so the 100% translateX doesn't cause a horizontal scrollbar.
-      -->
-      <main ref="mainRef" class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-(--padding-main)">
+  <AppRoot>
+    <AppPage>
+      <AppShell>
+        <!-- Main content area with RouterView -->
         <RouterView v-slot="{ Component }">
           <Transition :name="transitionName" mode="out-in">
             <component :is="Component" :key="route.path" />
           </Transition>
         </RouterView>
-      </main>
-      <AppTabBar class="shrink-0" />
-    </template>
-  </kApp>
+      </AppShell>
+    </AppPage>
+  </AppRoot>
 </template>
+
+<style scoped>
+/* Ensure AppShell fills the page container */
+:deep(.app-shell-main) {
+  padding-top: 44px;
+  padding-bottom: 56px;
+}
+</style>
