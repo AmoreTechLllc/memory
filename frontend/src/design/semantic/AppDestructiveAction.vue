@@ -178,16 +178,22 @@ function handleClick(event: MouseEvent) {
     ? 'This action cannot be undone.'
     : 'This action may affect your data.'
   confirmDialog = f7.dialog.create({
-    title: confirmTitle.value,
-    text: [props.description, warning].filter(Boolean).join(' '),
+    title: escapeHtml(confirmTitle.value),
+    // Framework7 inserts dialog text as HTML, so escape it
+    text: escapeHtml([props.description, warning].filter(Boolean).join(' ')),
     cssClass: 'app-destructive-confirm',
     buttons: [
-      { text: props.cancelText, onClick: () => cancelAction() },
-      { text: props.confirmText, color: 'red', strong: true, onClick: () => confirmFromDialog() },
+      { text: escapeHtml(props.cancelText), onClick: () => cancelAction() },
+      { text: escapeHtml(props.confirmText), color: 'red', strong: true, onClick: () => confirmFromDialog() },
     ],
     on: { closed: () => { isConfirming.value = false; confirmDialog?.destroy(); confirmDialog = null } },
   })
   confirmDialog.open()
+}
+
+const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
+function escapeHtml(value: string) {
+  return value.replace(/[&<>"']/g, ch => HTML_ESCAPES[ch])
 }
 
 let confirmDialog: Dialog.Dialog | null = null
@@ -240,7 +246,7 @@ function handleUndo() {
 function startUndoTimer() {
   clearUndoTimer()
   undoToast = f7.toast.create({
-    text: props.undoText,
+    text: escapeHtml(props.undoText),
     closeButton: true,
     closeButtonText: 'Undo',
     closeButtonColor: 'blue',
