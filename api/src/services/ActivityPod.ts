@@ -70,6 +70,38 @@ const extractObjectUri = (response: any): string | null => {
   return null
 }
 
+const AS_NAMESPACE = 'https://www.w3.org/ns/activitystreams#'
+
+/**
+ * Wraps a post in the Create activity the outbox expects.
+ *
+ * SemApps only wraps a bare object itself when its type is a short
+ * ActivityStreams name such as "Note". A post typed with the full IRI was
+ * taken for an activity: it was stored in the activities container with no
+ * Create, so it could not be edited (activities are read-only) and was never
+ * delivered as a Create. Memory now always sends the Create, with the
+ * audience and any `target` (wall posts) on the activity.
+ */
+export function toCreateActivity(post: Record<string, unknown>): Record<string, unknown> {
+  const rawType = post.type
+  const types = (Array.isArray(rawType) ? rawType : [rawType]).filter((t): t is string => typeof t === 'string')
+  if (types.some(t => t === 'Create' || t === `${AS_NAMESPACE}Create` || t === 'as:Create')) return post
+
+  const { '@context': context, target, ...object } = post
+  object.type = types.length === 1
+    ? types[0].replace(AS_NAMESPACE, '')
+    : types.map(t => t.replace(AS_NAMESPACE, ''))
+  return {
+    '@context': context ?? 'https://www.w3.org/ns/activitystreams',
+    type: 'Create',
+    actor: object.attributedTo,
+    ...(object.to !== undefined ? { to: object.to } : {}),
+    ...(object.cc !== undefined ? { cc: object.cc } : {}),
+    ...(target !== undefined ? { target } : {}),
+    object,
+  }
+}
+
 const isHttpUrl = (value: string): boolean => {
   try {
     const parsed = new URL(value)
@@ -257,18 +289,89 @@ export default abstract class ActivityPod {
   }
 
   static async createPost(user: User, post: NoteCreateRequest) {
-    const response = await ky
-      .post(`${user.endpoint}/${user.userName}/outbox`, {
-        headers: { Authorization: `Bearer ${user.token}` },
-        json: post,
-        timeout: DEFAULT_TIMEOUT
-        // No retry: posting to an outbox is not idempotent.
-      })
-      .json<any>()
-    return {
-      raw: response,
-      objectUri: extractObjectUri(response)
+    const outbox = `${user.endpoint}/${user.userName}/outbox`
+    const response = await ky.post(outbox, {
+      headers: { Authorization: `Bearer ${user.token}` },
+      json: toCreateActivity(post as unknown as Record<string, unknown>),
+      timeout: DEFAULT_TIMEOUT,
+      // No retry: posting to an outbox is not idempotent.
+    })
+    const text = await response.text()
+    let body: any = null
+    try {
+      body = text ? JSON.parse(text) : null
+    } catch {
+      body = null
     }
+
+    let objectUri = extractObjectUri(body)
+    // ActivityPods answers 201 with the new activity's address in Location and
+    // no body. The post's own URI is that activity's object.
+    if (!objectUri) {
+      objectUri = await ActivityPod.resolveCreatedObjectUri(user, response.headers.get('location'), outbox)
+    }
+    return { raw: body, objectUri }
+  }
+
+  /**
+   * Reads the activity a Pod created at `location` and returns its object's
+   * URI. Only follows a location on the user's own Pod. Best effort: a failure
+   * leaves the post without a URI rather than failing a post that was made.
+   */
+  static async resolveCreatedObjectUri(user: User, location: string | null, outbox: string): Promise<string | null> {
+    if (!location) return null
+    const podRoot = `${user.endpoint.replace(/\/$/, '')}/${user.userName}/`
+    let activityUri: string
+    try {
+      activityUri = new URL(location, outbox).toString()
+    } catch {
+      return null
+    }
+    if (!activityUri.startsWith(podRoot)) return null
+    try {
+      const activity = await ky
+        .get(activityUri, {
+          headers: { Authorization: `Bearer ${user.token}`, Accept: 'application/ld+json' },
+          timeout: DEFAULT_TIMEOUT,
+          retry: SAFE_RETRY,
+          redirect: 'error',
+        })
+        .json<any>()
+      const objectUri = extractObjectUri(activity)
+      return objectUri && objectUri.startsWith(podRoot) ? objectUri : null
+    } catch (error) {
+      console.warn('[ActivityPod] Could not read the created activity', {
+        error: error instanceof Error ? error.message : String(error),
+      })
+      return null
+    }
+  }
+
+  /** Reads one of the user's own objects from their Pod, as stored. */
+  static async getOwnObject(user: User, objectUri: string): Promise<Record<string, unknown>> {
+    const podRoot = `${user.endpoint.replace(/\/$/, '')}/${user.userName}/`
+    if (!objectUri.startsWith(podRoot)) {
+      throw new Error('The object is not on the user\'s Pod')
+    }
+    return await ky
+      .get(objectUri, {
+        headers: { Authorization: `Bearer ${user.token}`, Accept: 'application/ld+json' },
+        timeout: DEFAULT_TIMEOUT,
+        retry: SAFE_RETRY,
+        redirect: 'error',
+      })
+      .json<Record<string, unknown>>()
+  }
+
+  /** Posts an Update activity (an edit) to the user's outbox. Not retried: an outbox post is not idempotent. */
+  static async publishUpdate(user: User, activity: Record<string, unknown>) {
+    await ky.post(`${user.endpoint}/${user.userName}/outbox`, {
+      headers: { Authorization: `Bearer ${user.token}` },
+      json: activity,
+      timeout: DEFAULT_TIMEOUT,
+      retry: 0,
+      redirect: 'error',
+    })
   }
 
   static async uploadMedia(user: User, file: File, slug: string): Promise<UploadedPodMedia> {

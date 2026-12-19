@@ -24,11 +24,32 @@ import {
 const DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 const MAX_UPLOAD_BYTES = parseUploadLimit(process.env.MEMORY_MEDIA_UPLOAD_MAX_BYTES)
 
+type UploadForm = { file: unknown; altText: unknown }
+
+function firstValue(value: unknown): unknown {
+  return Array.isArray(value) ? value[0] : value
+}
+
+/**
+ * The upload's form fields. Elysia has already read a multipart body into `body` whenever a hook on the
+ * route asks for the body, and the request stream can then no longer be read; so the parsed body comes
+ * first and the raw request is read only when Elysia left it unread. Null when neither can be read.
+ */
+export async function readUploadForm(body: unknown, request: Request): Promise<UploadForm | null> {
+  if (body && typeof body === 'object' && !Array.isArray(body) && !(body instanceof FormData)) {
+    const fields = body as Record<string, unknown>
+    return { file: firstValue(fields.file), altText: firstValue(fields.altText) }
+  }
+  const formData = body instanceof FormData ? body : await request.formData().catch(() => null)
+  if (!formData) return null
+  return { file: formData.get('file'), altText: formData.get('altText') }
+}
+
 const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
   .use(setupPlugin)
   .post(
     '/media/uploads',
-    async ({ request, set, user, headers }) => {
+    async ({ body, request, set, user, headers }) => {
       const locale = localeFromHeaders(headers)
       const contentType = request.headers.get('content-type') || ''
       if (!contentType.toLowerCase().includes('multipart/form-data')) {
@@ -36,15 +57,13 @@ const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
         return { error: translate(locale, 'media.upload.multipartRequired') }
       }
 
-      let formData: FormData
-      try {
-        formData = await request.formData()
-      } catch {
+      const form = await readUploadForm(body, request)
+      if (!form) {
         set.status = 400
         return { error: translate(locale, 'media.upload.invalidBody') }
       }
 
-      const file = formData.get('file')
+      const file = form.file
       if (!(file instanceof File)) {
         set.status = 400
         return { error: translate(locale, 'media.upload.fileRequired') }
@@ -76,7 +95,7 @@ const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
         mediaType,
         size: file.size,
         originalFilename: file.name,
-        altText: sanitizeAltText(formData.get('altText')),
+        altText: sanitizeAltText(form.altText),
       })
 
       let uploaded: Awaited<ReturnType<typeof ActivityPod.uploadMedia>>

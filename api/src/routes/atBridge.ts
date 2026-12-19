@@ -482,12 +482,24 @@ function canonicalFeedDedupeKey(row: UnifiedFeedRow): string {
   return uri ?? `${row.source}:${row.id}`
 }
 
-function dedupeFeedRows<T extends UnifiedFeedRow>(rows: T[]): T[] {
+export function dedupeFeedRows<T extends UnifiedFeedRow>(rows: T[]): T[] {
   const byKey = new Map<string, T>()
   for (const row of rows) {
     const key = canonicalFeedDedupeKey(row)
     const existing = byKey.get(key)
-    if (!existing || feedSortTimestamp(row) > feedSortTimestamp(existing)) {
+    if (!existing) {
+      byKey.set(key, row)
+      continue
+    }
+    // Memory's own row for a post (it has an authorId) beats a copy of the same
+    // post that came back through ActivityPub, so the author can still act on it.
+    const rowIsLocal = row.authorId != null
+    const existingIsLocal = existing.authorId != null
+    if (rowIsLocal !== existingIsLocal) {
+      if (rowIsLocal) byKey.set(key, row)
+      continue
+    }
+    if (feedSortTimestamp(row) > feedSortTimestamp(existing)) {
       byKey.set(key, row)
     }
   }

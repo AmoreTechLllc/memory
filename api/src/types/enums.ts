@@ -31,6 +31,15 @@ const providerEndpoints = Array.from(new Set([
   ...configuredProviderEndpoints,
 ]))
 
+/**
+ * True when the endpoint is one of the pod providers this deployment accepts,
+ * the same list that the sign-in and sign-up routes validate against.
+ */
+export function isViablePodProvider(value: string): boolean {
+  const normalized = normalizeProviderEndpoint(value)
+  return normalized !== null && providerEndpoints.includes(normalized)
+}
+
 export const viablePodProviders = t.Enum(
   Object.fromEntries(providerEndpoints.map(value => [value, value])) as Record<string, string>
 )

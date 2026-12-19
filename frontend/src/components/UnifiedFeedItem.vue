@@ -47,6 +47,7 @@ import type { LinkPreviewData } from './PostLinkPreview.vue'
 import type { CarouselMediaItem } from './PostMediaCarousel.vue'
 import InlineReplyComposer from './InlineReplyComposer.vue'
 import MoreActionsSheet from './MoreActionsSheet.vue'
+import EditPostSheet from './EditPostSheet.vue'
 import type { UnifiedFeedItem } from '@/stores/atBridgeStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useFollow } from '@/composables/useFollow'
@@ -91,6 +92,7 @@ const { t, formatRelativeTime: formatLocalizedRelativeTime } = useI18n()
 
 const isReplying = ref(false)
 const isMoreActionsOpen = ref(false)
+const isEditOpen = ref(false)
 const replyPolicy = ref<ReplyPolicyResolution | null>(null)
 const replyComposer = ref<InstanceType<typeof InlineReplyComposer> | null>(null)
 const isRepostProcessing = ref(false)
@@ -613,7 +615,8 @@ const sourceMetadata = computed(() => resolvePostSourceMetadata(props.item))
     />
 
     <!-- More Actions Sheet -->
-    <MoreActionsSheet v-model:opened="isMoreActionsOpen" :item="props.item" />
+    <MoreActionsSheet v-model:opened="isMoreActionsOpen" :item="props.item" @edit="isEditOpen = true" />
+    <EditPostSheet v-if="isEditOpen" v-model:opened="isEditOpen" :item="props.item" />
   </FeedCard>
 </template>
 

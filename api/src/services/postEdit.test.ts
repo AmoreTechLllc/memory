@@ -1,0 +1,87 @@
+import { describe, expect, test } from 'bun:test'
+import User from '../decorater/User'
+import { assertEditable, buildPostEditUpdate, PostEditError } from './postEdit'
+
+const ENDPOINT = 'https://pod.example'
+const WEB_ID = `${ENDPOINT}/alice`
+const NOTE_URI = `${ENDPOINT}/alice/data/as/note/abc`
+const PUBLIC = 'https://www.w3.org/ns/activitystreams#Public'
+
+function alice(): User {
+  const user = new User()
+  user.userId = 1
+  user.userName = 'alice'
+  user.endpoint = ENDPOINT
+  user.token = 'token'
+  return user
+}
+
+function storedNote(overrides: Record<string, unknown> = {}) {
+  return {
+    '@context': 'https://www.w3.org/ns/activitystreams',
+    id: NOTE_URI,
+    type: 'Note',
+    attributedTo: WEB_ID,
+    content: 'Old text #old',
+    published: '2026-12-19T11:00:00.000Z',
+    updated: '2026-12-19T11:00:00.000Z',
+    to: [`${WEB_ID}/followers`, PUBLIC],
+    attachment: [{ type: 'Image', mediaType: 'image/png', url: 'https://pod.example/alice/data/file/1.png' }],
+    tag: [
+      { type: 'Mention', href: 'https://elsewhere.example/bob', name: '@bob@elsewhere.example' },
+      { type: 'Hashtag', name: '#old', href: `${ENDPOINT}/tags/old` },
+    ],
+    'apods:editHistory': '[]',
+    ...overrides,
+  }
+}
+
+describe('assertEditable', () => {
+  test('accepts the user\'s own note', () => {
+    expect(assertEditable(alice(), NOTE_URI, storedNote())).toBe('note')
+  })
+
+  test('refuses a post attributed to someone else', () => {
+    expect(() => assertEditable(alice(), NOTE_URI, storedNote({ attributedTo: 'https://pod.example/bob' })))
+      .toThrow(PostEditError)
+  })
+
+  test('refuses an object whose id is not the post', () => {
+    expect(() => assertEditable(alice(), NOTE_URI, storedNote({ id: `${ENDPOINT}/alice/data/as/note/other` })))
+      .toThrow(PostEditError)
+  })
+
+  test('refuses objects that are not notes or articles', () => {
+    expect(() => assertEditable(alice(), NOTE_URI, storedNote({ type: 'Question' }))).toThrow(PostEditError)
+  })
+})
+
+describe('buildPostEditUpdate', () => {
+  const update = buildPostEditUpdate(alice(), storedNote(), { content: 'New text #fresh', hashtags: ['#fresh'] }, 'note')
+  const object = update.object as Record<string, unknown>
+
+  test('is an Update by the author with the post\'s audience', () => {
+    expect(update.type).toBe('Update')
+    expect(update.actor).toBe(WEB_ID)
+    expect(update.to).toEqual([`${WEB_ID}/followers`, PUBLIC])
+  })
+
+  test('changes the text and keeps everything else as stored', () => {
+    expect(object.id).toBe(NOTE_URI)
+    expect(object.content).toBe('New text #fresh')
+    expect(object.published).toBe('2026-12-19T11:00:00.000Z')
+    expect(object.attachment).toEqual(storedNote().attachment)
+    expect(object.to).toEqual(storedNote().to)
+  })
+
+  test('keeps mentions and replaces hashtags', () => {
+    const tags = object.tag as Array<Record<string, unknown>>
+    expect(tags.find(tag => tag.type === 'Mention')?.href).toBe('https://elsewhere.example/bob')
+    expect(tags.filter(tag => tag.type === 'Hashtag').map(tag => tag.name)).toEqual(['#fresh'])
+  })
+
+  test('leaves updated and the edit history to the Pod', () => {
+    expect(object.updated).toBeUndefined()
+    expect(object['apods:editHistory']).toBeUndefined()
+  })
+})

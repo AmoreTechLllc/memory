@@ -1,16 +1,44 @@
 import Elysia, { t } from 'elysia'
 import { applyLocaleHeaders, localeFromHeaders, translate } from '../i18n'
-import { getMemoryApplicationDocument, getRequiredAccessNeedGroupDocument, getUserById, maybePersistDirectMessage, recordNotificationDelivery, verifyWebhookTarget } from '../services/ActivityPodsNotifications'
+import { buildOidcClientDocument, isSolidOidcContextRequest } from '../services/oidcClientDocument'
+import { ACCESS_NEEDS_VERSION } from '../services/accessNeeds'
+import { getAccessNeedDocument, getFrontendRegistrationCallbackUrl, getMemoryAppUri, getMemoryApplicationDocument, getRequiredAccessNeedGroupDocument, getUserById, processInboxNotification, recordNotificationDelivery, verifyWebhookTarget } from '../services/ActivityPodsNotifications'
 
 const MAX_WEBHOOK_BODY_BYTES = 200_000
 
 const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public' })
-  .get('/activitypods/app', ({ set }) => {
+  .get('/activitypods/app', ({ set, headers }) => {
     set.headers['Content-Type'] = 'application/ld+json'
     set.headers['Access-Control-Allow-Origin'] = '*'
+    // One URI, two documents: ActivityPods asks for the Solid-OIDC client
+    // document with this header, and for the interop application otherwise.
+    set.headers['Vary'] = 'JsonLdContext'
+    if (isSolidOidcContextRequest(headers['jsonldcontext'])) {
+      return buildOidcClientDocument(getMemoryAppUri())
+    }
     return getMemoryApplicationDocument()
   })
+  .get('/activitypods/authorization-callback', ({ redirect }) => redirect(getFrontendRegistrationCallbackUrl(), 302))
+  .get('/activitypods/access-need/:version/:slug', ({ params, set }) => {
+    const document = params.version === ACCESS_NEEDS_VERSION ? getAccessNeedDocument(params.slug) : null
+    if (!document) {
+      set.status = 404
+      return 'Not found'
+    }
+    set.headers['Content-Type'] = 'application/ld+json'
+    set.headers['Access-Control-Allow-Origin'] = '*'
+    return document
+  })
   .get('/activitypods/access-needs/required', ({ set }) => {
+    set.headers['Content-Type'] = 'application/ld+json'
+    set.headers['Access-Control-Allow-Origin'] = '*'
+    return getRequiredAccessNeedGroupDocument()
+  })
+  .get('/activitypods/access-needs/required/:version', ({ params, set }) => {
+    if (params.version !== ACCESS_NEEDS_VERSION) {
+      set.status = 404
+      return 'Not found'
+    }
     set.headers['Content-Type'] = 'application/ld+json'
     set.headers['Access-Control-Allow-Origin'] = '*'
     return getRequiredAccessNeedGroupDocument()
@@ -68,11 +96,13 @@ const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public'
 
     const result = await recordNotificationDelivery(userId, parsedBody)
 
-    // Best-effort: if the activity is a direct Note, persist into local chat DB.
-    // This runs after recording so delivery is never blocked by DM logic errors.
-    maybePersistDirectMessage(userId, parsedBody).catch(err => {
-      console.error('[InboxWebhook] DM persist error:', err instanceof Error ? err.message : String(err))
-    })
+    // Best-effort, after recording and without holding up the Pod: a direct message goes to chat, a public
+    // post or boost from someone else goes into the feed.
+    if (!result.duplicate) {
+      processInboxNotification(userId, parsedBody).catch(err => {
+        console.error('[InboxWebhook] processing error:', err instanceof Error ? err.message : String(err))
+      })
+    }
 
     return {
       duplicate: result.duplicate,

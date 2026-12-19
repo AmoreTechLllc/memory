@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, provide, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppNavbar from './AppNavbar.vue'
 import AppToolbar from './AppToolbar.vue'
 
 const route = useRoute()
+
+// The shell's <main> is the element that scrolls. The feed's virtual list and
+// scroll restore measure against it through the 'scrollEl' injection; without
+// it the feed renders no rows.
+const mainEl = ref<HTMLElement | null>(null)
+provide('scrollEl', mainEl)
 
 const AUTH_ROUTES = new Set(['signin', 'signup', 'welcome', 'experience', 'auth-callback'])
 const ROOT_ROUTES = new Set(['home', 'explore', 'messages', 'notifications', 'profile'])
@@ -34,7 +40,7 @@ const isAuthRoute = computed(() => AUTH_ROUTES.has(String(route.name)))
     />
     
     <!-- Main content area -->
-    <main class="app-shell-main min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-(--padding-main)">
+    <main ref="mainEl" class="app-shell-main min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-(--padding-main)">
       <slot />
     </main>
     

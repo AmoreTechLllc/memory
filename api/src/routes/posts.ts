@@ -20,6 +20,7 @@ import {
   resolveAttachableMediaAttachments,
   toActivityPubMediaAttachment,
 } from '../services/MediaAttachments'
+import { assertEditable, buildPostEditUpdate, PostEditError } from '../services/postEdit'
 
 const postsRoutes = new Elysia({ name: 'posts' })
   .use(setupPlugin)
@@ -193,6 +194,78 @@ const postsRoutes = new Elysia({ name: 'posts' })
         idempotencyKey: t.Optional(t.String({ minLength: 1, maxLength: 128 }))
       }),
       detail: { description: 'Creates a new post' },
+      ...signedIn,
+    }
+  )
+  .patch(
+    '/posts/:id',
+    async ({ set, body, user, headers, params }) => {
+      const locale = localeFromHeaders(headers)
+      const postId = Number(params.id)
+      const { content, hashtags, name, summary } = body
+      if (content.trim().length === 0) {
+        set.status = 400
+        return translate(locale, 'posts.editEmpty')
+      }
+
+      const [row] = Number.isSafeInteger(postId) && postId > 0
+        ? await db.select().from(posts).where(eq(posts.id, postId)).limit(1)
+        : []
+      if (!row || !row.objectUri) {
+        set.status = 404
+        return translate(locale, 'posts.editNotFound')
+      }
+      if (row.authorId !== user.userId) {
+        set.status = 403
+        return translate(locale, 'posts.editForbidden')
+      }
+
+      const normalizedHashtags = mergeHashtags(content, hashtags)
+      const isArticle = row.postType === 'article'
+      const nextName = isArticle ? (name === undefined ? row.name : name) : null
+      const nextSummary = isArticle ? (summary === undefined ? row.summary : summary) : null
+
+      try {
+        const stored = await ActivityPod.getOwnObject(user, row.objectUri)
+        const postType = assertEditable(user, row.objectUri, stored)
+        const update = buildPostEditUpdate(user, stored, {
+          content,
+          hashtags: normalizedHashtags,
+          name: nextName,
+          summary: nextSummary,
+        }, postType)
+        await ActivityPod.publishUpdate(user, update)
+      } catch (error) {
+        if (error instanceof PostEditError) {
+          set.status = error.status
+          return translate(locale, error.translationKey)
+        }
+        console.error('[posts] pod-post-edit-failed', {
+          userId: user.userId,
+          objectUri: row.objectUri,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        set.status = 502
+        return translate(locale, 'posts.editFailed')
+      }
+
+      // The Pod holds the edit now; keep Memory's copy in step.
+      const [updated] = await db
+        .update(posts)
+        .set({ content, hashtags: normalizedHashtags, name: nextName, summary: nextSummary })
+        .where(and(eq(posts.id, row.id), eq(posts.authorId, user.userId)))
+        .returning()
+      return toSelectPost(updated ?? { ...row, content, hashtags: normalizedHashtags, name: nextName, summary: nextSummary }, user)
+    },
+    {
+      params: t.Object({ id: t.String({ pattern: '^[0-9]{1,12}$' }) }),
+      body: t.Object({
+        content: t.String({ minLength: 0, maxLength: 100_000 }),
+        hashtags: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 65 }), { maxItems: 50 })),
+        name: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 160 }), t.Null()])),
+        summary: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 500 }), t.Null()])),
+      }),
+      detail: { description: 'Edits one of your own posts on your Pod' },
       ...signedIn,
     }
   )
