@@ -8,6 +8,9 @@ import { getTokenObject } from '../services/jwt'
 import { syncAtprotoIdentity } from '../services/WebIdProfileService'
 import { localeFromHeaders, translate } from '../i18n'
 import { toPublicUser } from '../services/PodTokenService'
+import { encryptToken } from '../services/TokenVault'
+import { getMemoryAppUri } from '../services/ActivityPodsNotifications'
+import { isViablePodProvider } from '../types/enums'
 
 /**
  * How long (in ms) to wait for the ATProto identity link before issuing the
@@ -43,16 +46,17 @@ const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
       if (!providerEndpoint || !redirectUri || !state || !codeChallenge) {
         return fail(400, 'oidc.missingPrepareParams')
       }
+      if (!isViablePodProvider(providerEndpoint)) {
+        return fail(422, 'oidc.unsupportedProvider')
+      }
 
       try {
           const { metadata } = await fetchOidcDiscovery(providerEndpoint)
 
-        // Use the Memory app's stable Solid OIDC client document URL as client_id.
-        // The pod provider fetches this document to verify redirect_uris instead of
-        // relying on dynamic client registration (which creates a new client ID each
-        // time and is not how Solid OIDC apps are supposed to identify themselves).
-        const apiUrl = (process.env.API_URL || `http://localhost:${process.env.API_PORT || 8794}`).replace(/\/$/, '')
-        const clientId = `${apiUrl}/oauth/client.json`
+        // ActivityPods identifies an app by its application URI: the provider reads the
+        // client document from that URI and keys app registrations, grants and
+        // app-status on the token's azp, which is this client_id.
+        const clientId = getMemoryAppUri()
 
         const authorizationUrl = new URL(metadata.authorization_endpoint)
         authorizationUrl.searchParams.set('client_id', clientId)
@@ -85,6 +89,9 @@ const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
     if (!providerEndpoint || !redirectUri || !clientId || !code || !codeVerifier) {
       return fail(400, 'oidc.missingCallbackParams')
     }
+    if (!isViablePodProvider(providerEndpoint)) {
+      return fail(422, 'oidc.unsupportedProvider')
+    }
 
     try {
       const { metadata, resolvedProviderEndpoint } = await fetchOidcDiscovery(providerEndpoint)
@@ -107,18 +114,32 @@ const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
         if (!response.ok) {
           throw new Error(await response.text())
         }
-        return response.json() as Promise<{ access_token: string; id_token?: string }>
+        return response.json() as Promise<{ access_token?: string; id_token?: string }>
       })
 
-      const claims = decodeJwtPayload(tokens.id_token || tokens.access_token)
-      const webId = claims.webid || claims.sub || claims.azp
-
-      if (!tokens.access_token || !webId) {
+      // ActivityPods authenticates app requests with the ID token (Solid-OIDC):
+      // its solid-oidc service verifies that JWT and reads webid and azp from it.
+      // The access token is opaque to the Pod, so it is never used as the Pod token.
+      const podToken = tokens.id_token
+      if (!podToken) {
         return fail(400, 'oidc.unusableAccessToken')
       }
 
-      // Upsert the local user record keyed on WebID.
-      let dbUserRows = await db.select().from(users).where(eq(users.webId, webId))
+      const claims = decodeJwtPayload(podToken)
+      const webId = claims.webid || claims.sub
+
+      if (!webId || !isWebIdOnProvider(webId, resolvedProviderEndpoint, providerEndpoint)) {
+        return fail(400, 'oidc.unusableAccessToken')
+      }
+
+      // Upsert the local user record keyed on WebID, and keep the Pod token
+      // server-side (encrypted) so protected handlers can act on the user's Pod.
+      const encryptedPodToken = encryptToken(podToken)
+      let dbUserRows = await db
+        .update(users)
+        .set({ podToken: encryptedPodToken })
+        .where(eq(users.webId, webId))
+        .returning()
       if (dbUserRows.length === 0) {
         dbUserRows = await db
           .insert(users)
@@ -126,7 +147,8 @@ const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
             name: getNameFromWebId(webId),
             email: `${Buffer.from(webId).toString('base64url')}@memory.local`,
             webId,
-            providerEndpoint
+            providerEndpoint,
+            podToken: encryptedPodToken
           })
           .returning()
       }
@@ -144,7 +166,7 @@ const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
       // ATProto data; the identity will be linked on the next sign-in.
       // Authentication MUST succeed regardless of whether linking succeeds.
       // -----------------------------------------------------------------------
-      const syncPromise = syncAtprotoIdentity(dbUser, webId, tokens.access_token)
+      const syncPromise = syncAtprotoIdentity(dbUser, webId, podToken)
       const deadline = new Promise<null>((resolve) =>
         setTimeout(() => resolve(null), ATPROTO_LINK_DEADLINE_MS)
       )
@@ -178,6 +200,19 @@ function decodeJwtPayload(token: string): Record<string, string> {
   const normalized = payload.replace(/-/g, '+').replace(/_/g, '/')
   const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=')
   return JSON.parse(Buffer.from(padded, 'base64').toString('utf8')) as Record<string, string>
+}
+
+/**
+ * A WebID returned by a provider must live on that provider, so a token from
+ * one allowed provider can never sign someone in as another provider's user.
+ */
+function isWebIdOnProvider(webId: string, ...providerEndpoints: string[]): boolean {
+  try {
+    const webIdOrigin = new URL(webId).origin
+    return providerEndpoints.some(endpoint => new URL(endpoint).origin === webIdOrigin)
+  } catch {
+    return false
+  }
 }
 
 function getNameFromWebId(webId: string): string {

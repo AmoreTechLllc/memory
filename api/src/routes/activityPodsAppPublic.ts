@@ -1,13 +1,20 @@
 import Elysia, { t } from 'elysia'
 import { applyLocaleHeaders, localeFromHeaders, translate } from '../i18n'
-import { getMemoryApplicationDocument, getRequiredAccessNeedGroupDocument, getUserById, maybePersistDirectMessage, recordNotificationDelivery, verifyWebhookTarget } from '../services/ActivityPodsNotifications'
+import { buildOidcClientDocument, isSolidOidcContextRequest } from '../services/oidcClientDocument'
+import { getMemoryAppUri, getMemoryApplicationDocument, getRequiredAccessNeedGroupDocument, getUserById, maybePersistDirectMessage, recordNotificationDelivery, verifyWebhookTarget } from '../services/ActivityPodsNotifications'
 
 const MAX_WEBHOOK_BODY_BYTES = 200_000
 
 const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public' })
-  .get('/activitypods/app', ({ set }) => {
+  .get('/activitypods/app', ({ set, headers }) => {
     set.headers['Content-Type'] = 'application/ld+json'
     set.headers['Access-Control-Allow-Origin'] = '*'
+    // One URI, two documents: ActivityPods asks for the Solid-OIDC client
+    // document with this header, and for the interop application otherwise.
+    set.headers['Vary'] = 'JsonLdContext'
+    if (isSolidOidcContextRequest(headers['jsonldcontext'])) {
+      return buildOidcClientDocument(getMemoryAppUri())
+    }
     return getMemoryApplicationDocument()
   })
   .get('/activitypods/access-needs/required', ({ set }) => {

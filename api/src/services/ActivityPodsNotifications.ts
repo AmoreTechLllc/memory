@@ -419,7 +419,8 @@ export async function ensureMemoryInboxWebhook(user: SelectUsers, token: string)
 
 export function getMemoryApplicationDocument() {
   const appUri = getMemoryAppUri()
-  const clientId = `${getApiUrl()}/oauth/client.json`
+  // The application URI is also Memory's Solid-OIDC client_id (see oidcClientDocument.ts).
+  const clientId = appUri
 
   return {
     '@context': APP_CONTEXT,
