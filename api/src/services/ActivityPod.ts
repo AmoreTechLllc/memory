@@ -257,17 +257,61 @@ export default abstract class ActivityPod {
   }
 
   static async createPost(user: User, post: NoteCreateRequest) {
-    const response = await ky
-      .post(`${user.endpoint}/${user.userName}/outbox`, {
-        headers: { Authorization: `Bearer ${user.token}` },
-        json: post,
-        timeout: DEFAULT_TIMEOUT
-        // No retry: posting to an outbox is not idempotent.
+    const outbox = `${user.endpoint}/${user.userName}/outbox`
+    const response = await ky.post(outbox, {
+      headers: { Authorization: `Bearer ${user.token}` },
+      json: post,
+      timeout: DEFAULT_TIMEOUT,
+      // No retry: posting to an outbox is not idempotent.
+    })
+    const text = await response.text()
+    let body: any = null
+    try {
+      body = text ? JSON.parse(text) : null
+    } catch {
+      body = null
+    }
+
+    let objectUri = extractObjectUri(body)
+    // ActivityPods answers 201 with the new activity's address in Location and
+    // no body. The post's own URI is that activity's object.
+    if (!objectUri) {
+      objectUri = await ActivityPod.resolveCreatedObjectUri(user, response.headers.get('location'), outbox)
+    }
+    return { raw: body, objectUri }
+  }
+
+  /**
+   * Reads the activity a Pod created at `location` and returns its object's
+   * URI. Only follows a location on the user's own Pod. Best effort: a failure
+   * leaves the post without a URI rather than failing a post that was made.
+   */
+  static async resolveCreatedObjectUri(user: User, location: string | null, outbox: string): Promise<string | null> {
+    if (!location) return null
+    const podRoot = `${user.endpoint.replace(/\/$/, '')}/${user.userName}/`
+    let activityUri: string
+    try {
+      activityUri = new URL(location, outbox).toString()
+    } catch {
+      return null
+    }
+    if (!activityUri.startsWith(podRoot)) return null
+    try {
+      const activity = await ky
+        .get(activityUri, {
+          headers: { Authorization: `Bearer ${user.token}`, Accept: 'application/ld+json' },
+          timeout: DEFAULT_TIMEOUT,
+          retry: SAFE_RETRY,
+          redirect: 'error',
+        })
+        .json<any>()
+      const objectUri = extractObjectUri(activity)
+      return objectUri && objectUri.startsWith(podRoot) ? objectUri : null
+    } catch (error) {
+      console.warn('[ActivityPod] Could not read the created activity', {
+        error: error instanceof Error ? error.message : String(error),
       })
-      .json<any>()
-    return {
-      raw: response,
-      objectUri: extractObjectUri(response)
+      return null
     }
   }
 
