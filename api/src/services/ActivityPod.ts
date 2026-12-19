@@ -271,6 +271,33 @@ export default abstract class ActivityPod {
     }
   }
 
+  /** Reads one of the user's own objects from their Pod, as stored. */
+  static async getOwnObject(user: User, objectUri: string): Promise<Record<string, unknown>> {
+    const podRoot = `${user.endpoint.replace(/\/$/, '')}/${user.userName}/`
+    if (!objectUri.startsWith(podRoot)) {
+      throw new Error('The object is not on the user\'s Pod')
+    }
+    return await ky
+      .get(objectUri, {
+        headers: { Authorization: `Bearer ${user.token}`, Accept: 'application/ld+json' },
+        timeout: DEFAULT_TIMEOUT,
+        retry: SAFE_RETRY,
+        redirect: 'error',
+      })
+      .json<Record<string, unknown>>()
+  }
+
+  /** Posts an Update activity (an edit) to the user's outbox. Not retried: an outbox post is not idempotent. */
+  static async publishUpdate(user: User, activity: Record<string, unknown>) {
+    await ky.post(`${user.endpoint}/${user.userName}/outbox`, {
+      headers: { Authorization: `Bearer ${user.token}` },
+      json: activity,
+      timeout: DEFAULT_TIMEOUT,
+      retry: 0,
+      redirect: 'error',
+    })
+  }
+
   static async uploadMedia(user: User, file: File, slug: string): Promise<UploadedPodMedia> {
     const uploadContainerUrl = `${user.endpoint.replace(/\/$/, '')}/${encodeURIComponent(user.userName)}/data/semapps/file`
     const response = await ky.post(uploadContainerUrl, {
