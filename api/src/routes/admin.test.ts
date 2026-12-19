@@ -1,24 +1,27 @@
 import { describe, expect, test } from 'bun:test'
 import { summarizeSidecarHealth } from './admin'
 
+const caps = (...on: string[]) => ({ status: 'ok', capabilities: [
+  'ap.federation.ingress', 'ap.federation.egress', 'at.xrpc.server', 'at.xrpc.repo',
+].map(id => ({ id, status: on.includes(id) ? 'enabled' : 'disabled' })) })
+
 describe('summarizeSidecarHealth', () => {
-  test('connected when ActivityPub ingress and egress are both on', () => {
-    expect(summarizeSidecarHealth({
-      status: 'ok',
-      capabilities: [
-        { id: 'ap.federation.ingress', status: 'enabled' },
-        { id: 'ap.federation.egress', status: 'enabled' },
-      ],
-    })).toEqual({ status: 'ok', federation: 'connected' })
+  test('each protocol is connected when all of its capabilities are on', () => {
+    expect(summarizeSidecarHealth(caps('ap.federation.ingress', 'ap.federation.egress', 'at.xrpc.server', 'at.xrpc.repo')))
+      .toEqual({ status: 'ok', federation: { activitypub: 'connected', atproto: 'connected' } })
   })
 
-  test('partial with one direction, offline with neither', () => {
-    expect(summarizeSidecarHealth({ status: 'ok', capabilities: [{ id: 'ap.federation.ingress', status: 'enabled' }] }).federation).toBe('partial')
-    expect(summarizeSidecarHealth({ status: 'ok', capabilities: [{ id: 'ap.federation.egress', status: 'disabled' }] }).federation).toBe('offline')
+  test('each protocol is judged on its own: partial with some, offline with none', () => {
+    expect(summarizeSidecarHealth(caps('ap.federation.ingress', 'at.xrpc.server', 'at.xrpc.repo')).federation)
+      .toEqual({ activitypub: 'partial', atproto: 'connected' })
+    expect(summarizeSidecarHealth(caps('ap.federation.ingress', 'ap.federation.egress', 'at.xrpc.repo')).federation)
+      .toEqual({ activitypub: 'connected', atproto: 'partial' })
+    expect(summarizeSidecarHealth(caps()).federation).toEqual({ activitypub: 'offline', atproto: 'offline' })
   })
 
   test('anything unexpected reads as degraded with unknown federation', () => {
-    expect(summarizeSidecarHealth(null)).toEqual({ status: 'degraded', federation: 'unknown' })
-    expect(summarizeSidecarHealth({ status: 'starting' })).toEqual({ status: 'degraded', federation: 'unknown' })
+    const unknown = { activitypub: 'unknown', atproto: 'unknown' } as const
+    expect(summarizeSidecarHealth(null)).toEqual({ status: 'degraded', federation: unknown })
+    expect(summarizeSidecarHealth({ status: 'starting' })).toEqual({ status: 'degraded', federation: unknown })
   })
 })

@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { useAuthStore } from '@/stores/authStore'
 import { buildApiHeaders, getApiBaseUrl } from '@/controller/http'
 
+type Federation = 'connected' | 'partial' | 'offline' | 'unknown'
+
 // Server-wide figures from GET /admin/overview (admins only; the API checks the role).
 interface AdminOverview {
   generatedAt: string
@@ -13,7 +15,7 @@ interface AdminOverview {
   sidecar: {
     reachable: boolean
     status: 'ok' | 'degraded' | 'unreachable' | 'not_configured'
-    federation: 'connected' | 'partial' | 'offline' | 'unknown'
+    federation: { activitypub: Federation, atproto: Federation }
   }
 }
 
@@ -25,12 +27,11 @@ const loadError = ref('')
 const HEALTH_LABEL: Record<AdminOverview['sidecar']['status'], string> = {
   ok: 'Good', degraded: 'Degraded', unreachable: 'Unreachable', not_configured: 'Not set up',
 }
-const FEDERATION_LABEL: Record<AdminOverview['sidecar']['federation'], string> = {
+const FEDERATION_LABEL: Record<Federation, string> = {
   connected: 'Connected', partial: 'Partial', offline: 'Offline', unknown: 'Unknown',
 }
 
 const health = computed(() => overview.value ? HEALTH_LABEL[overview.value.sidecar.status] : null)
-const federation = computed(() => overview.value ? FEDERATION_LABEL[overview.value.sidecar.federation] : null)
 
 const healthClass = computed(() => {
   const status = overview.value?.sidecar.status
@@ -40,13 +41,18 @@ const healthClass = computed(() => {
   return 'text-red-500'
 })
 
-const federationClass = computed(() => {
-  const value = overview.value?.sidecar.federation
+function federationClass(value: Federation | undefined) {
   if (!value || value === 'unknown') return 'text-gray-300'
   if (value === 'connected') return 'text-green-500'
   if (value === 'partial') return 'text-yellow-500'
   return 'text-red-500'
-})
+}
+
+// Both protocols are shown the same way, side by side.
+const protocols = computed(() => [
+  { id: 'activitypub', label: 'ActivityPub federation', note: 'Incoming and outgoing delivery', value: overview.value?.sidecar.federation.activitypub },
+  { id: 'atproto', label: 'ATProto federation', note: 'XRPC server and repositories', value: overview.value?.sidecar.federation.atproto },
+] as const)
 
 const generatedAt = computed(() => overview.value
   ? new Date(overview.value.generatedAt).toLocaleString()
@@ -58,12 +64,12 @@ const cards = computed(() => {
     { label: 'Accounts', value: o?.accounts.total, note: 'Signed up to Memory' },
     { label: 'Active accounts', value: o?.accounts.activeLast30Days, note: 'Posted in the last 30 days' },
     { label: 'DIDs picked up', value: o?.accounts.withAtprotoDid, note: 'Accounts whose ATProto DID Memory has from the Pod' },
-    { label: 'Posts', value: o?.posts.local, note: 'Written in Memory, published on both protocols' },
-    { label: 'ActivityPub actors', value: o?.activitypub.actors, note: 'Actors Memory holds' },
-    { label: 'ActivityPub posts', value: o?.activitypub.posts, note: 'Posts Memory holds from other servers' },
-    { label: 'ATProto identities', value: o?.atproto.identities, note: 'DIDs Memory holds' },
-    { label: 'ATProto posts', value: o?.atproto.posts, note: 'Posts Memory holds from the network' },
-    { label: 'ATProto records', value: o?.atproto.records, note: 'Likes, reposts and other records Memory holds' },
+    { label: 'Posts', value: o?.posts.local, note: 'Written in Memory, published on both protocols', about: true },
+    { label: 'ActivityPub actors', value: o?.activitypub.actors, note: 'Actors Memory holds', about: true },
+    { label: 'ActivityPub posts', value: o?.activitypub.posts, note: 'Posts Memory holds from other servers', about: true },
+    { label: 'ATProto identities', value: o?.atproto.identities, note: 'DIDs Memory holds', about: true },
+    { label: 'ATProto posts', value: o?.atproto.posts, note: 'Posts Memory holds from the network', about: true },
+    { label: 'ATProto records', value: o?.atproto.records, note: 'Likes, reposts and other records Memory holds', about: true },
   ]
 })
 
@@ -120,18 +126,18 @@ onMounted(load)
       <p v-if="loadError" class="rounded-xl bg-red-50 px-4 py-3 text-[12px] text-red-600">{{ loadError }}</p>
 
       <!-- ── Sidecar health ─────────────────────────────────────────────────── -->
-      <div class="grid grid-cols-2 gap-3">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div class="rounded-2xl border border-gray-100 bg-white px-4 py-3.5 shadow-sm">
           <p class="mb-1 text-caption font-medium text-gray-400">Federation sidecar</p>
           <p v-if="loading && !overview" class="h-7 w-16 bg-gray-100 rounded animate-pulse"></p>
           <p v-else class="text-h2 font-bold leading-none" :class="healthClass">{{ health ?? '—' }}</p>
           <p class="text-[10px] text-gray-300 mt-0.5">The sidecar's /health, read by the API</p>
         </div>
-        <div class="rounded-2xl border border-gray-100 bg-white px-4 py-3.5 shadow-sm">
-          <p class="mb-1 text-caption font-medium text-gray-400">ActivityPub federation</p>
+        <div v-for="protocol in protocols" :key="protocol.id" class="rounded-2xl border border-gray-100 bg-white px-4 py-3.5 shadow-sm">
+          <p class="mb-1 text-caption font-medium text-gray-400">{{ protocol.label }}</p>
           <p v-if="loading && !overview" class="h-7 w-20 bg-gray-100 rounded animate-pulse"></p>
-          <p v-else class="text-[18px] font-bold leading-none" :class="federationClass">{{ federation ?? '—' }}</p>
-          <p class="text-[10px] text-gray-300 mt-0.5">Incoming and outgoing delivery</p>
+          <p v-else class="text-[18px] font-bold leading-none" :class="federationClass(protocol.value)">{{ protocol.value ? FEDERATION_LABEL[protocol.value] : '—' }}</p>
+          <p class="text-[10px] text-gray-300 mt-0.5">{{ protocol.note }}</p>
         </div>
       </div>
 
@@ -144,8 +150,8 @@ onMounted(load)
         >
           <p class="mb-1 text-caption font-medium text-gray-400">{{ card.label }}</p>
           <p v-if="loading && !overview" class="h-7 w-12 bg-gray-100 rounded animate-pulse"></p>
-          <p v-else class="text-h2 font-bold leading-none text-gray-800">{{ card.value ?? '—' }}</p>
-          <p class="text-[10px] text-gray-300 mt-0.5">{{ card.note }}</p>
+          <p v-else class="text-h2 font-bold leading-none text-gray-800">{{ card.value === undefined ? '—' : `${'about' in card && card.about ? '≈ ' : ''}${card.value.toLocaleString()}` }}</p>
+          <p class="text-[10px] text-gray-300 mt-0.5">{{ card.note }}{{ 'about' in card && card.about ? ' (Postgres estimate)' : '' }}</p>
         </div>
       </div>
     </div>
