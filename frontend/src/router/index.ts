@@ -27,54 +27,13 @@ const router = createRouter({
           meta: { titleKey: 'app.title.dashboard' },
         },
         {
-          path: 'applications',
-          name: 'dashboard-applications',
-          component: () => import('../views/dashboard/DashboardApplicationsView.vue'),
-          meta: { titleKey: 'app.title.dashboard' },
-        },
-        {
           path: 'data',
           name: 'dashboard-data',
           component: () => import('../views/dashboard/DashboardDataView.vue'),
           meta: { titleKey: 'app.title.dashboard' },
         },
-        // Server Admin Sub-sections (Admin / Staff only)
-        {
-          path: 'pods',
-          name: 'dashboard-pods',
-          component: () => import('../views/dashboard/DashboardPodsView.vue'),
-          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
-        },
-        {
-          path: 'federation',
-          name: 'dashboard-federation',
-          component: () => import('../views/dashboard/DashboardFederationView.vue'),
-          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
-        },
-        {
-          path: 'incidents',
-          name: 'dashboard-incidents',
-          component: () => import('../views/dashboard/DashboardIncidentsView.vue'),
-          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
-        },
-        {
-          path: 'system-config',
-          name: 'dashboard-system-config',
-          component: () => import('../views/dashboard/DashboardSystemConfigView.vue'),
-          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
-        },
-        {
-          path: 'billing',
-          name: 'dashboard-billing',
-          component: () => import('../views/dashboard/DashboardBillingView.vue'),
-          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
-        },
-        {
-          path: 'audit',
-          name: 'dashboard-audit',
-          component: () => import('../views/dashboard/DashboardAuditView.vue'),
-          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
-        },
+        // Applications, Pods, Federation, Incidents, System configuration, Billing and Audit stay out until each one reads
+        // real data through the API: their screens only hold sample content so far.
       ],
     },
 
