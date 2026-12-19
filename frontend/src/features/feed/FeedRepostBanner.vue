@@ -33,7 +33,10 @@ const repostSummary = computed(() => {
   const group = props.repostGroup
   const count = props.repostCount ?? group?.count ?? 0
   
-  if (!group || count <= 0 || group.actors.length === 0) return null
+  if (!group || count <= 0 || group.actors.length === 0) {
+    // Your own repost, before anyone else's shows up in the group
+    return props.viewerHasReposted ? t('feed.reposts.byYou') : null
+  }
 
   const names = group.actors.map(actor => actor.displayName)
   
