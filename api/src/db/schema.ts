@@ -26,7 +26,15 @@ export const users = table('users', {
    * It is decrypted only inside API handlers that must commit to the user's Pod.
    */
   podToken: text('pod_token'),
-})
+  /**
+   * What the account may do in Memory: 'user' (default), 'moderator' or
+   * 'admin'. Read from here on every admin request, never from the session
+   * token. MEMORY_ADMIN_WEBIDS can also make listed WebIDs admins.
+   */
+  role: text('role').notNull().default('user'),
+}, t => [
+  check('users_role_check', sql`${t.role} IN ('user', 'moderator', 'admin')`),
+])
 
 export const usersRelations = relations(users, ({one}) => ({
   posts: one(posts),
@@ -64,6 +72,8 @@ export const posts = table('posts', {
 }, t => [
   uniqueIndex('posts_author_client_key_unique_idx').on(t.authorId, t.clientPostKey).where(sql`${t.clientPostKey} IS NOT NULL`),
   index('posts_wall_target_user_id_idx').on(t.wallTargetUserId),
+  // An account's own posts by time: profile timelines and the admin overview's active-account count.
+  index('posts_author_created_at_idx').on(t.authorId, t.createdAt),
 ])
 
 export const mediaAttachments = table('media_attachments', {

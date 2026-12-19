@@ -1,105 +1,154 @@
 # ============================================================================
-# Memory App + AT Protocol Bridge — Full Local Stack
+# Memory App — Full Local Stack, on the same architecture as staging
 #
-# Runs the complete stack locally including the ActivityPods pod provider
-# so users can sign up and sign in via their local pod.
+# Runs Memory against our own ActivityPods fork (github.com/outlaw-dame/activity-pods),
+# with the same stores staging uses: Oxigraph for the Pods and Valkey for queues,
+# caches and OIDC.
 #
 # Services:
-#   fuseki            — Apache Jena Fuseki (RDF triple store for ActivityPods)
-#   redis             — Redis (ActivityPods job queue + AT cursor store)
-#   activitypods      — ActivityPods backend (pod provider on :3000)
+#   oxigraph          — Oxigraph, the Pods' triplestore (our build, pinned by digest)
+#   valkey            — Valkey 9.1 (Pod backend cache, queue, OIDC and transporter)
+#   activitypods      — our ActivityPods backend (pod provider on :3000, same image as staging)
 #   pg                — PostgreSQL 17 (Memory API database)
 #   api               — Memory API (Elysia/Bun) on :8794
 #   frontend          — Memory UI (Vite/Vue) on :5173
-#   mastopod          — AT Protocol ingress pipeline (Phase 5.5)
+#
+# Federation (ActivityPub and ATProto) goes through the Fedify sidecar, which runs
+# from its own stack in github.com/outlaw-dame/mastopod-federation-architecture
+# (fedify-sidecar/docker-compose.yml). That stack owns activitypods-network; start it
+# first. The Pod backend and the Memory API join that network as "activitypods" and
+# "api", the names the sidecar calls.
+#
+# Secrets: put these in a .env next to this file (never commit it). Each must be
+# its own random value (openssl rand -hex 32); the backend refuses values that were
+# ever published in a repository. ACTIVITYPODS_TOKEN and SIDECAR_TOKEN must match the
+# sidecar stack's .env.
+#   SEMAPPS_TRIPLESTORE_PASSWORD  (16+ characters; also Oxigraph's admin password)
+#   SEMAPPS_COOKIE_SECRET         (32+ characters)
+#   OAUTH_SESSION_SECRET
+#   ATPROTO_SYNC_SECRET_KEY
+#   ACTIVITYPODS_TOKEN
+#   SIDECAR_TOKEN
+#   SIGNING_API_TOKEN
+#   JWT_SECRET                    (Memory API sessions)
+#
+# Every published port is bound to 127.0.0.1, so the local-only passwords in this file
+# (Postgres, the bridge secrets) are never reachable from another machine.
 #
 # Usage:
 #   docker compose -f docker-compose.local.yml up --build
 #
-# Then open: http://localhost:5173
-#
-# Sign up at: http://localhost:5173  (uses the local ActivityPods pod provider
-#             at http://localhost:3000 — this is pre-filled in the form)
+# Then open: http://localhost:5173 and sign up with the local Pod provider at
+# http://localhost:3000 (pre-filled in the form).
 # ============================================================================
 
 services:
 
   # --------------------------------------------------------------------------
-  # Apache Jena Fuseki — RDF triple store required by ActivityPods
+  # Oxigraph — the Pods' triplestore. Our build from activity-pods
+  # (pod-provider/oxigraph), the same digest as pod-provider/docker-compose.yml.
   # --------------------------------------------------------------------------
-  fuseki:
-    image: semapps/jena-fuseki-webacl
+  oxigraph:
+    image: ghcr.io/outlaw-dame/activitypods-oxigraph@sha256:a9c9201976e53ae58b7096113666d570a55ad8baf2b74e232f47f55be029032c
     restart: unless-stopped
+    # Local host only; the backend reaches it on the compose network.
     ports:
-      - '3030:3030'
+      - '127.0.0.1:3030:3030'
     volumes:
-      - fuseki_data:/fuseki
+      - oxigraph_data:/data
+    # Each open Pod holds about 30 files.
+    ulimits:
+      nofile:
+        soft: 1048576
+        hard: 1048576
     environment:
-      ADMIN_PASSWORD: localadmin
+      ADMIN_PASSWORD: ${SEMAPPS_TRIPLESTORE_PASSWORD:?Set SEMAPPS_TRIPLESTORE_PASSWORD (16+ characters) in .env}
+      MAX_OPEN_DATASETS: '200'
     healthcheck:
-      test: ['CMD-SHELL', 'curl -sf http://localhost:3030/$$/ping || exit 1']
-      interval: 10s
+      test: ['CMD', '/usr/local/bin/oxigraph-server', 'healthcheck']
+      interval: 15s
       timeout: 5s
-      retries: 10
-      start_period: 20s
+      retries: 4
+      start_period: 30s
 
   # --------------------------------------------------------------------------
-  # Redis — job queue for ActivityPods + optional AT cursor store
+  # Valkey — databases 0 to 3 for the Pod backend (cache, queue, OIDC, transporter)
   # --------------------------------------------------------------------------
-  redis:
-    image: redis:7-alpine
+  valkey:
+    image: valkey/valkey:9.1.4-alpine
     restart: unless-stopped
     ports:
-      - '6379:6379'
+      - '127.0.0.1:6379:6379'
     volumes:
-      - redis_data:/data
-    command: ['redis-server', '--appendonly', 'yes']
+      - valkey_data:/data
+    command: ['valkey-server', '--appendonly', 'yes', '--appendfsync', 'everysec', '--maxmemory-policy', 'noeviction']
     healthcheck:
-      test: ['CMD', 'redis-cli', 'ping']
+      test: ['CMD', 'valkey-cli', 'ping']
       interval: 5s
       timeout: 3s
       retries: 10
 
   # --------------------------------------------------------------------------
-  # ActivityPods Backend — the Solid/ActivityPub pod provider
-  # Users sign up and sign in through this service.
-  # It exposes:
-  #   POST /auth/signup  — create a new pod
-  #   POST /auth/login   — get a bearer token
-  #   GET  /.well-known/openid-configuration  — Solid-OIDC discovery
+  # ActivityPods backend — our fork, the image staging runs (pinned by digest).
+  # Users sign up and sign in here; each account gets its WebID and its did:plc.
   # --------------------------------------------------------------------------
   activitypods:
-    image: activitypods/backend:latest
+    image: ghcr.io/outlaw-dame/activitypods-backend@sha256:96740ecf32c2e3551ccc1be34e83bdfad6bf3fbb6944f4057668b7de7220c860
     restart: unless-stopped
     depends_on:
-      fuseki:
+      oxigraph:
         condition: service_healthy
-      redis:
+      valkey:
         condition: service_healthy
     ports:
-      - '3000:3000'
+      - '127.0.0.1:3000:3000'
     volumes:
-      - activitypods_logs:/app/backend/logs
-      - activitypods_jwt:/app/backend/jwt
-      - activitypods_uploads:/app/backend/uploads
+      - activitypods_data:/data
     environment:
-      SEMAPPS_JENA_PASSWORD: localadmin
-      SEMAPPS_APP_LANG: en
-      # Explicit app API target when running fully containerized local stack.
-      API_URL: http://api:8794
-      # Disable Mapbox (not needed for local dev — only used for address autocomplete)
-      SEMAPPS_MAPBOX_ACCESS_TOKEN: ''
-      # Use the local Fuseki instance
-      SEMAPPS_JENA_URL: http://fuseki:3030
-      # Redis connection
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
+      SEMAPPS_PORT: '3000'
+      SEMAPPS_HOME_URL: http://localhost:3000/
+      SEMAPPS_FRONTEND_URL: http://localhost:3000/
+      SEMAPPS_INSTANCE_NAME: ActivityPods local
+      SEMAPPS_DEFAULT_LOCALE: en
+      SEMAPPS_AVAILABLE_LOCALES: en
+      SEMAPPS_SHAPE_REPOSITORY_URL: https://shapes.activitypods.org/
+      SEMAPPS_AUTH_ACCOUNTS_DATASET: settings
+      SEMAPPS_AUTH_RESERVED_USER_NAMES: sparql,auth,common,data,settings,localData,testData
+      # The triplestore: Oxigraph, as on staging.
+      SEMAPPS_TRIPLESTORE_URL: http://oxigraph:3030/
+      SEMAPPS_TRIPLESTORE_USER: admin
+      SEMAPPS_TRIPLESTORE_PASSWORD: ${SEMAPPS_TRIPLESTORE_PASSWORD:?Set SEMAPPS_TRIPLESTORE_PASSWORD in .env}
+      # Valkey databases 0 to 3, as on staging.
+      SEMAPPS_REDIS_CACHE_URL: redis://valkey:6379/0
+      SEMAPPS_QUEUE_SERVICE_URL: redis://valkey:6379/1
+      SEMAPPS_REDIS_OIDC_PROVIDER_URL: redis://valkey:6379/2
+      SEMAPPS_REDIS_TRANSPORTER_URL: redis://valkey:6379/3
+      REDIS_URL: redis://valkey:6379/3
+      # Persistent paths, so a restart keeps sign-ins and ATProto repositories.
+      SEMAPPS_JWT_DIR: /data/jwt
+      ATPROTO_REPO_DIR: /data/atproto-repo
+      # Secrets (see the header).
+      SEMAPPS_COOKIE_SECRET: ${SEMAPPS_COOKIE_SECRET:?Set SEMAPPS_COOKIE_SECRET (32+ characters) in .env}
+      OAUTH_SESSION_SECRET: ${OAUTH_SESSION_SECRET:?Set OAUTH_SESSION_SECRET in .env}
+      ATPROTO_SYNC_SECRET_KEY: ${ATPROTO_SYNC_SECRET_KEY:?Set ATPROTO_SYNC_SECRET_KEY in .env}
+      ACTIVITYPODS_TOKEN: ${ACTIVITYPODS_TOKEN:?Set ACTIVITYPODS_TOKEN in .env (same value as the sidecar stack)}
+      SIDECAR_TOKEN: ${SIDECAR_TOKEN:?Set SIDECAR_TOKEN in .env (same value as the sidecar stack)}
+      SIGNING_API_TOKEN: ${SIGNING_API_TOKEN:?Set SIGNING_API_TOKEN in .env}
+      # Outbound delivery goes to the Fedify sidecar on activitypods-network; the backend's
+      # default is http://fedify-sidecar:8080/webhook/outbox, the sidecar stack's name and port.
+      # Mail stays off locally.
+      SEMAPPS_SMTP_HOST: ''
+    networks:
+      default: {}
+      activitypods-network:
+        aliases:
+          - activitypods
     healthcheck:
-      test: ['CMD-SHELL', 'curl -sf http://localhost:3000/.well-known/openid-configuration || exit 1']
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://localhost:3000/api/ready || exit 1']
       interval: 15s
       timeout: 5s
       retries: 15
-      start_period: 30s
+      start_period: 60s
 
   # --------------------------------------------------------------------------
   # PostgreSQL — the database for the Memory API
@@ -111,7 +160,7 @@ services:
       POSTGRES_PASSWORD: localpassword
       POSTGRES_DB: memory
     ports:
-      - '5432:5432'
+      - '127.0.0.1:5432:5432'
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -132,10 +181,12 @@ services:
       pg:
         condition: service_healthy
     ports:
-      - '8794:8794'
+      - '127.0.0.1:8794:8794'
     environment:
       DB_URL: postgres://postgres:localpassword@pg:5432/memory
-      JWT_SECRET: local-dev-jwt-secret-change-in-prod
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      # The admin overview reads the sidecar's health.
+      FEDIFY_SIDECAR_URL: ${FEDIFY_SIDECAR_URL:-http://fedify-sidecar:8080}
       API_PORT: 8794
       FRONTEND_URL: http://localhost:5173
       FIREHOSE_BRIDGE_SECRET: local-bridge-secret-123
@@ -167,47 +218,19 @@ services:
     depends_on:
       - api
     ports:
-      - '5173:4000'
+      - '127.0.0.1:5173:4000'
     environment:
       BACKEND_URL: http://api:8794
 
-  # --------------------------------------------------------------------------
-  # Mastopod AT Protocol Ingress Pipeline (Phase 5.5)
-  # --------------------------------------------------------------------------
-  mastopod:
-    build:
-      context: ../fedify-sidecar
-      dockerfile: Dockerfile.local
-    restart: unless-stopped
-    profiles:
-      - legacy-at-harness
-    depends_on:
-      api:
-        condition: service_healthy
-    environment:
-      # Sidecar runs in Docker and should call the API container over service DNS.
-      MEMORY_WEBHOOK_URL: http://api:8794/at/webhook/ingress
-      FIREHOSE_BRIDGE_SECRET: local-bridge-secret-123
-      # Preferred mode selector: mock | relay | jetstream
-      FIREHOSE_MODE: ${FIREHOSE_MODE:-jetstream}
-      # Optional override for Jetstream endpoint/filter params
-      JETSTREAM_URL: ${JETSTREAM_URL:-wss://jetstream2.us-east.bsky.network/subscribe?wantedCollections=app.bsky.feed.post&wantedCollections=app.bsky.actor.profile}
-      # Optional smoke-mode cutoff for quick proof runs (empty = continuous)
-      JETSTREAM_MAX_EVENTS: ${JETSTREAM_MAX_EVENTS:-}
-      # Legacy fallback flag used by older scripts (true -> relay mode)
-      USE_REAL_FIREHOSE: ${USE_REAL_FIREHOSE:-false}
-
 volumes:
-  fuseki_data:
-  redis_data:
-  activitypods_logs:
-  activitypods_jwt:
-  activitypods_uploads:
+  oxigraph_data:
+  valkey_data:
+  activitypods_data:
   pg_data:
 
 networks:
-  # The api service joins activitypods-network so the fedify-sidecar can POST
-  # relay activities to /ap/webhook/ingress without going through the host.
+  # The Pod backend and the api service join activitypods-network so the Fedify
+  # sidecar reaches them by service name (activitypods, api).
   # The network is owned by fedify-sidecar/docker-compose.yml; run that stack
   # first (or run both with docker compose --project-directory).
   activitypods-network:

@@ -8,6 +8,7 @@ import { applyLocaleHeaders, localeFromHeaders, translate } from '../i18n'
 import { apiError } from '../errors'
 import { signInFromHeaders } from '../services/session'
 import { getJwtSecret } from '../services/jwtSecret'
+import { currentRole, hasRole, type Role } from '../services/roles'
 
 const JWT_SECRET = getJwtSecret()
 
@@ -49,6 +50,26 @@ const setupPlugin = new Elysia({ name: 'setup' })
           applyLocaleHeaders(set, locale)
           set.status = 401
           return apiError('UNAUTHORIZED', translate(locale, 'common.mustBeSignedIn'))
+        }
+      }
+    },
+    // Signed in, with at least this role. The role is read from the database on each
+    // request, not from the session token, so a demotion applies at once.
+    requireRole: (required: Role | false) => {
+      if (!required) return
+
+      return {
+        async beforeHandle({ headers, jwt, set, user }: any) {
+          const locale = localeFromHeaders(headers)
+          if (!(await signInFromHeaders(headers, jwt, user))) {
+            applyLocaleHeaders(set, locale)
+            set.status = 401
+            return apiError('UNAUTHORIZED', translate(locale, 'common.mustBeSignedIn'))
+          }
+          if (hasRole(await currentRole(user.userId), required)) return
+          applyLocaleHeaders(set, locale)
+          set.status = 403
+          return apiError('FORBIDDEN', translate(locale, 'common.forbidden'))
         }
       }
     }
