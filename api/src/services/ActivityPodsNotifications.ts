@@ -6,6 +6,7 @@ import { notifications, users } from '../db/schema'
 import { chatConvos, chatMembers, chatMessages } from '../db/chatSchema'
 import type { SelectUsers } from '../types'
 import { decryptPodTokenForUser } from './PodTokenService'
+import { getJwtSecret } from './jwtSecret'
 import { fetchThroughPod } from './podFetch'
 import { ingestApRemoteActivities } from './ApRemoteIngestionService'
 import { ACCESS_NEEDS_VERSION, MEMORY_ACCESS_NEEDS, MEMORY_SPECIAL_RIGHTS, findAccessNeed, getShapeRepositoryUrl } from './accessNeeds'
@@ -191,8 +192,11 @@ export function getInboxTopicUri(webId: string) {
   return `${webId.replace(/\/$/, '')}/inbox`
 }
 
+// Signs the per-user webhook address the Pod calls: ACTIVITYPODS_WEBHOOK_SECRET, else the session
+// secret, whose development fallback getJwtSecret refuses in production. No fixed constant, which
+// would let anyone forge a user's webhook address.
 function getWebhookSecret() {
-  return process.env.ACTIVITYPODS_WEBHOOK_SECRET || process.env.JWT_SECRET || 'memory-activitypods-webhook'
+  return process.env.ACTIVITYPODS_WEBHOOK_SECRET?.trim() || getJwtSecret()
 }
 
 export function signWebhookTarget(userId: number) {

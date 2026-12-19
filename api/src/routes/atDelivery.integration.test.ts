@@ -9,35 +9,37 @@ import { replyToAtPost } from './reply'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 
-type Call = { method: string, path: string, body?: { record?: Record<string, any> } }
+// path is the record's at-URI path (/atproto/record/did/collection/rkey) so assertions read the target; route is the URL path.
+type Call = { method: string, path: string, route?: string, body?: { record?: Record<string, any> } }
 
-// ActivityPods' record routes: POST creates under the given key, DELETE removes; both need the user's token.
+// ActivityPods' app record routes: POST /api/atproto/records creates under the given key and
+// POST /api/atproto/records/delete removes; both need the user's token and write the account's own repo.
 function fakeActivityPods() {
   const calls: Call[] = []
   const repo = new Set<string>()
   const fail = { create: false, createAfterWrite: false, delete: false }
+  const holder: { did?: string } = {}
   const server = Bun.serve({
     hostname: '127.0.0.1', port: 0,
     async fetch(request) {
-      const path = decodeURIComponent(new URL(request.url).pathname)
-      const body = request.method === 'POST' ? await request.json() as Call['body'] : undefined
-      calls.push({ method: request.method, path, body })
+      const path = new URL(request.url).pathname
+      const body = request.method === 'POST' ? await request.json() as any : undefined
+      const uri = body ? `at://${holder.did}/${body.collection}/${body.rkey}` : ''
+      calls.push({ method: request.method, path: body ? `/atproto/record/${holder.did}/${body.collection}/${body.rkey}` : path, body, route: path } as Call)
       if (request.headers.get('authorization') !== 'Bearer fixture') return new Response(null, { status: 401 })
-      const match = /^\/atproto\/record\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path)
-      if (!match) return new Response(null, { status: 404 })
-      const uri = `at://${match[1]}/${match[2]}/${match[3]}`
-      if (request.method === 'POST') {
+      if (request.method !== 'POST') return new Response(null, { status: 405 })
+      if (path === '/api/atproto/records') {
         if (fail.create) return new Response(null, { status: 500 })
         repo.add(uri)
         if (fail.createAfterWrite) return new Response(null, { status: 502 })
-        return Response.json({ uri, cid: 'bafyreply' + match[3] }, { status: 201 })
+        return Response.json({ uri, cid: 'bafyreply' + body.rkey }, { status: 200 })
       }
-      if (request.method === 'DELETE') {
+      if (path === '/api/atproto/records/delete') {
         if (fail.delete) return new Response(null, { status: 500 })
-        if (!repo.delete(uri)) return Response.json({ error: 'RECORD_NOT_FOUND' }, { status: 404 })
-        return Response.json({ ok: true })
+        if (!repo.delete(uri)) return Response.json({ error: 'RecordNotFound', message: 'gone' }, { status: 404 })
+        return Response.json({})
       }
-      return new Response(null, { status: 405 })
+      return new Response(null, { status: 404 })
     },
   })
   const user = new User()
@@ -45,6 +47,7 @@ function fakeActivityPods() {
   user.userName = 'alice'
   user.token = 'fixture'
   user.atprotoDid = `did:plc:alice${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+  holder.did = user.atprotoDid
   return { calls, repo, fail, server, user }
 }
 
@@ -90,7 +93,8 @@ integration('a like on a Bluesky post creates a like record with the post\'s CID
     assert.equal(unliked.result.liked, false)
     assert.equal(unliked.result.delivery, 'undone')
     const del = recordCalls(ap.calls)[1]
-    assert.deepEqual([del.method, del.path], ['DELETE', create.path])
+    assert.deepEqual([del.route, del.path], ['/api/atproto/records/delete', create.path])
+    assert.equal(create.route, '/api/atproto/records')
     assert.equal(ap.repo.size, 0)
   } finally {
     ap.server.stop(true)
@@ -105,7 +109,7 @@ integration('concurrent likes create one record; a repost uses app.bsky.feed.rep
     await Promise.all([changeLike(ap.user, post, true), changeLike(ap.user, post, true)])
     const repost = await changeRepost(ap.user, post, true)
     assert.ok('result' in repost && repost.result.nativeAnnounced)
-    const creates = recordCalls(ap.calls).filter(call => call.method === 'POST')
+    const creates = recordCalls(ap.calls).filter(call => call.route === '/api/atproto/records')
     assert.deepEqual(creates.map(call => call.path.split('/')[4]), ['app.bsky.feed.like', 'app.bsky.feed.repost'])
   } finally {
     ap.server.stop(true)
@@ -128,7 +132,7 @@ integration('a like whose reply was lost can still be removed, even after the po
     const unliked = await changeLike(ap.user, post, false)
     assert.ok('result' in unliked && unliked.result.delivery === 'undone')
     const [create, del] = recordCalls(ap.calls)
-    assert.deepEqual([del.method, del.path], ['DELETE', create.path])
+    assert.deepEqual([del.route, del.path], ['/api/atproto/records/delete', create.path])
     assert.equal(ap.repo.size, 0)
   } finally {
     ap.server.stop(true)
