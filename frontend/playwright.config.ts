@@ -24,9 +24,6 @@ export default defineConfig({
   // Fully parallel test execution
   fullyParallel: true,
   
-  // Fail the build on CI if tests fail
-  failOnSnapshotDiff: true,
-  
   // Retry on CI only
   retries: process.env.CI ? 2 : 0,
   
