@@ -2,7 +2,7 @@ import Elysia, { t } from 'elysia'
 import { applyLocaleHeaders, localeFromHeaders, translate } from '../i18n'
 import { buildOidcClientDocument, isSolidOidcContextRequest } from '../services/oidcClientDocument'
 import { ACCESS_NEEDS_VERSION } from '../services/accessNeeds'
-import { getAccessNeedDocument, getFrontendRegistrationCallbackUrl, getMemoryAppUri, getMemoryApplicationDocument, getRequiredAccessNeedGroupDocument, getUserById, maybePersistDirectMessage, recordNotificationDelivery, verifyWebhookTarget } from '../services/ActivityPodsNotifications'
+import { getAccessNeedDocument, getFrontendRegistrationCallbackUrl, getMemoryAppUri, getMemoryApplicationDocument, getRequiredAccessNeedGroupDocument, getUserById, processInboxNotification, recordNotificationDelivery, verifyWebhookTarget } from '../services/ActivityPodsNotifications'
 
 const MAX_WEBHOOK_BODY_BYTES = 200_000
 
@@ -96,11 +96,13 @@ const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public'
 
     const result = await recordNotificationDelivery(userId, parsedBody)
 
-    // Best-effort: if the activity is a direct Note, persist into local chat DB.
-    // This runs after recording so delivery is never blocked by DM logic errors.
-    maybePersistDirectMessage(userId, parsedBody).catch(err => {
-      console.error('[InboxWebhook] DM persist error:', err instanceof Error ? err.message : String(err))
-    })
+    // Best-effort, after recording and without holding up the Pod: a direct message goes to chat, a public
+    // post or boost from someone else goes into the feed.
+    if (!result.duplicate) {
+      processInboxNotification(userId, parsedBody).catch(err => {
+        console.error('[InboxWebhook] processing error:', err instanceof Error ? err.message : String(err))
+      })
+    }
 
     return {
       duplicate: result.duplicate,

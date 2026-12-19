@@ -56,6 +56,16 @@ describe('Memory application JSON-LD context', () => {
   })
 })
 
+describe('Memory application document date', () => {
+  test('types dc:modified as xsd:dateTime, as the Pod context does', () => {
+    // The Pod frames its stored copy with dc:modified typed xsd:dateTime and compares it with the live
+    // document; an untyped date never matched, so the Pod reported an upgrade on every check.
+    expect(termDefinitions['xsd']).toBe('http://www.w3.org/2001/XMLSchema#')
+    expect(termDefinitions['dc:modified']).toEqual({ '@type': 'xsd:dateTime' })
+    expect(typeof getMemoryApplicationDocument()['dc:modified']).toBe('string')
+  })
+})
+
 describe('Memory application documents', () => {
   test('keep the authorization callback a plain string for the Pod', () => {
     expect(termDefinitions['interop:hasAuthorizationCallbackEndpoint']).toBeUndefined()

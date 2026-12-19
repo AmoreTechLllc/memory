@@ -6,6 +6,8 @@ import { notifications, users } from '../db/schema'
 import { chatConvos, chatMembers, chatMessages } from '../db/chatSchema'
 import type { SelectUsers } from '../types'
 import { decryptPodTokenForUser } from './PodTokenService'
+import { fetchThroughPod } from './podFetch'
+import { ingestApRemoteActivities } from './ApRemoteIngestionService'
 import { ACCESS_NEEDS_VERSION, MEMORY_ACCESS_NEEDS, MEMORY_SPECIAL_RIGHTS, findAccessNeed, getShapeRepositoryUrl } from './accessNeeds'
 
 const JSON_LD_ACCEPT = 'application/ld+json, application/json;q=0.9'
@@ -42,6 +44,11 @@ export const APP_CONTEXT = [
     acl: 'http://www.w3.org/ns/auth/acl#',
     as: 'https://www.w3.org/ns/activitystreams#',
     dc: 'http://purl.org/dc/terms/',
+    xsd: 'http://www.w3.org/2001/XMLSchema#',
+    // Typed as in the Pod's own context: the Pod compares the stored copy of this document (framed with its
+    // context) with the live one, and an untyped date never compacts to the same value, so every status
+    // check reported an upgrade.
+    'dc:modified': { '@type': 'xsd:dateTime' },
     'interop:hasAccessNeedGroup': { '@type': '@id' },
     'interop:hasAccessNeed': { '@type': '@id' },
     'interop:registeredShapeTree': { '@type': '@id' },
@@ -53,7 +60,7 @@ export const APP_CONTEXT = [
   },
 ]
 // Bump whenever the application document changes, so Pods offer the upgrade.
-const APP_MODIFIED_AT = '2026-12-19T12:00:00.000Z'
+const APP_MODIFIED_AT = '2026-12-19T12:30:00.000Z'
 const POD_REQUEST_TIMEOUT_MS = 12_000
 const ENABLE_REGISTRATION_RESET_FALLBACK = process.env.ACTIVITYPODS_ENABLE_REGISTRATION_RESET_FALLBACK === 'true'
 const DEFAULT_FRONTEND_SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000
@@ -277,16 +284,8 @@ async function reconcileAppRegistration(user: SelectUsers, token: string, status
     return
   }
 
-  if (status.upgradeNeeded) {
-    try {
-      await callAuthAgent(user, token, 'upgrade-app')
-    } catch (error) {
-      const message = error instanceof Error ? error.message : ''
-      if (!/already has an application registration/i.test(message)) {
-        throw error
-      }
-    }
-  }
+  // An upgrade is the user's to accept on their Pod (the status carries `authorizeUrl` for it): the Pod
+  // refuses `/.auth-agent/upgrade-app` from the app itself.
 }
 
 async function deleteWebhookChannel(user: SelectUsers, token: string, channelUri: string) {
@@ -327,6 +326,8 @@ async function getAuthorizationUrl(user: SelectUsers, token: string) {
   const actor = await fetchJson(user.webId, token)
   const authAgentUri = actor['interop:hasAuthorizationAgent']
   if (typeof authAgentUri !== 'string') return null
+  // The user's token is only sent to the user's own Pod provider.
+  if (new URL(authAgentUri).origin !== new URL(user.providerEndpoint).origin) return null
 
   const authAgent = await fetchJson(authAgentUri, token)
   const redirectEndpoint = authAgent['interop:hasAuthorizationRedirectEndpoint']
@@ -438,7 +439,7 @@ export async function ensureMemoryInboxWebhook(user: SelectUsers, token: string)
     }
   }
 
-  await withExponentialBackoff(() =>
+  const createChannel = () => withExponentialBackoff(() =>
     ky.post(`${user.providerEndpoint}/.notifications/WebhookChannel2023`, {
       headers: getAuthHeaders(token, {
         'Content-Type': 'application/ld+json',
@@ -452,6 +453,16 @@ export async function ensureMemoryInboxWebhook(user: SelectUsers, token: string)
       timeout: POD_REQUEST_TIMEOUT_MS,
     })
   )
+
+  try {
+    await createChannel()
+  } catch (error) {
+    // While an upgrade waits for the user, the Pod may refuse the channel; the status says what to do.
+    if (status.upgradeNeeded) {
+      return { createdWebhook: false, cleanedChannels, registrationReconciled, usedRegistrationResetFallback, status }
+    }
+    throw error
+  }
 
   return {
     createdWebhook: true,
@@ -822,47 +833,80 @@ function extractAttachments(attachmentsRaw: unknown): Array<Record<string, unkno
  * Called after `recordNotificationDelivery` — delivery recording is never
  * blocked by DM persistence failures. Fully idempotent.
  */
+/** A Pod inbox notification's activity with its object read in, or null when it cannot be read. */
+export async function resolveInboxActivity(
+  recipientUser: SelectUsers,
+  payload: Record<string, unknown>,
+  getPodToken: (user: SelectUsers) => Promise<string | null> = decryptPodTokenForUser,
+): Promise<Record<string, unknown> | null> {
+  // The Solid Notifications inbox envelope is type 'Add'.
+  if (!toArrayValue(payload.type).some(t => t === 'Add')) return null
+
+  // A. payload.object is the activity itself: the Pod sends it whole when it cannot be fetched.
+  // B. payload.object is the activity's URI: read it from the Pod (or through the Pod's proxy for a
+  //    remote activity), never with the user's token sent to another host.
+  const rawObject = payload.object
+  let activity: Record<string, unknown> | null = null
+  let podToken: string | null = null
+
+  if (rawObject && typeof rawObject === 'object' && !Array.isArray(rawObject)) {
+    const embedded = rawObject as Record<string, unknown>
+    if (!embedded.type) return null
+    activity = embedded
+  } else {
+    const activityUri = extractUriString(rawObject)
+    if (!activityUri || !/^https?:\/\//i.test(activityUri) || activityUri.length > 2048) return null
+    podToken = await getPodToken(recipientUser)
+    if (!podToken) return null
+    activity = await fetchThroughPod(recipientUser, podToken, activityUri)
+    if (!activity) return null
+  }
+
+  // A post or a boost whose object is only a URI gets the object read in the same way.
+  const activityTypes = toArrayValue(activity.type)
+  const objectUri = typeof activity.object === 'string' ? activity.object : null
+  if (objectUri && activityTypes.some(t => t === 'Create' || t === 'Announce')) {
+    podToken ??= await getPodToken(recipientUser)
+    const object = podToken ? await fetchThroughPod(recipientUser, podToken, objectUri) : null
+    if (object) activity = { ...activity, object }
+  }
+  return activity
+}
+
+/**
+ * Handles one Pod inbox notification: a direct message goes to chat, and a public post or boost from
+ * someone else goes into the feed's remote posts. Best-effort: errors are logged, never thrown.
+ */
+export async function processInboxNotification(userId: number, payload: Record<string, unknown>): Promise<void> {
+  const recipientUser = await getUserById(userId)
+  if (!recipientUser?.webId) return
+  const activity = await resolveInboxActivity(recipientUser, payload)
+  if (!activity) return
+
+  await persistDirectMessage(recipientUser, activity).catch(err => {
+    console.error('[InboxWebhook] DM persist error:', err instanceof Error ? err.message : String(err))
+  })
+
+  // The user's own activities are already Memory's own posts.
+  if (extractUriString(activity.actor) === recipientUser.webId) return
+  await ingestApRemoteActivities(activity).catch(err => {
+    console.error('[InboxWebhook] feed ingest error:', err instanceof Error ? err.message : String(err))
+  })
+}
+
 export async function maybePersistDirectMessage(
   userId: number,
   payload: Record<string, unknown>,
 ): Promise<void> {
-  // 1. Solid Notifications inbox envelope is type 'Add'
-  const types = toArrayValue(payload.type)
-  const isAdd = types.some(t => t === 'Add')
-  if (!isAdd) return
-
-  // 2. Resolve the local recipient — needed for webId (and podToken if fetching)
   const recipientUser = await getUserById(userId)
   if (!recipientUser?.webId) return
+  const activity = await resolveInboxActivity(recipientUser, payload)
+  if (!activity) return
+  await persistDirectMessage(recipientUser, activity)
+}
+
+async function persistDirectMessage(recipientUser: SelectUsers, activity: Record<string, unknown>): Promise<void> {
   const recipientWebId = recipientUser.webId
-
-  // 3. Determine the activity — two cases:
-  //    A. payload.object is an embedded AP activity object (transient/bridge path):
-  //       ActivityPods emits the full activity when the activity ID contains '#' (no LDP store)
-  //    B. payload.object is a plain HTTP(S) URI → fetch the LDP resource from the pod
-  const rawObject = payload.object
-  let activity: Record<string, unknown>
-
-  if (rawObject && typeof rawObject === 'object' && !Array.isArray(rawObject)) {
-    // Case A: embedded activity object — validate it's a real AP record
-    const embedded = rawObject as Record<string, unknown>
-    if (!embedded.type) return
-    activity = embedded
-  } else {
-    // Case B: URI reference — fetch from pod (requires podToken)
-    const activityUri = extractUriString(rawObject)
-    if (!activityUri || !/^https?:\/\//i.test(activityUri) || activityUri.length > 2048) return
-    const podToken = await decryptPodTokenForUser(recipientUser)
-    if (!podToken) return
-
-    try {
-      activity = await fetchJson(activityUri, podToken) as Record<string, unknown>
-    } catch {
-      // Pod unreachable or access denied — drop silently, not retried here
-      return
-    }
-    if (!activity || typeof activity !== 'object' || Array.isArray(activity)) return
-  }
 
   // 4. Must be a Create activity
   const activityTypes = toArrayValue(activity.type)
