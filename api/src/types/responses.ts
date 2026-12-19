@@ -35,6 +35,9 @@ export const signinResponse = t.Object({
     providerEndpoint: t.String(),
     atprotoDid: t.Union([t.String(), t.Null()]),
     atprotoHandle: t.Union([t.String(), t.Null()]),
+    role: t.Union([t.Literal('user'), t.Literal('moderator'), t.Literal('admin')], {
+      description: 'What the account may do; admin screens are shown only to admins',
+    }),
   })
 })
 export type SignInResponse = Static<typeof signinResponse>
