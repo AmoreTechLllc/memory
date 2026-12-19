@@ -6,7 +6,7 @@ import { notifications, users } from '../db/schema'
 import { chatConvos, chatMembers, chatMessages } from '../db/chatSchema'
 import type { SelectUsers } from '../types'
 import { decryptPodTokenForUser } from './PodTokenService'
-import { MEMORY_ACCESS_NEEDS, MEMORY_SPECIAL_RIGHTS, findAccessNeed, getShapeRepositoryUrl } from './accessNeeds'
+import { ACCESS_NEEDS_VERSION, MEMORY_ACCESS_NEEDS, MEMORY_SPECIAL_RIGHTS, findAccessNeed, getShapeRepositoryUrl } from './accessNeeds'
 
 const JSON_LD_ACCEPT = 'application/ld+json, application/json;q=0.9'
 const NOTIFY_CONTEXT = {
@@ -20,7 +20,7 @@ const APP_CONTEXT = {
   dc: 'http://purl.org/dc/terms/',
 }
 // Bump whenever the application document changes, so Pods offer the upgrade.
-const APP_MODIFIED_AT = '2026-12-19T10:45:00.000Z'
+const APP_MODIFIED_AT = '2026-12-19T11:00:00.000Z'
 const POD_REQUEST_TIMEOUT_MS = 12_000
 const ENABLE_REGISTRATION_RESET_FALLBACK = process.env.ACTIVITYPODS_ENABLE_REGISTRATION_RESET_FALLBACK === 'true'
 const DEFAULT_FRONTEND_SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000
@@ -130,7 +130,7 @@ export function getMemoryAppUri() {
 }
 
 function getRequiredAccessNeedGroupUri() {
-  return `${getApiUrl()}/activitypods/access-needs/required`
+  return `${getApiUrl()}/activitypods/access-needs/required/${ACCESS_NEEDS_VERSION}`
 }
 
 /**
@@ -473,7 +473,7 @@ export function getRequiredAccessNeedGroupDocument() {
 }
 
 function getAccessNeedUri(slug: string) {
-  return `${getApiUrl()}/activitypods/access-need/${slug}`
+  return `${getApiUrl()}/activitypods/access-need/${ACCESS_NEEDS_VERSION}/${slug}`
 }
 
 /** One access need of the required group, or null for an unknown slug. */

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 /**
  * What Memory asks for on a user's Pod when they register it.
  *
@@ -33,3 +35,14 @@ export function getShapeRepositoryUrl(env: NodeJS.ProcessEnv = process.env): str
 export function findAccessNeed(slug: string): AccessNeedSpec | undefined {
   return MEMORY_ACCESS_NEEDS.find(need => need.slug === slug)
 }
+
+/**
+ * Pods keep the copy of an access need group or access need they fetched at
+ * registration and never fetch the same URI again, so a changed set must get
+ * new URIs. The version is a hash of the whole set: any change makes new URIs,
+ * and the unchanged set keeps its URIs from one deploy to the next.
+ */
+export const ACCESS_NEEDS_VERSION = createHash('sha256')
+  .update(JSON.stringify({ needs: MEMORY_ACCESS_NEEDS, rights: MEMORY_SPECIAL_RIGHTS }))
+  .digest('hex')
+  .slice(0, 12)

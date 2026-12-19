@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'bun:test'
+import { ACCESS_NEEDS_VERSION } from '../services/accessNeeds'
 
 const API_URL = 'https://memory-api.example'
 const FRONTEND_URL = 'https://memory.example'
@@ -44,23 +45,32 @@ describe('ActivityPods application routes', () => {
   })
 
   it('asks for the special rights and access needs Memory uses to post', async () => {
-    const response = await plugin.handle(new Request(`${API_URL}/activitypods/access-needs/required`))
+    const app = await (await plugin.handle(new Request(`${API_URL}/activitypods/app`))).json() as Record<string, unknown>
+    const groupUri = String(app['interop:hasAccessNeedGroup'])
+    expect(groupUri).toBe(`${API_URL}/activitypods/access-needs/required/${ACCESS_NEEDS_VERSION}`)
+    const response = await plugin.handle(new Request(groupUri))
     const group = await response.json() as Record<string, unknown>
+    expect(group['@id']).toBe(groupUri)
 
     expect(group['apods:hasSpecialRights']).toEqual(['apods:ReadInbox', 'apods:ReadOutbox', 'apods:PostOutbox'])
     const needs = group['interop:hasAccessNeed'] as string[]
-    expect(needs).toContain(`${API_URL}/activitypods/access-need/notes`)
+    const noteUri = `${API_URL}/activitypods/access-need/${ACCESS_NEEDS_VERSION}/notes`
+    expect(needs).toContain(noteUri)
 
-    const noteResponse = await plugin.handle(new Request(`${API_URL}/activitypods/access-need/notes`))
+    const noteResponse = await plugin.handle(new Request(noteUri))
     const note = await noteResponse.json() as Record<string, unknown>
     expect(note['@type']).toBe('interop:AccessNeed')
     expect(note['interop:registeredShapeTree']).toBe('https://shapes.activitypods.org/shapetrees/as/Note')
     expect(note['interop:accessMode']).toEqual(['acl:Read', 'acl:Write'])
   })
 
-  it('answers 404 for an access need it does not have', async () => {
-    const response = await plugin.handle(new Request(`${API_URL}/activitypods/access-need/everything`))
-    expect(response.status).toBe(404)
+  it('answers 404 for an access need or group it does not have', async () => {
+    const unknownNeed = await plugin.handle(new Request(`${API_URL}/activitypods/access-need/${ACCESS_NEEDS_VERSION}/everything`))
+    expect(unknownNeed.status).toBe(404)
+    const oldVersion = await plugin.handle(new Request(`${API_URL}/activitypods/access-need/000000000000/notes`))
+    expect(oldVersion.status).toBe(404)
+    const oldGroup = await plugin.handle(new Request(`${API_URL}/activitypods/access-needs/required/000000000000`))
+    expect(oldGroup.status).toBe(404)
   })
 })
 
