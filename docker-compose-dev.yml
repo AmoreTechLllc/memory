@@ -1,76 +1,71 @@
+# Development stores and Pod provider for running the Memory API and web app on the host
+# (make start). Same architecture as staging: our ActivityPods fork on Oxigraph and Valkey.
+# Secrets come from .env (never commit real values): SEMAPPS_TRIPLESTORE_PASSWORD (16+ characters),
+# SEMAPPS_COOKIE_SECRET (32+), OAUTH_SESSION_SECRET, ATPROTO_SYNC_SECRET_KEY, ACTIVITYPODS_TOKEN,
+# SIDECAR_TOKEN and SIGNING_API_TOKEN, each its own random value (openssl rand -hex 32).
+# Federation runs from the Fedify sidecar stack in mastopod-federation-architecture.
 services:
-  fuseki:
-    image: semapps/jena-fuseki-webacl
+  oxigraph:
+    image: ghcr.io/outlaw-dame/activitypods-oxigraph@sha256:a9c9201976e53ae58b7096113666d570a55ad8baf2b74e232f47f55be029032c
     volumes:
-      - ./data/fuseki:/fuseki:z
+      - ./data/oxigraph:/data:z
     ports:
-      - '3030:3030'
-    expose:
-      - '3030'
+      - '127.0.0.1:3030:3030'
+    ulimits:
+      nofile:
+        soft: 1048576
+        hard: 1048576
     environment:
-      ADMIN_PASSWORD: admin
+      ADMIN_PASSWORD: ${SEMAPPS_TRIPLESTORE_PASSWORD:?Set SEMAPPS_TRIPLESTORE_PASSWORD (16+ characters) in .env}
+      MAX_OPEN_DATASETS: '200'
 
   activitypods-backend:
-    image: activitypods/backend
+    image: ghcr.io/outlaw-dame/activitypods-backend@sha256:96740ecf32c2e3551ccc1be34e83bdfad6bf3fbb6944f4057668b7de7220c860
     depends_on:
-      - fuseki
-      - redis
+      - oxigraph
+      - valkey
     restart: always
-    expose:
-      - '3000'
     volumes:
-      - ./data/activitypods/logs:/app/backend/logs:z
-      - ./data/activitypods/jwt:/app/backend/jwt:z
-      - ./data/activitypods/uploads:/app/backend/uploads:z
+      - ./data/activitypods:/data:z
     environment:
-      SEMAPPS_JENA_PASSWORD: admin
-      SEMAPPS_APP_LANG: en
-      SEMAPPS_MAPBOX_ACCESS_TOKEN: ${MAPBOX_ACCESS_TOKEN:?You must set it in the .env.local file}
-    # Allow the Pod backend to access the app backend as localhost:3001
+      SEMAPPS_PORT: '3000'
+      SEMAPPS_HOME_URL: http://localhost:3000/
+      SEMAPPS_FRONTEND_URL: http://localhost:3000/
+      SEMAPPS_DEFAULT_LOCALE: en
+      SEMAPPS_AVAILABLE_LOCALES: en
+      SEMAPPS_SHAPE_REPOSITORY_URL: https://shapes.activitypods.org/
+      SEMAPPS_AUTH_ACCOUNTS_DATASET: settings
+      SEMAPPS_MAPBOX_ACCESS_TOKEN: ${MAPBOX_ACCESS_TOKEN:-}
+      SEMAPPS_TRIPLESTORE_URL: http://localhost:3030/
+      SEMAPPS_TRIPLESTORE_USER: admin
+      SEMAPPS_TRIPLESTORE_PASSWORD: ${SEMAPPS_TRIPLESTORE_PASSWORD:?Set SEMAPPS_TRIPLESTORE_PASSWORD in .env}
+      SEMAPPS_REDIS_CACHE_URL: redis://localhost:6379/0
+      SEMAPPS_QUEUE_SERVICE_URL: redis://localhost:6379/1
+      SEMAPPS_REDIS_OIDC_PROVIDER_URL: redis://localhost:6379/2
+      SEMAPPS_REDIS_TRANSPORTER_URL: redis://localhost:6379/3
+      REDIS_URL: redis://localhost:6379/3
+      SEMAPPS_JWT_DIR: /data/jwt
+      ATPROTO_REPO_DIR: /data/atproto-repo
+      SEMAPPS_COOKIE_SECRET: ${SEMAPPS_COOKIE_SECRET:?Set SEMAPPS_COOKIE_SECRET (32+ characters) in .env}
+      OAUTH_SESSION_SECRET: ${OAUTH_SESSION_SECRET:?Set OAUTH_SESSION_SECRET in .env}
+      ATPROTO_SYNC_SECRET_KEY: ${ATPROTO_SYNC_SECRET_KEY:?Set ATPROTO_SYNC_SECRET_KEY in .env}
+      ACTIVITYPODS_TOKEN: ${ACTIVITYPODS_TOKEN:?Set ACTIVITYPODS_TOKEN in .env}
+      SIDECAR_TOKEN: ${SIDECAR_TOKEN:?Set SIDECAR_TOKEN in .env}
+      SIGNING_API_TOKEN: ${SIGNING_API_TOKEN:?Set SIGNING_API_TOKEN in .env}
+      # The sidecar publishes 8080 on the host.
+      SIDECAR_DELIVERY_HANDOFF_URL: ${SIDECAR_DELIVERY_HANDOFF_URL:-http://localhost:8080/webhook/outbox}
+      SEMAPPS_SMTP_HOST: ''
+    # Allow the Pod backend to reach the app backend, Oxigraph and Valkey on localhost.
     # See https://docs.docker.com/network/drivers/host/
     network_mode: 'host'
 
-  #activitypods-frontend:
-  #  image: activitypods/frontend
-  #  depends_on:
-  #    - activitypods-backend
-  #  restart: always
-  #  ports:
-  #    - '5000:5000'
-  #  expose:
-  #    - '5000'
-  #  environment:
-  #    REACT_APP_CONFIG_URL: 'http://localhost:3000/.well-known/config.js'
-  #mailcatcher:
-  #  image: dockage/mailcatcher:0.7.1
-  #  ports:
-  #    - '1080:1080'
-  #    - '1025:1025'
-  #  restart: on-failure
-
-  redis:
-    image: redis
-    expose:
-      - '6379'
+  valkey:
+    image: valkey/valkey:9.1.4-alpine
     ports:
-      - '6379:6379'
+      - '127.0.0.1:6379:6379'
     volumes:
-      - ./data/redis:/data:z
-    command: ['redis-server', '--appendonly', 'yes']
-
-  #arena:
-  #  image: activitypods/arena
-  #  restart: always
-  #  volumes:
-  #    - ./docker/arena-dev.json:/opt/arena/src/server/config/index.json:z
-  #  depends_on:
-  #    - redis
-  #  expose:
-  #    - '4567'
-  #  ports:
-  #    - '4567:4567'
-  #  environment:
-  #    REDIS_HOST: 'redis'
+      - ./data/valkey:/data:z
+    command: ['valkey-server', '--appendonly', 'yes', '--appendfsync', 'everysec', '--maxmemory-policy', 'noeviction']
 
   pg:
     image: postgres:17
@@ -80,6 +75,6 @@ services:
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     ports:
-      - '5432:5432'
+      - '127.0.0.1:5432:5432'
     expose:
       - '5432'

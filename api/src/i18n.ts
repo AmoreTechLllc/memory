@@ -8,6 +8,7 @@ const defaultLocale: ApiLocale = 'en'
 const messages: Record<ApiLocale, Record<string, string>> = {
   en: {
     'common.mustBeSignedIn': 'You must be signed in to do that',
+    'common.forbidden': 'Your account does not have access to that',
     'media.upload.multipartRequired': 'Media uploads must use multipart form data',
     'media.upload.invalidBody': 'Could not read the uploaded media',
     'media.upload.fileRequired': 'Choose an image or video file to upload',
@@ -105,6 +106,7 @@ const messages: Record<ApiLocale, Record<string, string>> = {
   },
   es: {
     'common.mustBeSignedIn': 'Debes iniciar sesión para hacer eso',
+    'common.forbidden': 'Tu cuenta no tiene acceso a eso',
     'media.upload.multipartRequired': 'Las subidas de medios deben usar datos de formulario multipart',
     'media.upload.invalidBody': 'No se pudo leer el archivo multimedia subido',
     'media.upload.fileRequired': 'Elige una imagen o video para subir',

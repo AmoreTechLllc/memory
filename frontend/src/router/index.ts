@@ -2,15 +2,39 @@ import { createRouter, createWebHistory } from 'vue-router'
 import HomeView from '../views/HomeView.vue'
 import { useAuthStore } from '@/stores/authStore'
 
-const dashboardUiEnabled = false
+const dashboardUiEnabled = true
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
-    // Provider dashboard routes are intentionally disabled in Memory.
+    // ── Dashboard (provider admin panel & user data explorer) ─────────────────
     {
-      path: '/dashboard/:pathMatch(.*)*',
-      redirect: { name: 'settings' },
+      path: '/dashboard',
+      component: () => import('../views/dashboard/DashboardLayout.vue'),
+      meta: { titleKey: 'app.title.dashboard' },
+      children: [
+        {
+          path: '',
+          name: 'dashboard',
+          component: () => import('../views/dashboard/DashboardOverviewView.vue'),
+          meta: { titleKey: 'app.title.dashboard', requiresAdmin: true },
+        },
+        // Top-level sections (user accessible)
+        {
+          path: 'network',
+          name: 'dashboard-network',
+          component: () => import('../views/dashboard/DashboardNetworkView.vue'),
+          meta: { titleKey: 'app.title.dashboard' },
+        },
+        {
+          path: 'data',
+          name: 'dashboard-data',
+          component: () => import('../views/dashboard/DashboardDataView.vue'),
+          meta: { titleKey: 'app.title.dashboard' },
+        },
+        // Applications, Pods, Federation, Incidents, System configuration, Billing and Audit stay out until each one reads
+        // real data through the API: their screens only hold sample content so far.
+      ],
     },
 
     // ── Standard app routes ───────────────────────────────────────────────────
@@ -136,6 +160,12 @@ router.beforeEach((to, _, next) => {
       return next({ name: 'welcome' })
     }
   }
+
+  // Admin route protection: redirect non-admin users away from server admin routes
+  if (to.meta.requiresAdmin && !authStore.isAdmin) {
+    return next({ name: 'dashboard-data' })
+  }
+
   return next()
 })
 

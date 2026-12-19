@@ -6,6 +6,7 @@ import { signedInGuard } from './elysiaCompat'
 import { getTokenObject } from '../services/jwt'
 import { signInFromHeaders } from '../services/session'
 import User from '../decorater/User'
+import { users } from '../db/schema'
 
 type DbLike = Record<string, unknown>
 
@@ -109,5 +110,83 @@ describe('setupPlugin sessions and guard', () => {
   it('does not guard routes in modules registered after a guarded one', async () => {
     const response = await createApp().handle(request('/webhook'))
     expect(response.status).toBe(200)
+  })
+})
+
+describe('requireRole', () => {
+  let originalSelect: unknown
+  let storedRole: string | null = 'user'
+
+  // Answers the users lookup with the stored role; every other lookup (revoked sessions,
+  // the Pod token) finds nothing.
+  function roleQuery() {
+    let table: unknown
+    const chain: Record<string, unknown> = {
+      from: (from: unknown) => { table = from; return chain },
+      where: () => chain,
+      limit: () => chain,
+      then: (resolve: (value: unknown[]) => unknown) => Promise.resolve(
+        table === users && storedRole !== null ? [{ webId: 'https://pod.example/alice', role: storedRole }] : [],
+      ).then(resolve),
+    }
+    return chain
+  }
+
+  const adminModule = new Elysia({ name: 'test-admin' })
+    .use(setupPlugin)
+    .get('/staff', ({ user }: any) => ({ userId: user.userId }), { requireRole: 'moderator' })
+    .get('/admin', ({ user }: any) => ({ userId: user.userId }), { requireRole: 'admin' })
+
+  const app = () => new Elysia({ aot: false })
+    .use(setupPlugin)
+    .get('/token', ({ jwt }: any) => {
+      const user = new User()
+      user.userId = 42
+      user.userName = 'alice'
+      user.webId = 'https://pod.example/alice'
+      return jwt.sign(getTokenObject(user))
+    })
+    .use(adminModule)
+
+  beforeEach(() => {
+    originalSelect = (db as unknown as DbLike).select
+    ;(db as unknown as DbLike).select = () => roleQuery()
+  })
+
+  afterEach(() => {
+    ;(db as unknown as DbLike).select = originalSelect
+    delete process.env.MEMORY_ADMIN_WEBIDS
+  })
+
+  async function get(path: string, role: string | null) {
+    storedRole = role
+    const instance = app()
+    const token = await (await instance.handle(request('/token'))).text()
+    return instance.handle(request(path, { authorization: `Bearer ${token}` }))
+  }
+
+  it('needs a session', async () => {
+    const response = await app().handle(request('/admin'))
+    expect(response.status).toBe(401)
+    expect((await response.json()).error.code).toBe('UNAUTHORIZED')
+  })
+
+  it('refuses a plain user, and an account that no longer exists, with a JSON 403', async () => {
+    for (const role of ['user', null]) {
+      const response = await get('/admin', role)
+      expect(response.status).toBe(403)
+      expect((await response.json()).error.code).toBe('FORBIDDEN')
+    }
+  })
+
+  it('lets a moderator into staff routes but not admin ones', async () => {
+    expect((await get('/staff', 'moderator')).status).toBe(200)
+    expect((await get('/admin', 'moderator')).status).toBe(403)
+  })
+
+  it('lets an admin in, and a WebID listed in MEMORY_ADMIN_WEBIDS', async () => {
+    expect(await (await get('/admin', 'admin')).json()).toEqual({ userId: 42 })
+    process.env.MEMORY_ADMIN_WEBIDS = 'https://pod.example/alice'
+    expect((await get('/admin', 'user')).status).toBe(200)
   })
 })
