@@ -14,10 +14,13 @@ import { clearLocalData, clearAllAppStorage } from '@/db/localDb'
 /**
  * Logout mode controls how aggressively local data is cleared on sign-out.
  *
- * standard     — revoke session/tokens; keep local PGlite cache intact so the
- *                next sign-in on the same device loads instantly.
- * private      — revoke session/tokens + wipe all user-scoped PGlite tables
- *                (fail-closed: blocks re-auth until wipe succeeds).
+ * Every mode first ends the session on the server (POST /logout).
+ *
+ * standard     — end the session and clear tokens; keep the local PGlite
+ *                cache so the next sign-in on the same device loads instantly.
+ * private      — end the session + wipe all user-scoped PGlite tables
+ *                (fail-closed: blocks re-auth until wipe succeeds). This is
+ *                what Settings > Sign out uses.
  * device-reset — sign out all state, drop the entire IndexedDB database, and
  *                clear all app localStorage keys (device handoff / incident).
  */
@@ -36,6 +39,7 @@ const OIDC_TRANSACTION_KEY = 'memory.oidc.transaction'
 const LOGOUT_MAX_ATTEMPTS = 4
 const LOGOUT_BACKOFF_BASE_MS = 180
 const LOGOUT_BACKOFF_JITTER_MS = 120
+const LOGOUT_SERVER_TIMEOUT_MS = 5000
 
 const AUTH_STORAGE_KEYS = [AUTH_USER_KEY, AUTH_LOGGED_IN_KEY, AUTH_TOKEN_KEY, SESSION_STARTED_AT_KEY, LOGOUT_BLOCKED_KEY, LOGOUT_BLOCKED_MODE_KEY] as const
 const sessionPolicyConfig = getSessionPolicyConfig()
@@ -384,8 +388,30 @@ export const useAuthStore = defineStore('auth', () => {
    *   - 'private'      Wipe PGlite tables (fail-closed before token clear).
    *   - 'device-reset' Drop IndexedDB entirely + clear all localStorage.
    */
+  /**
+   * Ends this session on the server (POST /logout), so the session token stops
+   * working at once, also if a copy of it exists elsewhere. Best effort and
+   * bounded: an unreachable server never keeps anyone signed in on the device.
+   */
+  async function endServerSession(): Promise<void> {
+    const sessionToken = token.value
+    if (!sessionToken) return
+    try {
+      await fetch(`${getApiBaseUrl()}/logout`, {
+        method: 'POST',
+        headers: buildApiHeaders({ authToken: sessionToken }),
+        credentials: 'omit',
+        signal: AbortSignal.timeout(LOGOUT_SERVER_TIMEOUT_MS),
+      })
+    } catch (err) {
+      console.warn('[authStore] Could not end the session on the server:', err)
+    }
+  }
+
   async function logout(mode: LogoutMode = 'standard'): Promise<boolean> {
     setAuthError('')
+    // First, while the token is still known: the server ends this session.
+    await endServerSession()
 
     if (mode === 'private') {
       // Fail-closed: do not end the session until local data wipe succeeds.

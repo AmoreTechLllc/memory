@@ -23,6 +23,7 @@ export { default as AppRadioList, type AppRadioOption } from './AppRadioList.vue
 export { default as AppCheckboxList, type AppCheckboxOption } from './AppCheckboxList.vue'
 export { default as AppSlider } from './AppSlider.vue'
 export { default as AppDestructiveAction, type DangerLevel } from './AppDestructiveAction.vue'
+export { confirmDestructive, type ConfirmDestructiveOptions } from './appConfirm'
 
 // Virtual list component
 export { default as AppVirtualList, type AppVirtualListItem, type AppVirtualListProps } from './AppVirtualList.vue'

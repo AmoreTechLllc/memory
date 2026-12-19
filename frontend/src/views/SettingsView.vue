@@ -3,7 +3,9 @@ import { useRouter } from 'vue-router'
 import { useI18n } from '@/i18n'
 import { useNotificationsStore } from '@/stores/notificationsStore'
 import { useAppearanceStore } from '@/stores/appearanceStore'
-import { AppList, AppListItem, AppGroupedList, AppSwitch } from '@/design/semantic'
+import { AppList, AppListItem, AppGroupedList, AppSwitch, confirmDestructive } from '@/design/semantic'
+import { useAuthStore } from '@/stores/authStore'
+import { countPendingWrites } from '@/db/localDb'
 import { useNativeUiProfile } from '@/platform/nativeUiProfile'
 
 const router = useRouter()
@@ -11,6 +13,30 @@ const { availableLocales, locale, setLocale, t } = useI18n()
 const notificationsStore = useNotificationsStore()
 const appearance = useAppearanceStore()
 const nativeUiProfile = useNativeUiProfile()
+const authStore = useAuthStore()
+
+// Mastodon-style sign-out: confirm, end the session on the server, then erase
+// this account's data on the device ('private' mode, fail-closed).
+let signingOut = false
+async function signOut() {
+  if (signingOut) return
+  signingOut = true
+  try {
+    const pending = await countPendingWrites()
+    const lines = [t('logout.confirm.message')]
+    if (pending === 1) lines.push(t('logout.confirm.pendingOne'))
+    if (pending > 1) lines.push(t('logout.confirm.pendingMany', { count: pending }))
+    const confirmed = await confirmDestructive({
+      title: t('logout.confirm.title'),
+      text: lines.join(' '),
+      confirmText: t('logout.action.standard'),
+      cancelText: t('logout.confirm.cancel'),
+    })
+    if (confirmed) await authStore.logout('private')
+  } finally {
+    signingOut = false
+  }
+}
 
 const windowHoursOptions = [
   { value: 24, label: t('settings.appearance.notifications.window.24h') },
@@ -166,5 +192,23 @@ function handleToggleChange(value: boolean, setter: (value: boolean) => void) {
       </AppList>
     </AppGroupedList>
 
+    <!-- ── Sign out ─────────────────────────────────────────────────────────── -->
+    <AppGroupedList :inset="true">
+      <AppList :inset="false">
+        <AppListItem
+          link
+          class="app-settings-sign-out"
+          :title="t('logout.action.standard')"
+          @click="signOut"
+        />
+      </AppList>
+    </AppGroupedList>
   </div>
 </template>
+
+<style scoped>
+/* Sign out reads as destructive, as in the iOS and Android system apps. */
+.app-settings-sign-out :deep(.item-title) {
+  color: var(--f7-color-red, #ff3b30);
+}
+</style>
