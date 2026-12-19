@@ -32,6 +32,9 @@
 #   SIGNING_API_TOKEN
 #   JWT_SECRET                    (Memory API sessions)
 #
+# Every published port is bound to 127.0.0.1, so the local-only passwords in this file
+# (Postgres, the bridge secrets) are never reachable from another machine.
+#
 # Usage:
 #   docker compose -f docker-compose.local.yml up --build
 #
@@ -98,7 +101,7 @@ services:
       valkey:
         condition: service_healthy
     ports:
-      - '3000:3000'
+      - '127.0.0.1:3000:3000'
     volumes:
       - activitypods_data:/data
     environment:
@@ -157,7 +160,7 @@ services:
       POSTGRES_PASSWORD: localpassword
       POSTGRES_DB: memory
     ports:
-      - '5432:5432'
+      - '127.0.0.1:5432:5432'
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -178,7 +181,7 @@ services:
       pg:
         condition: service_healthy
     ports:
-      - '8794:8794'
+      - '127.0.0.1:8794:8794'
     environment:
       DB_URL: postgres://postgres:localpassword@pg:5432/memory
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
@@ -215,7 +218,7 @@ services:
     depends_on:
       - api
     ports:
-      - '5173:4000'
+      - '127.0.0.1:5173:4000'
     environment:
       BACKEND_URL: http://api:8794
 
