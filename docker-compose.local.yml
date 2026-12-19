@@ -89,11 +89,14 @@ services:
       API_URL: http://api:8794
       # Disable Mapbox (not needed for local dev — only used for address autocomplete)
       SEMAPPS_MAPBOX_ACCESS_TOKEN: ''
-      # Use the local Fuseki instance
+      # Use the local Fuseki instance (SPARQL endpoint and admin URL)
+      SEMAPPS_SPARQL_ENDPOINT: http://fuseki:3030/
       SEMAPPS_JENA_URL: http://fuseki:3030
-      # Redis connection
+      # Redis connection; job queues and the OIDC provider each get their own database
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      SEMAPPS_QUEUE_SERVICE_URL: redis://redis:6379/1
+      SEMAPPS_REDIS_OIDC_PROVIDER_URL: redis://redis:6379/2
     healthcheck:
       test: ['CMD-SHELL', 'curl -sf http://localhost:3000/.well-known/openid-configuration || exit 1']
       interval: 15s
