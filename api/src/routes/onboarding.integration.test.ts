@@ -138,11 +138,14 @@ integration('onboarding end to end, with the provider holding the email proof an
   expect((await request('PUT', '/onboarding/preferences', me.token, { interests: ['Open Source'] })).status).toBe(400)
 
   // Saving interests follows their hashtags on the Pod once; a dropped interest leaves its tags followed.
-  const saved = await request('PUT', '/onboarding/preferences', me.token, { interests: ['music', 'MUSIC', 'tech'], language: 'es', regions: ['europe'] })
+  // Without the person's yes, no hashtag is followed.
+  expect(await (await request('PUT', '/onboarding/preferences', me.token, { interests: ['wwe'] })).json()).toMatchObject({ interests: ['wwe'], hashtagsFollowed: null })
+  expect(followedTags).toEqual([])
+  const saved = await request('PUT', '/onboarding/preferences', me.token, { interests: ['music', 'MUSIC', 'tech'], language: 'es', regions: ['europe'], followInterestHashtags: true })
   expect(await saved.json()).toMatchObject({ interests: ['music', 'tech'], language: 'es', regions: ['europe'], completedAt: null, hashtagsFollowed: true })
   expect(followedTags).toEqual(expect.arrayContaining(['music', 'nowplaying', 'tech', 'technology']))
   const followedOnce = followedTags.length
-  expect(await (await request('PUT', '/onboarding/preferences', me.token, { interests: ['art', 'music'], contentWarnings: 'expanded' })).json())
+  expect(await (await request('PUT', '/onboarding/preferences', me.token, { interests: ['art', 'music'], contentWarnings: 'expanded', followInterestHashtags: true })).json())
     .toMatchObject({ interests: ['art', 'music'], language: 'en', contentWarnings: 'expanded', hashtagsFollowed: true })
   expect(followedTags.slice(followedOnce)).toEqual(expect.arrayContaining(['art', 'mastoart']))
   expect(followedTags.slice(followedOnce)).not.toContain('music')

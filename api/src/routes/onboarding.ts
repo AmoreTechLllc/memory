@@ -147,8 +147,9 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
       .returning()
     // Each newly picked interest is followed as its hashtags on the Pod. An interest dropped later keeps its
     // tags followed: the person may have come to rely on them, and can unfollow a tag themselves.
+    // Only with the person's yes to following them (followInterestHashtags: true), asked when they pick interests.
     const had = new Set(before?.interests ?? [])
-    const tags = tagsForInterests(choices.interests.filter(id => !had.has(id)))
+    const tags = body?.followInterestHashtags === true ? tagsForInterests(choices.interests.filter(id => !had.has(id))) : []
     let hashtagsFollowed: boolean | null = null
     if (tags.length) {
       try {
@@ -163,7 +164,7 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
     return { ...publicPreferences(row), hashtagsFollowed }
   }, {
     ...signedIn,
-    detail: { description: 'Saves the account\'s app preferences: interests (ids from GET /onboarding/interests), language, regions (up to two), notifications, contentWarnings and reach. Newly picked interests are followed as their hashtags on the Pod; hashtagsFollowed is false when the Pod did not take them (save again to retry) and null when there were none to follow. Errors: 400 INVALID_CHOICES.' },
+    detail: { description: 'Saves the account\'s app preferences: interests (ids from GET /onboarding/interests), language, regions (up to two), notifications, contentWarnings and reach. With followInterestHashtags: true, newly picked interests are followed as their hashtags on the Pod; hashtagsFollowed is false when the Pod did not take them (save again to retry) and null when there were none to follow. Errors: 400 INVALID_CHOICES.' },
   })
   .put('/onboarding/safety', async ({ user, body, headers, set }: any) => {
     const locale = localeFromHeaders(headers)
