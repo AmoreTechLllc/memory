@@ -6,6 +6,11 @@ import { applyLocaleHeaders, localeFromHeaders, translate } from '../i18n'
 import { normalizeProfileActorUpdate, ProfileStatusValidationError } from '../profileStatus'
 import { normalizeProfileAuthorAttribution, ProfileAuthorAttributionValidationError } from '../profileAuthorAttribution'
 import { normalizeProfileDiscovery, ProfileDiscoveryValidationError } from '../profileDiscovery'
+import { apiError } from '../errors'
+import { buildPrivateMediaSlug, chooseMediaType, normalizeMediaType, sniffMediaType } from '../services/MediaAttachments'
+import { isProfileImageKind, parseProfileImageLimit, PROFILE_IMAGE_MEDIA_TYPES, withProfileImage } from '../profileImages'
+
+const MAX_PROFILE_IMAGE_BYTES = parseProfileImageLimit(process.env.MEMORY_PROFILE_IMAGE_MAX_BYTES)
 
 const profilePlugin = new Elysia({ name: 'profile' })
   .use(setupPlugin)
@@ -106,6 +111,56 @@ const profilePlugin = new Elysia({ name: 'profile' })
         502: t.String()
       },
       detail: { description: 'Update the authenticated ActivityPub actor profile' }
+    }
+  )
+  .post(
+    '/profile/images/:kind',
+    async ({ params, request, body, set, user, headers }: any) => {
+      const locale = localeFromHeaders(headers)
+      applyLocaleHeaders(set, locale)
+      const fail = (status: number, code: string, key: string) => {
+        set.status = status
+        return apiError(code, translate(locale, key))
+      }
+      if (!isProfileImageKind(params.kind)) return fail(404, 'NOT_FOUND', 'profile.imageKindUnknown')
+      if (!user?.token || !user?.endpoint || !user?.userName) return fail(401, 'UNAUTHORIZED', 'common.mustBeSignedIn')
+      if (!(request.headers.get('content-type') || '').toLowerCase().includes('multipart/form-data')) {
+        return fail(415, 'MULTIPART_REQUIRED', 'media.upload.multipartRequired')
+      }
+      // Elysia parses a multipart body itself once a route reads it; the file is its `file` field.
+      const file: unknown = body && typeof body === 'object' ? (body as Record<string, unknown>).file : null
+      if (body === undefined || body === null) return fail(400, 'INVALID_BODY', 'media.upload.invalidBody')
+      if (!(file instanceof File)) return fail(400, 'FILE_REQUIRED', 'profile.imageRequired')
+      if (file.size <= 0 || file.size > MAX_PROFILE_IMAGE_BYTES) return fail(413, 'TOO_LARGE', 'profile.imageTooLarge')
+
+      const bytes = await file.arrayBuffer()
+      // The bytes decide the type: a file named .png that is really something else is refused.
+      const mediaType = chooseMediaType(normalizeMediaType(file.type), sniffMediaType(new Uint8Array(bytes)))
+      if (!mediaType || !PROFILE_IMAGE_MEDIA_TYPES.test(mediaType)) return fail(415, 'UNSUPPORTED_TYPE', 'profile.imageUnsupported')
+
+      let uploaded: { url: string, mediaType: string }
+      try {
+        uploaded = await ActivityPod.uploadMedia(user, new File([bytes], file.name || params.kind, { type: mediaType }), buildPrivateMediaSlug(mediaType))
+      } catch (error) {
+        console.error('Error while uploading a profile image to the pod:', error)
+        return fail(502, 'POD_UPLOAD_FAILED', 'media.upload.failed')
+      }
+
+      try {
+        const current = await ActivityPod.getProfile(user)
+        await ActivityPod.updateProfile(user, withProfileImage(current, params.kind, uploaded.url, uploaded.mediaType))
+        return await ActivityPod.getProfile(user)
+      } catch (error) {
+        console.error('Error while setting a profile image:', error)
+        return fail(502, 'PROFILE_UPDATE_FAILED', 'profile.updateFailed')
+      }
+    },
+    {
+      detail: {
+        description: 'Sets the profile photo (`icon`) or header (`image`): the image is uploaded into the account\'s Pod, ' +
+          'which processes it through the media pipeline, and the public actor points to it. Multipart field `file`; ' +
+          'AVIF, GIF, JPEG, PNG or WebP, up to MEMORY_PROFILE_IMAGE_MAX_BYTES (10 MB). Returns the updated actor.'
+      }
     }
   )
 
