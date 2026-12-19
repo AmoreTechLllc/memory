@@ -26,8 +26,8 @@ The move to Framework7 has happened. The June drafts planned it; this document s
 ## 2. Gaps found while checking
 
 1. **Most screens don't use the semantic layer yet.** 14 of 92 Vue files in `views/`, `components/` and `features/` import from `@/design/semantic`. About 60 of them still build their own controls with Tailwind classes. This is the main remaining work.
-2. **Icons come from five places.** `AppIcon` uses bundled Ionicons SVGs on iOS and web, and on Android it loads Material Symbols from Google Fonts at runtime. Framework7 brings its own icon fonts (Framework7 Icons, Material Icons). `@lucide/vue` is used for one spinner. The June drafts and `frontend-architecture-contract.md` name Iconoir, which isn't a dependency.
-3. **A runtime font download.** The Android Google Fonts request breaks the rule "no remote icon or font loading" (section 9). It fails offline, and it tells Google which devices open the app. The Material Icons font is already bundled, so it can replace the download.
+2. **Icons come from five places.** `AppIcon` uses bundled Ionicons SVGs on iOS and web, and on Android it loads Material Symbols from Google Fonts at runtime. Framework7 brings its own icon fonts (Framework7 Icons, Material Icons). `@lucide/vue` is used for one spinner. The June drafts and `frontend-architecture-contract.md` name Iconoir, which isn't a dependency. The owner's rule is Framework7 Icons on web and PWA and native icons in native apps (section 5).
+3. **A runtime font download.** The Android Google Fonts request breaks the rule "no remote icon or font loading" (section 9). It fails offline, and it tells Google which devices open the app. It goes away when `AppIcon` moves to Framework7 Icons on web and PWA (section 5).
 4. **An unused UI library.** `vuesax-alpha` is in `dependencies` and imported nowhere.
 5. **Two routers.** Vue Router owns navigation, so Framework7's page transitions, swipe-back and navbar animations don't run. `<f7View main url="/">` only gives components their Framework7 context.
 6. **Checks that fail today.** The type check reports 148 errors in `src/` and Vitest reports 17 failing test files (87 tests) on master. Both came over with the Framework7 work, mostly in the messages and platform code. New work should not add to either number.
@@ -73,20 +73,22 @@ Emoji, keyboard types and share sheets stay native: plain `<input>` types with t
 
 ## 5. Icons
 
-Target: one way to show an icon, all assets bundled, no network.
+The owner's rule (Dec 19): the web app and the installed PWA use Framework7 Icons, and the native versions of the app use the platform's own icons. Not Iconoir. Once the owner's design file is in the repo, it decides which glyph goes where.
 
-- `AppIcon` stays the only entry point.
-- iOS and web: the bundled Ionicons SVGs it uses today.
-- Android: the bundled Material Icons font that `main.ts` already loads, replacing the Google Fonts download. Material Symbols names that differ get a mapping in `AppIcon.types.ts`.
-- Framework7's own controls keep Framework7 Icons and Material Icons, which are already bundled.
-- The Lucide spinner becomes Framework7's `f7-preloader`, and `@lucide/vue` is removed.
-- The contract doc and the architecture check are updated: Iconoir rules removed; raw `ionicons` imports only in `AppIcon.vue`.
+- **One entry point.** Screens show icons only through `AppIcon` and name each one once (`home`, `heart`, `bookmark` and so on). `AppIcon` picks the source for the platform.
+- **Web and PWA.** `AppIcon` renders Framework7 Icons through `f7-icon`, from the bundled `framework7-icons` 5.0.5 font. Where the app runs Framework7's Material theme, `f7-icon` takes the Material Icons name from the bundled `material-icons` font, which is Framework7's own pairing. Nothing is downloaded at runtime.
+- **Native apps.** The platform's own icons: SF Symbols on iOS and Material Symbols on Android. Native controls such as the tab bar, navigation bar, menus and share sheet take them in native code. An icon shown inside the web view needs a settled source first. Apple's licence allows SF Symbols only in apps for Apple platforms, and they don't ship as a web font. Material Symbols can be bundled under Apache 2.0.
+- **Open question for the owner.** Whether the current Capacitor iOS and Android builds count as the native versions, or separate native apps are planned. The answer decides which build uses which source.
+- **Name map.** Each of the 35 names in `AppIcon.types.ts` gets a Framework7 Icons name (and its Material Icons pair) for web and PWA, and an SF Symbols and a Material Symbols name for native.
+- **What goes.** The Ionicons SVGs in `AppIcon.vue`, and then the `ionicons` package. The Android Google Fonts download. The Lucide spinner, replaced by Framework7's `f7-preloader`, and then `@lucide/vue`.
+- **Framework7's own controls** keep their built-in icons.
+- **Docs and checks.** The contract doc and the architecture check drop the Iconoir rules, and the check refuses icon imports outside `AppIcon` other than Framework7's own.
 
 ## 6. Plan
 
 Each phase is its own PR, with the type-check and Vitest failure counts no higher than before it.
 
-1. **Clean-up.** Remove `vuesax-alpha`. Bundle the Android icon font (section 5). Update the contract doc and the architecture check. Small, no visual change except Android icons.
+1. **Clean-up.** Remove `vuesax-alpha`. Move `AppIcon` to Framework7 Icons for web and PWA and drop the Google Fonts download (section 5). Update the contract doc and the architecture check. Small, the only visual change is the icons.
 2. **Bring the checks back to green.** Fix the 148 type errors and 17 failing test files, then make `type-check` and Vitest required in CI so they can't drift again.
 3. **Screens onto the semantic layer, by traffic.** Home feed, thread view, composer, notifications, profile, then settings and the remaining screens. A screen is done when it imports no hand-built list, sheet, dialog or bar and passes the semantic component checklist (`frontend-semantic-component-checklist.md`).
 4. **Navigation.** Decide between Framework7's router (native transitions, swipe-back, navbar animation) and keeping Vue Router with Framework7 used for components only. This is a product decision with real cost either way; it needs its own short design before code.
@@ -123,9 +125,9 @@ Carried over from the June drafts, still in force:
 
 ## 10. Dependency policy
 
-Keep: `framework7`, `framework7-vue`, `framework7-icons`, `material-icons`, `ionicons`, `@capacitor/*`, `tailwindcss`.
+Keep: `framework7`, `framework7-vue`, `framework7-icons`, `material-icons`, `@capacitor/*`, `tailwindcss`.
 
-Remove: `vuesax-alpha` (unused), `@lucide/vue` (one spinner).
+Remove: `vuesax-alpha` (unused), `@lucide/vue` (one spinner), `ionicons` (once `AppIcon` uses Framework7 Icons).
 
 Review before adding: animation or gesture libraries, more icon sets, emoji pickers.
 
@@ -135,6 +137,6 @@ Avoid: a second UI kit beside Framework7, remote CDN fonts or icons at runtime, 
 
 - `check:frontend-architecture`, `type-check` and Vitest all pass and are required in CI.
 - Every routed screen uses the semantic layer for lists, sheets, dialogs, inputs and bars.
-- One icon path (`AppIcon`), all assets bundled, no runtime font or icon downloads.
+- One icon path (`AppIcon`): Framework7 Icons on web and PWA, the platform's own icons in native apps, all bundled, no runtime font or icon downloads.
 - iOS screens look and behave like iOS, Android like Material, checked on the device matrix.
 - The internal docs in `docs/internal/` describe the code as it is.
