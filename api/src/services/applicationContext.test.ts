@@ -7,7 +7,7 @@ import {
 } from './ActivityPodsNotifications'
 import { MEMORY_ACCESS_NEEDS } from './accessNeeds'
 
-const termDefinitions = APP_CONTEXT[1] as Record<string, unknown>
+const termDefinitions = APP_CONTEXT[0] as Record<string, unknown>
 const LINK_TYPES = new Set(['@id', '@vocab'])
 
 function isLinkValue(value: unknown): boolean {
@@ -30,8 +30,10 @@ function undeclaredLinkProperties(document: Record<string, unknown>): string[] {
 }
 
 describe('Memory application JSON-LD context', () => {
-  test('starts with the ActivityStreams context, which defines id and type', () => {
-    expect(APP_CONTEXT[0]).toBe('https://www.w3.org/ns/activitystreams')
+  test('is self-contained and aliases id and type', () => {
+    expect(APP_CONTEXT.every(entry => typeof entry === 'object')).toBe(true)
+    expect(termDefinitions.id).toBe('@id')
+    expect(termDefinitions.type).toBe('@type')
   })
 
   test('declares every link in the application document', () => {

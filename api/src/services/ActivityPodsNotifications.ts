@@ -19,12 +19,17 @@ const NOTIFY_CONTEXT = {
  * acl:Write) must be declared as @id. Without that, JSON-LD reads the value as
  * a plain string: the Pod's authorization screen then finds no access need
  * group on the app, asks for nothing, and an upgrade keeps only the rights the
- * app already had. The ActivityStreams context defines id, type, name and
- * summary, which would otherwise be dropped.
+ * app already had. id, type, name and summary are defined here rather than
+ * by loading the remote ActivityStreams context, so a reader never has to
+ * fetch another document (the Pod's authorization screen does not render when
+ * it has to).
  */
 export const APP_CONTEXT = [
-  'https://www.w3.org/ns/activitystreams',
   {
+    id: '@id',
+    type: '@type',
+    name: 'as:name',
+    summary: 'as:summary',
     interop: 'http://www.w3.org/ns/solid/interop#',
     oidc: 'http://openid.net/specs/openid-connect-core-1_0#',
     apods: 'http://activitypods.org/ns/core#',
@@ -35,11 +40,11 @@ export const APP_CONTEXT = [
     'interop:hasAccessNeedGroup': { '@type': '@id' },
     'interop:hasAccessNeed': { '@type': '@id' },
     'interop:registeredShapeTree': { '@type': '@id' },
-    'interop:accessMode': { '@type': '@vocab' },
-    'interop:accessNecessity': { '@type': '@vocab' },
-    'interop:accessScenario': { '@type': '@vocab' },
-    'interop:authenticatedAs': { '@type': '@vocab' },
-    'apods:hasSpecialRights': { '@type': '@vocab' },
+    'interop:accessMode': { '@type': '@id' },
+    'interop:accessNecessity': { '@type': '@id' },
+    'interop:accessScenario': { '@type': '@id' },
+    'interop:authenticatedAs': { '@type': '@id' },
+    'apods:hasSpecialRights': { '@type': '@id' },
     'oidc:client_uri': { '@type': '@id' },
     'oidc:redirect_uris': { '@type': '@id' },
     'oidc:post_logout_redirect_uris': { '@type': '@id' },
