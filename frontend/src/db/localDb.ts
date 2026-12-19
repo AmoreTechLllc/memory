@@ -181,6 +181,21 @@ export async function clearLocalData(): Promise<void> {
 }
 
 /**
+ * How many local writes (posts, edits and other changes) have not reached the
+ * server yet. Signing out clears them, so the sign-out confirmation says how many.
+ * Returns 0 when the local database can't be read.
+ */
+export async function countPendingWrites(): Promise<number> {
+  try {
+    const pg = await getWorker()
+    const result = await pg.query<{ count: number | string }>('SELECT count(*)::int AS count FROM pending_writes')
+    return Number(result.rows[0]?.count ?? 0) || 0
+  } catch {
+    return 0
+  }
+}
+
+/**
  * Full device reset: drop the entire IndexedDB database and clear all
  * app-managed localStorage keys.
  *
