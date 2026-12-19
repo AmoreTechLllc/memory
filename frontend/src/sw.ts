@@ -14,11 +14,14 @@ interface SyncEvent extends ExtendableEvent {
 
 import { isStaticRequest } from './staticCache'
 
-const CACHE = 'memory-v3'
+const CACHE = 'memory-v4'
+
+// Shown when a page navigation fails because the device is offline.
+const OFFLINE_PAGE = '/offline.html'
 
 // Merge build-time injected asset URLs with the required shell entries.
 // Deduplicate so '/' and '/index.html' don't appear twice if already in the manifest.
-const PRECACHE_URLS = [...new Set(['/', '/index.html', ...__WB_MANIFEST.map(e => e.url)])]
+const PRECACHE_URLS = [...new Set(['/', '/index.html', OFFLINE_PAGE, ...__WB_MANIFEST.map(e => e.url)])]
 
 // ---------------------------------------------------------------------------
 // Install — precache shell + all hashed build assets
@@ -54,7 +57,16 @@ const assets = new Set(PRECACHE_URLS.map(path => new URL(path, self.location.hre
 
 self.addEventListener('fetch', event => {
   const request = event.request
-  if (!isStaticRequest(request, self.location.origin, assets)) return
+  if (!isStaticRequest(request, self.location.origin, assets)) {
+    // Page navigations still go to the network; only when that fails do we
+    // show the precached offline page. Nothing from the response is cached.
+    if (request.mode === 'navigate' && request.method === 'GET') {
+      event.respondWith(
+        fetch(request).catch(async () => (await caches.match(OFFLINE_PAGE)) ?? Response.error()),
+      )
+    }
+    return
+  }
 
   const cache = caches.open(CACHE)
   const cached = cache.then(store => store.match(request)).catch(() => undefined)
