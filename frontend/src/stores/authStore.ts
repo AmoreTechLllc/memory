@@ -5,7 +5,7 @@ import { beginOidcSignIn, finishOidcSignIn, DEFAULT_PROVIDER_ENDPOINT } from '@/
 import { type ApiErrors, type ProviderEndpoints, type User } from '@/types'
 import { treaty } from '@elysiajs/eden'
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { getSessionPolicyConfig } from '@/utils/sessionPolicy'
 import { t } from '@/i18n'
@@ -60,6 +60,16 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }) as any // eslint-disable-line @typescript-eslint/no-explicit-any
   const apiClient = new ApiClient()
+  // Role, as the API reported it at sign-in. Anything missing or unknown counts as
+  // 'user', so admin screens stay hidden unless the API says otherwise. The API checks
+  // the role again on every admin request, so this only decides what to show.
+  const role = computed<'user' | 'moderator' | 'admin'>(() => {
+    const value = (user.value as { role?: unknown } | null | undefined)?.role
+    return value === 'admin' || value === 'moderator' ? value : 'user'
+  })
+  const isAdmin = computed(() => role.value === 'admin')
+  const isStaff = computed(() => role.value === 'admin' || role.value === 'moderator')
+
   // Vue Hooks
   const router = useRouter()
 
@@ -428,6 +438,9 @@ export const useAuthStore = defineStore('auth', () => {
     authError,
     logoutBlocked,
     logoutBlockedMode,
+    role,
+    isAdmin,
+    isStaff,
     // functions
     signin,
     signinWithOidc,

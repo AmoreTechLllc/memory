@@ -108,7 +108,10 @@ const repostLabel = computed(() => (viewerHasReposted.value ? t('feed.reposts.re
 
 const repostSummary = computed(() => {
   const group = repostGroup.value
-  if (!group || group.count <= 0 || group.actors.length === 0) return null
+  if (!group || group.count <= 0 || group.actors.length === 0) {
+    // Your own repost, before anyone else's shows up in the group
+    return viewerHasReposted.value ? t('feed.reposts.byYou') : null
+  }
 
   const names = group.actors.map(actor => actor.displayName)
   if (group.count === 1) {

@@ -15,6 +15,20 @@
       "when": 1797416417994,
       "tag": "0001_revoked_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797678883534,
+      "tag": "0002_user_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797682081005,
+      "tag": "0003_posts_author_created_at",
+      "breakpoints": true
     }
   ]
 }
