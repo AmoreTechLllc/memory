@@ -212,7 +212,7 @@ defineOptions({
         :placeholder="props.placeholder"
         :disabled="props.disabled"
         type="search"
-        :class="app-search-bar-input"
+        class="app-search-bar-input"
         v-bind="inputAttributes"
         @focus="handleFocus"
         @blur="handleBlur"

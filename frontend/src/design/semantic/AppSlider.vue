@@ -48,6 +48,7 @@ export interface AppSliderProps {
   // State
   disabled?: boolean
   readonly?: boolean
+  error?: boolean
   
   // Styling
   size?: 'sm' | 'md' | 'lg'
@@ -116,7 +117,8 @@ const displayValue = computed(() => {
 const effectiveDisabled = computed(() => props.disabled || props.readonly)
 
 // Handle range change
-function handleChange(event: Event, value: number | number[]) {
+// Framework7's range emits `range:changed` once the drag ends, with the value only.
+function handleChange(value: number | number[]) {
   const validated = validateValue(value)
   internalValue.value = validated
   emit('update:modelValue', validated)
@@ -129,7 +131,8 @@ function handleChange(event: Event, value: number | number[]) {
 }
 
 // Handle input for dual sliders
-function handleInput(event: Event, value: number | number[]) {
+// Framework7's range emits `range:change` on every move, with the value only.
+function handleInput(value: number | number[]) {
   const validated = validateValue(value)
   internalValue.value = validated
   emit('update:modelValue', validated)
@@ -179,12 +182,12 @@ const f7RangeProps = computed(() => ({
 <template>
   <div class="app-slider-container" :class="[sizeClass, { 'has-error': props.error, 'disabled': effectiveDisabled, 'vertical': props.vertical }]">
     <!-- Label -->
-    <label v-if="props.label" class="app-slider-label" :for="$attrs.id">
+    <label v-if="props.label" class="app-slider-label" :for="($attrs.id as string | undefined)">
       {{ props.label }}
     </label>
     
     <!-- Label (left) -->
-    <label v-if="props.labelLeft" class="app-slider-label left" :for="$attrs.id">
+    <label v-if="props.labelLeft" class="app-slider-label left" :for="($attrs.id as string | undefined)">
       {{ props.labelLeft }}
     </label>
     
@@ -192,8 +195,8 @@ const f7RangeProps = computed(() => ({
     <div class="app-slider-wrapper">
       <f7Range
         v-bind="f7RangeProps"
-        @range:change="(e, v) => handleChange(e, v)"
-        @range:input="(e, v) => handleInput(e, v)"
+        @range:change="handleInput"
+        @range:changed="handleChange"
         @focus="handleFocus"
         @blur="handleBlur"
         :aria-label="props.ariaLabel || props.label || 'Slider'"
@@ -208,7 +211,7 @@ const f7RangeProps = computed(() => ({
     </div>
     
     <!-- Label (right) -->
-    <label v-if="props.labelRight" class="app-slider-label right" :for="$attrs.id">
+    <label v-if="props.labelRight" class="app-slider-label right" :for="($attrs.id as string | undefined)">
       {{ props.labelRight }}
     </label>
   </div>

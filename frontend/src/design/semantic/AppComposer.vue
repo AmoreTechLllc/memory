@@ -298,7 +298,7 @@ watch(() => props.modelValue, () => {
         :required="props.required"
         :maxlength="props.maxlength"
         :rows="props.minRows"
-        :class="app-composer-input"
+        class="app-composer-input"
         v-bind="inputAttributes"
         @focus="handleFocus"
         @blur="handleBlur"
@@ -314,7 +314,7 @@ watch(() => props.modelValue, () => {
       </slot>
       
       <!-- Bottom slot (for character counter, buttons, etc.) -->
-      <div class="app-composer-bottom" :class="{ 'safe-area-pb': safeArea.bottom > 0 }" :style="{ paddingBottom: `${safeArea.bottom}px` }">
+      <div class="app-composer-bottom" :class="{ 'safe-area-pb': safeArea.bottom.value > 0 }" :style="{ paddingBottom: `${safeArea.bottom.value}px` }">
         <!-- Character counter -->
         <div v-if="props.showCounter" class="app-composer-counter">
           <span :class="{ 'text-red-500': isOverLimit }">
@@ -453,7 +453,7 @@ watch(() => props.modelValue, () => {
   align-items: center;
   gap: 0.5rem;
   min-height: 1.5rem;
-  padding-bottom: calc(v-bind("safeArea.bottom") * 1px);
+  padding-bottom: calc(v-bind("safeArea.bottom.value") * 1px);
 }
 
 /* Character counter */

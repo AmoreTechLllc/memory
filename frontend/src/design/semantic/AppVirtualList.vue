@@ -17,7 +17,7 @@
  * - Rate-limited events
  */
 
-import { computed, ref, onMounted, onUnmounted, watch, type Ref } from 'vue'
+import { computed, ref, onMounted, watch, nextTick, type Ref } from 'vue'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import { useResizeObserver } from '@vueuse/core'
 
@@ -64,6 +64,7 @@ const props = withDefaults(defineProps<AppVirtualListProps>(), {
 // Slots for item rendering
 const slots = defineSlots<{
   default?: (props: { item: AppVirtualListItem; index: number }) => any
+  empty?: () => any
 }>()
 
 // Refs
@@ -166,14 +167,10 @@ defineExpose({
     }
   },
   measureAll: () => {
-    virtualizer.value.measureElementEach()
+    virtualizer.value.measure()
   },
 })
 
-// Cleanup
-onUnmounted(() => {
-  virtualizer.value._didMount = false
-})
 </script>
 
 <template>

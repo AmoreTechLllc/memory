@@ -168,7 +168,7 @@ function isOptionSelected(value: string): boolean {
 <template>
   <div class="app-checkbox-list" :class="{ 'has-error': props.error, 'disabled': effectiveDisabled }">
     <!-- Label -->
-    <label v-if="props.label" class="app-checkbox-list-label" :for="$attrs.id">
+    <label v-if="props.label" class="app-checkbox-list-label" :for="($attrs.id as string | undefined)">
       {{ props.label }}
     </label>
     
@@ -224,7 +224,7 @@ function isOptionSelected(value: string): boolean {
         <!-- Checkbox -->
         <template #after>
           <f7Checkbox
-            :name="$attrs.id || 'checkbox-group'"
+            :name="String($attrs.id || 'checkbox-group')"
             :value="option.value"
             :checked="isOptionSelected(option.value)"
             :icon="checkboxIcon"

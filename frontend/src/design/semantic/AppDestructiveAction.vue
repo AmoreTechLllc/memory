@@ -22,8 +22,10 @@
  * - Input validation for all props
  */
 
-import { ref, computed } from 'vue'
-import { f7Button, f7ListItem, f7List, f7Block } from 'framework7-vue'
+import { ref, computed, onBeforeUnmount } from 'vue'
+import { f7, f7Button } from 'framework7-vue'
+import type { Dialog } from 'framework7/components/dialog'
+import type { Toast } from 'framework7/components/toast'
 import { useNativeUiProfile } from '@/platform/nativeUiProfile'
 import { useHaptics, HapticLevel } from '@/platform/hapticPolicy'
 
@@ -124,10 +126,8 @@ const buttonColor = computed(() => {
   }
 })
 
-// Button fill based on outline prop
-const buttonFill = computed(() => {
-  return props.outline ? undefined : 'filled'
-})
+// Framework7's Button takes boolean fill/outline props: filled unless outlined
+const buttonFill = computed(() => !props.outline)
 
 // Size class
 const sizeClass = computed(() => {
@@ -172,8 +172,31 @@ function handleClick(event: MouseEvent) {
     return
   }
   
-  // For medium and high danger, show confirmation
+  // For medium and high danger, ask first with Framework7's dialog
   isConfirming.value = true
+  const warning = props.dangerLevel === 'high'
+    ? 'This action cannot be undone.'
+    : 'This action may affect your data.'
+  confirmDialog = f7.dialog.create({
+    title: confirmTitle.value,
+    text: [props.description, warning].filter(Boolean).join(' '),
+    cssClass: 'app-destructive-confirm',
+    buttons: [
+      { text: props.cancelText, onClick: () => cancelAction() },
+      { text: props.confirmText, color: 'red', strong: true, onClick: () => confirmFromDialog() },
+    ],
+    on: { closed: () => { isConfirming.value = false; confirmDialog?.destroy(); confirmDialog = null } },
+  })
+  confirmDialog.open()
+}
+
+let confirmDialog: Dialog.Dialog | null = null
+let undoToast: Toast.Toast | null = null
+
+function confirmFromDialog() {
+  // The dialog itself marks the button busy, so clear that before acting
+  isConfirming.value = false
+  executeAction()
 }
 
 // Execute the destructive action
@@ -213,13 +236,32 @@ function handleUndo() {
   }, 300)
 }
 
-// Start undo timer
+// Offer undo with Framework7's toast for props.undoDuration
 function startUndoTimer() {
   clearUndoTimer()
+  undoToast = f7.toast.create({
+    text: props.undoText,
+    closeButton: true,
+    closeButtonText: 'Undo',
+    closeButtonColor: 'blue',
+    closeTimeout: props.undoDuration,
+    cssClass: 'app-destructive-undo',
+    on: {
+      closeButtonClick: () => handleUndo(),
+      closed: () => { undoToast?.destroy(); undoToast = null },
+    },
+  })
+  undoToast.open()
   undoTimer.value = setTimeout(() => {
-    isUndoing.value = false
+    undoTimer.value = null
   }, props.undoDuration)
 }
+
+onBeforeUnmount(() => {
+  confirmDialog?.close(false)
+  undoToast?.close()
+  clearUndoTimer()
+})
 
 // Clear undo timer
 function clearUndoTimer() {
@@ -236,7 +278,8 @@ const f7ButtonProps = computed(() => ({
   rounded: props.rounded,
   outline: props.outline,
   block: props.block,
-  size: props.size,
+  small: props.size === 'sm',
+  large: props.size === 'lg',
   disabled: effectiveDisabled.value,
   class: [props.class, sizeClass.value, 'app-destructive-action', dangerClasses.value],
 }))
@@ -254,71 +297,6 @@ const f7ButtonProps = computed(() => ({
       {{ props.label }}
     </f7Button>
     
-    <!-- Confirmation dialog (using Framework7 dialog) -->
-    <f7Dialog
-      v-if="isConfirming"
-      :title="confirmTitle"
-      :opened="isConfirming"
-      @dialog:closed="cancelAction"
-      class="app-destructive-confirm"
-    >
-      <div class="app-destructive-confirm-content">
-        <p v-if="props.description" class="app-destructive-description">
-          {{ props.description }}
-        </p>
-        <p class="app-destructive-warning">
-          <template v-if="props.dangerLevel === 'high'">
-            This action cannot be undone.
-          </template>
-          <template v-else-if="props.dangerLevel === 'medium'">
-            This action may affect your data.
-          </template>
-        </p>
-        
-        <div class="app-destructive-confirm-buttons">
-          <f7Button
-            color="gray"
-            fill="outlined"
-            @click="cancelAction"
-            class="app-destructive-cancel"
-          >
-            {{ props.cancelText }}
-          </f7Button>
-          
-          <f7Button
-            color="red"
-            fill="filled"
-            :loading="props.loading"
-            @click="executeAction"
-            class="app-destructive-confirm-btn"
-          >
-            {{ props.confirmText }}
-          </f7Button>
-        </div>
-      </div>
-    </f7Dialog>
-    
-    <!-- Undo snackbar/toast -->
-    <f7Toast
-      v-if="isUndoing && props.allowUndo"
-      :opened="isUndoing"
-      :duration="props.undoDuration"
-      @toast:closed="clearUndoTimer"
-      class="app-destructive-undo"
-    >
-      <div class="app-destructive-undo-content">
-        <span>{{ props.undoText }}</span>
-        <f7Button
-          color="blue"
-          size="sm"
-          fill="text"
-          @click="handleUndo"
-          class="app-destructive-undo-btn"
-        >
-          Undo
-        </f7Button>
-      </div>
-    </f7Toast>
   </div>
 </template>
 

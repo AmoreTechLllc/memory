@@ -231,7 +231,7 @@ defineOptions({
         :maxlength="props.maxlength"
         :minlength="props.minlength"
         :pattern="props.pattern"
-        :class="app-text-field-input"
+        class="app-text-field-input"
         v-bind="inputAttributes"
         @focus="handleFocus"
         @blur="handleBlur"

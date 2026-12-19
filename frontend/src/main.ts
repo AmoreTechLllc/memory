@@ -1,6 +1,13 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import Framework7 from 'framework7-vue'
+import Framework7 from 'framework7/lite'
+import Actions from 'framework7/components/actions'
+import Dialog from 'framework7/components/dialog'
+import Range from 'framework7/components/range'
+import Sheet from 'framework7/components/sheet'
+import Toast from 'framework7/components/toast'
+import Toggle from 'framework7/components/toggle'
+import Framework7Vue from 'framework7-vue'
 import App from './App.vue'
 import router from './router'
 import { initLocalDb } from './db/localDb'
@@ -14,6 +21,11 @@ import { logSessionPolicyConfig } from './utils/sessionPolicy'
 import '../node_modules/framework7/framework7-bundle.css'
 import './assets/theme.css'
 import './assets/style.scss'
+
+// Framework7 'lite' carries only the core (app, router, views, navbar, toolbar).
+// Install the core components our Vue wrappers open, then the Vue plugin.
+Framework7.use([Actions, Dialog, Range, Sheet, Toast, Toggle])
+Framework7.use(Framework7Vue)
 
 // Register service worker for offline caching and background sync relay
 if ('serviceWorker' in navigator) {
@@ -31,6 +43,6 @@ applyPlatformCapabilities()
 // Log effective session policy once for environment-level verification.
 logSessionPolicyConfig()
 
-const app = createApp(App).use(createPinia()).use(router).use(Framework7)
+const app = createApp(App).use(createPinia()).use(router)
 
 app.mount('#app')

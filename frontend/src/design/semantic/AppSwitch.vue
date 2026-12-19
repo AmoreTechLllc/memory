@@ -164,7 +164,7 @@ const f7ToggleProps = computed(() => ({
 <template>
   <div class="app-switch-container" :class="[sizeClass, { 'has-error': props.error, 'disabled': effectiveDisabled }]">
     <!-- Label (left) -->
-    <label v-if="props.labelLeft" class="app-switch-label left" :for="$attrs.id">
+    <label v-if="props.labelLeft" class="app-switch-label left" :for="($attrs.id as string | undefined)">
       {{ props.labelLeft }}
     </label>
     
@@ -180,7 +180,7 @@ const f7ToggleProps = computed(() => ({
     />
     
     <!-- Label (right) -->
-    <label v-if="props.labelRight" class="app-switch-label right" :for="$attrs.id">
+    <label v-if="props.labelRight" class="app-switch-label right" :for="($attrs.id as string | undefined)">
       {{ props.labelRight }}
     </label>
     

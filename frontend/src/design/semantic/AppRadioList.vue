@@ -121,7 +121,7 @@ function handleBlur(event: FocusEvent) {
 <template>
   <div class="app-radio-list" :class="{ 'has-error': props.error, 'disabled': props.disabled || props.readonly }">
     <!-- Label -->
-    <label v-if="props.label" class="app-radio-list-label" :for="$attrs.id">
+    <label v-if="props.label" class="app-radio-list-label" :for="($attrs.id as string | undefined)">
       {{ props.label }}
     </label>
     
@@ -154,7 +154,7 @@ function handleBlur(event: FocusEvent) {
         <!-- Radio button -->
         <template #after>
           <f7Radio
-            :name="$attrs.id || 'radio-group'"
+            :name="String($attrs.id || 'radio-group')"
             :value="option.value"
             :checked="modelValue === option.value"
             :disabled="option.disabled || props.disabled || props.readonly"

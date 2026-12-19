@@ -283,7 +283,7 @@ watch(() => props.modelValue, () => {
         :required="props.required"
         :maxlength="props.maxlength"
         :rows="props.minRows"
-        :class="app-textarea-input"
+        class="app-textarea-input"
         v-bind="inputAttributes"
         @focus="handleFocus"
         @blur="handleBlur"
