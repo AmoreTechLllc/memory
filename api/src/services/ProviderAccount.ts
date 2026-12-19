@@ -1,0 +1,118 @@
+import ky, { HTTPError } from 'ky'
+import type User from '../decorater/User'
+import { newKeywordFilters, PROVIDER_SENSITIVE_MEDIA, providerFilterFor, type SafetyChoices } from '../onboarding'
+
+/**
+ * Calls to the signed-in account's own Pod provider for what the provider owns: the account's email proof
+ * and its moderation settings. Always the provider the account signed in with (user.endpoint, one of the
+ * configured providers), never an address from a request, with the account's own Pod session.
+ */
+
+const TIMEOUT_MS = 10_000
+const SENSITIVE_MEDIA_CATEGORY = 'sensitive-media-display'
+
+export interface EmailVerificationStatus {
+  email: string | null
+  verified: boolean
+  verifiedAt: string | null
+  sent?: boolean
+  expiresInSec?: number
+}
+
+/** A provider answer that the app passes on: its status and its error type (EMAIL_VERIFICATION_*). */
+export class ProviderAccountError extends Error {
+  constructor(public readonly status: number, public readonly type: string, public readonly retryAfterSec?: number) {
+    super(type)
+    this.name = 'ProviderAccountError'
+  }
+}
+
+// Statuses whose meaning the app can show the person; anything else is the provider being unavailable.
+const PASSED_ON = new Set([400, 404, 409, 410, 422, 429, 503])
+
+export function providerOrigin(endpoint: string): string {
+  const url = new URL(endpoint)
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('Pod provider endpoint must be http(s)')
+  return url.origin
+}
+
+function headers(user: User) {
+  if (!user.token) throw new ProviderAccountError(401, 'POD_SESSION_MISSING')
+  return { Authorization: `Bearer ${user.token}`, Accept: 'application/json' }
+}
+
+async function asProviderError(error: unknown): Promise<never> {
+  if (error instanceof HTTPError) {
+    const status = error.response.status
+    const body = await error.response.clone().json().catch(() => null) as { type?: unknown, data?: { retryAfterSec?: unknown } } | null
+    const type = typeof body?.type === 'string' ? body.type : 'PROVIDER_ERROR'
+    if (status === 401 || status === 403) throw new ProviderAccountError(401, 'POD_SESSION_EXPIRED')
+    if (PASSED_ON.has(status)) {
+      const retry = typeof body?.data?.retryAfterSec === 'number' ? body.data.retryAfterSec : undefined
+      throw new ProviderAccountError(status, type, retry)
+    }
+  }
+  throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
+}
+
+async function call<T>(user: User, method: 'get' | 'post' | 'put', path: string, json?: unknown): Promise<T> {
+  try {
+    return await ky(`${providerOrigin(user.endpoint)}${path}`, {
+      method,
+      headers: headers(user),
+      json,
+      timeout: TIMEOUT_MS,
+      // Only reads are retried: a repeated send mails a second code.
+      retry: method === 'get' ? 1 : 0,
+      redirect: 'error',
+    }).json<T>()
+  } catch (error) {
+    if (error instanceof ProviderAccountError) throw error
+    return asProviderError(error)
+  }
+}
+
+export const emailVerificationStatus = (user: User) =>
+  call<EmailVerificationStatus>(user, 'get', '/api/email-verification/status')
+
+export const sendEmailVerificationCode = (user: User) =>
+  call<EmailVerificationStatus>(user, 'post', '/api/email-verification/send', {})
+
+export const confirmEmailVerificationCode = (user: User, code: string) =>
+  call<EmailVerificationStatus>(user, 'post', '/api/email-verification/confirm', { code })
+
+type SettingsEntry = Record<string, unknown> & { '@id'?: string, id?: string }
+
+async function listSettings(user: User, container: 'preferences' | 'filters'): Promise<SettingsEntry[]> {
+  const result = await call<{ data?: unknown }>(user, 'get', `/api/dashboard/settings/${container}`)
+  return Array.isArray(result?.data) ? result.data as SettingsEntry[] : []
+}
+
+/**
+ * Applies the onboarding safety choices to the Pod's moderation settings: the sensitive-media preference is
+ * set (created or updated), and each keyword not already filtered is added. Nothing already on the Pod is
+ * removed, so a person who set filters elsewhere keeps them.
+ */
+export async function applySafetyChoices(user: User, choices: SafetyChoices) {
+  const value = PROVIDER_SENSITIVE_MEDIA[choices.sensitiveMedia]
+  const preferences = await listSettings(user, 'preferences')
+  const existing = preferences.find(entry => entry.category === SENSITIVE_MEDIA_CATEGORY)
+  const resourceUri = existing?.['@id'] ?? existing?.id
+  if (typeof resourceUri === 'string') {
+    if (existing?.value !== value) {
+      await call(user, 'put', '/api/dashboard/settings', { resourceUri, data: { category: SENSITIVE_MEDIA_CATEGORY, value } })
+    }
+  } else {
+    await call(user, 'post', '/api/dashboard/settings/preferences', { data: { category: SENSITIVE_MEDIA_CATEGORY, value } })
+  }
+
+  const added: string[] = []
+  if (choices.keywordFilters.length) {
+    const toAdd = newKeywordFilters(choices.keywordFilters, await listSettings(user, 'filters'))
+    for (const term of toAdd) {
+      await call(user, 'post', '/api/dashboard/settings/filters', { data: providerFilterFor(term) })
+      added.push(term)
+    }
+  }
+  return { sensitiveMedia: choices.sensitiveMedia, keywordFiltersAdded: added }
+}

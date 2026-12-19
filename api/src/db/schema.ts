@@ -249,3 +249,48 @@ export const viewerRelationshipCache = table('viewer_relationship_cache', {
 }, t => [
   index('viewer_rel_cache_viewer_subject_idx').on(t.viewerUserId, t.subjectUri),
 ])
+
+// ---------------------------------------------------------------------------
+// Onboarding
+// ---------------------------------------------------------------------------
+
+/**
+ * What an account chose during onboarding that is Memory's own: interests, language, regions,
+ * notification choices, how content warnings show, and the reach settings. The email proof and the
+ * moderation settings (sensitive media, keyword filters) live on the Pod provider, not here
+ * (src/onboarding.ts). One row per account.
+ */
+export const onboardingPreferences = table('onboarding_preferences', {
+  userId: integer('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  interests: text('interests').array().notNull().default(sql`'{}'::text[]`),
+  language: varchar('language', { length: 35 }).notNull().default('en'),
+  regions: text('regions').array().notNull().default(sql`'{}'::text[]`),
+  notifications: jsonb('notifications').notNull(),
+  contentWarnings: varchar('content_warnings', { length: 16 }).notNull().default('collapsed'),
+  reach: jsonb('reach').notNull(),
+  /** Set when the account finishes onboarding; null while it is still under way. */
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  check('onboarding_preferences_content_warnings_check', sql`${t.contentWarnings} IN ('collapsed', 'expanded')`),
+])
+
+/**
+ * Accounts that admins suggest to new accounts for an interest. Only accounts an admin added are ever
+ * suggested: Memory never suggests its own members from what they did or chose, so nobody's activity or
+ * interests are shown to strangers. The display fields are what the admin saw when adding the account.
+ * interest is kept in lower case, so "Photography" and "photography" are one interest.
+ */
+export const onboardingSuggestions = table('onboarding_suggestions', {
+  id: serial().primaryKey(),
+  interest: varchar('interest', { length: 40 }).notNull(),
+  actorUri: varchar('actor_uri', { length: 2048 }).notNull(),
+  name: varchar('name', { length: 200 }),
+  handle: varchar('handle', { length: 320 }),
+  avatarUrl: varchar('avatar_url', { length: 2048 }),
+  note: varchar('note', { length: 280 }),
+  addedBy: integer('added_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  uniqueIndex('onboarding_suggestions_interest_actor_idx').on(t.interest, t.actorUri),
+])
