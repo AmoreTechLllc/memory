@@ -75,18 +75,28 @@ const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public'
       }
     }
 
+    // The Pod sends notifications as application/ld+json, which Elysia does not parse: the body then
+    // arrives undefined and is read here as text, within the same size limit.
+    let rawBody: unknown = body
+    if (rawBody === undefined || rawBody === null) {
+      rawBody = await readTextWithin(request, MAX_WEBHOOK_BODY_BYTES)
+    }
+
     let parsedBody =
-      typeof body === 'string'
+      typeof rawBody === 'string'
         ? (() => {
-            if (body.length > MAX_WEBHOOK_BODY_BYTES) return null
+            if (rawBody.length > MAX_WEBHOOK_BODY_BYTES) return null
             try {
-              return JSON.parse(body) as Record<string, unknown>
+              const parsed = JSON.parse(rawBody) as unknown
+              return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                ? (parsed as Record<string, unknown>)
+                : null
             } catch {
               return null
             }
           })()
-        : body && typeof body === 'object' && !Array.isArray(body)
-          ? (body as Record<string, unknown>)
+        : rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)
+          ? (rawBody as Record<string, unknown>)
           : null
 
     if (!parsedBody) {
@@ -126,3 +136,26 @@ const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public'
   })
 
 export default activityPodsAppPublicPlugin
+
+/** Reads a request body as text, or null once it passes maxBytes (the stream is then cancelled). */
+async function readTextWithin(request: Request, maxBytes: number): Promise<string | null> {
+  if (!request.body || request.bodyUsed) return null
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined)
+        return null
+      }
+      chunks.push(value)
+    }
+  } catch {
+    return null
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks))
+}
