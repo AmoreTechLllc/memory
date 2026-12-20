@@ -37,6 +37,14 @@ describe('toApiError', () => {
     expect(toApiError('PARSE', null)).toEqual({ status: 400, body: apiError('BAD_REQUEST', 'Request body could not be parsed') })
   })
 
+  test('answers 422, not 500, when Elysia fails while building a validation error', () => {
+    const fault = new TypeError("undefined is not an object (evaluating 'error2.schema')")
+    fault.stack = `TypeError: undefined is not an object\n    at new ValidationError (/app/dist/index.js:11092:159)`
+    expect(toApiError('UNKNOWN', fault)).toEqual({ status: 422, body: apiError('VALIDATION', 'Request validation failed') })
+    // Any other TypeError stays a 500.
+    expect(toApiError('UNKNOWN', new TypeError('boom')).status).toBe(500)
+  })
+
   test('hides the message of unknown errors', () => {
     const result = toApiError('UNKNOWN', new Error('db password is hunter2'))
     expect(result.status).toBe(500)

@@ -1,0 +1,71 @@
+/**
+ * Reads ActivityStreams collections on the user's own Pod (inbox, followers, following) with the user's token.
+ * Only URIs under the user's own WebID are ever read with the token; a page that points elsewhere is refused.
+ */
+import ky from 'ky'
+import type { SelectUsers } from '../types'
+
+const REQUEST_TIMEOUT_MS = 10_000
+const MAX_PAGES = 5
+
+/** Up to `max` item URIs of a collection, following its pages (first, then next) on the user's own Pod. */
+export async function readOwnCollectionItemUris(
+  user: Pick<SelectUsers, 'webId'>,
+  token: string,
+  collectionUri: string,
+  max: number,
+): Promise<string[]> {
+  const ownPrefix = `${String(user.webId).replace(/\/$/, '')}/`
+  const read = async (uri: string) => {
+    if (!uri.startsWith(ownPrefix)) throw new Error('The collection page is not on the user\'s Pod')
+    return await ky
+      .get(uri, {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/ld+json' },
+        timeout: REQUEST_TIMEOUT_MS,
+        retry: 1,
+        redirect: 'error',
+      })
+      .json<Record<string, unknown>>()
+  }
+
+  const uris: string[] = []
+  const add = (items: unknown[] | null) => {
+    for (const item of items ?? []) {
+      const uri = typeof item === 'string' ? item : idOf(item)
+      if (uri && /^https?:\/\//i.test(uri) && uri.length <= 2048 && !uris.includes(uri)) uris.push(uri)
+      if (uris.length >= max) return
+    }
+  }
+
+  const collection = await read(collectionUri)
+  add(itemsOf(collection))
+  let next: unknown = collection.first
+  for (let pages = 0; uris.length < max && next && pages < MAX_PAGES; pages++) {
+    const page = typeof next === 'string' ? await read(next) : (next as Record<string, unknown>)
+    // An embedded page with no items is only a link to the real page.
+    const items = itemsOf(page)
+    if (items === null && typeof next !== 'string' && idOf(next)) {
+      next = idOf(next)
+      continue
+    }
+    add(items)
+    next = page.next
+  }
+  return uris
+}
+
+function itemsOf(page: Record<string, unknown>): unknown[] | null {
+  for (const key of ['orderedItems', 'items', 'as:orderedItems', 'as:items']) {
+    const value = page[key]
+    if (Array.isArray(value)) return value
+    if (value && (typeof value === 'string' || typeof value === 'object')) return [value]
+  }
+  return null
+}
+
+function idOf(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const id = record.id ?? record['@id']
+  return typeof id === 'string' ? id : null
+}

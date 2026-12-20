@@ -11,6 +11,7 @@ import {
   markNotificationRead,
   markNotificationsRead,
 } from '../services/ActivityPodsNotifications'
+import { catchUpInbox, maintainInboxSubscription } from '../services/InboxCatchUp'
 import { localeFromHeaders, translate } from '../i18n'
 
 const activityPodsNotificationsPlugin = new Elysia({ name: 'activitypods-notifications' })
@@ -25,7 +26,10 @@ const activityPodsNotificationsPlugin = new Elysia({ name: 'activitypods-notific
     }
 
     try {
-      return await getMemoryAppStatus(dbUser, user.token)
+      const status = await getMemoryAppStatus(dbUser, user.token)
+      // In the background: put the inbox subscription back if the Pod dropped it, and read in what was missed.
+      void maintainInboxSubscription(dbUser.id, user.token)
+      return status
     } catch (error) {
       console.error('Error while fetching ActivityPods notification status:', error)
       set.status = 502
@@ -49,6 +53,8 @@ const activityPodsNotificationsPlugin = new Elysia({ name: 'activitypods-notific
 
     try {
       const result = await ensureMemoryInboxWebhook(dbUser, user.token)
+      // A new subscription starts empty: read in what arrived while there was none, in the background.
+      if (result.status.hasInboxWebhook) void catchUpInbox(dbUser.id, { force: result.createdWebhook })
 
       if (!result.status.hasInboxWebhook && result.status.upgradeNeeded) {
         set.status = 409

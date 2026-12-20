@@ -35,8 +35,18 @@ export function toApiError(code: string | number, error: unknown): { status: num
     case 'INVALID_COOKIE_SIGNATURE':
       return { status: 400, body: apiError('BAD_REQUEST', 'Invalid cookie signature') }
     default:
+      // Elysia 1.2 can fail while building the validation error for a body that matched none of the schema's
+      // checks (a string where an object was expected, as a text/plain request sends): that is still a bad
+      // request, not a server fault.
+      if (isValidationErrorConstructionFault(error)) {
+        return { status: 422, body: apiError('VALIDATION', 'Request validation failed') }
+      }
       return { status: 500, body: apiError('INTERNAL_ERROR', 'Internal server error') }
   }
+}
+
+function isValidationErrorConstructionFault(error: unknown): boolean {
+  return error instanceof TypeError && typeof error.stack === 'string' && /\bnew ValidationError\b/.test(error.stack)
 }
 
 const CODE_BY_STATUS: Record<number, string> = {

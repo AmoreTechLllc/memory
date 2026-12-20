@@ -19,6 +19,7 @@
  */
 
 import Elysia, { t } from 'elysia'
+import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { db } from '../db/client'
 import { atPosts, atIdentities, atFirehoseCursors, unifiedFeedView, atRecords, unifiedFeedCandidatesView, apRemotePosts, apActorCache } from '../db/atBridgeSchema'
@@ -1914,6 +1915,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       const useCursorPaging = startsCursorPaging || keysetCursor !== null
       try {
         console.log('[AT Bridge /feed] Request started', { limit, offset, cursor: !!cursor, source, hashtag, mode })
+        // In the background, at most every few minutes per user: keep the Pod inbox subscription in place and
+        // read in inbox items Memory missed, so the feed never silently stops receiving posts.
+        const viewer = user as { userId?: number; token?: string } | undefined
+        if (viewer?.userId && viewer.token) void maintainInboxSubscription(viewer.userId, viewer.token)
 
         const moderationState = await safeResolveViewerModerationState(user, 'feed')
         const timelineMode: TimelineMode = mode ?? 'balanced'
