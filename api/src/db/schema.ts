@@ -249,3 +249,30 @@ export const viewerRelationshipCache = table('viewer_relationship_cache', {
 }, t => [
   index('viewer_rel_cache_viewer_subject_idx').on(t.viewerUserId, t.subjectUri),
 ])
+
+// ---------------------------------------------------------------------------
+// Onboarding
+// ---------------------------------------------------------------------------
+
+/**
+ * What an account chose during onboarding that is Memory's own: interests, language, regions,
+ * notification choices, how content warnings show, and the reach settings. The email proof and the
+ * moderation settings (sensitive media, keyword filters) live on the Pod provider, not here
+ * (src/onboarding.ts). One row per account.
+ */
+export const onboardingPreferences = table('onboarding_preferences', {
+  userId: integer('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  interests: text('interests').array().notNull().default(sql`'{}'::text[]`),
+  /** Interests whose hashtags the Pod has followed, so a failed or later-consented follow is tried again. */
+  followedInterests: text('followed_interests').array().notNull().default(sql`'{}'::text[]`),
+  language: varchar('language', { length: 35 }).notNull().default('en'),
+  regions: text('regions').array().notNull().default(sql`'{}'::text[]`),
+  notifications: jsonb('notifications').notNull(),
+  contentWarnings: varchar('content_warnings', { length: 16 }).notNull().default('collapsed'),
+  reach: jsonb('reach').notNull(),
+  /** Set when the account finishes onboarding; null while it is still under way. */
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  check('onboarding_preferences_content_warnings_check', sql`${t.contentWarnings} IN ('collapsed', 'expanded')`),
+])

@@ -29,6 +29,13 @@
       "when": 1797682081005,
       "tag": "0003_posts_author_created_at",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797732286193,
+      "tag": "0004_onboarding",
+      "breakpoints": true
     }
   ]
 }
