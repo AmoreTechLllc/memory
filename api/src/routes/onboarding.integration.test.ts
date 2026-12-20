@@ -55,21 +55,21 @@ const pod = enabled ? Bun.serve({
         if (body?.code !== '123456') return json({ name: 'MoleculerError', type: 'EMAIL_VERIFICATION_CODE_WRONG', code: 400 }, 400)
         verified = true
         return json({ email: 'a***@example.com', verified: true, verifiedAt: '2026-12-19T00:00:00.000Z' })
-      case 'GET /api/dashboard/settings/preferences':
+      case 'GET /api/dashboard/apps/moderation/preferences':
         return json({ data: podSettings.preferences })
-      case 'GET /api/dashboard/settings/filters':
+      case 'GET /api/dashboard/apps/moderation/filters':
         return json({ data: podSettings.filters })
-      case 'POST /api/dashboard/settings/preferences':
+      case 'POST /api/dashboard/apps/moderation/preferences':
         podSettings.preferences.push({ '@id': `${url.origin}/settings/p${podSettings.preferences.length}`, ...body.data })
         return json({ data: body.data })
-      case 'POST /api/dashboard/settings/filters':
+      case 'POST /api/dashboard/apps/moderation/filters':
         podSettings.filters.push({ '@id': `${url.origin}/settings/f${podSettings.filters.length}`, ...body.data })
         return json({ data: body.data })
       case 'POST /api/dashboard/hashtags/follows/import':
         if (importFails) return json({ name: 'MoleculerError', code: 503 }, 503)
         followedTags.push(...body.data.tags)
         return json({ data: { added: body.data.tags.length, total: followedTags.length } })
-      case 'PUT /api/dashboard/settings': {
+      case 'PUT /api/dashboard/apps/moderation/preferences': {
         const entry = podSettings.preferences.find(item => item['@id'] === body.resourceUri)
         if (entry) Object.assign(entry, body.data)
         return json({ data: entry })

@@ -83,8 +83,12 @@ export const confirmEmailVerificationCode = (user: User, code: string) =>
 
 type SettingsEntry = Record<string, unknown> & { '@id'?: string, id?: string }
 
+// The provider's moderation routes for apps (the same ones the AT bridge reads): they take the owner's own
+// session and an app acting for the owner alike.
+const MODERATION = '/api/dashboard/apps/moderation'
+
 async function listSettings(user: User, container: 'preferences' | 'filters'): Promise<SettingsEntry[]> {
-  const result = await call<{ data?: unknown }>(user, 'get', `/api/dashboard/settings/${container}`)
+  const result = await call<{ data?: unknown }>(user, 'get', `${MODERATION}/${container}`)
   return Array.isArray(result?.data) ? result.data as SettingsEntry[] : []
 }
 
@@ -100,17 +104,17 @@ export async function applySafetyChoices(user: User, choices: SafetyChoices) {
   const resourceUri = existing?.['@id'] ?? existing?.id
   if (typeof resourceUri === 'string') {
     if (existing?.value !== value) {
-      await call(user, 'put', '/api/dashboard/settings', { resourceUri, data: { category: SENSITIVE_MEDIA_CATEGORY, value } })
+      await call(user, 'put', `${MODERATION}/preferences`, { resourceUri, data: { category: SENSITIVE_MEDIA_CATEGORY, value } })
     }
   } else {
-    await call(user, 'post', '/api/dashboard/settings/preferences', { data: { category: SENSITIVE_MEDIA_CATEGORY, value } })
+    await call(user, 'post', `${MODERATION}/preferences`, { data: { category: SENSITIVE_MEDIA_CATEGORY, value } })
   }
 
   const added: string[] = []
   if (choices.keywordFilters.length) {
     const toAdd = newKeywordFilters(choices.keywordFilters, await listSettings(user, 'filters'))
     for (const term of toAdd) {
-      await call(user, 'post', '/api/dashboard/settings/filters', { data: providerFilterFor(term) })
+      await call(user, 'post', `${MODERATION}/filters`, { data: providerFilterFor(term) })
       added.push(term)
     }
   }

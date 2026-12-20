@@ -185,8 +185,9 @@ services:
     environment:
       DB_URL: postgres://postgres:localpassword@pg:5432/memory
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
-      # The admin overview reads the sidecar's health.
+      # The admin overview reads the sidecar's health; onboarding asks it for follow suggestions.
       FEDIFY_SIDECAR_URL: ${FEDIFY_SIDECAR_URL:-http://fedify-sidecar:8080}
+      SIDECAR_TOKEN: ${SIDECAR_TOKEN:?Set SIDECAR_TOKEN in .env (same value as the sidecar stack)}
       API_PORT: 8794
       FRONTEND_URL: http://localhost:5173
       FIREHOSE_BRIDGE_SECRET: local-bridge-secret-123
