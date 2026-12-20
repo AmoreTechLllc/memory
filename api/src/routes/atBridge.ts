@@ -51,6 +51,7 @@ import type User from '../decorater/User'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import { createAtRecord, deleteAtRecord, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
+import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 
 type UnifiedFeedRow = {
@@ -97,6 +98,8 @@ type FeedItemType = 'post' | 'thread_summary'
 
 type UnifiedFeedResponseItem = Omit<UnifiedFeedRow, 'feedSortAt'> & {
   type: FeedItemType
+  /** Media of a post made in Memory: the processed copy once the Pod has it, else the uploaded file. */
+  media?: FeedMediaItem[]
 }
 
 type ThreadContextResponse = {
@@ -281,6 +284,30 @@ function mapFeedItemType(row: UnifiedFeedRow): FeedItemType {
 
   const replyCount = typeof row.threadReplyCount === 'number' ? row.threadReplyCount : 0
   return replyCount >= 6 ? 'thread_summary' : 'post'
+}
+
+/**
+ * Adds the media of posts made in Memory (rows from the posts table, which carry an author id), and starts
+ * reading back from their authors' Pods any media not marked processed yet, without waiting for it.
+ */
+export async function attachLocalPostMedia(items: UnifiedFeedResponseItem[]): Promise<UnifiedFeedResponseItem[]> {
+  const localIds = items
+    .filter(item => item.source === 'activitypods' && item.authorId != null)
+    .map(item => item.id)
+  if (localIds.length === 0) return items
+  let mediaByPost = new Map<number, FeedMediaItem[]>()
+  try {
+    mediaByPost = await loadLocalPostMedia(localIds)
+  } catch (error) {
+    console.warn('[AT Bridge] Local post media unavailable:', error)
+    return items
+  }
+  void refreshPendingPostMedia(localIds)
+  return items.map(item => {
+    if (item.source !== 'activitypods' || item.authorId == null) return item
+    const media = mediaByPost.get(item.id)
+    return media && media.length > 0 ? { ...item, hasMedia: true, media } : item
+  })
 }
 
 function mapFeedItemForResponse(row: UnifiedFeedRow): UnifiedFeedResponseItem {
@@ -2004,7 +2031,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           console.warn('[AT Bridge] Thread metrics unavailable for feed response:', error)
         }
 
-        const finalOutput = applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse)
+        const finalOutput = await attachLocalPostMedia(
+          applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse),
+        )
         const nextCursor = useCursorPaging && hasMore && cursorRow
           ? encodeFeedCursor(cursorRow)
           : null
@@ -2144,7 +2173,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           : null
 
         const visibleRoot = rootRow && !isRowHiddenForViewer(rootRow as UnifiedFeedRow, moderationState)
-          ? mapFeedItemForResponse(rootRow as UnifiedFeedRow)
+          ? (await attachLocalPostMedia([mapFeedItemForResponse(rootRow as UnifiedFeedRow)]))[0]
           : null
 
         const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri], moderationState)
@@ -2153,7 +2182,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const response: ThreadContextResponse = {
           rootUri: normalizedRootUri,
           root: visibleRoot,
-          items: applyViewerThreadMetrics(visiblePage, metricsByRootUri).map(mapFeedItemForResponse),
+          items: await attachLocalPostMedia(
+            applyViewerThreadMetrics(visiblePage, metricsByRootUri).map(mapFeedItemForResponse),
+          ),
           nextCursor,
           hasMore,
           replyCount: threadMetrics.replyCount,
