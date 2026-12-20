@@ -118,6 +118,11 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'onboarding.podSessionExpired': 'Your Pod session has ended. Sign in again',
     'onboarding.providerUnavailable': 'Your Pod provider did not answer. Try again in a few minutes',
     'onboarding.suggestionsUnavailable': 'Suggestions are not available right now. Try again in a moment.',
+    'starterPacks.notFound': 'This starter pack is not available',
+    'starterPacks.invalid': 'Some of these starter pack details are not valid',
+    'starterPacks.busy': 'This starter pack is being changed. Try again in a moment',
+    'starterPacks.rateLimited': 'Too many starter pack changes for now. Try again later',
+    'starterPacks.tryAgain': 'This starter pack cannot be loaded right now. Try again in a moment',
   },
   es: {
     'common.mustBeSignedIn': 'Debes iniciar sesión para hacer eso',
@@ -231,6 +236,11 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'onboarding.podSessionExpired': 'Tu sesión del Pod terminó. Vuelve a iniciar sesión',
     'onboarding.providerUnavailable': 'Tu proveedor de Pod no respondió. Inténtalo en unos minutos',
     'onboarding.suggestionsUnavailable': 'Las sugerencias no están disponibles ahora. Inténtalo de nuevo en un momento.',
+    'starterPacks.notFound': 'Este paquete de inicio no está disponible',
+    'starterPacks.invalid': 'Algunos datos de este paquete de inicio no son válidos',
+    'starterPacks.busy': 'Este paquete de inicio se está cambiando. Inténtalo en un momento',
+    'starterPacks.rateLimited': 'Demasiados cambios en paquetes de inicio por ahora. Inténtalo más tarde',
+    'starterPacks.tryAgain': 'Este paquete de inicio no se puede cargar ahora. Inténtalo en un momento',
   },
 }
 
