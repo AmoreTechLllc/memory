@@ -54,6 +54,7 @@ const protectedRoutes = new Elysia({ aot: false })
   .use(adminPlugin)
   .use(myDataPlugin)
   .use(onboardingPlugin)
+  .use(starterPacksPlugin)
 
 const apiRoutes = new Elysia({ aot: false, prefix: API_PREFIX })
   .use(publicRoutes)
