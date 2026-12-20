@@ -70,8 +70,7 @@ const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public'
     if (contentLengthHeader) {
       const contentLength = Number.parseInt(contentLengthHeader, 10)
       if (Number.isFinite(contentLength) && contentLength > MAX_WEBHOOK_BODY_BYTES) {
-        set.status = 413
-        return translate(locale, 'activitypods.webhooks.payloadTooLarge')
+        return ignoredNotification('too large')
       }
     }
 
@@ -100,8 +99,7 @@ const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public'
           : null
 
     if (!parsedBody) {
-      set.status = 400
-      return translate(locale, 'activitypods.webhooks.invalidPayload')
+      return ignoredNotification('unreadable')
     }
 
     const result = await recordNotificationDelivery(userId, parsedBody)
@@ -127,6 +125,7 @@ const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public'
       200: t.Object({
         duplicate: t.Boolean(),
         received: t.Boolean(),
+        ignored: t.Optional(t.Boolean()),
       }),
       400: t.String(),
       401: t.String(),
@@ -158,4 +157,14 @@ async function readTextWithin(request: Request, maxBytes: number): Promise<strin
     return null
   }
   return new TextDecoder().decode(Buffer.concat(chunks))
+}
+
+/**
+ * The Pod deletes a webhook channel the first time it answers 4xx, so a notification that came from the user's own
+ * channel (its signature was checked) but cannot be read is acknowledged and dropped, never refused: refusing it
+ * would silently stop every later notification. Unknown users and bad signatures still answer 4xx.
+ */
+function ignoredNotification(reason: string) {
+  console.warn(`[InboxWebhook] ignored a notification that could not be read (${reason})`)
+  return { duplicate: false, received: false, ignored: true }
 }

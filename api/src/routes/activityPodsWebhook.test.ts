@@ -32,9 +32,17 @@ integration('a Pod notification sent as application/ld+json is recorded', async 
       .where(and(eq(notifications.userId, user.id), eq(notifications.activityType, 'Undo')))
     expect(rows.length).toBe(1)
 
-    // Not a JSON object, or past the size limit: refused.
-    expect((await plugin.handle(url('[1,2]', 'application/ld+json'))).status).toBe(400)
-    expect((await plugin.handle(url(`{"x":"${'a'.repeat(210_000)}"}`, 'application/ld+json'))).status).toBe(400)
+    // Not a JSON object, or past the size limit: acknowledged and dropped, never a 4xx, because the Pod deletes
+    // the channel on its first 4xx and every later notification would be lost.
+    for (const body of ['[1,2]', `{"x":"${'a'.repeat(210_000)}"}`]) {
+      const ignored = await plugin.handle(url(body, 'application/ld+json'))
+      expect(ignored.status).toBe(200)
+      expect(await ignored.json()).toEqual({ duplicate: false, received: false, ignored: true })
+    }
+    // A wrong signature still answers 401.
+    const forged = new Request(`http://localhost/activitypods/webhooks/inbox/${user.id}?signature=${'0'.repeat(64)}`,
+      { method: 'POST', headers: { 'content-type': 'application/ld+json' }, body: JSON.stringify(activity) })
+    expect((await plugin.handle(forged)).status).toBe(401)
   } finally {
     await db.delete(notifications).where(eq(notifications.userId, user.id))
     await db.delete(users).where(eq(users.id, user.id))
