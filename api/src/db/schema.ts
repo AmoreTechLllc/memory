@@ -263,6 +263,8 @@ export const viewerRelationshipCache = table('viewer_relationship_cache', {
 export const onboardingPreferences = table('onboarding_preferences', {
   userId: integer('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
   interests: text('interests').array().notNull().default(sql`'{}'::text[]`),
+  /** Interests whose hashtags the Pod has followed, so a failed or later-consented follow is tried again. */
+  followedInterests: text('followed_interests').array().notNull().default(sql`'{}'::text[]`),
   language: varchar('language', { length: 35 }).notNull().default('en'),
   regions: text('regions').array().notNull().default(sql`'{}'::text[]`),
   notifications: jsonb('notifications').notNull(),

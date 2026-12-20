@@ -53,10 +53,21 @@ afterAll(async () => {
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52])
 
+// Built by hand, as browsers and curl send it: Bun drops a part's type when it serialises its own FormData.
 const upload = (token: string, kind: string, bytes: Uint8Array, type: string) => {
-  const form = new FormData()
-  form.append('file', new File([bytes], 'picture', { type }))
-  return app.handle(new Request(`http://localhost/profile/images/${kind}`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: form }))
+  const boundary = 'memory-test-boundary'
+  const head = new TextEncoder().encode(
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="picture.png"\r\nContent-Type: ${type}\r\n\r\n`)
+  const tail = new TextEncoder().encode(`\r\n--${boundary}--\r\n`)
+  const body = new Uint8Array(head.length + bytes.length + tail.length)
+  body.set(head, 0)
+  body.set(bytes, head.length)
+  body.set(tail, head.length + bytes.length)
+  return app.handle(new Request(`http://localhost/profile/images/${kind}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': `multipart/form-data; boundary=${boundary}` },
+    body,
+  }))
 }
 
 integration('sets the photo and header on the public actor through the Pod', async () => {
@@ -77,6 +88,7 @@ integration('sets the photo and header on the public actor through the Pod', asy
 
   // Only real still images, and only the two pictures.
   expect((await upload(token, 'icon', new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'image/png')).status).toBe(415)
+  expect((await upload(token, 'icon', new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'image/svg+xml')).status).toBe(415)
   expect((await upload(token, 'attachment', PNG, 'image/png')).status).toBe(404)
   expect(uploads).toHaveLength(2)
 })

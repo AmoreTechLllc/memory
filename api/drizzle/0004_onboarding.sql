@@ -1,6 +1,7 @@
 CREATE TABLE "onboarding_preferences" (
 	"user_id" integer PRIMARY KEY NOT NULL,
 	"interests" text[] DEFAULT '{}'::text[] NOT NULL,
+	"followed_interests" text[] DEFAULT '{}'::text[] NOT NULL,
 	"language" varchar(35) DEFAULT 'en' NOT NULL,
 	"regions" text[] DEFAULT '{}'::text[] NOT NULL,
 	"notifications" jsonb NOT NULL,

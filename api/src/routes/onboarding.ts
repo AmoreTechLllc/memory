@@ -139,24 +139,29 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
     } catch (error) {
       return invalid(set, locale, error)
     }
-    const before = await preferencesOf(user.userId)
     const values = { ...choices, updatedAt: new Date() }
-    const [row] = await db.insert(onboardingPreferences)
+    let [row] = await db.insert(onboardingPreferences)
       .values({ userId: user.userId, ...values })
       .onConflictDoUpdate({ target: onboardingPreferences.userId, set: values })
       .returning()
-    // Each newly picked interest is followed as its hashtags on the Pod. An interest dropped later keeps its
-    // tags followed: the person may have come to rely on them, and can unfollow a tag themselves.
-    // Only with the person's yes to following them (followInterestHashtags: true), asked when they pick interests.
-    const had = new Set(before?.interests ?? [])
-    const tags = body?.followInterestHashtags === true ? tagsForInterests(choices.interests.filter(id => !had.has(id))) : []
+    // Each picked interest is followed as its hashtags on the Pod, once: followedInterests keeps those the Pod
+    // took, so a failed follow, or a yes given after the interests were first saved, is tried on the next save.
+    // An interest dropped later keeps its tags followed: the person may have come to rely on them, and can
+    // unfollow a tag themselves. Only with the person's yes (followInterestHashtags: true), asked when they pick.
+    const followed = new Set(row.followedInterests ?? [])
+    const toFollow = body?.followInterestHashtags === true ? choices.interests.filter(id => !followed.has(id)) : []
+    const tags = tagsForInterests(toFollow)
     let hashtagsFollowed: boolean | null = null
     if (tags.length) {
       try {
         await followHashtags(user, tags)
         hashtagsFollowed = true
+        ;[row] = await db.update(onboardingPreferences)
+          .set({ followedInterests: [...new Set([...followed, ...toFollow])] })
+          .where(eq(onboardingPreferences.userId, user.userId))
+          .returning()
       } catch (error) {
-        // The choices are saved either way; the client can save again to retry the follows.
+        // The choices are saved either way; saving again with the yes retries the follows.
         if (providerFailure(error) === UNAVAILABLE) console.error('[onboarding] following interest hashtags failed', error)
         hashtagsFollowed = false
       }
@@ -164,7 +169,7 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
     return { ...publicPreferences(row), hashtagsFollowed }
   }, {
     ...signedIn,
-    detail: { description: 'Saves the account\'s app preferences: interests (ids from GET /onboarding/interests), language, regions (up to two), notifications, contentWarnings and reach. With followInterestHashtags: true, newly picked interests are followed as their hashtags on the Pod; hashtagsFollowed is false when the Pod did not take them (save again to retry) and null when there were none to follow. Errors: 400 INVALID_CHOICES.' },
+    detail: { description: 'Saves the account\'s app preferences: interests (ids from GET /onboarding/interests), language, regions (up to two), notifications, contentWarnings and reach (reach is kept for later: the Pod does not apply it yet). With followInterestHashtags: true, newly picked interests are followed as their hashtags on the Pod; hashtagsFollowed is false when the Pod did not take them (saving again with the yes retries them) and null when there were none to follow. Errors: 400 INVALID_CHOICES.' },
   })
   .put('/onboarding/safety', async ({ user, body, headers, set }: any) => {
     const locale = localeFromHeaders(headers)

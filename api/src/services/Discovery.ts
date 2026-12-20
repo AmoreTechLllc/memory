@@ -11,13 +11,8 @@ import ky from 'ky'
 
 // Read when used, so a deploy that changes them needs no code change and tests can point them at a stand-in.
 const sidecarBaseUrl = () => (process.env.FEDIFY_SIDECAR_URL || process.env.ACTIVITYPODS_SIDECAR_URL || '').replace(/\/+$/, '')
-const sidecarToken = () =>
-  process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN ||
-  process.env.SIDECAR_TOKEN ||
-  process.env.MEMORY_STORY_SIDECAR_TOKEN ||
-  process.env.ACTIVITYPODS_TOKEN ||
-  process.env.INTERNAL_API_TOKEN ||
-  ''
+// Only the sidecar's own token: never another service's secret sent to the sidecar's address.
+const sidecarToken = () => process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN || process.env.SIDECAR_TOKEN || ''
 const TIMEOUT_MS = 8000
 const MAX_TAGS = 200
 const MAX_TEXT = 500

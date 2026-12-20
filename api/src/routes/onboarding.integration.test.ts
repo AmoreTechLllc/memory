@@ -16,6 +16,7 @@ const calls: { auth: string | null, method: string, path: string, body: unknown 
 const podSettings: Record<string, Record<string, unknown>[]> = { preferences: [], filters: [] }
 let verified = false
 const followedTags: string[] = []
+let importFails = false
 const sidecarCalls: { auth: string | null, body: any }[] = []
 
 // A stand-in sidecar: its discovery index answers with one account on each protocol and one it should not keep.
@@ -65,8 +66,9 @@ const pod = enabled ? Bun.serve({
         podSettings.filters.push({ '@id': `${url.origin}/settings/f${podSettings.filters.length}`, ...body.data })
         return json({ data: body.data })
       case 'POST /api/dashboard/hashtags/follows/import':
+        if (importFails) return json({ name: 'MoleculerError', code: 503 }, 503)
         followedTags.push(...body.data.tags)
-        return json({ added: body.data.tags.length, total: followedTags.length })
+        return json({ data: { added: body.data.tags.length, total: followedTags.length } })
       case 'PUT /api/dashboard/settings': {
         const entry = podSettings.preferences.find(item => item['@id'] === body.resourceUri)
         if (entry) Object.assign(entry, body.data)
@@ -141,6 +143,13 @@ integration('onboarding end to end, with the provider holding the email proof an
   // Without the person's yes, no hashtag is followed.
   expect(await (await request('PUT', '/onboarding/preferences', me.token, { interests: ['wwe'] })).json()).toMatchObject({ interests: ['wwe'], hashtagsFollowed: null })
   expect(followedTags).toEqual([])
+  // A follow the Pod didn't take is tried again on the next save with the yes, as is a yes given later.
+  importFails = true
+  expect(await (await request('PUT', '/onboarding/preferences', me.token, { interests: ['wwe'], followInterestHashtags: true })).json()).toMatchObject({ hashtagsFollowed: false })
+  importFails = false
+  expect(await (await request('PUT', '/onboarding/preferences', me.token, { interests: ['wwe'], followInterestHashtags: true })).json()).toMatchObject({ hashtagsFollowed: true })
+  expect(followedTags).toEqual(expect.arrayContaining(['wwe']))
+  followedTags.length = 0
   const saved = await request('PUT', '/onboarding/preferences', me.token, { interests: ['music', 'MUSIC', 'tech'], language: 'es', regions: ['europe'], followInterestHashtags: true })
   expect(await saved.json()).toMatchObject({ interests: ['music', 'tech'], language: 'es', regions: ['europe'], completedAt: null, hashtagsFollowed: true })
   expect(followedTags).toEqual(expect.arrayContaining(['music', 'nowplaying', 'tech', 'technology']))

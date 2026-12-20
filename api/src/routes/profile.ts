@@ -134,8 +134,10 @@ const profilePlugin = new Elysia({ name: 'profile' })
       if (file.size <= 0 || file.size > MAX_PROFILE_IMAGE_BYTES) return fail(413, 'TOO_LARGE', 'profile.imageTooLarge')
 
       const bytes = await file.arrayBuffer()
-      // The bytes decide the type: a file named .png that is really something else is refused.
-      const mediaType = chooseMediaType(normalizeMediaType(file.type), sniffMediaType(new Uint8Array(bytes)))
+      // The bytes decide the type: only a recognised image is taken, and a declared type has to agree with it,
+      // so a file labelled image/png that is really something else (an SVG, HTML) is refused.
+      const sniffed = sniffMediaType(new Uint8Array(bytes))
+      const mediaType = sniffed ? chooseMediaType(normalizeMediaType(file.type), sniffed) : null
       if (!mediaType || !PROFILE_IMAGE_MEDIA_TYPES.test(mediaType)) return fail(415, 'UNSUPPORTED_TYPE', 'profile.imageUnsupported')
 
       let uploaded: { url: string, mediaType: string }

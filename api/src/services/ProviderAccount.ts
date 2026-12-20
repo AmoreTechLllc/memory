@@ -126,6 +126,6 @@ export async function followHashtags(user: User, tags: string[]) {
   if (!tags.length) return { added: 0 }
   const result = await call(user, 'post', '/api/dashboard/hashtags/follows/import', {
     data: { tags, options: { notify: false } },
-  }) as { added?: unknown } | undefined
-  return { added: typeof result?.added === 'number' ? result.added : 0 }
+  }) as { data?: { added?: unknown } } | undefined
+  return { added: typeof result?.data?.added === 'number' ? result.data.added : 0 }
 }

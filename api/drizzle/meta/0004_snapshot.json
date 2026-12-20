@@ -1,5 +1,5 @@
 {
-  "id": "93631f62-11a9-427b-97df-9953c9e7d822",
+  "id": "ee157d83-51a5-40e6-8874-d560de82dd29",
   "prevId": "f8c33a86-d2a0-4bae-92ca-aad7533e3b91",
   "version": "7",
   "dialect": "postgresql",
@@ -791,6 +791,13 @@
         },
         "interests": {
           "name": "interests",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::text[]"
+        },
+        "followed_interests": {
+          "name": "followed_interests",
           "type": "text[]",
           "primaryKey": false,
           "notNull": true,
