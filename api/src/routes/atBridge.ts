@@ -2209,7 +2209,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           )),
           nextCursor,
           hasMore,
-          replyCount: threadMetrics.replyCount,
+          // A remote root's origin may know more replies than Memory has: the larger total stands.
+          replyCount: visibleRoot && visibleRoot.authorId == null && typeof visibleRoot.threadReplyCount === 'number'
+            ? Math.max(threadMetrics.replyCount, visibleRoot.threadReplyCount)
+            : threadMetrics.replyCount,
           participantCount: threadMetrics.participantCount,
           lastActivityAt: threadMetrics.lastActivityAt,
         }

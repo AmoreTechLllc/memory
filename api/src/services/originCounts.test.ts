@@ -80,6 +80,12 @@ describe('origin counts in Memory', () => {
     ])
     expect(summary).toMatchObject({ threadReplyCount: 9, type: 'thread_summary' })
 
+    // A known boost group carries the origin's total, so a viewer's boost moves it by one from there.
+    const [boosted] = await attachOriginCounts([
+      { source: 'activitypods', authorId: null, objectUri: POST, repostCount: 1, repostGroup: { count: 1, actors: [{ actorId: 'a' }] } } as any,
+    ])
+    expect(boosted).toMatchObject({ repostCount: 3, repostGroup: { count: 3, actors: [{ actorId: 'a' }] } })
+
     // Memory's own posts keep Memory's counts.
     const [own] = await attachOriginCounts([
       { source: 'activitypods', authorId: 7, objectUri: POST, likeCount: 2, repostCount: 0, threadReplyCount: 0 },

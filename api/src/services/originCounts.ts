@@ -75,6 +75,7 @@ interface CountedItem {
   likeCount?: number | null
   repostCount?: number | null
   threadReplyCount?: number | null
+  repostGroup?: { count: number } | null
 }
 
 /**
@@ -107,10 +108,16 @@ export async function attachOriginCounts<T extends CountedItem>(items: T[]): Pro
   return items.map(item => {
     const reading = item.authorId == null && item.objectUri ? byUri.get(item.objectUri) : undefined
     if (!reading) return item
+    const repostCount = larger(item.repostCount, reading.repost) ?? item.repostCount
     return {
       ...item,
       likeCount: larger(item.likeCount, reading.like) ?? item.likeCount,
-      repostCount: larger(item.repostCount, reading.repost) ?? item.repostCount,
+      repostCount,
+      // The group's count is the total an app shows and changes by one when the viewer boosts or un-boosts:
+      // it carries the origin's total too, while its actors stay the boosts Memory knows.
+      ...(item.repostGroup && typeof repostCount === 'number' && repostCount > item.repostGroup.count
+        ? { repostGroup: { ...item.repostGroup, count: repostCount } }
+        : {}),
       threadReplyCount: larger(item.threadReplyCount, reading.reply) ?? item.threadReplyCount,
     }
   })
