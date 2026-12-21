@@ -133,3 +133,36 @@ export async function followHashtags(user: User, tags: string[]) {
   }) as { data?: { added?: unknown } } | undefined
   return { added: typeof result?.data?.added === 'number' ? result.data.added : 0 }
 }
+
+/** One saved feed, as Bluesky keeps it (savedFeedsPrefV2): a feed generator, a list, or the Following timeline. */
+export interface SavedFeed {
+  id: string
+  type: 'feed' | 'list' | 'timeline'
+  value: string
+  pinned: boolean
+}
+
+export type SavedFeedChange =
+  | { type: SavedFeed['type'], value: string, pinned: boolean }
+  | { type: SavedFeed['type'], value: string, remove: true }
+
+const SAVED_FEEDS = '/api/dashboard/feeds/saved'
+
+function savedFeedsOf(result: { data?: { items?: unknown } } | undefined): SavedFeed[] {
+  const items = Array.isArray(result?.data?.items) ? result.data.items as unknown[] : []
+  return items.filter((item): item is SavedFeed => {
+    const entry = item as Partial<SavedFeed> | null
+    return !!entry && typeof entry.id === 'string' && typeof entry.value === 'string' && typeof entry.pinned === 'boolean'
+      && (entry.type === 'feed' || entry.type === 'list' || entry.type === 'timeline')
+  })
+}
+
+/** The account's saved and pinned feeds, the same list a Bluesky app signed in to the Pod shows. */
+export async function getSavedFeeds(user: User): Promise<SavedFeed[]> {
+  return savedFeedsOf(await call<{ data?: { items?: unknown } }>(user, 'get', SAVED_FEEDS))
+}
+
+/** Saves, pins, unpins or removes one feed; the provider changes one feed at a time. */
+export async function changeSavedFeed(user: User, change: SavedFeedChange): Promise<SavedFeed[]> {
+  return savedFeedsOf(await call<{ data?: { items?: unknown } }>(user, 'post', SAVED_FEEDS, { data: change }))
+}
