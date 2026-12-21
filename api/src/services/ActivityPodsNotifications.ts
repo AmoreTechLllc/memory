@@ -885,21 +885,52 @@ export async function resolveInboxActivity(
  * Handles one Pod inbox notification: a direct message goes to chat, and a public post or boost from
  * someone else goes into the feed's remote posts. Best-effort: errors are logged, never thrown.
  */
-export async function processInboxNotification(userId: number, payload: Record<string, unknown>): Promise<void> {
+/**
+ * Handles one inbox notification: a direct message goes to chat, a post or boost from someone else into the
+ * feed. Answers whether it was handled; false when the activity could not be read (the Pod or its proxy may be
+ * down for a moment) or saving it failed, so the caller can let a later catch-up try it again.
+ */
+export async function processInboxNotification(userId: number, payload: Record<string, unknown>): Promise<boolean> {
   const recipientUser = await getUserById(userId)
-  if (!recipientUser?.webId) return
+  if (!recipientUser?.webId) return true
+  // A notification Memory can never read is done with; only a failed read is worth another try.
+  if (!isReadableInboxPayload(payload)) return true
   const activity = await resolveInboxActivity(recipientUser, payload)
-  if (!activity) return
+  if (!activity) return false
 
+  let handled = true
   await persistDirectMessage(recipientUser, activity).catch(err => {
+    handled = false
     console.error('[InboxWebhook] DM persist error:', err instanceof Error ? err.message : String(err))
   })
 
   // The user's own activities are already Memory's own posts.
-  if (extractUriString(activity.actor) === recipientUser.webId) return
+  if (extractUriString(activity.actor) === recipientUser.webId) return handled
   await ingestApRemoteActivities(activity).catch(err => {
+    handled = false
     console.error('[InboxWebhook] feed ingest error:', err instanceof Error ? err.message : String(err))
   })
+  return handled
+}
+
+/** True when the notification names an activity Memory could read: an Add of an embedded activity or of an http(s) URI. */
+export function isReadableInboxPayload(payload: Record<string, unknown>): boolean {
+  if (!toArrayValue(payload.type).some(t => t === 'Add')) return false
+  const rawObject = payload.object
+  if (rawObject && typeof rawObject === 'object' && !Array.isArray(rawObject)) {
+    return Boolean((rawObject as Record<string, unknown>).type)
+  }
+  const activityUri = extractUriString(rawObject)
+  return Boolean(activityUri && /^https?:\/\//i.test(activityUri) && activityUri.length <= 2048)
+}
+
+/**
+ * Forgets a recorded delivery whose notification could not be handled, so the inbox catch-up reads it again
+ * instead of skipping it as already seen.
+ */
+export async function forgetNotificationDelivery(userId: number, deliveryHash: string): Promise<void> {
+  await db.delete(notifications)
+    .where(and(eq(notifications.userId, userId), eq(notifications.deliveryHash, deliveryHash)))
 }
 
 export async function maybePersistDirectMessage(
@@ -1044,13 +1075,13 @@ export async function recordNotificationDelivery(userId: number, payload: Record
       publishedAt: publishedValue ? new Date(publishedValue) : null,
     })
 
-    return { duplicate: false }
+    return { duplicate: false, deliveryHash }
   } catch (error) {
     if (error instanceof Error && /notifications_delivery_hash_unique/.test(error.message)) {
-      return { duplicate: true }
+      return { duplicate: true, deliveryHash }
     }
     if (error instanceof Error && /duplicate key value/.test(error.message)) {
-      return { duplicate: true }
+      return { duplicate: true, deliveryHash }
     }
     throw error
   }

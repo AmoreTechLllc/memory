@@ -769,6 +769,9 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
         body: JSON.stringify({ content }),
       })
       if (owner !== session) return false
+      // The edited item may live outside the feed, in an expanded thread the component holds,
+      // so update it directly as well as every feed copy.
+      item.content = updated.content
       for (const candidate of unifiedFeed.value) {
         if (candidate.source === 'activitypods' && candidate.objectUri === item.objectUri) {
           candidate.content = updated.content

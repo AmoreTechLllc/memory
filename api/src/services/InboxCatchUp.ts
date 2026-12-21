@@ -17,6 +17,7 @@ import {
   getInboxTopicUri,
   getMemoryAppStatus,
   ensureMemoryInboxWebhook,
+  forgetNotificationDelivery,
   getUserById,
   processInboxNotification,
   recordNotificationDelivery,
@@ -24,8 +25,12 @@ import {
 
 const MAX_ITEMS = 40
 const MIN_INTERVAL_MS = 5 * 60_000
+// An item that can't be handled is tried again on later catch-ups, up to this many times, then left recorded.
+const MAX_ATTEMPTS = 5
+const MAX_TRACKED_FAILURES = 10_000
 const lastRunByUser = new Map<number, number>()
 const running = new Set<number>()
+const failedAttempts = new Map<string, number>()
 
 export interface CatchUpResult {
   seen: number
@@ -52,8 +57,7 @@ export async function catchUpInbox(userId: number, options: { force?: boolean } 
       const payload = { type: 'Add', object: uri, target: inboxUri }
       const result = await recordNotificationDelivery(userId, payload)
       if (result.duplicate) continue
-      await processInboxNotification(userId, payload)
-      processed += 1
+      if (await handleOrRelease(userId, uri, payload, result.deliveryHash)) processed += 1
     }
     if (processed > 0) console.info(`[InboxCatchUp] handled ${processed} inbox item(s) Memory had missed`, { userId })
     return { seen: itemUris.length, processed }
@@ -92,6 +96,45 @@ export async function maintainInboxSubscription(userId: number, token: string): 
   }
 }
 
+/**
+ * Handles one recorded item. When it can't be handled yet (the Pod or its proxy failed for a moment), its record
+ * is removed so a later catch-up reads it again, up to MAX_ATTEMPTS times.
+ */
+export async function handleOrRelease(
+  userId: number,
+  uri: string,
+  payload: Record<string, unknown>,
+  deliveryHash: string,
+): Promise<boolean> {
+  const key = `${userId} ${uri}`
+  const handled = await processInboxNotification(userId, payload).catch(error => {
+    console.warn('[InboxCatchUp] could not handle an inbox item', {
+      userId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return false
+  })
+  if (handled) {
+    failedAttempts.delete(key)
+    return true
+  }
+  const attempts = (failedAttempts.get(key) ?? 0) + 1
+  if (attempts >= MAX_ATTEMPTS) {
+    failedAttempts.delete(key)
+    console.warn('[InboxCatchUp] giving up on an inbox item after repeated failures', { userId, attempts })
+    return false
+  }
+  if (failedAttempts.size >= MAX_TRACKED_FAILURES) failedAttempts.delete(failedAttempts.keys().next().value!)
+  failedAttempts.set(key, attempts)
+  await forgetNotificationDelivery(userId, deliveryHash).catch(error => {
+    console.warn('[InboxCatchUp] could not release a failed inbox item for retry', {
+      userId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  })
+  return false
+}
+
 async function alreadyRecorded(userId: number, objectUri: string): Promise<boolean> {
   const [row] = await db
     .select({ id: notifications.id })
@@ -110,4 +153,5 @@ export function readInboxItemUris(user: SelectUsers, token: string, inboxUri: st
 export function resetCatchUpState(): void {
   lastRunByUser.clear()
   running.clear()
+  failedAttempts.clear()
 }

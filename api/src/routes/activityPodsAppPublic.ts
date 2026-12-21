@@ -2,7 +2,8 @@ import Elysia, { t } from 'elysia'
 import { applyLocaleHeaders, localeFromHeaders, translate } from '../i18n'
 import { buildOidcClientDocument, isSolidOidcContextRequest } from '../services/oidcClientDocument'
 import { ACCESS_NEEDS_VERSION } from '../services/accessNeeds'
-import { getAccessNeedDocument, getFrontendRegistrationCallbackUrl, getMemoryAppUri, getMemoryApplicationDocument, getRequiredAccessNeedGroupDocument, getUserById, processInboxNotification, recordNotificationDelivery, verifyWebhookTarget } from '../services/ActivityPodsNotifications'
+import { getAccessNeedDocument, getFrontendRegistrationCallbackUrl, getMemoryAppUri, getMemoryApplicationDocument, getRequiredAccessNeedGroupDocument, getUserById, recordNotificationDelivery, verifyWebhookTarget } from '../services/ActivityPodsNotifications'
+import { handleOrRelease } from '../services/InboxCatchUp'
 
 const MAX_WEBHOOK_BODY_BYTES = 200_000
 
@@ -106,8 +107,10 @@ const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public'
 
     // Best-effort, after recording and without holding up the Pod: a direct message goes to chat, a public
     // post or boost from someone else goes into the feed.
+    // One that can't be handled yet is released, so the inbox catch-up reads it again later.
     if (!result.duplicate) {
-      processInboxNotification(userId, parsedBody).catch(err => {
+      const objectUri = typeof parsedBody.object === 'string' ? parsedBody.object : ''
+      handleOrRelease(userId, objectUri, parsedBody, result.deliveryHash).catch(err => {
         console.error('[InboxWebhook] processing error:', err instanceof Error ? err.message : String(err))
       })
     }
