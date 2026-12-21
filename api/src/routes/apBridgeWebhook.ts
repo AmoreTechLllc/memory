@@ -20,6 +20,7 @@
 
 import Elysia, { t } from 'elysia'
 import { ingestApRemoteActivities } from '../services/ApRemoteIngestionService'
+import { parseOriginCountsHeader } from '../services/originCounts'
 import crypto from 'crypto'
 
 function safeCompare(a: string, b: string): boolean {
@@ -45,9 +46,11 @@ const apBridgeWebhookPlugin = new Elysia({ name: 'ap-bridge-webhook', prefix: '/
       }
 
       const sourceRelay = headers['x-source-relay'] as string | undefined
+      // Set only by the sidecar, which read them from the post's origin with the post.
+      const originCounts = parseOriginCountsHeader(headers['x-origin-counts'])
 
       try {
-        const result = await ingestApRemoteActivities(body, sourceRelay)
+        const result = await ingestApRemoteActivities(body, sourceRelay, { originCounts })
         return { received: true, ...result }
       } catch (err) {
         console.error('[ApBridgeWebhook] Ingestion error:', err)

@@ -26,6 +26,7 @@ import { eq, and, sql, isNull, isNotNull } from 'drizzle-orm'
 import crypto from 'crypto'
 import { secureFetch } from '../utils/secureFetch'
 import { isPublicHttpUrl } from '../utils/urlGuards'
+import { recordOriginCounts, type OriginCounts } from './originCounts'
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -432,6 +433,7 @@ async function ingestSingleActivity(
   activity: Record<string, unknown>,
   sourceRelayUri?: string,
   fromOrigin = false,
+  originCounts?: OriginCounts | null,
 ): Promise<boolean | 'queued'> {
   const editing = activity['type'] === 'Update'
   if (editing || activity['type'] === 'Delete') {
@@ -551,6 +553,8 @@ async function ingestSingleActivity(
     }
   }
   await recordAnnounceActivity(activity, objectId, sourceRelayUri)
+  // The counts the post's own server states, read with the post (relay or conversation backfill).
+  if (originCounts) await recordOriginCounts(objectId, authorWebId, originCounts).catch(() => undefined)
   // Fire-and-forget: refresh actor profile cache in the background.
   cacheApActorIfStale(authorWebId).catch(() => undefined)
   return true
@@ -563,6 +567,7 @@ async function ingestSingleActivity(
 export async function ingestApRemoteActivities(
   payload: unknown,
   sourceRelayUri?: string,
+  options: { originCounts?: OriginCounts | null } = {},
 ): Promise<ApIngestResult> {
   const result: ApIngestResult = { ingested: 0, skipped: 0, errors: 0 }
 
@@ -579,6 +584,9 @@ export async function ingestApRemoteActivities(
       const inserted = await ingestSingleActivity(
         raw as Record<string, unknown>,
         sourceRelayUri,
+        false,
+        // A reading belongs to the one post it was sent with, never to a batch.
+        Array.isArray(payload) ? null : options.originCounts,
       )
       if (inserted === 'queued') {
         result.queued = (result.queued ?? 0) + 1

@@ -54,6 +54,8 @@ import { createAtRecord, deleteAtRecord, newTid, ownRecordUri, parseAtRecordUri,
 import ActivityPod from '../services/ActivityPod'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
+import { attachOriginCounts } from '../services/originCounts'
+import { requestConversationRefresh } from '../services/conversationRefresh'
 
 type UnifiedFeedRow = {
   id: number
@@ -309,6 +311,15 @@ export async function attachLocalPostMedia(items: UnifiedFeedResponseItem[]): Pr
     const media = mediaByPost.get(item.id)
     return media && media.length > 0 ? { ...item, hasMedia: true, media } : item
   })
+}
+
+/**
+ * Remote posts with their origin's counts (the larger of Memory's and the origin's), classified again
+ * afterwards: a remote first post can pass the thread-summary threshold only by its origin's reply count.
+ */
+export async function withOriginCounts(items: UnifiedFeedResponseItem[]): Promise<UnifiedFeedResponseItem[]> {
+  const counted = await attachOriginCounts(items)
+  return counted.map(item => ({ ...item, type: mapFeedItemType(item as UnifiedFeedRow) }))
 }
 
 function mapFeedItemForResponse(row: UnifiedFeedRow): UnifiedFeedResponseItem {
@@ -2036,9 +2047,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           console.warn('[AT Bridge] Thread metrics unavailable for feed response:', error)
         }
 
-        const finalOutput = await attachLocalPostMedia(
+        const finalOutput = await withOriginCounts(await attachLocalPostMedia(
           applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse),
-        )
+        ))
         const nextCursor = useCursorPaging && hasMore && cursorRow
           ? encodeFeedCursor(cursorRow)
           : null
@@ -2109,6 +2120,12 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           )
           .limit(1)
 
+        // A remote ActivityPub thread (or one Memory hasn't seen): have the sidecar read it again from
+        // its origin, replies and counts included. They show on the next read; this read doesn't wait.
+        if (!threadCursor && (!rootRow || (rootRow.source === 'activitypods' && rootRow.authorId == null))) {
+          requestConversationRefresh(normalizedRootUri)
+        }
+
         const moderationState = await safeResolveViewerModerationState(user, 'thread')
 
         const visibleRows: UnifiedFeedRow[] = []
@@ -2178,7 +2195,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           : null
 
         const visibleRoot = rootRow && !isRowHiddenForViewer(rootRow as UnifiedFeedRow, moderationState)
-          ? (await attachLocalPostMedia([mapFeedItemForResponse(rootRow as UnifiedFeedRow)]))[0]
+          ? (await withOriginCounts(await attachLocalPostMedia([mapFeedItemForResponse(rootRow as UnifiedFeedRow)])))[0]
           : null
 
         const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri], moderationState)
@@ -2187,12 +2204,15 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const response: ThreadContextResponse = {
           rootUri: normalizedRootUri,
           root: visibleRoot,
-          items: await attachLocalPostMedia(
+          items: await withOriginCounts(await attachLocalPostMedia(
             applyViewerThreadMetrics(visiblePage, metricsByRootUri).map(mapFeedItemForResponse),
-          ),
+          )),
           nextCursor,
           hasMore,
-          replyCount: threadMetrics.replyCount,
+          // A remote root's origin may know more replies than Memory has: the larger total stands.
+          replyCount: visibleRoot && visibleRoot.authorId == null && typeof visibleRoot.threadReplyCount === 'number'
+            ? Math.max(threadMetrics.replyCount, visibleRoot.threadReplyCount)
+            : threadMetrics.replyCount,
           participantCount: threadMetrics.participantCount,
           lastActivityAt: threadMetrics.lastActivityAt,
         }
