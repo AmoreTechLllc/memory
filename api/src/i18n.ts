@@ -129,6 +129,9 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'starterPacks.busy': 'This starter pack is being changed. Try again in a moment',
     'starterPacks.rateLimited': 'Too many starter pack changes for now. Try again later',
     'starterPacks.tryAgain': 'This starter pack cannot be loaded right now. Try again in a moment',
+    'savedFeeds.invalid': 'That is not a feed that can be pinned',
+    'savedFeeds.noAtprotoAccount': 'Pinned feeds need the Bluesky side of your account, which is not set up yet',
+    'savedFeeds.tryAgain': 'Your pinned feeds cannot be changed right now. Try again in a moment',
   },
   es: {
     'common.mustBeSignedIn': 'Debes iniciar sesión para hacer eso',
@@ -253,6 +256,9 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'starterPacks.busy': 'Este paquete de inicio se está cambiando. Inténtalo en un momento',
     'starterPacks.rateLimited': 'Demasiados cambios en paquetes de inicio por ahora. Inténtalo más tarde',
     'starterPacks.tryAgain': 'Este paquete de inicio no se puede cargar ahora. Inténtalo en un momento',
+    'savedFeeds.invalid': 'Ese no es un feed que se pueda fijar',
+    'savedFeeds.noAtprotoAccount': 'Los feeds fijados necesitan la parte de Bluesky de tu cuenta, que aún no está lista',
+    'savedFeeds.tryAgain': 'Tus feeds fijados no se pueden cambiar ahora. Inténtalo en un momento',
   },
 }
 
