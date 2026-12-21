@@ -4,7 +4,7 @@ import { db } from '../db/client'
 import { users } from '../db/schema'
 import setupPlugin from './setup'
 import User from '../decorater/User'
-import { getTokenObject } from '../services/jwt'
+import { expiresAtOf, getTokenObject } from '../services/jwt'
 import { syncAtprotoIdentity } from '../services/WebIdProfileService'
 import { localeFromHeaders, translate } from '../i18n'
 import { toPublicUser } from '../services/PodTokenService'
@@ -180,8 +180,10 @@ const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
       const tokenObject = getTokenObject(new User(dbUser))
       const token = await jwt.sign(tokenObject)
 
+      // Same session shape as /signin, so every frontend knows when the session ends.
       return {
         token,
+        expiresAt: expiresAtOf(token),
         user: toPublicUser(dbUser)
       }
     } catch (e) {

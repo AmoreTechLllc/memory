@@ -86,3 +86,22 @@ describe('Memory application documents', () => {
     }
   })
 })
+
+describe('Memory application redirect addresses', () => {
+  test('list every frontend, like the Solid-OIDC client document', () => {
+    const saved = { FRONTEND_URL: process.env.FRONTEND_URL, FRONTEND_URLS: process.env.FRONTEND_URLS }
+    process.env.FRONTEND_URL = 'https://memory.example'
+    process.env.FRONTEND_URLS = 'https://paper.example/'
+    try {
+      const document = getMemoryApplicationDocument()
+      expect(document['oidc:redirect_uris']).toContain('https://memory.example/auth/callback')
+      expect(document['oidc:redirect_uris']).toContain('https://paper.example/auth/callback')
+      expect(document['oidc:post_logout_redirect_uris']).toContain('https://paper.example')
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
+})
