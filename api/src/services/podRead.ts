@@ -6,7 +6,8 @@ import ky, { type KyResponse, type Options as KyOptions } from 'ky'
  * The session token is a Pod credential, so it is sent only to the account's own provider origin. A document
  * anywhere else is read through the account's own Pod proxy (its actor's `endpoints.proxyUrl`, the SemApps proxy):
  * the Pod signs the request as the account, and its remote reads go through the sidecar, which applies domain
- * blocks and rate limits. Redirects are refused on both paths, so the token can't be carried off-origin by one.
+ * blocks and rate limits. Redirects are not followed on either path (redirect: 'manual', and ky rejects the 3xx it gets back), so the token
+ * can't be carried off-origin by one.
  */
 
 const PROXY_CACHE_TTL_MS = 5 * 60_000
@@ -58,7 +59,7 @@ export async function accountProxyUrl(account: AccountReadContext, options: Pick
     headers: { Authorization: `Bearer ${account.token}`, Accept: 'application/activity+json, application/ld+json;q=0.9' },
     timeout: options.timeout ?? 10_000,
     retry: options.retry ?? 1,
-    redirect: 'error',
+    redirect: 'manual',
   }).json<Record<string, unknown>>()
 
   const endpoints = actor && typeof actor === 'object' ? (actor.endpoints ?? actor['as:endpoints']) : null
@@ -93,7 +94,7 @@ export async function readAsAccount(account: AccountReadContext, url: string, op
   const headers = { Authorization: `Bearer ${account.token}`, Accept: options.accept }
 
   if (targetOrigin === ownOrigin) {
-    return ky.get(url, { headers, timeout: options.timeout ?? 10_000, retry: options.retry ?? 1, redirect: 'error' })
+    return ky.get(url, { headers, timeout: options.timeout ?? 10_000, retry: options.retry ?? 1, redirect: 'manual' })
   }
 
   const form = new FormData()
@@ -106,7 +107,7 @@ export async function readAsAccount(account: AccountReadContext, url: string, op
     timeout: options.timeout ?? 10_000,
     // POST is not retried by ky by default; the proxy read is a GET, so it is safe to retry with the same limits.
     retry: options.retry ?? 1,
-    redirect: 'error',
+    redirect: 'manual',
   })
 }
 
