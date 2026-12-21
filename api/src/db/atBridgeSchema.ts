@@ -267,6 +267,15 @@ export const apRemotePosts = table('ap_remote_posts', {
    * / FEP-e232 `quote` field).  NULL for non-quote posts.
    */
   quotedPostUri: varchar('quoted_post_uri', { length: 3072 }),
+
+  /**
+   * Counts the post's own server states for it (likes, boosts, replies), as the sidecar last read them
+   * from the origin. The origin is the source of truth; NULL until a reading arrives.
+   */
+  originLikeCount: integer('origin_like_count'),
+  originRepostCount: integer('origin_repost_count'),
+  originReplyCount: integer('origin_reply_count'),
+  originCountsAt: timestamp('origin_counts_at', { withTimezone: true }),
 })
 
 // ---------------------------------------------------------------------------

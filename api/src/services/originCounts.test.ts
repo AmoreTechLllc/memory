@@ -1,0 +1,91 @@
+import { afterAll, describe, expect, it, test } from 'bun:test'
+import { eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { apRemotePosts } from '../db/atBridgeSchema'
+import { attachOriginCounts, parseOriginCountsHeader, recordOriginCounts } from './originCounts'
+import { ingestApRemoteActivities } from './ApRemoteIngestionService'
+
+const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
+const PUBLIC = 'https://www.w3.org/ns/activitystreams#Public'
+const suffix = Math.random().toString(36).slice(2)
+const AUTHOR = `https://origin-${suffix}.example/users/alice`
+const POST = `https://origin-${suffix}.example/users/alice/statuses/1`
+
+describe('parseOriginCountsHeader', () => {
+  const now = new Date('2026-12-21T12:00:00Z')
+
+  it('reads whole, non-negative counts and the reading time', () => {
+    expect(parseOriginCountsHeader('{"likeCount":3,"repostCount":1,"replyCount":0,"readAt":"2026-12-21T11:00:00Z"}', now)).toEqual({
+      likeCount: 3, repostCount: 1, replyCount: 0, readAt: new Date('2026-12-21T11:00:00Z'),
+    })
+  })
+
+  it('drops what it cannot trust instead of guessing', () => {
+    expect(parseOriginCountsHeader(undefined, now)).toBeNull()
+    expect(parseOriginCountsHeader('not json', now)).toBeNull()
+    expect(parseOriginCountsHeader('[1,2]', now)).toBeNull()
+    expect(parseOriginCountsHeader('{"likeCount":-1,"repostCount":1.5,"replyCount":"9"}', now)).toBeNull()
+    expect(parseOriginCountsHeader(`{"likeCount":1,"pad":"${'x'.repeat(600)}"}`, now)).toBeNull()
+    expect(parseOriginCountsHeader('{"likeCount":2000000000}', now)).toBeNull()
+  })
+
+  it('takes a missing or future reading time as now, so it cannot block later readings', () => {
+    expect(parseOriginCountsHeader('{"likeCount":1}', now)?.readAt).toEqual(now)
+    expect(parseOriginCountsHeader('{"likeCount":1,"readAt":"2030-01-01T00:00:00Z"}', now)?.readAt).toEqual(now)
+  })
+})
+
+describe('origin counts in Memory', () => {
+  afterAll(async () => {
+    if (process.env.MEMORY_REPOST_DB_TEST === 'true') {
+      await db.delete(apRemotePosts).where(eq(apRemotePosts.authorWebId, AUTHOR))
+    }
+  })
+
+  integration('stores the counts sent with a post, keeps the newest, and shows the larger of Memory\'s and the origin\'s', async () => {
+    const create = {
+      id: `urn:fedify-sidecar:origin-fetch:${suffix}`,
+      type: 'Create',
+      actor: AUTHOR,
+      to: [PUBLIC],
+      object: { id: POST, type: 'Note', attributedTo: AUTHOR, to: [PUBLIC], content: '<p>hi</p>', published: '2026-12-20T00:00:00Z' },
+    }
+    const first = await ingestApRemoteActivities(create, undefined, {
+      originCounts: { likeCount: 12, repostCount: 3, replyCount: 4, readAt: new Date('2026-12-21T10:00:00Z') },
+    })
+    expect(first.ingested).toBe(1)
+
+    // The same post again, read later: its counts move on although its content didn't.
+    await ingestApRemoteActivities(create, undefined, {
+      originCounts: { likeCount: 15, readAt: new Date('2026-12-21T11:00:00Z') },
+    })
+    // An older reading arriving late changes nothing.
+    await recordOriginCounts(POST, AUTHOR, { likeCount: 1, repostCount: 0, readAt: new Date('2026-12-21T09:00:00Z') })
+    // Someone else can't set the counts of alice's post.
+    await recordOriginCounts(POST, 'https://evil.example/users/mallory', { likeCount: 999, readAt: new Date('2026-12-21T12:00:00Z') })
+
+    const [row] = await db.select().from(apRemotePosts).where(eq(apRemotePosts.objectUri, POST))
+    expect(row).toMatchObject({ originLikeCount: 15, originRepostCount: 3, originReplyCount: 4 })
+
+    const [shown] = await attachOriginCounts([
+      { source: 'activitypods', authorId: null, objectUri: POST, likeCount: 20, repostCount: 0, threadReplyCount: null },
+    ])
+    expect(shown).toMatchObject({ likeCount: 20, repostCount: 3, threadReplyCount: 4 })
+
+    // Memory's own posts keep Memory's counts.
+    const [own] = await attachOriginCounts([
+      { source: 'activitypods', authorId: 7, objectUri: POST, likeCount: 2, repostCount: 0, threadReplyCount: 0 },
+    ])
+    expect(own).toMatchObject({ likeCount: 2, repostCount: 0, threadReplyCount: 0 })
+  })
+
+  integration('ignores counts sent with a batch: a reading belongs to one post', async () => {
+    const other = `${POST}-batch`
+    const note = { id: other, type: 'Note', attributedTo: AUTHOR, to: [PUBLIC], content: '<p>batch</p>', published: '2026-12-20T00:00:00Z' }
+    await ingestApRemoteActivities([{ id: `${other}/a`, type: 'Create', actor: AUTHOR, to: [PUBLIC], object: note }], undefined, {
+      originCounts: { likeCount: 50, readAt: new Date('2026-12-21T10:00:00Z') },
+    })
+    const [row] = await db.select().from(apRemotePosts).where(eq(apRemotePosts.objectUri, other))
+    expect(row?.originLikeCount ?? null).toBeNull()
+  })
+})
