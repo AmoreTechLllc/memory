@@ -2,6 +2,7 @@ import { activityReceipt, engagementActivity, type EngagementKind } from './repo
 import ky, { type Options as KyOptions } from 'ky'
 import type { NoteCreateRequest, PodProviderSignInResponse } from '../types'
 import type User from '../decorater/User'
+import { readAsAccount } from './podRead'
 
 // ---------------------------------------------------------------------------
 // Retry / backoff helpers
@@ -628,15 +629,13 @@ export default abstract class ActivityPod {
       throw new Error('Blocked unsafe ActivityPub fetch URL')
     }
 
-    const response = await ky
-      .get(url, {
-        headers: {
-          Authorization: `Bearer ${user.token}`,
-          Accept: 'application/activity+json, application/ld+json, application/json;q=0.9'
-        },
-        retry: SAFE_RETRY,
-        timeout: DEFAULT_TIMEOUT
-      })
+    // The account's Pod session goes only to its own provider: anything elsewhere is read through its own Pod
+    // proxy (see podRead.ts), so a remote server never receives the session.
+    const response = await readAsAccount(
+      { token: user.token, webId: user.getWebId() },
+      url,
+      { accept: 'application/activity+json, application/ld+json, application/json;q=0.9', retry: 2, timeout: DEFAULT_TIMEOUT },
+    )
 
     const contentLength = Number.parseInt(response.headers.get('content-length') ?? '', 10)
     if (Number.isFinite(contentLength) && contentLength > MAX_ACTIVITYPUB_RESPONSE_BYTES) {

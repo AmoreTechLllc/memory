@@ -1,0 +1,188 @@
+import Elysia, { t } from 'elysia'
+import { apiError } from '../errors'
+import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
+import {
+  addMembers,
+  answerRequest,
+  createPack,
+  featuringMe,
+  getApproval,
+  getMine,
+  listMine,
+  listRequests,
+  MAX_PROFILE_ACCOUNTS,
+  packPeople,
+  ProfilesUnavailableError,
+  removeMe,
+  removeMembers,
+  removePack,
+  setApproval,
+  StarterPacksError,
+  updatePack,
+  viewPack,
+} from '../services/StarterPacks'
+import setupPlugin from './setup'
+import { signedIn } from './elysiaCompat'
+
+// The provider's error types, as the app reports them. Anything else is the provider being unavailable (502).
+const KNOWN: Record<number, { code: string, key: string }> = {
+  401: { code: 'POD_SESSION_EXPIRED', key: 'onboarding.podSessionExpired' },
+  404: { code: 'NOT_FOUND', key: 'starterPacks.notFound' },
+  409: { code: 'CONFLICT', key: 'starterPacks.busy' },
+  413: { code: 'TOO_LARGE', key: 'starterPacks.invalid' },
+  429: { code: 'RATE_LIMITED', key: 'starterPacks.rateLimited' },
+  503: { code: 'TRY_AGAIN', key: 'starterPacks.tryAgain' },
+}
+// Provider error types that name what went wrong more precisely than the status.
+const TYPES: Record<string, { code: string, key: string }> = {
+  STARTER_PACK_BLOCK_CHECK: { code: 'BLOCK_CHECK_UNAVAILABLE', key: 'starterPacks.tryAgain' },
+  STARTER_PACK_UNAVAILABLE: { code: 'PACK_UNAVAILABLE', key: 'starterPacks.tryAgain' },
+}
+
+function failWith(set: any, locale: ApiLocale, error: unknown, label: string) {
+  if (!(error instanceof StarterPacksError)) {
+    console.error(`[starter-packs] ${label} failed`, error)
+    set.status = 502
+    return apiError('PROVIDER_UNAVAILABLE', translate(locale, 'onboarding.providerUnavailable'))
+  }
+  if (error.retryAfterSec) set.headers['retry-after'] = String(error.retryAfterSec)
+  if (error.status === 400) {
+    set.status = 400
+    return apiError('INVALID_PACK', translate(locale, 'starterPacks.invalid'), error.field ? [{ path: error.field }] : undefined)
+  }
+  const known = TYPES[error.type] ?? KNOWN[error.status]
+  if (!known) {
+    console.error(`[starter-packs] ${label}: Pod provider failed`, error.type)
+    set.status = 502
+    return apiError('PROVIDER_UNAVAILABLE', translate(locale, 'onboarding.providerUnavailable'))
+  }
+  set.status = error.status
+  return apiError(known.code, translate(locale, known.key))
+}
+
+/** Runs a call to the provider, answering its data as { data }. */
+async function relay(set: any, headers: any, label: string, run: () => Promise<unknown>) {
+  const locale = localeFromHeaders(headers)
+  try {
+    const answer = await run() as { data?: unknown } | null
+    return { data: answer && typeof answer === 'object' && 'data' in answer ? answer.data : null }
+  } catch (error) {
+    return failWith(set, locale, error, label)
+  }
+}
+
+const ACTOR = t.String({ minLength: 7, maxLength: 2048 })
+const PACK_URI = t.String({ minLength: 7, maxLength: 2048 })
+const ACTORS = t.Array(ACTOR, { minItems: 1, maxItems: 50 })
+const ID = t.String({ minLength: 1, maxLength: 200 })
+
+// The fields a pack takes; the provider checks each one again.
+const packFields = {
+  name: t.Optional(t.String({ minLength: 1, maxLength: 300 })),
+  description: t.Optional(t.Union([t.String({ maxLength: 3000 }), t.Null()])),
+  avatar: t.Optional(t.Union([t.String({ maxLength: 2048 }), t.Null()])),
+  banner: t.Optional(t.Union([t.String({ maxLength: 2048 }), t.Null()])),
+  topic: t.Optional(t.Union([t.String({ maxLength: 100 }), t.Null()])),
+  language: t.Optional(t.Union([t.String({ maxLength: 35 }), t.Null()])),
+  sensitive: t.Optional(t.Boolean()),
+  discoverable: t.Optional(t.Boolean()),
+  feeds: t.Optional(t.Array(t.String({ maxLength: 2048 }), { maxItems: 3 })),
+}
+
+const pick = (body: Record<string, unknown>, keys: string[]) =>
+  Object.fromEntries(keys.filter(key => body[key] !== undefined).map(key => [key, body[key]]))
+const PACK_KEYS = Object.keys(packFields)
+
+const starterPacksPlugin = new Elysia({ name: 'starterPacks' })
+  .use(setupPlugin)
+  .get('/starter-packs', ({ user, set, headers }: any) => relay(set, headers, 'list', () => listMine(user)), {
+    ...signedIn,
+    detail: { description: 'The account\'s own starter packs, newest first, each with its members and their state (accepted, pending, declined, revoked).' },
+  })
+  .post('/starter-packs', ({ user, body, set, headers }: any) =>
+    relay(set, headers, 'create', () => createPack(user, { ...pick(body, PACK_KEYS), ...(body.members ? { members: body.members } : {}) })), {
+    ...signedIn,
+    body: t.Object({ ...packFields, name: t.String({ minLength: 1, maxLength: 300 }), members: t.Optional(ACTORS) }),
+    detail: { description: 'Creates a starter pack in the account\'s Pod. members: ActivityPub actor URIs or DIDs. Accounts here join (or are asked, if they approve by hand); accounts elsewhere are asked. Errors: 400 INVALID_PACK, 409 CONFLICT, 429 RATE_LIMITED.' },
+  })
+  .get('/starter-packs/featuring-me', ({ user, set, headers }: any) => relay(set, headers, 'featuring-me', () => featuringMe(user)), {
+    ...signedIn,
+    detail: { description: 'The packs the account is in.' },
+  })
+  .get('/starter-packs/requests', ({ user, set, headers }: any) => relay(set, headers, 'requests', () => listRequests(user)), {
+    ...signedIn,
+    detail: { description: 'Requests to be in a pack that wait for the account\'s answer.' },
+  })
+  .post('/starter-packs/requests/:answer', ({ user, params, body, set, headers }: any) =>
+    relay(set, headers, 'answer', () => answerRequest(user, params.answer, body.packUri)), {
+    ...signedIn,
+    params: t.Object({ answer: t.Union([t.Literal('accept'), t.Literal('decline')]) }),
+    body: t.Object({ packUri: PACK_URI }),
+    detail: { description: 'Accepts or declines being in a pack.' },
+  })
+  .post('/starter-packs/remove-me', ({ user, body, set, headers }: any) => relay(set, headers, 'remove-me', () => removeMe(user, body.packUri)), {
+    ...signedIn,
+    body: t.Object({ packUri: PACK_URI }),
+    detail: { description: 'Takes the account out of a pack (here or elsewhere); the curator is told.' },
+  })
+  .get('/starter-packs/settings', ({ user, set, headers }: any) => relay(set, headers, 'settings', () => getApproval(user)), {
+    ...signedIn,
+    detail: { description: 'Whether the account joins packs automatically or is asked first.' },
+  })
+  .put('/starter-packs/settings', ({ user, body, set, headers }: any) => relay(set, headers, 'settings', () => setApproval(user, body)), {
+    ...signedIn,
+    body: t.Object({ approval: t.Union([t.Literal('automatic'), t.Literal('manual')]) }),
+    detail: { description: 'Sets whether the account joins packs automatically or is asked first (manual): a request then waits for their answer.' },
+  })
+  .get('/starter-packs/view', ({ user, query, set, headers }: any) => relay(set, headers, 'view', () => viewPack(user, query.uri)), {
+    ...signedIn,
+    query: t.Object({ uri: PACK_URI }),
+    detail: { description: 'Any pack the account may see: one here, or one elsewhere read from its origin (an https collection or an at:// Bluesky starter pack). The account\'s blocks apply: a curator who stands blocked is 404, blocked members are left out. members are ids; ask POST /starter-packs/people for what to show. Errors: 400 INVALID_PACK, 404 NOT_FOUND, 429 RATE_LIMITED, 503 TRY_AGAIN.' },
+  })
+  .post('/starter-packs/people', async ({ body, set, headers }: any) => {
+    const locale = localeFromHeaders(headers)
+    try {
+      return { data: await packPeople(body.accounts) }
+    } catch (error) {
+      if (!(error instanceof ProfilesUnavailableError)) throw error
+      set.status = 503
+      return apiError('TRY_AGAIN', translate(locale, 'starterPacks.tryAgain'))
+    }
+  }, {
+    ...signedIn,
+    body: t.Object({ accounts: t.Array(ACTOR, { minItems: 1, maxItems: MAX_PROFILE_ACCOUNTS }) }),
+    detail: { description: `What to show for up to ${MAX_PROFILE_ACCOUNTS} people in a pack (ids from GET /starter-packs/view): handle, name, avatar and bio. Accounts that could not be read are left out. Errors: 503 TRY_AGAIN.` },
+  })
+  .get('/starter-packs/:id', ({ user, params, set, headers }: any) => relay(set, headers, 'get', () => getMine(user, params.id)), {
+    ...signedIn,
+    params: t.Object({ id: ID }),
+    detail: { description: 'One of the account\'s own packs, with every member and their state.' },
+  })
+  .patch('/starter-packs/:id', ({ user, params, body, set, headers }: any) =>
+    relay(set, headers, 'update', () => updatePack(user, params.id, pick(body, PACK_KEYS))), {
+    ...signedIn,
+    params: t.Object({ id: ID }),
+    body: t.Object(packFields),
+    detail: { description: 'Changes a pack\'s details. Making it not discoverable takes it out of the fediverse and Bluesky.' },
+  })
+  .delete('/starter-packs/:id', ({ user, params, set, headers }: any) => relay(set, headers, 'delete', () => removePack(user, params.id)), {
+    ...signedIn,
+    params: t.Object({ id: ID }),
+    detail: { description: 'Deletes a pack, here and wherever it was published.' },
+  })
+  .post('/starter-packs/:id/members', ({ user, params, body, set, headers }: any) =>
+    relay(set, headers, 'add members', () => addMembers(user, params.id, body.actorUris)), {
+    ...signedIn,
+    params: t.Object({ id: ID }),
+    body: t.Object({ actorUris: ACTORS }),
+    detail: { description: 'Adds people to a pack (actor URIs or DIDs). Each answer says whether they joined, were asked, or were refused (blocked, declined before, not discoverable).' },
+  })
+  .delete('/starter-packs/:id/members', ({ user, params, body, set, headers }: any) =>
+    relay(set, headers, 'remove members', () => removeMembers(user, params.id, body.actorUris)), {
+    ...signedIn,
+    params: t.Object({ id: ID }),
+    body: t.Object({ actorUris: ACTORS }),
+    detail: { description: 'Takes people out of a pack.' },
+  })
+
+export default starterPacksPlugin

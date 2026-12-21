@@ -2,7 +2,7 @@
  * Reads ActivityStreams collections on the user's own Pod (inbox, followers, following) with the user's token.
  * Only URIs under the user's own WebID are ever read with the token; a page that points elsewhere is refused.
  */
-import ky from 'ky'
+import { readAsAccount } from './podRead'
 import type { SelectUsers } from '../types'
 
 const REQUEST_TIMEOUT_MS = 10_000
@@ -18,14 +18,13 @@ export async function readOwnCollectionItemUris(
   const ownPrefix = `${String(user.webId).replace(/\/$/, '')}/`
   const read = async (uri: string) => {
     if (!uri.startsWith(ownPrefix)) throw new Error('The collection page is not on the user\'s Pod')
-    return await ky
-      .get(uri, {
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/ld+json' },
-        timeout: REQUEST_TIMEOUT_MS,
-        retry: 1,
-        redirect: 'error',
-      })
-      .json<Record<string, unknown>>()
+    // readAsAccount never follows a redirect, so the token cannot be carried off the user's own Pod.
+    const response = await readAsAccount({ token, webId: String(user.webId) }, uri, {
+      accept: 'application/ld+json',
+      timeout: REQUEST_TIMEOUT_MS,
+      retry: 1,
+    })
+    return await response.json() as Record<string, unknown>
   }
 
   const uris: string[] = []
