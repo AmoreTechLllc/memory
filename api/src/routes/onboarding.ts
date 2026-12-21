@@ -11,7 +11,7 @@ import {
   normalizeSafetyChoices,
   OnboardingValidationError,
 } from '../onboarding'
-import { DiscoveryUnavailableError, suggestAccounts } from '../services/Discovery'
+import { DiscoveryUnavailableError, suggestAccounts, suggestPacks } from '../services/Discovery'
 import {
   applySafetyChoices,
   confirmEmailVerificationCode,
@@ -24,6 +24,7 @@ import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
 const MAX_SUGGESTIONS = 30
+const MAX_PACK_SUGGESTIONS = 12
 
 // The provider's error types, as the app reports them. Anything else is the provider being unavailable.
 const PROVIDER_ERRORS: Record<string, { status: number, code: string, key: string }> = {
@@ -224,6 +225,29 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
     ...signedIn,
     query: t.Object({ interests: t.Optional(t.String({ maxLength: 2000 })) }),
     detail: { description: 'Accounts suggested for the given interest ids (comma separated; the saved interests when left out), on both protocols: people who feature or post the interests\' hashtags, and popular accounts, each having consented to being found. Follow one that has an actorUri with POST /follows. Errors: 400 INVALID_CHOICES, 503 SUGGESTIONS_UNAVAILABLE.' },
+  })
+  .get('/onboarding/pack-suggestions', async ({ user, query, headers, set }: any) => {
+    const locale = localeFromHeaders(headers)
+    let interests: string[]
+    try {
+      interests = interestsFromQuery(query.interests)
+      if (!interests.length) interests = (await preferencesOf(user.userId))?.interests ?? []
+    } catch (error) {
+      return invalid(set, locale, error)
+    }
+    if (!interests.length) return { packs: [] }
+    try {
+      return { packs: await suggestPacks(tagsForInterests(interests), MAX_PACK_SUGGESTIONS) }
+    } catch (error) {
+      if (!(error instanceof DiscoveryUnavailableError)) throw error
+      console.error('[onboarding] pack suggestions unavailable:', error.message)
+      set.status = 503
+      return apiError('SUGGESTIONS_UNAVAILABLE', translate(locale, 'onboarding.suggestionsUnavailable'))
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ interests: t.Optional(t.String({ maxLength: 2000 })) }),
+    detail: { description: 'Public starter packs and collections suggested for the given interest ids (comma separated; the saved interests when left out), on both protocols, matched by their topic, hashtags and words, from curators who consented to being found. Open one with GET /starter-packs/view?uri=. Errors: 400 INVALID_CHOICES, 503 SUGGESTIONS_UNAVAILABLE.' },
   })
 
 export default onboardingPlugin

@@ -119,3 +119,90 @@ export async function suggestAccounts(tags: string[], limit: number): Promise<Fo
   }
   return accounts
 }
+
+export interface PackSuggestion {
+  /** Open it with GET /starter-packs/view?uri=… (read from its origin, with the viewer's blocks applied). */
+  uri: string
+  protocol: 'ap' | 'at'
+  /** The curator's ActivityPub actor or ATProto DID. */
+  curator: string
+  curatorHandle: string | null
+  name: string
+  description: string | null
+  members: number | null
+  /** How many people joined Bluesky through it, where the AppView says. */
+  joined: number | null
+  /** The interest hashtags that matched, lower case without #. */
+  tags: string[]
+}
+
+const AT_PACK = /^at:\/\/did:(plc|web):[a-zA-Z0-9._:%-]{1,2000}\/app\.bsky\.graph\.starterpack\/[A-Za-z0-9._:~-]{1,512}$/
+const DID = /^did:(plc|web):[a-zA-Z0-9._:%-]{1,2000}$/
+
+function count(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null
+}
+
+/** One pack from the sidecar, kept only when its address and curator are well formed. Exported for tests. */
+export function toPackSuggestion(raw: unknown): PackSuggestion | null {
+  if (!raw || typeof raw !== 'object') return null
+  const entry = raw as Record<string, unknown>
+  const protocol = entry.protocol === 'at' ? 'at' : entry.protocol === 'ap' ? 'ap' : null
+  if (!protocol) return null
+  let uri: string | null
+  let curator: string | null
+  if (protocol === 'ap') {
+    uri = httpsUrl(entry.uri)
+    curator = httpsUrl(entry.curator)
+    if (!uri || !curator || new URL(uri).origin !== new URL(curator).origin) return null
+  } else {
+    uri = typeof entry.uri === 'string' && AT_PACK.test(entry.uri) ? entry.uri : null
+    curator = typeof entry.curator === 'string' && DID.test(entry.curator) ? entry.curator : null
+    if (!uri || !curator || !uri.startsWith(`at://${curator}/`)) return null
+  }
+  const name = text(entry.name, 200)
+  if (!name) return null
+  const tags = Array.isArray(entry.tags)
+    ? [...new Set(entry.tags.filter((tag): tag is string => typeof tag === 'string' && /^[\p{Ll}\p{Lo}\p{N}_]{1,100}$/u.test(tag)))].slice(0, 10)
+    : []
+  return {
+    uri,
+    protocol,
+    curator,
+    curatorHandle: text(entry.curatorHandle, 300),
+    name,
+    description: text(entry.description, 1000),
+    members: count(entry.members),
+    joined: count(entry.joined),
+    tags,
+  }
+}
+
+/** Public starter packs and collections about these interest hashtags, best first, from curators who asked to be found. */
+export async function suggestPacks(tags: string[], limit: number): Promise<PackSuggestion[]> {
+  if (!tags.length) return []
+  if (!discoveryConfigured()) throw new DiscoveryUnavailableError('The sidecar address or token is not set')
+  let body: { packs?: unknown }
+  try {
+    body = await ky.post(`${sidecarBaseUrl()}/internal/discovery/pack-suggestions`, {
+      headers: { Authorization: `Bearer ${sidecarToken()}` },
+      json: { tags: tags.slice(0, MAX_TAGS), limit },
+      timeout: TIMEOUT_MS,
+      // A read: safe to try once more.
+      retry: { limit: 1, methods: ['post'] },
+      redirect: 'error',
+    }).json()
+  } catch (error) {
+    throw new DiscoveryUnavailableError('The sidecar did not answer', error)
+  }
+  const seen = new Set<string>()
+  const packs: PackSuggestion[] = []
+  for (const raw of Array.isArray(body?.packs) ? body.packs : []) {
+    const pack = toPackSuggestion(raw)
+    if (!pack || seen.has(pack.uri)) continue
+    seen.add(pack.uri)
+    packs.push(pack)
+    if (packs.length >= limit) break
+  }
+  return packs
+}
