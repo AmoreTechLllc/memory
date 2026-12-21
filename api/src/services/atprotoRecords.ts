@@ -55,16 +55,19 @@ export async function postRef(atUri: string): Promise<(StrongRef & { replyRootUr
   return row?.cid ? { uri: atUri, cid: row.cid, replyRootUri: row.replyRootUri } : null
 }
 
-function recordUrl(user: User, record: AtRecordUri): string {
+// The Pod's route for an app writing the signed-in account's own ATProto records
+// (activity-pods: services/app-atproto-records-api.service.mts). The Pod writes to the account's
+// own repo, whatever DID the app names, so the answer is checked against the URI expected here.
+function recordsUrl(user: User, action: 'create' | 'delete'): string {
   const base = user.endpoint.replace(/\/$/, '')
-  return `${base}/atproto/record/${encodeURIComponent(record.did)}/${record.collection}/${encodeURIComponent(record.rkey)}`
+  return `${base}/api/atproto/records${action === 'delete' ? '/delete' : ''}`
 }
 
 // Creates the record under the caller-chosen key, so a retry can never add a second copy.
 export async function createAtRecord(user: User, target: AtRecordUri, record: Record<string, unknown>): Promise<StrongRef> {
-  const response = await ky.post(recordUrl(user, target), {
+  const response = await ky.post(recordsUrl(user, 'create'), {
     headers: { Authorization: `Bearer ${user.token}` },
-    json: { record },
+    json: { collection: target.collection, rkey: target.rkey, record: { ...record, $type: target.collection } },
     timeout: TIMEOUT_MS,
     retry: 0,
     redirect: 'error',
@@ -76,17 +79,23 @@ export async function createAtRecord(user: User, target: AtRecordUri, record: Re
   return { uri, cid: response.cid }
 }
 
-// Deletes the record; one that no longer exists counts as deleted.
+// Deletes the record. A record already gone (the repo's 404 RecordNotFound, passed on by the Pod)
+// counts as deleted; any other refusal, such as the Pod's 404 for an account with no ATProto
+// identity, is an error.
 export async function deleteAtRecord(user: User, target: AtRecordUri): Promise<void> {
   try {
-    await ky.delete(recordUrl(user, target), {
+    await ky.post(recordsUrl(user, 'delete'), {
       headers: { Authorization: `Bearer ${user.token}` },
+      json: { collection: target.collection, rkey: target.rkey },
       timeout: TIMEOUT_MS,
       retry: 0,
       redirect: 'error',
     })
   } catch (error) {
-    if (error instanceof HTTPError && error.response.status === 404) return
+    if (error instanceof HTTPError && error.response.status === 404) {
+      const body = await error.response.clone().json().catch(() => null) as { error?: unknown } | null
+      if (body?.error === 'RecordNotFound') return
+    }
     throw error
   }
 }

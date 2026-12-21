@@ -7,19 +7,62 @@ import { notifications, users } from '../db/schema'
 import { chatConvos, chatMembers, chatMessages } from '../db/chatSchema'
 import type { SelectUsers } from '../types'
 import { decryptPodTokenForUser } from './PodTokenService'
+import { getJwtSecret } from './jwtSecret'
+import { fetchThroughPod } from './podFetch'
+import { ingestApRemoteActivities } from './ApRemoteIngestionService'
+import { ACCESS_NEEDS_VERSION, MEMORY_ACCESS_NEEDS, MEMORY_SPECIAL_RIGHTS, findAccessNeed, getShapeRepositoryUrl } from './accessNeeds'
 
 const JSON_LD_ACCEPT = 'application/ld+json, application/json;q=0.9'
 const NOTIFY_CONTEXT = {
   notify: 'http://www.w3.org/ns/solid/notifications#',
 }
-const APP_CONTEXT = {
-  interop: 'http://www.w3.org/ns/solid/interop#',
-  oidc: 'http://openid.net/specs/openid-connect-core-1_0#',
-  apods: 'http://activitypods.org/ns/core#',
-  as: 'https://www.w3.org/ns/activitystreams#',
-  dc: 'http://purl.org/dc/terms/',
-}
-const APP_MODIFIED_AT = '2026-04-06T00:00:00.000Z'
+/**
+ * Context for the application, access need group and access need documents.
+ *
+ * Every property whose value is a URI (or a vocabulary term such as
+ * acl:Write) must be declared as @id. Without that, JSON-LD reads the value as
+ * a plain string: the Pod's authorization screen then finds no access need
+ * group on the app, asks for nothing, and an upgrade keeps only the rights the
+ * app already had. id, type, name and summary are defined here rather than
+ * by loading the remote ActivityStreams context, so a reader never has to
+ * fetch another document. Since id and type are aliases of @id and @type,
+ * a document must not carry both spellings: JSON-LD rejects that as colliding
+ * keywords, and the Pod's authorization screen then stays blank.
+ *
+ * interop:hasAuthorizationCallbackEndpoint and the oidc: properties stay plain
+ * strings on purpose: the Pod's authorization screen reads the callback as a
+ * string, and a declared link reaches it as an object it refuses to follow.
+ * The OIDC client document (oidcClientDocument.ts) carries the OIDC values.
+ */
+export const APP_CONTEXT = [
+  {
+    id: '@id',
+    type: '@type',
+    name: 'as:name',
+    summary: 'as:summary',
+    interop: 'http://www.w3.org/ns/solid/interop#',
+    oidc: 'http://openid.net/specs/openid-connect-core-1_0#',
+    apods: 'http://activitypods.org/ns/core#',
+    acl: 'http://www.w3.org/ns/auth/acl#',
+    as: 'https://www.w3.org/ns/activitystreams#',
+    dc: 'http://purl.org/dc/terms/',
+    xsd: 'http://www.w3.org/2001/XMLSchema#',
+    // Typed as in the Pod's own context: the Pod compares the stored copy of this document (framed with its
+    // context) with the live one, and an untyped date never compacts to the same value, so every status
+    // check reported an upgrade.
+    'dc:modified': { '@type': 'xsd:dateTime' },
+    'interop:hasAccessNeedGroup': { '@type': '@id' },
+    'interop:hasAccessNeed': { '@type': '@id' },
+    'interop:registeredShapeTree': { '@type': '@id' },
+    'interop:accessMode': { '@type': '@id' },
+    'interop:accessNecessity': { '@type': '@id' },
+    'interop:accessScenario': { '@type': '@id' },
+    'interop:authenticatedAs': { '@type': '@id' },
+    'apods:hasSpecialRights': { '@type': '@id' },
+  },
+]
+// Bump whenever the application document changes, so Pods offer the upgrade.
+const APP_MODIFIED_AT = '2026-12-19T12:30:00.000Z'
 const POD_REQUEST_TIMEOUT_MS = 12_000
 const ENABLE_REGISTRATION_RESET_FALLBACK = process.env.ACTIVITYPODS_ENABLE_REGISTRATION_RESET_FALLBACK === 'true'
 const DEFAULT_FRONTEND_SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000
@@ -129,10 +172,20 @@ export function getMemoryAppUri() {
 }
 
 function getRequiredAccessNeedGroupUri() {
-  return `${getApiUrl()}/activitypods/access-needs/required`
+  return `${getApiUrl()}/activitypods/access-needs/required/${ACCESS_NEEDS_VERSION}`
 }
 
+/**
+ * Where the Pod sends the user after they register Memory. ActivityPods only
+ * follows an authorization callback on the application URI's own origin, so
+ * it points at the API, which redirects to the frontend.
+ */
 function getAuthorizationCallbackEndpoint() {
+  return `${getApiUrl()}/activitypods/authorization-callback`
+}
+
+/** The frontend page that finishes app registration. */
+export function getFrontendRegistrationCallbackUrl() {
   return `${getFrontendUrl()}/auth/callback?register_app=true`
 }
 
@@ -140,8 +193,11 @@ export function getInboxTopicUri(webId: string) {
   return `${webId.replace(/\/$/, '')}/inbox`
 }
 
+// Signs the per-user webhook address the Pod calls: ACTIVITYPODS_WEBHOOK_SECRET, else the session
+// secret, whose development fallback getJwtSecret refuses in production. No fixed constant, which
+// would let anyone forge a user's webhook address.
 function getWebhookSecret() {
-  return process.env.ACTIVITYPODS_WEBHOOK_SECRET || process.env.JWT_SECRET || 'memory-activitypods-webhook'
+  return process.env.ACTIVITYPODS_WEBHOOK_SECRET?.trim() || getJwtSecret()
 }
 
 export function signWebhookTarget(userId: number) {
@@ -236,16 +292,8 @@ async function reconcileAppRegistration(user: SelectUsers, token: string, status
     return
   }
 
-  if (status.upgradeNeeded) {
-    try {
-      await callAuthAgent(user, token, 'upgrade-app')
-    } catch (error) {
-      const message = error instanceof Error ? error.message : ''
-      if (!/already has an application registration/i.test(message)) {
-        throw error
-      }
-    }
-  }
+  // An upgrade is the user's to accept on their Pod (the status carries `authorizeUrl` for it): the Pod
+  // refuses `/.auth-agent/upgrade-app` from the app itself.
 }
 
 async function deleteWebhookChannel(user: SelectUsers, token: string, channelUri: string) {
@@ -286,6 +334,8 @@ async function getAuthorizationUrl(user: SelectUsers, token: string) {
   const actor = await fetchJson(user.webId, token, user.webId)
   const authAgentUri = actor['interop:hasAuthorizationAgent']
   if (typeof authAgentUri !== 'string') return null
+  // The user's token is only sent to the user's own Pod provider.
+  if (new URL(authAgentUri).origin !== new URL(user.providerEndpoint).origin) return null
 
   const authAgent = await fetchJson(authAgentUri, token, user.webId)
   const redirectEndpoint = authAgent['interop:hasAuthorizationRedirectEndpoint']
@@ -397,7 +447,7 @@ export async function ensureMemoryInboxWebhook(user: SelectUsers, token: string)
     }
   }
 
-  await withExponentialBackoff(() =>
+  const createChannel = () => withExponentialBackoff(() =>
     ky.post(`${user.providerEndpoint}/.notifications/WebhookChannel2023`, {
       headers: getAuthHeaders(token, {
         'Content-Type': 'application/ld+json',
@@ -412,6 +462,16 @@ export async function ensureMemoryInboxWebhook(user: SelectUsers, token: string)
     })
   )
 
+  try {
+    await createChannel()
+  } catch (error) {
+    // While an upgrade waits for the user, the Pod may refuse the channel; the status says what to do.
+    if (status.upgradeNeeded) {
+      return { createdWebhook: false, cleanedChannels, registrationReconciled, usedRegistrationResetFallback, status }
+    }
+    throw error
+  }
+
   return {
     createdWebhook: true,
     cleanedChannels,
@@ -423,11 +483,11 @@ export async function ensureMemoryInboxWebhook(user: SelectUsers, token: string)
 
 export function getMemoryApplicationDocument() {
   const appUri = getMemoryAppUri()
-  const clientId = `${getApiUrl()}/oauth/client.json`
+  // The application URI is also Memory's Solid-OIDC client_id (see oidcClientDocument.ts).
+  const clientId = appUri
 
   return {
     '@context': APP_CONTEXT,
-    '@id': appUri,
     id: appUri,
     type: ['as:Application', 'interop:Application'],
     name: 'Memory',
@@ -452,13 +512,32 @@ export function getRequiredAccessNeedGroupDocument() {
   const resourceUri = getRequiredAccessNeedGroupUri()
   return {
     '@context': APP_CONTEXT,
-    '@id': resourceUri,
     id: resourceUri,
-    '@type': 'interop:AccessNeedGroup',
+    type: 'interop:AccessNeedGroup',
     'interop:accessNecessity': 'interop:AccessRequired',
     'interop:accessScenario': 'interop:PersonalAccess',
     'interop:authenticatedAs': 'interop:SocialAgent',
-    'apods:hasSpecialRights': ['apods:ReadInbox'],
+    'interop:hasAccessNeed': MEMORY_ACCESS_NEEDS.map(need => getAccessNeedUri(need.slug)),
+    'apods:hasSpecialRights': [...MEMORY_SPECIAL_RIGHTS],
+  }
+}
+
+function getAccessNeedUri(slug: string) {
+  return `${getApiUrl()}/activitypods/access-need/${ACCESS_NEEDS_VERSION}/${slug}`
+}
+
+/** One access need of the required group, or null for an unknown slug. */
+export function getAccessNeedDocument(slug: string) {
+  const need = findAccessNeed(slug)
+  if (!need) return null
+  const resourceUri = getAccessNeedUri(need.slug)
+  return {
+    '@context': APP_CONTEXT,
+    id: resourceUri,
+    type: 'interop:AccessNeed',
+    'interop:registeredShapeTree': `${getShapeRepositoryUrl()}/${need.shapeTree}`,
+    'interop:accessMode': need.accessModes,
+    'interop:accessNecessity': 'interop:AccessRequired',
   }
 }
 
@@ -762,47 +841,111 @@ function extractAttachments(attachmentsRaw: unknown): Array<Record<string, unkno
  * Called after `recordNotificationDelivery` — delivery recording is never
  * blocked by DM persistence failures. Fully idempotent.
  */
+/** A Pod inbox notification's activity with its object read in, or null when it cannot be read. */
+export async function resolveInboxActivity(
+  recipientUser: SelectUsers,
+  payload: Record<string, unknown>,
+  getPodToken: (user: SelectUsers) => Promise<string | null> = decryptPodTokenForUser,
+): Promise<Record<string, unknown> | null> {
+  // The Solid Notifications inbox envelope is type 'Add'.
+  if (!toArrayValue(payload.type).some(t => t === 'Add')) return null
+
+  // A. payload.object is the activity itself: the Pod sends it whole when it cannot be fetched.
+  // B. payload.object is the activity's URI: read it from the Pod (or through the Pod's proxy for a
+  //    remote activity), never with the user's token sent to another host.
+  const rawObject = payload.object
+  let activity: Record<string, unknown> | null = null
+  let podToken: string | null = null
+
+  if (rawObject && typeof rawObject === 'object' && !Array.isArray(rawObject)) {
+    const embedded = rawObject as Record<string, unknown>
+    if (!embedded.type) return null
+    activity = embedded
+  } else {
+    const activityUri = extractUriString(rawObject)
+    if (!activityUri || !/^https?:\/\//i.test(activityUri) || activityUri.length > 2048) return null
+    podToken = await getPodToken(recipientUser)
+    if (!podToken) return null
+    activity = await fetchThroughPod(recipientUser, podToken, activityUri)
+    if (!activity) return null
+  }
+
+  // A post or a boost whose object is only a URI gets the object read in the same way.
+  const activityTypes = toArrayValue(activity.type)
+  const objectUri = typeof activity.object === 'string' ? activity.object : null
+  if (objectUri && activityTypes.some(t => t === 'Create' || t === 'Announce')) {
+    podToken ??= await getPodToken(recipientUser)
+    const object = podToken ? await fetchThroughPod(recipientUser, podToken, objectUri) : null
+    if (object) activity = { ...activity, object }
+  }
+  return activity
+}
+
+/**
+ * Handles one Pod inbox notification: a direct message goes to chat, and a public post or boost from
+ * someone else goes into the feed's remote posts. Best-effort: errors are logged, never thrown.
+ */
+/**
+ * Handles one inbox notification: a direct message goes to chat, a post or boost from someone else into the
+ * feed. Answers whether it was handled; false when the activity could not be read (the Pod or its proxy may be
+ * down for a moment) or saving it failed, so the caller can let a later catch-up try it again.
+ */
+export async function processInboxNotification(userId: number, payload: Record<string, unknown>): Promise<boolean> {
+  const recipientUser = await getUserById(userId)
+  if (!recipientUser?.webId) return true
+  // A notification Memory can never read is done with; only a failed read is worth another try.
+  if (!isReadableInboxPayload(payload)) return true
+  const activity = await resolveInboxActivity(recipientUser, payload)
+  if (!activity) return false
+
+  let handled = true
+  await persistDirectMessage(recipientUser, activity).catch(err => {
+    handled = false
+    console.error('[InboxWebhook] DM persist error:', err instanceof Error ? err.message : String(err))
+  })
+
+  // The user's own activities are already Memory's own posts.
+  if (extractUriString(activity.actor) === recipientUser.webId) return handled
+  await ingestApRemoteActivities(activity).catch(err => {
+    handled = false
+    console.error('[InboxWebhook] feed ingest error:', err instanceof Error ? err.message : String(err))
+  })
+  return handled
+}
+
+/** True when the notification names an activity Memory could read: an Add of an embedded activity or of an http(s) URI. */
+export function isReadableInboxPayload(payload: Record<string, unknown>): boolean {
+  if (!toArrayValue(payload.type).some(t => t === 'Add')) return false
+  const rawObject = payload.object
+  if (rawObject && typeof rawObject === 'object' && !Array.isArray(rawObject)) {
+    return Boolean((rawObject as Record<string, unknown>).type)
+  }
+  const activityUri = extractUriString(rawObject)
+  return Boolean(activityUri && /^https?:\/\//i.test(activityUri) && activityUri.length <= 2048)
+}
+
+/**
+ * Forgets a recorded delivery whose notification could not be handled, so the inbox catch-up reads it again
+ * instead of skipping it as already seen.
+ */
+export async function forgetNotificationDelivery(userId: number, deliveryHash: string): Promise<void> {
+  await db.delete(notifications)
+    .where(and(eq(notifications.userId, userId), eq(notifications.deliveryHash, deliveryHash)))
+}
+
 export async function maybePersistDirectMessage(
   userId: number,
   payload: Record<string, unknown>,
 ): Promise<void> {
-  // 1. Solid Notifications inbox envelope is type 'Add'
-  const types = toArrayValue(payload.type)
-  const isAdd = types.some(t => t === 'Add')
-  if (!isAdd) return
-
-  // 2. Resolve the local recipient — needed for webId (and podToken if fetching)
   const recipientUser = await getUserById(userId)
   if (!recipientUser?.webId) return
+  const activity = await resolveInboxActivity(recipientUser, payload)
+  if (!activity) return
+  await persistDirectMessage(recipientUser, activity)
+}
+
+async function persistDirectMessage(recipientUser: SelectUsers, activity: Record<string, unknown>): Promise<void> {
   const recipientWebId = recipientUser.webId
-
-  // 3. Determine the activity — two cases:
-  //    A. payload.object is an embedded AP activity object (transient/bridge path):
-  //       ActivityPods emits the full activity when the activity ID contains '#' (no LDP store)
-  //    B. payload.object is a plain HTTP(S) URI → fetch the LDP resource from the pod
-  const rawObject = payload.object
-  let activity: Record<string, unknown>
-
-  if (rawObject && typeof rawObject === 'object' && !Array.isArray(rawObject)) {
-    // Case A: embedded activity object — validate it's a real AP record
-    const embedded = rawObject as Record<string, unknown>
-    if (!embedded.type) return
-    activity = embedded
-  } else {
-    // Case B: URI reference — fetch from pod (requires podToken)
-    const activityUri = extractUriString(rawObject)
-    if (!activityUri || !/^https?:\/\//i.test(activityUri) || activityUri.length > 2048) return
-    const podToken = await decryptPodTokenForUser(recipientUser)
-    if (!podToken) return
-
-    try {
-      activity = await fetchJson(activityUri, podToken, recipientWebId) as Record<string, unknown>
-    } catch {
-      // Pod unreachable or access denied — drop silently, not retried here
-      return
-    }
-    if (!activity || typeof activity !== 'object' || Array.isArray(activity)) return
-  }
 
   // 4. Must be a Create activity
   const activityTypes = toArrayValue(activity.type)
@@ -932,13 +1075,13 @@ export async function recordNotificationDelivery(userId: number, payload: Record
       publishedAt: publishedValue ? new Date(publishedValue) : null,
     })
 
-    return { duplicate: false }
+    return { duplicate: false, deliveryHash }
   } catch (error) {
     if (error instanceof Error && /notifications_delivery_hash_unique/.test(error.message)) {
-      return { duplicate: true }
+      return { duplicate: true, deliveryHash }
     }
     if (error instanceof Error && /duplicate key value/.test(error.message)) {
-      return { duplicate: true }
+      return { duplicate: true, deliveryHash }
     }
     throw error
   }

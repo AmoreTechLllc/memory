@@ -26,7 +26,7 @@ import { useAtBridgeStore, type UnifiedFeedItem } from '@/stores/atBridgeStore'
 import { AppActionsSheet, type ActionItem } from '@/design/semantic'
 
 const props = defineProps<{ item: UnifiedFeedItem; opened: boolean }>()
-const emit = defineEmits<{ 'update:opened': [value: boolean] }>()
+const emit = defineEmits<{ 'update:opened': [value: boolean]; edit: [] }>()
 
 const { locale, t } = useI18n()
 const atBridgeStore = useAtBridgeStore()
@@ -74,6 +74,11 @@ async function shareLink() {
   close()
 }
 
+function editPost() {
+  close()
+  emit('edit')
+}
+
 async function savePost() {
   // Placeholder for save functionality
   // TODO: Implement actual save when backend is ready
@@ -106,6 +111,14 @@ async function reportPost() {
 
 // Action items for AppActionsSheet
 const actionItems = computed<ActionItem[]>(() => [
+  ...(atBridgeStore.canEditPost(props.item)
+    ? [{
+        label: t('moreActions.actions.edit'),
+        action: editPost,
+        bold: false,
+        destructive: false,
+      }]
+    : []),
   {
     label: t('moreActions.actions.share'),
     action: shareLink,

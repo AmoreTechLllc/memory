@@ -119,7 +119,7 @@ async function resolveRequest() {
   try {
     const res = await fetch(`${getApiBaseUrl()}/follows/resolve`, {
       method: 'POST',
-      headers: buildApiHeaders({ authToken: auth.token }),
+      headers: buildApiHeaders({ authToken: auth.token, includeJsonContentType: true }),
       body: JSON.stringify({ objectUri: requestUri.value.trim() }),
     })
     if (!res.ok) {
@@ -147,7 +147,7 @@ async function sendFollow() {
   try {
     const res = await fetch(`${getApiBaseUrl()}/follows`, {
       method: 'POST',
-      headers: buildApiHeaders({ authToken: auth.token }),
+      headers: buildApiHeaders({ authToken: auth.token, includeJsonContentType: true }),
       body: JSON.stringify({ objectUri: resolvedActor.value.followUri }),
     })
     if (!res.ok) {
@@ -185,7 +185,7 @@ async function followBack(c: Contact) {
   try {
     await fetch(`${getApiBaseUrl()}/follows`, {
       method: 'POST',
-      headers: buildApiHeaders({ authToken: auth.token }),
+      headers: buildApiHeaders({ authToken: auth.token, includeJsonContentType: true }),
       body: JSON.stringify({ objectUri: uri }),
     })
     c.relationshipStatus = 'pending-out'

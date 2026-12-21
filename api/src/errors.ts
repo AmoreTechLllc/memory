@@ -35,8 +35,18 @@ export function toApiError(code: string | number, error: unknown): { status: num
     case 'INVALID_COOKIE_SIGNATURE':
       return { status: 400, body: apiError('BAD_REQUEST', 'Invalid cookie signature') }
     default:
+      // Elysia 1.2 can fail while building the validation error for a body that matched none of the schema's
+      // checks (a string where an object was expected, as a text/plain request sends): that is still a bad
+      // request, not a server fault.
+      if (isValidationErrorConstructionFault(error)) {
+        return { status: 422, body: apiError('VALIDATION', 'Request validation failed') }
+      }
       return { status: 500, body: apiError('INTERNAL_ERROR', 'Internal server error') }
   }
+}
+
+function isValidationErrorConstructionFault(error: unknown): boolean {
+  return error instanceof TypeError && typeof error.stack === 'string' && /\bnew ValidationError\b/.test(error.stack)
 }
 
 const CODE_BY_STATUS: Record<number, string> = {
@@ -111,6 +121,24 @@ export async function normalizeErrorResponse(response: Response): Promise<Respon
 
 // A 400 for an app request whose JSON body does not parse; null when the body is fine or not JSON.
 // Elysia reports a bad body as a bare SyntaxError, which would otherwise become a 500.
+/**
+ * A POST with a JSON content type and no body (the frontend sends these for
+ * actions without parameters) makes Elysia's JSON parser throw, which answered
+ * 500. Such a request is passed on with no content type, so the route sees an
+ * empty body.
+ */
+export async function withoutEmptyJsonBody(request: Request): Promise<Request> {
+  if (request.method === 'GET' || request.method === 'HEAD') return request
+  const contentType = request.headers.get('content-type') ?? ''
+  if (!/^application\/([a-z.+-]*\+)?json\b/i.test(contentType)) return request
+  const text = await request.clone().text()
+  if (text.trim()) return request
+  const headers = new Headers(request.headers)
+  headers.delete('content-type')
+  headers.delete('content-length')
+  return new Request(request.url, { method: request.method, headers })
+}
+
 export async function invalidJsonResponse(request: Request): Promise<Response | null> {
   if (request.method === 'GET' || request.method === 'HEAD') return null
   const contentType = request.headers.get('content-type') ?? ''

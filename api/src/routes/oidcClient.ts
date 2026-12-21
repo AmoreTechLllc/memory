@@ -1,4 +1,5 @@
 import Elysia from 'elysia'
+import { buildOidcClientDocument } from '../services/oidcClientDocument'
 
 /**
  * Serves the Solid OIDC client registration document for the Memory app.
@@ -11,48 +12,19 @@ import Elysia from 'elysia'
  *
  * See: https://solidproject.org/TR/oidc#clientids-document
  * See: pod-provider/backend/config/oidc-adapter.js (Client.find handler)
+ *
+ * Sign-in now uses the application URI (/activitypods/app) as client_id, which
+ * is what ActivityPods keys app registrations on. This document stays for
+ * clients that still send the old client_id.
  */
 const oidcClientPlugin = new Elysia({ prefix: '/oauth' }).get('/client.json', ({ set }) => {
   const apiUrl = (process.env.API_URL || `http://localhost:${process.env.API_PORT || 8794}`).replace(/\/$/, '')
-  const configuredFrontendUrl = (process.env.FRONTEND_URL || '').replace(/\/$/, '')
-  const configuredFrontendUrls = (process.env.FRONTEND_URLS || '')
-    .split(',')
-    .map((value) => value.trim().replace(/\/$/, ''))
-    .filter((value) => value.length > 0)
-
-  // Keep local dev resilient across common Vite ports and host variants.
-  const frontendOrigins = Array.from(
-    new Set([
-      configuredFrontendUrl,
-      ...configuredFrontendUrls,
-      'http://localhost:5173',
-      'http://127.0.0.1:5173',
-      'http://localhost:5174',
-      'http://127.0.0.1:5174',
-    ].filter((value) => value.length > 0)),
-  )
-
-  const redirectUris = frontendOrigins.map((origin) => `${origin}/auth/callback`)
-  const postLogoutRedirectUris = frontendOrigins
-
-  const clientId = `${apiUrl}/oauth/client.json`
 
   set.headers['Content-Type'] = 'application/ld+json'
   set.headers['Access-Control-Allow-Origin'] = '*'
   set.headers['Cache-Control'] = 'public, max-age=3600'
 
-  return {
-    '@context': 'https://www.w3.org/ns/solid/oidc-context.jsonld',
-    client_id: clientId,
-    client_name: 'Memory',
-    redirect_uris: redirectUris,
-    post_logout_redirect_uris: postLogoutRedirectUris,
-    grant_types: ['authorization_code', 'refresh_token'],
-    response_types: ['code'],
-    application_type: 'web',
-    token_endpoint_auth_method: 'none',
-    scope: 'openid profile webid offline_access'
-  }
+  return buildOidcClientDocument(`${apiUrl}/oauth/client.json`)
 })
 
 export default oidcClientPlugin

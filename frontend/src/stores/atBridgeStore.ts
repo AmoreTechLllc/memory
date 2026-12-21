@@ -748,6 +748,45 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     }
   }
 
+  /** True for a post the signed-in user published through Memory, the only posts Memory can edit. */
+  function canEditPost(item: UnifiedFeedItem): boolean {
+    if (item.source !== 'activitypods' || item.type === 'thread_summary' || !item.objectUri) return false
+    // Only posts stored by Memory carry an authorId; remote ActivityPub posts have none.
+    if (item.authorId == null) return false
+    const currentUser = authStore.user
+    if (!currentUser) return false
+    if (currentUser.id != null && Number(item.authorId) === Number(currentUser.id)) return true
+    return Boolean(currentUser.webId) && item.authorWebId === currentUser.webId
+  }
+
+  /** Edits one of the user's own posts on their Pod and updates it in the feed. */
+  async function editPost(item: UnifiedFeedItem, content: string): Promise<boolean> {
+    if (!canEditPost(item)) return false
+    const owner = session
+    try {
+      const updated = await apiFetch<{ content: string; hashtags?: string[] }>(`/posts/${encodeURIComponent(String(item.id))}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ content }),
+      })
+      if (owner !== session) return false
+      // The edited item may live outside the feed, in an expanded thread the component holds,
+      // so update it directly as well as every feed copy.
+      item.content = updated.content
+      for (const candidate of unifiedFeed.value) {
+        if (candidate.source === 'activitypods' && candidate.objectUri === item.objectUri) {
+          candidate.content = updated.content
+        }
+      }
+      clearThreadCache()
+      return true
+    } catch (err) {
+      if (owner !== session) return false
+      error.value = err instanceof Error ? err.message : 'Failed to edit post'
+      console.error('[AtBridgeStore] editPost error:', err)
+      return false
+    }
+  }
+
   function getRepostTarget(item: UnifiedFeedItem): { atUri?: string; objectUri?: string } | null {
     if (item.atUri) return { atUri: item.atUri }
     if (item.objectUri) return { objectUri: item.objectUri }
@@ -973,6 +1012,8 @@ export const useAtBridgeStore = defineStore('atBridge', () => {
     markStoriesViewed,
     fetchThreadContext,
     moderateAuthor,
+    canEditPost,
+    editPost,
     toggleRepost,
     subscribeToSource,
     setFeedSource,
