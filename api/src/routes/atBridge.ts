@@ -313,6 +313,15 @@ export async function attachLocalPostMedia(items: UnifiedFeedResponseItem[]): Pr
   })
 }
 
+/**
+ * Remote posts with their origin's counts (the larger of Memory's and the origin's), classified again
+ * afterwards: a remote first post can pass the thread-summary threshold only by its origin's reply count.
+ */
+export async function withOriginCounts(items: UnifiedFeedResponseItem[]): Promise<UnifiedFeedResponseItem[]> {
+  const counted = await attachOriginCounts(items)
+  return counted.map(item => ({ ...item, type: mapFeedItemType(item as UnifiedFeedRow) }))
+}
+
 function mapFeedItemForResponse(row: UnifiedFeedRow): UnifiedFeedResponseItem {
   const { feedSortAt: _feedSortAt, ...responseRow } = row
   return {
@@ -2038,7 +2047,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           console.warn('[AT Bridge] Thread metrics unavailable for feed response:', error)
         }
 
-        const finalOutput = await attachOriginCounts(await attachLocalPostMedia(
+        const finalOutput = await withOriginCounts(await attachLocalPostMedia(
           applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse),
         ))
         const nextCursor = useCursorPaging && hasMore && cursorRow
@@ -2186,7 +2195,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           : null
 
         const visibleRoot = rootRow && !isRowHiddenForViewer(rootRow as UnifiedFeedRow, moderationState)
-          ? (await attachOriginCounts(await attachLocalPostMedia([mapFeedItemForResponse(rootRow as UnifiedFeedRow)])))[0]
+          ? (await withOriginCounts(await attachLocalPostMedia([mapFeedItemForResponse(rootRow as UnifiedFeedRow)])))[0]
           : null
 
         const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri], moderationState)
@@ -2195,7 +2204,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const response: ThreadContextResponse = {
           rootUri: normalizedRootUri,
           root: visibleRoot,
-          items: await attachOriginCounts(await attachLocalPostMedia(
+          items: await withOriginCounts(await attachLocalPostMedia(
             applyViewerThreadMetrics(visiblePage, metricsByRootUri).map(mapFeedItemForResponse),
           )),
           nextCursor,

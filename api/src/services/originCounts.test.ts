@@ -4,6 +4,7 @@ import { db } from '../db/client'
 import { apRemotePosts } from '../db/atBridgeSchema'
 import { attachOriginCounts, parseOriginCountsHeader, recordOriginCounts } from './originCounts'
 import { ingestApRemoteActivities } from './ApRemoteIngestionService'
+import { withOriginCounts } from '../routes/atBridge'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 const PUBLIC = 'https://www.w3.org/ns/activitystreams#Public'
@@ -71,6 +72,13 @@ describe('origin counts in Memory', () => {
       { source: 'activitypods', authorId: null, objectUri: POST, likeCount: 20, repostCount: 0, threadReplyCount: null },
     ])
     expect(shown).toMatchObject({ likeCount: 20, repostCount: 3, threadReplyCount: 4 })
+
+    // A first post that passes the thread-summary threshold only by its origin's reply count is classified again.
+    await recordOriginCounts(POST, AUTHOR, { replyCount: 9, readAt: new Date('2026-12-21T11:30:00Z') })
+    const [summary] = await withOriginCounts([
+      { source: 'activitypods', authorId: null, objectUri: POST, likeCount: 0, threadReplyCount: 2, replyParentUri: null, replyRootUri: null, type: 'post' } as any,
+    ])
+    expect(summary).toMatchObject({ threadReplyCount: 9, type: 'thread_summary' })
 
     // Memory's own posts keep Memory's counts.
     const [own] = await attachOriginCounts([
