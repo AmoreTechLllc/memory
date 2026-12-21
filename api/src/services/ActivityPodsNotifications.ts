@@ -1,5 +1,6 @@
 import crypto from 'crypto'
 import ky from 'ky'
+import { readAsAccount } from './podRead'
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { notifications, users } from '../db/schema'
@@ -166,12 +167,15 @@ export async function getUserById(userId: number) {
   return records[0]
 }
 
-async function fetchJson(url: string, token: string) {
-  return withExponentialBackoff(() =>
-    ky.get(url, {
-      headers: getAuthHeaders(token),
+// Reads as the account: its Pod session goes only to its own provider, and a document anywhere else (a remote
+// activity in its inbox, say) is read through its own Pod proxy, so a remote server never receives the session.
+async function fetchJson(url: string, token: string, webId: string) {
+  return withExponentialBackoff(async () =>
+    (await readAsAccount({ token, webId }, url, {
+      accept: JSON_LD_ACCEPT,
       timeout: POD_REQUEST_TIMEOUT_MS,
-    }).json<any>()
+      retry: 0,
+    })).json() as Promise<any>
   )
 }
 
@@ -279,11 +283,11 @@ async function pruneInboxWebhookChannels(user: SelectUsers, token: string, chann
 }
 
 async function getAuthorizationUrl(user: SelectUsers, token: string) {
-  const actor = await fetchJson(user.webId, token)
+  const actor = await fetchJson(user.webId, token, user.webId)
   const authAgentUri = actor['interop:hasAuthorizationAgent']
   if (typeof authAgentUri !== 'string') return null
 
-  const authAgent = await fetchJson(authAgentUri, token)
+  const authAgent = await fetchJson(authAgentUri, token, user.webId)
   const redirectEndpoint = authAgent['interop:hasAuthorizationRedirectEndpoint']
   if (typeof redirectEndpoint !== 'string') return null
 
@@ -792,7 +796,7 @@ export async function maybePersistDirectMessage(
     if (!podToken) return
 
     try {
-      activity = await fetchJson(activityUri, podToken) as Record<string, unknown>
+      activity = await fetchJson(activityUri, podToken, recipientWebId) as Record<string, unknown>
     } catch {
       // Pod unreachable or access denied — drop silently, not retried here
       return
