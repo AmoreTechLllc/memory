@@ -531,7 +531,7 @@ export default abstract class ActivityPod {
     const response = await readAsAccount(
       { token: user.token, webId: user.getWebId() },
       url,
-      { accept: 'application/activity+json, application/ld+json, application/json;q=0.9', retry: SAFE_RETRY, timeout: DEFAULT_TIMEOUT },
+      { accept: 'application/activity+json, application/ld+json, application/json;q=0.9', retry: 2, timeout: DEFAULT_TIMEOUT },
     )
 
     const contentLength = Number.parseInt(response.headers.get('content-length') ?? '', 10)

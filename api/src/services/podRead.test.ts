@@ -12,11 +12,12 @@ const remote = Bun.serve({
 })
 const remoteOrigin = `http://127.0.0.1:${remote.port}`
 
+let ownOrigin = ""
 let proxyUrlOverride: string | null = null
 const proxySeen: { authorization: string | null, id: string | null, method: string | null }[] = []
 const own = Bun.serve({
   port: 0,
-  async fetch(request) {
+  async fetch(request): Promise<Response> {
     const url = new URL(request.url)
     if (url.pathname === '/alice') {
       return Response.json({ id: `${ownOrigin}/alice`, type: 'Person', endpoints: { proxyUrl: proxyUrlOverride ?? `${ownOrigin}/alice/proxy` } })
@@ -31,7 +32,7 @@ const own = Bun.serve({
     return new Response('not found', { status: 404 })
   },
 })
-const ownOrigin = `http://127.0.0.1:${own.port}`
+ownOrigin = `http://127.0.0.1:${own.port}`
 const account = () => ({ token: 'pod-session', webId: `${ownOrigin}/alice` })
 const options = { accept: 'application/activity+json', retry: 0, timeout: 2_000 }
 
@@ -49,13 +50,13 @@ afterAll(() => {
 
 describe('reading as the account', () => {
   test('reads its own provider directly with its session', async () => {
-    const body = await (await readAsAccount(account(), `${ownOrigin}/alice/note`, options)).json<Record<string, unknown>>()
+    const body = await (await readAsAccount(account(), `${ownOrigin}/alice/note`, options)).json() as Record<string, unknown>
     expect(body.type).toBe('Note')
     expect(proxySeen).toHaveLength(0)
   })
 
   test('reads anywhere else through its own Pod proxy, and the remote host never gets the session', async () => {
-    const body = await (await readAsAccount(account(), `${remoteOrigin}/note`, options)).json<Record<string, unknown>>()
+    const body = await (await readAsAccount(account(), `${remoteOrigin}/note`, options)).json() as Record<string, unknown>
     expect(body.via).toBe('proxy')
     expect(proxySeen).toEqual([{ authorization: 'Bearer pod-session', id: `${remoteOrigin}/note`, method: 'GET' }])
     expect(remoteSeen).toHaveLength(0)

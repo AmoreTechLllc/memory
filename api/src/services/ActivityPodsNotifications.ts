@@ -175,7 +175,7 @@ async function fetchJson(url: string, token: string, webId: string) {
       accept: JSON_LD_ACCEPT,
       timeout: POD_REQUEST_TIMEOUT_MS,
       retry: 0,
-    })).json<any>()
+    })).json() as Promise<any>
   )
 }
 
