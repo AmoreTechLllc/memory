@@ -2554,8 +2554,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           ? encodeFeedCursor(visiblePage[visiblePage.length - 1])
           : null
 
+        // Warn and blur filters (and media preferences) flag the root and the replies, as they do in feeds.
         const visibleRoot = rootRow && !isRowHiddenForViewer(rootRow as UnifiedFeedRow, moderationState)
-          ? (await withOriginCounts(await attachLocalPostMedia([mapFeedItemForResponse(rootRow as UnifiedFeedRow)])))[0]
+          ? (await withOriginCounts(await attachLocalPostMedia([
+              mapFeedItemForResponse(applyViewerWarningFlags([rootRow as UnifiedFeedRow], moderationState)[0]),
+            ])))[0]
           : null
 
         const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri], moderationState)
@@ -2565,7 +2568,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           rootUri: normalizedRootUri,
           root: visibleRoot,
           items: await withOriginCounts(await attachLocalPostMedia(
-            applyViewerThreadMetrics(visiblePage, metricsByRootUri).map(mapFeedItemForResponse),
+            applyViewerWarningFlags(applyViewerThreadMetrics(visiblePage, metricsByRootUri), moderationState).map(mapFeedItemForResponse),
           )),
           nextCursor,
           hasMore,

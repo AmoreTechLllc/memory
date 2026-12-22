@@ -170,6 +170,8 @@ function matchingViewerKeywordFilter(
   let tagCorpus: ReturnType<typeof getRowSearchCorpus> | null = null
   for (const filter of filters) {
     if (!actions.has(filter.action) || !filterAppliesHere(filter, context)) continue
+    // A blur filter has nothing to blur on a post without media: a later filter may still warn.
+    if (filter.action === 'blur' && !rowHasMedia(row)) continue
 
     const searched = filter.scope === 'tags'
       ? (tagCorpus ??= getRowSearchCorpus({ ...row, content: '', title: null, summary: null }))
@@ -216,8 +218,7 @@ function shouldHideForMediaPolicy(row: ThreadProjectionRow, state: ViewerModerat
 
 function resolveWarningForRow(row: ThreadProjectionRow, state: ViewerModerationState): ModerationWarning | null {
   const keyword = matchingViewerKeywordFilter(row, state.filters, state.filterContext, WARNING_ACTIONS)
-  // A blur filter only has something to blur on a post with media; a warn filter covers the whole post.
-  if (keyword && (keyword.filter.action === 'warn' || rowHasMedia(row))) {
+  if (keyword) {
     const filterTitle = keyword.filter.title ?? keyword.term
     return {
       reason: 'keyword-filter',

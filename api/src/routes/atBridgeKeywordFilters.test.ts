@@ -56,6 +56,11 @@ describe('keyword filters in feeds and threads', () => {
     expect(applyViewerWarningFlags([row({ hasMedia: true })], s)[0].moderationWarning?.filterAction).toBe('blur')
   })
 
+  it('a blur filter on a post without media does not stop a later warn filter', () => {
+    const s = state([{ ...base, action: 'blur' }, { ...base, action: 'warn' }])
+    expect(applyViewerWarningFlags([row()], s)[0].moderationWarning?.filterAction).toBe('warn')
+  })
+
   it('a filter limited to other views does not apply here', () => {
     const filter: ViewerModerationFilter = { ...base, action: 'hide', contexts: ['thread'] }
     expect(filterViewerModeratedRows([row()], state([filter], 'home')).visible).toHaveLength(1)
