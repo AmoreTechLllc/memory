@@ -2679,15 +2679,24 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
         // Warn and blur filters (and media preferences) flag the root and the replies, as they do in feeds.
         // Media of Memory's own posts is read first, so blur filters see it.
+        // The thread view carries no media flag for Bluesky posts either, so it is read from their embeds.
+        const withAtprotoMedia = async (rows: UnifiedFeedRow[]) => {
+          try {
+            return await applyAtprotoMediaFlags(rows)
+          } catch (error) {
+            console.warn('[AT Bridge] Bluesky media flags unavailable for thread:', error)
+            return rows
+          }
+        }
         const markedRoot = rootRow && !isRowHiddenForViewer(rootRow as UnifiedFeedRow, moderationState)
-          ? await markLocalRowsWithMedia([rootRow as UnifiedFeedRow])
+          ? await markLocalRowsWithMedia(await withAtprotoMedia([rootRow as UnifiedFeedRow]))
           : null
         const visibleRoot = markedRoot
           ? (await withOriginCounts(await attachLocalPostMedia([
               mapFeedItemForResponse(applyViewerWarningFlags(markedRoot.rows, moderationState)[0]),
             ], markedRoot.media)))[0]
           : null
-        const markedReplies = await markLocalRowsWithMedia(visiblePage)
+        const markedReplies = await markLocalRowsWithMedia(await withAtprotoMedia(visiblePage))
 
         const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri], moderationState)
         const threadMetrics = metricsByRootUri.get(normalizedRootUri) ?? buildViewerThreadMetrics([])
