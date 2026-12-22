@@ -3,6 +3,7 @@ import { apiError } from '../errors'
 import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
 import { ProviderAccountError } from '../services/ProviderAccount'
 import { listActivity, markActivityRead, PodNotificationsUnavailable, unreadActivity } from '../services/PodNotifications'
+import { InvalidPushSubscription, pushKey, pushStatus, PushUnavailable, subscribePush, unsubscribePush } from '../services/PodPush'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
@@ -18,6 +19,14 @@ function failWith(set: any, locale: ApiLocale, error: unknown, label: string) {
     set.status = 404
     return apiError('POD_NOTIFICATIONS_UNAVAILABLE', translate(locale, 'notifications.podUnavailable'))
   }
+  if (error instanceof PushUnavailable) {
+    set.status = 404
+    return apiError('POD_PUSH_UNAVAILABLE', translate(locale, 'notifications.pushUnavailable'))
+  }
+  if (error instanceof InvalidPushSubscription) {
+    set.status = 400
+    return apiError('INVALID_PUSH_SUBSCRIPTION', translate(locale, 'notifications.invalidSubscription'))
+  }
   const known = error instanceof ProviderAccountError ? KNOWN[error.status] : undefined
   if (!known) {
     console.error(`[activity] ${label} failed`, error instanceof ProviderAccountError ? error.type : error)
@@ -29,6 +38,8 @@ function failWith(set: any, locale: ApiLocale, error: unknown, label: string) {
 }
 
 const ID = t.String({ pattern: '^[1-9][0-9]{0,18}$' })
+const ENDPOINT = t.String({ minLength: 9, maxLength: 2048, pattern: '^https://' })
+const B64URL = t.String({ minLength: 16, maxLength: 128, pattern: '^[A-Za-z0-9_-]+={0,2}$' })
 
 const activityPlugin = new Elysia({ name: 'activity' })
   .use(setupPlugin)
@@ -64,6 +75,52 @@ const activityPlugin = new Elysia({ name: 'activity' })
     ...signedIn,
     body: t.Object({ lastReadId: t.Optional(ID) }),
     detail: { description: 'Marks read every notification up to lastReadId, or up to the newest one. The Pod\'s read marker only moves forward, so every app and device agrees.' },
+  })
+  .get('/activity/push/key', async ({ user, set, headers }: any) => {
+    try {
+      return { data: { publicKey: await pushKey(user) } }
+    } catch (error) {
+      return failWith(set, localeFromHeaders(headers), error, 'push key')
+    }
+  }, {
+    ...signedIn,
+    detail: { description: 'The key a browser subscribes to push with (PushManager.subscribe\'s applicationServerKey): { publicKey }. 404 POD_PUSH_UNAVAILABLE: the Pod sends no push.' },
+  })
+  .get('/activity/push', async ({ user, set, headers, query }: any) => {
+    try {
+      return { data: await pushStatus(user, query.endpoint) }
+    } catch (error) {
+      return failWith(set, localeFromHeaders(headers), error, 'push status')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ endpoint: ENDPOINT }),
+    detail: { description: 'Whether this device (its push endpoint) gets pushes: { subscribed }.' },
+  })
+  .post('/activity/push', async ({ user, set, headers, body }: any) => {
+    try {
+      return { data: await subscribePush(user, body.subscription) }
+    } catch (error) {
+      return failWith(set, localeFromHeaders(headers), error, 'push subscribe')
+    }
+  }, {
+    ...signedIn,
+    body: t.Object({
+      subscription: t.Object({ endpoint: ENDPOINT, keys: t.Object({ p256dh: B64URL, auth: B64URL }) }),
+    }),
+    detail: { description: 'Sends this device pushes from the account\'s Pod for the account\'s notification choices (replies and mentions, new followers, likes and reposts). subscription is PushSubscription.toJSON(). Send it again after the choices change. Errors: 400 INVALID_PUSH_SUBSCRIPTION, 404 POD_PUSH_UNAVAILABLE.' },
+  })
+  .delete('/activity/push', async ({ user, set, headers, body }: any) => {
+    try {
+      await unsubscribePush(user, body.endpoint)
+      return { data: { subscribed: false } }
+    } catch (error) {
+      return failWith(set, localeFromHeaders(headers), error, 'push unsubscribe')
+    }
+  }, {
+    ...signedIn,
+    body: t.Object({ endpoint: ENDPOINT }),
+    detail: { description: 'Stops pushes to this device.' },
   })
 
 export default activityPlugin

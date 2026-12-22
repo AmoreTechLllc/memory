@@ -83,7 +83,7 @@ async function asProviderError(error: unknown): Promise<never> {
   throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
 }
 
-async function call<T>(user: User, method: 'get' | 'post' | 'put' | 'patch', path: string, json?: unknown): Promise<T> {
+async function call<T>(user: User, method: 'get' | 'post' | 'put' | 'patch' | 'delete', path: string, json?: unknown): Promise<T> {
   try {
     return await ky(`${providerOrigin(user.endpoint)}${path}`, {
       method,
@@ -279,6 +279,25 @@ export const podUnreadNotificationCount = (user: User) =>
 /** Moves the Pod's read marker forward (never back) to this notification. */
 export const setPodNotificationMarker = (user: User, lastReadId: string) =>
   call<{ last_read_id?: unknown }>(user, 'post', `${NOTIFICATIONS}/marker`, { last_read_id: lastReadId })
+
+/** The key a browser subscribes to the Pod's Web Push with (PushManager.subscribe's applicationServerKey). */
+export const podPushKey = (user: User) => call<{ public_key?: unknown }>(user, 'get', `${NOTIFICATIONS}/push/key`)
+
+/** This device's push subscription on the Pod; a 404 when it has none. */
+export const podPushSubscription = (user: User, endpoint: string) =>
+  call<PodPushSubscription>(user, 'get', `${NOTIFICATIONS}/push?endpoint=${encodeURIComponent(endpoint)}`)
+
+/** Subscribes (or re-subscribes) this device, for the kinds in alerts. */
+export const podPushSubscribe = (
+  user: User,
+  subscription: { endpoint: string, keys: { p256dh: string, auth: string } },
+  alerts: Record<string, boolean>,
+) => call<PodPushSubscription>(user, 'post', `${NOTIFICATIONS}/push`, { subscription, alerts, policy: 'all' })
+
+export const podPushUnsubscribe = (user: User, endpoint: string) =>
+  call<Record<string, never>>(user, 'delete', `${NOTIFICATIONS}/push`, { endpoint })
+
+export interface PodPushSubscription { id?: unknown, endpoint?: unknown, alerts?: Record<string, unknown>, policy?: unknown }
 
 /** The account's keyword filters, as the Pod keeps them (the AT bridge reads the same ones for feeds). */
 export const keywordFilters = (user: User) => listSettings(user, 'filters')
