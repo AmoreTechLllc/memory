@@ -185,9 +185,9 @@ function getAuthorizationCallbackEndpoint() {
   return `${getApiUrl()}/activitypods/authorization-callback`
 }
 
-/** The frontend page that finishes app registration. */
-export function getFrontendRegistrationCallbackUrl() {
-  return `${getFrontendUrl()}/auth/callback?register_app=true`
+/** The frontend page that finishes app registration: the frontend that started it, else FRONTEND_URL. */
+export function getFrontendRegistrationCallbackUrl(frontendOrigin?: string | null) {
+  return `${(frontendOrigin || getFrontendUrl()).replace(/\/$/, '')}/auth/callback?register_app=true`
 }
 
 export function getInboxTopicUri(webId: string) {

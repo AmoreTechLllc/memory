@@ -13,6 +13,13 @@ import {
 } from '../services/ActivityPodsNotifications'
 import { catchUpInbox, maintainInboxSubscription } from '../services/InboxCatchUp'
 import { localeFromHeaders, translate } from '../i18n'
+import { authorizeUrlFor } from '../services/appRegistrationReturn'
+
+// The Pod approval link a frontend gets goes through the API, so the Pod's answer comes back to that frontend.
+function forFrontend<T extends { authorizeUrl: string | null }>(status: T, origin: unknown): T {
+  if (!status.authorizeUrl) return status
+  return { ...status, authorizeUrl: authorizeUrlFor(status.authorizeUrl, typeof origin === 'string' ? origin : null) }
+}
 
 const activityPodsNotificationsPlugin = new Elysia({ name: 'activitypods-notifications' })
   .use(setupPlugin)
@@ -29,7 +36,7 @@ const activityPodsNotificationsPlugin = new Elysia({ name: 'activitypods-notific
       const status = await getMemoryAppStatus(dbUser, user.token)
       // In the background: put the inbox subscription back if the Pod dropped it, and read in what was missed.
       void maintainInboxSubscription(dbUser.id, user.token)
-      return status
+      return forFrontend(status, headers.origin)
     } catch (error) {
       console.error('Error while fetching ActivityPods notification status:', error)
       set.status = 502
@@ -61,7 +68,7 @@ const activityPodsNotificationsPlugin = new Elysia({ name: 'activitypods-notific
         return translate(locale, 'notifications.upgradeRequired')
       }
 
-      return result
+      return { ...result, status: forFrontend(result.status, headers.origin) }
     } catch (error) {
       console.error('Error while bootstrapping ActivityPods notifications:', error)
       set.status = 502

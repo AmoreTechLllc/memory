@@ -3,6 +3,8 @@ import { ACCESS_NEEDS_VERSION } from '../services/accessNeeds'
 
 const API_URL = 'https://memory-api.example'
 const FRONTEND_URL = 'https://memory.example'
+const PAPER_URL = 'https://paper.example'
+const POD_AUTHORIZE = 'https://pod.example/authorize?client_id=https%3A%2F%2Fmemory-api.example%2Factivitypods%2Fapp'
 const OIDC_CONTEXT = 'https://www.w3.org/ns/solid/oidc-context.jsonld'
 
 let plugin: { handle: (request: Request) => Promise<Response> }
@@ -10,6 +12,8 @@ let plugin: { handle: (request: Request) => Promise<Response> }
 beforeAll(async () => {
   process.env.API_URL = API_URL
   process.env.FRONTEND_URL = FRONTEND_URL
+  process.env.FRONTEND_URLS = PAPER_URL
+  process.env.JWT_SECRET = 'test-secret-for-app-registration-return'
   plugin = (await import('./activityPodsAppPublic')).default as any
 })
 
@@ -42,6 +46,49 @@ describe('ActivityPods application routes', () => {
 
     expect(response.status).toBe(302)
     expect(response.headers.get('location')).toBe(`${FRONTEND_URL}/auth/callback?register_app=true`)
+  })
+
+  it('sends the Pod approval back to the frontend that started it', async () => {
+    const { authorizeUrlFor } = await import('../services/appRegistrationReturn')
+    const link = authorizeUrlFor(POD_AUTHORIZE, PAPER_URL)
+    expect(new URL(link).origin).toBe(API_URL)
+
+    const hop = await plugin.handle(new Request(link))
+    expect(hop.status).toBe(302)
+    expect(hop.headers.get('location')).toBe(POD_AUTHORIZE)
+    const cookie = String(hop.headers.get('set-cookie'))
+    expect(cookie).toContain('HttpOnly')
+    expect(cookie).toContain('SameSite=Lax')
+    expect(cookie).toContain('Secure')
+    expect(cookie).toContain('Path=/activitypods')
+
+    const back = await plugin.handle(new Request(`${API_URL}/activitypods/authorization-callback`, {
+      headers: { Cookie: cookie.split(';')[0] },
+    }))
+    expect(back.status).toBe(302)
+    expect(back.headers.get('location')).toBe(`${PAPER_URL}/auth/callback?register_app=true`)
+    expect(String(back.headers.get('set-cookie'))).toContain('Max-Age=0')
+  })
+
+  it('refuses an approval link that was changed, has expired or names an unlisted frontend', async () => {
+    const { authorizeUrlFor } = await import('../services/appRegistrationReturn')
+    const link = new URL(authorizeUrlFor(POD_AUTHORIZE, PAPER_URL))
+    const state = String(link.searchParams.get('state'))
+    const [payload, signature] = state.split('.')
+    const forged = Buffer.from(JSON.stringify({ to: 'https://evil.example/', frontend: PAPER_URL, exp: 9999999999 })).toString('base64url')
+    link.searchParams.set('state', `${forged}.${signature}`)
+    expect((await plugin.handle(new Request(link))).status).toBe(400)
+
+    const expired = new URL(authorizeUrlFor(POD_AUTHORIZE, PAPER_URL, Date.now() - 2 * 60 * 60 * 1000))
+    expect((await plugin.handle(new Request(expired))).status).toBe(400)
+
+    // An unlisted frontend gets the Pod's own page, and the callback falls back to FRONTEND_URL.
+    expect(authorizeUrlFor(POD_AUTHORIZE, 'https://evil.example')).toBe(POD_AUTHORIZE)
+    expect(payload.length).toBeGreaterThan(0)
+    const back = await plugin.handle(new Request(`${API_URL}/activitypods/authorization-callback`, {
+      headers: { Cookie: `memory_app_return=${encodeURIComponent('https://evil.example')}` },
+    }))
+    expect(back.headers.get('location')).toBe(`${FRONTEND_URL}/auth/callback?register_app=true`)
   })
 
   it('asks for the special rights and access needs Memory uses to post', async () => {
