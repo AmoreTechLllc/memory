@@ -318,6 +318,15 @@ export async function attachLocalPostMedia(items: UnifiedFeedResponseItem[]): Pr
  * Remote posts with their origin's counts (the larger of Memory's and the origin's), classified again
  * afterwards: a remote first post can pass the thread-summary threshold only by its origin's reply count.
  */
+
+// A JS array as a Postgres text[]: drizzle spreads an interpolated array into a parenthesised list, which
+// `::text[]` can't read ("malformed array literal" once the list has one item).
+export function sqlTextArray(values: readonly string[]): SQL {
+  return values.length === 0
+    ? sql`ARRAY[]::text[]`
+    : sql`ARRAY[${sql.join(values.map(value => sql`${value}`), sql`, `)}]::text[]`
+}
+
 export async function withOriginCounts(items: UnifiedFeedResponseItem[]): Promise<UnifiedFeedResponseItem[]> {
   const counted = await attachOriginCounts(items)
   return counted.map(item => ({ ...item, type: mapFeedItemType(item as UnifiedFeedRow) }))
@@ -702,7 +711,7 @@ async function loadRepostCandidateRows(params: {
     recordFilters.push(gt(atRecords.createdAt, sinceDate))
   }
   if (normalizedFollowed.length > 0) {
-    recordFilters.push(sql`${atRecords.authorDid} = ANY(${normalizedFollowed}::text[])`)
+    recordFilters.push(sql`${atRecords.authorDid} = ANY(${sqlTextArray(normalizedFollowed)})`)
   }
 
   const boostRecords = await db
@@ -810,9 +819,9 @@ export async function queryFeedCandidates(params: {
   }
 
   if (normalizedFollowed.length > 0) {
-    atFilters.push(sql`ap.author_did = ANY(${normalizedFollowed}::text[])`)
-    apFilters.push(sql`u.web_id = ANY(${normalizedFollowed}::text[])`)
-    apRemoteFilters.push(sql`apr.author_web_id = ANY(${normalizedFollowed}::text[])`)
+    atFilters.push(sql`ap.author_did = ANY(${sqlTextArray(normalizedFollowed)})`)
+    apFilters.push(sql`u.web_id = ANY(${sqlTextArray(normalizedFollowed)})`)
+    apRemoteFilters.push(sql`apr.author_web_id = ANY(${sqlTextArray(normalizedFollowed)})`)
   }
 
   if (keysetCursor) {

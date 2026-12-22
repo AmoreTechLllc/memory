@@ -15,7 +15,7 @@ const pod = Bun.serve({
       followingReads++
       return Response.json({ id: `${origin}/alice/following`, type: 'OrderedCollection', totalItems: 3, first: `${origin}/alice/following?page=1` })
     }
-    if (url.pathname === '/alice/followers') return Response.json({ id: `${origin}/alice/followers`, type: 'OrderedCollection', totalItems: 7 })
+    if (url.pathname === '/alice/followers') return Response.json({ id: `${origin}/alice/followers`, type: 'OrderedCollection', orderedItems: ['https://x.example/u/1', 'https://x.example/u/2'] })
     if (url.search === '?page=1') {
       return Response.json({ type: 'OrderedCollectionPage', orderedItems: ['https://flipboard.example/users/damon_', { id: 'https://masto.example/users/kim' }], next: `${origin}/alice/following?page=2` })
     }
@@ -56,7 +56,7 @@ describe('podFollowedActorIds', () => {
 })
 
 describe('podFollowCounts', () => {
-  test('reads the totals of the Pod collections', async () => {
-    expect(await podFollowCounts(user())).toEqual({ followers: 7, following: 3 })
+  test('reads the totals of the Pod collections, counting items where a total is missing', async () => {
+    expect(await podFollowCounts(user())).toEqual({ followers: 2, following: 3 })
   })
 })

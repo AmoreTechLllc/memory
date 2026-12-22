@@ -78,7 +78,9 @@ async function collectionTotal(account: { token: string; webId: string }, uri: s
     retry: 1,
   })).json() as Record<string, unknown>
   const total = doc.totalItems ?? doc['as:totalItems']
-  return typeof total === 'number' && Number.isFinite(total) && total >= 0 ? total : null
+  if (typeof total === 'number' && Number.isFinite(total) && total >= 0) return total
+  // No total on the collection: count its items (up to the cap Memory reads for the Following feed).
+  return (await readOwnCollectionItemUris({ webId: account.webId }, account.token, uri, MAX_FOLLOWING, MAX_PAGES)).length
 }
 
 /** How many accounts follow the account and how many it follows, from its own Pod's collections. */
