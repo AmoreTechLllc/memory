@@ -12,4 +12,9 @@ describe('Memory app document', () => {
   test('asks the Pod for moderation access, which feeds and onboarding use', () => {
     expect(MEMORY_SPECIAL_RIGHTS).toContain('apods:WriteModeration')
   })
+
+  test('can block, mute, unblock and unmute as the owner, like a Mastodon client', () => {
+    expect(MEMORY_SPECIAL_RIGHTS).toContain('apods:WriteBlocks')
+    expect(MEMORY_SPECIAL_RIGHTS).toContain('apods:WriteMutes')
+  })
 })
