@@ -14,6 +14,7 @@ import {
   unsubscribePush,
 } from '../services/PodPush'
 import setupPlugin from './setup'
+import { openActivityStream, PodStreamLoginRequired, PodStreamTooMany, PodStreamUnavailable } from '../services/PodStream'
 import { signedIn } from './elysiaCompat'
 
 // What the Pod answered that an app can act on; anything else is the provider being unavailable (502).
@@ -72,6 +73,38 @@ const activityPlugin = new Elysia({ name: 'activity' })
   }, {
     ...signedIn,
     detail: { description: 'How many notifications are unread, as the badge shows them: { count, more } (more: past 80, the Pod\'s count).' },
+  })
+  .get('/activity/stream', async ({ user, set, headers, request }: any) => {
+    try {
+      const stream = await openActivityStream(user, request.signal)
+      return new Response(stream, {
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Accel-Buffering': 'no',
+          Connection: 'keep-alive',
+        },
+      })
+    } catch (error) {
+      const locale = localeFromHeaders(headers)
+      if (error instanceof PodStreamLoginRequired) {
+        set.status = 401
+        return apiError('POD_SESSION_EXPIRED', translate(locale, 'notifications.streamLogin'))
+      }
+      if (error instanceof PodStreamTooMany) {
+        set.status = 429
+        return apiError('TOO_MANY_STREAMS', translate(locale, 'notifications.streamUnavailable'))
+      }
+      if (error instanceof PodStreamUnavailable) {
+        console.warn('[activity] live stream unavailable', error.message)
+        set.status = 503
+        return apiError('POD_STREAM_UNAVAILABLE', translate(locale, 'notifications.streamUnavailable'))
+      }
+      return failWith(set, locale, error, 'stream')
+    }
+  }, {
+    ...signedIn,
+    detail: { description: 'Live word of new activity (text/event-stream). event: activity (data {}) means a notification came in or the read marker moved: read GET /activity and GET /activity/unread again. Nothing else from the stream is passed on. 503 POD_STREAM_UNAVAILABLE: no live stream now, keep reading on a timer.' },
   })
   .post('/activity/read', async ({ user, set, headers, body }: any) => {
     try {
