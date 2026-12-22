@@ -55,6 +55,7 @@ import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type Engage
 import { createAtRecord, deleteAtRecord, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
+import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listSubscriptionsOf, memberKeysOf } from '../services/moderationListMembers'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { attachOriginCounts } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
@@ -435,6 +436,18 @@ async function fetchViewerDashboardList(
     : []
 }
 
+const listMemberCache = new ListMemberCache()
+
+/** A subscribed list's members, as the account's Pod reads them (its own lists, other Pods', or Bluesky's). */
+async function fetchViewerListMembers(baseUrl: string, accessToken: string, list: string): Promise<string[]> {
+  const response = await fetchWithBackoff(
+    `${baseUrl}/api/dashboard/apps/moderation/lists/members?list=${encodeURIComponent(list)}`,
+    { method: 'GET', headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' } },
+  )
+  if (!response.ok) throw new Error(`List members lookup failed: ${response.status}`)
+  return memberKeysOf(await response.json())
+}
+
 function normalizeModerationSubjectKey(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim().toLowerCase() : null
 }
@@ -530,9 +543,18 @@ async function resolveViewerModerationState(
 
   const hiddenSubjectKeys = new Set<string>()
   for (const item of [...blocks, ...mutes]) {
+    if (LIST_PROTOCOLS.has(normalizeString(item.subjectProtocol) ?? '')) continue
     const key = normalizeModerationSubjectKey(item.subjectCanonicalId)
     if (key) hiddenSubjectKeys.add(key)
   }
+  // Lists the account mutes or blocks: their members are hidden as single mutes and blocks are.
+  await addSubscribedListMembers(
+    hiddenSubjectKeys,
+    listSubscriptionsOf([...blocks, ...mutes]),
+    baseUrl,
+    subscription => fetchViewerListMembers(baseUrl, accessToken, subscription.list),
+    listMemberCache,
+  )
 
   const sensitiveMediaAction = normalizeVisibilityAction(
     getStringPreference(preferences, 'sensitive-media-display'),
@@ -1381,8 +1403,11 @@ async function listViewerModeratedAccounts(
     fetchViewerDashboardList(user, 'blocks'),
     fetchViewerDashboardList(user, 'mutes'),
   ])
-  const blocks = blockEntries.map(moderatedAccountOf).filter((entry): entry is ModeratedAccount => entry !== null)
-  const mutes = muteEntries.map(moderatedAccountOf).filter((entry): entry is ModeratedAccount => entry !== null)
+  // A muted or blocked list is shown with the lists, not as an account.
+  const accountsOnly = (entries: Array<Record<string, unknown>>) =>
+    entries.filter(entry => !LIST_PROTOCOLS.has(normalizeString(entry.subjectProtocol) ?? ''))
+  const blocks = accountsOnly(blockEntries).map(moderatedAccountOf).filter((entry): entry is ModeratedAccount => entry !== null)
+  const mutes = accountsOnly(muteEntries).map(moderatedAccountOf).filter((entry): entry is ModeratedAccount => entry !== null)
   const subjects = [...blocks, ...mutes].map(entry => entry.subjectCanonicalId)
   try {
     const names = await lookupActorNames(subjects, subjects)
@@ -1397,6 +1422,69 @@ async function listViewerModeratedAccounts(
     console.warn('[AT Bridge] could not name moderated accounts:', error instanceof Error ? error.message : error)
   }
   return { blocks, mutes }
+}
+
+// Moderation lists: the viewer's own named lists and the lists they mute or block, kept on their Pod
+// (services/moderation-lists in the Pod provider). Memory passes the calls on, as the app the owner approved.
+const LIST_ID = /^[A-Za-z0-9._~-]{1,128}$/
+
+type PodListCall = { ok: true; data: unknown } | { ok: false; status: number; message: string }
+
+export async function callViewerModerationLists(
+  user: { endpoint?: string | null; token?: string | null },
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  path: '' | '/members' | '/subscriptions' | `/${string}` | `/${string}/members`,
+  options: { query?: Record<string, string>; body?: Record<string, unknown> } = {},
+): Promise<PodListCall> {
+  const baseUrl = getUserDashboardBaseUrl(user)
+  const accessToken = normalizeString(user.token)
+  if (!baseUrl || !accessToken) return { ok: false, status: 502, message: 'Your Pod is not connected for this session' }
+  const query = new URLSearchParams(options.query ?? {}).toString()
+  const response = await fetchWithBackoff(`${baseUrl}/api/dashboard/apps/moderation/lists${path}${query ? `?${query}` : ''}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+  })
+  if (response.ok) {
+    const payload = await response.json().catch(() => null) as { data?: unknown } | null
+    return { ok: true, data: payload && 'data' in payload ? payload.data : payload }
+  }
+  const text = (await response.text().catch(() => '')).slice(0, 300)
+  if (response.status === 401 || response.status === 403) {
+    return { ok: false, status: 403, message: 'Your Pod has not let Memory manage moderation lists yet' }
+  }
+  if (response.status === 400 || response.status === 404 || response.status === 409 || response.status === 429) {
+    return { ok: false, status: response.status, message: text || 'Your Pod did not accept that' }
+  }
+  return { ok: false, status: 502, message: 'Your Pod did not answer' }
+}
+
+/** A list with its members named, as the moderated-accounts screen names accounts. */
+async function nameListMembers(list: unknown): Promise<unknown> {
+  if (!list || typeof list !== 'object') return list
+  const members = (list as { members?: unknown }).members
+  if (!Array.isArray(members) || members.length === 0) return list
+  const ids = members
+    .map(member => (member && typeof member === 'object' ? normalizeString((member as Record<string, unknown>).subjectCanonicalId) : null))
+    .filter((id): id is string => !!id)
+  try {
+    const names = await lookupActorNames(ids, ids)
+    return {
+      ...list,
+      members: members.map(member => {
+        if (!member || typeof member !== 'object') return member
+        const found = names.get(normalizeString((member as Record<string, unknown>).subjectCanonicalId) ?? '')
+        return { ...member, name: found?.name ?? null, handle: found?.handle ?? null, avatar: found?.avatar ?? null }
+      }),
+    }
+  } catch (error) {
+    console.warn('[AT Bridge] could not name list members:', error instanceof Error ? error.message : error)
+    return list
+  }
 }
 
 type RemoveModerationOutcome = 'removed' | 'not-found' | 'forbidden'
@@ -2972,6 +3060,210 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       detail: { description: 'Remove one of the viewer\'s Pod filters' },
       ...signedIn,
       response: { 200: filterWriteResponse, 403: t.String(), 404: t.String(), 502: t.String() },
+    },
+  )
+
+  .get(
+    '/moderation/lists',
+    async ({ query, user, set }) => {
+      try {
+        if (query.id !== undefined && !LIST_ID.test(query.id)) {
+          set.status = 404
+          return 'That list is not on your Pod'
+        }
+        const outcome = query.id
+          ? await callViewerModerationLists(user, 'GET', `/${query.id}`)
+          : await callViewerModerationLists(user, 'GET', '')
+        if (!outcome.ok) {
+          set.status = outcome.status
+          return outcome.message
+        }
+        return { data: query.id ? await nameListMembers(outcome.data) : outcome.data }
+      } catch (err) {
+        console.error('[AT Bridge] Failed to read moderation lists:', err)
+        set.status = 502
+        return 'Could not read moderation lists from your Pod'
+      }
+    },
+    {
+      query: t.Object({ id: t.Optional(t.String({ maxLength: 128 })) }),
+      detail: { description: "The viewer's own moderation lists (with ?id=, one list and its members), from their Pod" },
+      ...signedIn,
+    },
+  )
+
+  .post(
+    '/moderation/lists',
+    async ({ body, user, set }) => {
+      try {
+        const outcome = await callViewerModerationLists(user, 'POST', '', { body: { ...body } })
+        if (!outcome.ok) {
+          set.status = outcome.status
+          return outcome.message
+        }
+        return { data: outcome.data }
+      } catch (err) {
+        console.error('[AT Bridge] Failed to create moderation list:', err)
+        set.status = 502
+        return 'Failed to make the list'
+      }
+    },
+    {
+      body: t.Object({
+        name: t.String({ minLength: 1, maxLength: 200 }),
+        description: t.Optional(t.Union([t.String({ maxLength: 3000 }), t.Null()])),
+        members: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 3072 }), { maxItems: 100 })),
+      }),
+      detail: { description: 'Make a moderation list on the viewer\'s Pod' },
+      ...signedIn,
+    },
+  )
+
+  .patch(
+    '/moderation/lists',
+    async ({ query, body, user, set }) => {
+      try {
+        if (!LIST_ID.test(query.id)) {
+          set.status = 404
+          return 'That list is not on your Pod'
+        }
+        const outcome = await callViewerModerationLists(user, 'PATCH', `/${query.id}`, { body: { ...body } })
+        if (!outcome.ok) {
+          set.status = outcome.status
+          return outcome.message
+        }
+        return { data: outcome.data }
+      } catch (err) {
+        console.error('[AT Bridge] Failed to change moderation list:', err)
+        set.status = 502
+        return 'Failed to change the list'
+      }
+    },
+    {
+      query: t.Object({ id: t.String({ minLength: 1, maxLength: 128 }) }),
+      body: t.Object({
+        name: t.Optional(t.String({ minLength: 1, maxLength: 200 })),
+        description: t.Optional(t.Union([t.String({ maxLength: 3000 }), t.Null()])),
+      }),
+      detail: { description: 'Rename or describe one of the viewer\'s moderation lists' },
+      ...signedIn,
+    },
+  )
+
+  .delete(
+    '/moderation/lists',
+    async ({ query, user, set }) => {
+      try {
+        if (!LIST_ID.test(query.id)) {
+          set.status = 404
+          return 'That list is not on your Pod'
+        }
+        const outcome = await callViewerModerationLists(user, 'DELETE', `/${query.id}`)
+        if (!outcome.ok) {
+          set.status = outcome.status
+          return outcome.message
+        }
+        return { ok: true }
+      } catch (err) {
+        console.error('[AT Bridge] Failed to delete moderation list:', err)
+        set.status = 502
+        return 'Failed to delete the list'
+      }
+    },
+    {
+      query: t.Object({ id: t.String({ minLength: 1, maxLength: 128 }) }),
+      detail: { description: 'Delete one of the viewer\'s moderation lists (and their own mute or block of it)' },
+      ...signedIn,
+    },
+  )
+
+  .post(
+    '/moderation/lists/members',
+    async ({ query, body, user, set }) => {
+      try {
+        if (!LIST_ID.test(query.id)) {
+          set.status = 404
+          return 'That list is not on your Pod'
+        }
+        const outcome = await callViewerModerationLists(user, body.remove ? 'DELETE' : 'POST', `/${query.id}/members`, {
+          body: { members: body.members },
+        })
+        if (!outcome.ok) {
+          set.status = outcome.status
+          return outcome.message
+        }
+        // The account's own feeds apply the change at once rather than after the members copy expires.
+        const baseUrl = getUserDashboardBaseUrl(user)
+        const listUri = outcome.data && typeof outcome.data === 'object'
+          ? normalizeString((outcome.data as Record<string, unknown>).uri)
+          : null
+        if (baseUrl && listUri) listMemberCache.forget(baseUrl, listUri)
+        return { data: outcome.data }
+      } catch (err) {
+        console.error('[AT Bridge] Failed to change list members:', err)
+        set.status = 502
+        return 'Failed to change the list'
+      }
+    },
+    {
+      query: t.Object({ id: t.String({ minLength: 1, maxLength: 128 }) }),
+      body: t.Object({
+        members: t.Array(t.String({ minLength: 1, maxLength: 3072 }), { minItems: 1, maxItems: 100 }),
+        remove: t.Optional(t.Boolean()),
+      }),
+      detail: { description: 'Add accounts to (or with remove, take them off) one of the viewer\'s moderation lists' },
+      ...signedIn,
+    },
+  )
+
+  .get(
+    '/moderation/lists/subscriptions',
+    async ({ user, set }) => {
+      try {
+        const outcome = await callViewerModerationLists(user, 'GET', '/subscriptions')
+        if (!outcome.ok) {
+          set.status = outcome.status
+          return outcome.message
+        }
+        return { data: outcome.data }
+      } catch (err) {
+        console.error('[AT Bridge] Failed to read list subscriptions:', err)
+        set.status = 502
+        return 'Could not read the lists you mute or block'
+      }
+    },
+    {
+      detail: { description: 'The moderation lists the viewer mutes or blocks, on either protocol' },
+      ...signedIn,
+    },
+  )
+
+  .post(
+    '/moderation/lists/subscriptions',
+    async ({ body, user, set }) => {
+      try {
+        const outcome = await callViewerModerationLists(user, body.remove ? 'DELETE' : 'POST', '/subscriptions', {
+          body: { list: body.list, as: body.as },
+        })
+        if (!outcome.ok) {
+          set.status = outcome.status
+          return outcome.message
+        }
+        return { data: outcome.data ?? null }
+      } catch (err) {
+        console.error('[AT Bridge] Failed to change list subscription:', err)
+        set.status = 502
+        return 'Failed to change the list'
+      }
+    },
+    {
+      body: t.Object({
+        list: t.String({ minLength: 1, maxLength: 3072 }),
+        as: t.Union([t.Literal('mute'), t.Literal('block')]),
+        remove: t.Optional(t.Boolean()),
+      }),
+      detail: { description: 'Mute or block a moderation list (Bluesky or fediverse), or with remove, stop' },
+      ...signedIn,
     },
   )
 
