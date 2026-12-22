@@ -33,11 +33,13 @@ import { applyFollowedReplyThreadBumps, type ThreadBumpMeta } from '../utils/thr
 import crypto from 'crypto'
 import {
   applyViewerThreadMetrics,
-  applyViewerWarningFlags,
+  // Decisions are made only through the wrappers below (flagRowsForViewer, filterViewerModeratedRows,
+  // rowHiddenForViewer), which take rows prepareRowsForModeration read: these names appear nowhere else here.
+  applyViewerWarningFlags as applyViewerWarningFlagsUnprepared,
   buildViewerThreadMetrics,
-  filterViewerModeratedRows as filterViewerModeratedRowsBase,
+  filterViewerModeratedRows as filterViewerModeratedRowsUnprepared,
   getThreadRootUri,
-  isRowHiddenForViewer,
+  isRowHiddenForViewer as isRowHiddenForViewerUnprepared,
   rowAuthorDid,
   type ModerationVisibilityAction,
   type ViewerModerationFilter,
@@ -47,7 +49,7 @@ import {
   type ViewerModerationState,
   type ViewerThreadMetrics,
 } from './atBridgeViewerProjection'
-import type { ModerationDecision } from '../services/moderationDecision'
+import type { ModerationDecision, ViewContext as ModerationViewContext } from '../services/moderationDecision'
 import {
   groupRepostsBySubject,
   REPOST_RECORD_COLLECTIONS,
@@ -370,6 +372,14 @@ export async function markLocalRowsWithMedia<T extends UnifiedFeedRow>(
   }
 }
 
+declare const moderationReadyBrand: unique symbol
+/**
+ * A row prepareRowsForModeration read: its author's safety flags, its CID and whether it has media (Memory's own
+ * posts and Bluesky embeds included). The only rows a hide or warn decision is made on in this file, so a path that
+ * skips the reads (a repost, a thread anchor, a reply) can't reach a decision.
+ */
+export type ModerationReadyRow<T extends UnifiedFeedRow = UnifiedFeedRow> = T & { readonly [moderationReadyBrand]: true }
+
 /**
  * What the hide decision reads off a row, read before any row is left out: what its author said about it
  * (sensitive, content warning, self-labels) and whether it has media. Rows from the candidates view carry no
@@ -384,8 +394,8 @@ export async function prepareRowsForModeration<T extends UnifiedFeedRow>(
     atprotoMedia?: (rows: T[]) => Promise<T[]>
     localMedia?: (rows: T[]) => Promise<{ rows: T[]; media: Map<number, FeedMediaItem[]> | null }>
   } = {},
-): Promise<{ rows: T[]; media: Map<number, FeedMediaItem[]> | null }> {
-  if (rows.length === 0) return { rows, media: new Map() }
+): Promise<{ rows: ModerationReadyRow<T>[]; media: Map<number, FeedMediaItem[]> | null }> {
+  if (rows.length === 0) return { rows: [], media: new Map() }
   const [safety, atMedia, local] = await Promise.all([
     (readers.contentSafety ?? attachContentSafety)(rows),
     (readers.atprotoMedia ?? applyAtprotoMediaFlags)(rows).catch(error => {
@@ -398,10 +408,48 @@ export async function prepareRowsForModeration<T extends UnifiedFeedRow>(
   return {
     rows: safety.map((row, index) => {
       const hasMedia = row.hasMedia === true || atMedia?.[index]?.hasMedia === true || local.rows[index]?.hasMedia === true
-      return hasMedia === (row.hasMedia === true) ? row : { ...row, hasMedia }
+      return (hasMedia === (row.hasMedia === true) ? row : { ...row, hasMedia }) as ModerationReadyRow<T>
     }),
     media: local.media,
   }
+}
+
+/** Whether a prepared row is left out for the viewer (see isRowHiddenForViewer). */
+function rowHiddenForViewer(row: ModerationReadyRow, state: ViewerModerationState | null, context: ModerationViewContext = 'list'): boolean {
+  return isRowHiddenForViewerUnprepared(row, state, context)
+}
+
+/** Puts the viewer's decision on prepared rows (see applyViewerWarningFlags). */
+function flagRowsForViewer<T extends UnifiedFeedRow>(
+  rows: ModerationReadyRow<T>[],
+  state: ViewerModerationState | null,
+  context: ModerationViewContext = 'list',
+): ModerationReadyRow<T>[] {
+  return applyViewerWarningFlagsUnprepared(rows, state, context)
+}
+
+/** Leaves out the prepared rows the viewer's mutes, blocks, filters, labels and settings hide. */
+function filterViewerModeratedRows<T extends UnifiedFeedRow>(
+  rows: ModerationReadyRow<T>[],
+  state: ViewerModerationState | null,
+): { visible: ModerationReadyRow<T>[]; hiddenCount: number } {
+  return filterViewerModeratedRowsUnprepared(rows, state)
+}
+
+/**
+ * The feed's moderation, whatever brought a row in (the candidate query, a repost, a followed reply's thread
+ * anchor): the safety and media reads, then the labels (read by each post's CID, which the safety read fills in),
+ * then the decisions. The local media read is handed on for attachLocalPostMedia.
+ */
+export async function moderateFeedRows(
+  rows: UnifiedFeedRow[],
+  state: ViewerModerationState | null,
+): Promise<{ visible: ModerationReadyRow[]; flagged: number; media: Map<number, FeedMediaItem[]> | null }> {
+  const { rows: prepared, media } = await prepareRowsForModeration(rows)
+  await attachPageLabels(prepared, state)
+  const flagged = flagRowsForViewer(prepared, state)
+  const { visible } = filterViewerModeratedRows(flagged, state)
+  return { visible, flagged: flagged.length, media }
 }
 
 /**
@@ -921,7 +969,8 @@ function hasEmbedsMedia(embeds: unknown): boolean {
 async function applyAtprotoMediaFlags<T extends UnifiedFeedRow>(rows: T[]): Promise<T[]> {
   const atUris = [...new Set(
     rows
-      .filter(row => row.source === 'atproto' && typeof row.atUri === 'string' && row.atUri.length > 0)
+      // A row already known to have media needs no read.
+      .filter(row => row.source === 'atproto' && row.hasMedia !== true && typeof row.atUri === 'string' && row.atUri.length > 0)
       .map(row => row.atUri as string),
   )]
 
@@ -947,7 +996,7 @@ async function applyAtprotoMediaFlags<T extends UnifiedFeedRow>(rows: T[]): Prom
     const uri = row.atUri ?? ''
     return {
       ...row,
-      hasMedia: mediaByUri.get(uri) === true,
+      hasMedia: row.hasMedia === true || mediaByUri.get(uri) === true,
     }
   })
 }
@@ -1481,13 +1530,6 @@ export async function queryFeedCandidates(params: {
   return mergeRepostRows(postRows, repostRows, fetchLimit)
 }
 
-function filterViewerModeratedRows(
-  rows: UnifiedFeedRow[],
-  state: ViewerModerationState | null,
-): { visible: UnifiedFeedRow[]; hiddenCount: number } {
-  return filterViewerModeratedRowsBase(rows, state)
-}
-
 async function loadViewerThreadMetricsByRootUri(
   rootUris: string[],
   moderationState: ViewerModerationState | null,
@@ -1527,7 +1569,7 @@ async function loadViewerThreadMetricsByRootUri(
   for (const row of preparedReplyRows) {
     const rootUri = normalizeString(row.replyRootUri) ?? normalizeString(row.replyParentUri)
     if (!rootUri) continue
-    if (isRowHiddenForViewer(row, moderationState)) continue
+    if (rowHiddenForViewer(row, moderationState)) continue
 
     const existing = visibleRowsByRootUri.get(rootUri)
     if (existing) {
@@ -1542,21 +1584,6 @@ async function loadViewerThreadMetricsByRootUri(
   }
 
   return metricsByRootUri
-}
-
-async function applyViewerModerationProjection(
-  rows: UnifiedFeedRow[],
-  user: { endpoint?: string | null; token?: string | null },
-): Promise<{ visible: UnifiedFeedRow[]; hiddenCount: number }> {
-  if (rows.length === 0) return { visible: rows, hiddenCount: 0 }
-
-  try {
-    const state = await resolveViewerModerationState(user)
-    return filterViewerModeratedRows(rows, state)
-  } catch (error) {
-    console.warn('[AT Bridge] Viewer moderation projection unavailable:', error)
-    return { visible: rows, hiddenCount: 0 }
-  }
 }
 
 async function safeResolveViewerModerationState(
@@ -2807,16 +2834,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const bumpedResults = await applyReplyThreadBumps(candidateRows, user)
         console.log('[AT Bridge /feed] Thread bumps applied', { duration: Date.now() - bumpStartTime, results: bumpedResults.length })
 
-        // What authors said about their posts (sensitive, content warnings, self-labels), then, at once, the media
-        // of Memory's own posts (so blur filters see it) and the labels the viewer's labelers put on the posts.
-        const safetyResults = await attachContentSafety(bumpedResults)
-        const [{ rows: mediaMarkedResults, media: localMedia }] = await Promise.all([
-          markLocalRowsWithMedia(safetyResults),
-          attachPageLabels(safetyResults, moderationState),
-        ])
-        const warningResults = applyViewerWarningFlags(mediaMarkedResults, moderationState)
-        const { visible: moderatedResults } = filterViewerModeratedRows(warningResults, moderationState)
-        console.log('[AT Bridge /feed] Moderation filtered', { visible: moderatedResults.length, hidden: warningResults.length - moderatedResults.length })
+        // Every row, however it came in (a post, a repost from the candidates view, a followed reply's thread anchor),
+        // has its author's flags, its media (Memory's own posts and Bluesky embeds) and its labels read before
+        // anything is decided, so a labelled or sensitive image post is blurred or left out whichever way it arrived.
+        const { visible: moderatedResults, flagged, media: localMedia } = await moderateFeedRows(bumpedResults, moderationState)
+        console.log('[AT Bridge /feed] Moderation filtered', { visible: moderatedResults.length, hidden: flagged - moderatedResults.length })
 
         const results = moderatedResults
 
@@ -2953,11 +2975,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const moderationState = await safeResolveViewerModerationState(user, 'thread', 'thread')
         // The root's own safety and media; its labels are read with the first replies.
         const rootPrepared = rootRow ? await prepareRowsForModeration([rootRow as UnifiedFeedRow]) : null
-        const preparedRoot: UnifiedFeedRow | null = rootPrepared?.rows[0] ?? null
+        const preparedRoot: ModerationReadyRow | null = rootPrepared?.rows[0] ?? null
         // Media of Memory's own replies, read with each batch, handed on to attachLocalPostMedia (null: read again there).
         let replyMedia: Map<number, FeedMediaItem[]> | null = new Map()
 
-        const visibleRows: UnifiedFeedRow[] = []
+        const visibleRows: ModerationReadyRow[] = []
         let exhausted = false
         let hasMore = false
         let queryCursor = threadCursor
@@ -3010,7 +3032,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           queryCursor = lastBatchCursor ? decodeFeedCursor(lastBatchCursor) : null
 
           for (const row of batch) {
-            if (isRowHiddenForViewer(row, moderationState)) {
+            if (rowHiddenForViewer(row, moderationState)) {
               continue
             }
             visibleRows.push(row)
@@ -3035,9 +3057,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // media (Memory's own posts, Bluesky embeds) was read before the hide decision, so blur filters see it too.
         // Opened directly, the root is never left out for a label: it stays reachable, behind a cover.
         if (preparedRoot && !moderationState?.labelIndex) await attachPageLabels([preparedRoot], moderationState)
-        const visibleRoot = preparedRoot && rootPrepared && !isRowHiddenForViewer(preparedRoot, moderationState, 'view')
+        const visibleRoot = preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
           ? (await withOriginCounts(await attachLocalPostMedia([
-              mapFeedItemForResponse(applyViewerWarningFlags([preparedRoot], moderationState, 'view')[0]),
+              mapFeedItemForResponse(flagRowsForViewer([preparedRoot], moderationState, 'view')[0]),
             ], rootPrepared.media)))[0]
           : null
         const markedReplies = { rows: visiblePage, media: replyMedia }
@@ -3049,7 +3071,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           rootUri: normalizedRootUri,
           root: visibleRoot,
           items: await withOriginCounts(await attachLocalPostMedia(
-            applyViewerWarningFlags(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse),
+            flagRowsForViewer(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse),
             markedReplies.media,
           )),
           nextCursor,

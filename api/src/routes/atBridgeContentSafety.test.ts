@@ -1,9 +1,10 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { readFileSync } from 'fs'
 import Elysia from 'elysia'
 import atBridgePlugin, { prepareRowsForModeration } from './atBridge'
 import setupPlugin from './setup'
 import { db } from '../db/client'
-import { apRemotePosts, atPosts, unifiedFeedCandidatesView } from '../db/atBridgeSchema'
+import { apRemotePosts, atPosts, atRecords, unifiedFeedCandidatesView, unifiedFeedView } from '../db/atBridgeSchema'
 import { mediaAttachments, posts } from '../db/schema'
 import { clearPodSettingsUrlCache } from '../services/podSettingsUrl'
 
@@ -355,5 +356,81 @@ describe('GET /at/feed applies labels from the viewer\'s labelers', () => {
       expect(item.moderation.labelsUnavailable).toBeFalsy()
     }
     expect(sidecarCalls.filter(call => call.path.startsWith('/internal/labels/'))).toEqual([])
+  })
+})
+
+describe('GET /at/feed reads media before deciding, however a row came in', () => {
+  // A Bluesky image post its author marked sensitive; the viewer's Pod says "warn" for sensitive media.
+  const atRow = (id: number, uri: string, author: string, extra: Record<string, unknown> = {}) => ({
+    id, content: `post ${id}`, hashtags: [], postType: 'note', title: null, summary: null, canonicalUrl: null,
+    createdAt: new Date(`2026-12-0${id}T00:00:00Z`), isPublic: true, authorId: null, authorName: author,
+    authorWebId: author, authorProviderEndpoint: '', authorAvatar: null, source: 'atproto', atUri: uri, objectUri: null,
+    replyParentUri: null, replyRootUri: null, candidateUri: uri, threadParentAuthorId: null, threadRootAuthorId: null,
+    threadReplyCount: 0, threadParticipantCount: 0, threadLastActivityAt: null,
+    // The candidates view and the feed view carry no media flag: hasMedia is absent, as on a real repost or anchor.
+    ...extra,
+  })
+  const sensitiveImagePost = (uri: string) => ({
+    uri, atUri: uri, cid: 'bafysensitive', sensitive: true, contentWarning: null, selfLabels: [],
+    embeds: { $type: 'app.bsky.embed.images', images: [{ alt: '' }] },
+  })
+  let restore: (() => void) | null = null
+  afterEach(() => { restore?.(); restore = null })
+
+  it('blurs the media of a sensitive image post that comes in as a repost', async () => {
+    const subjectUri = 'at://did:plc:carol/app.bsky.feed.post/img1'
+    restore = mockThreadDb(new Map<unknown, unknown[]>([
+      [atRecords, [{
+        authorId: 'did:plc:reposter', authorDid: 'did:plc:reposter', authorDisplayName: 'reposter.example',
+        collection: 'app.bsky.feed.repost', record: { subject: { uri: subjectUri, cid: 'bafysensitive' } },
+        createdAt: new Date('2026-12-05T00:00:00Z'), repostUri: 'at://did:plc:reposter/app.bsky.feed.repost/r1',
+      }]],
+      [unifiedFeedCandidatesView, [atRow(1, subjectUri, 'did:plc:carol')]],
+      [atPosts, [sensitiveImagePost(subjectUri)]],
+    ]))
+    const response = await send(appFor(pod.url.origin, 'repost-media-token'), 'GET', '/at/feed?limit=10&mode=chronological')
+    expect(response.status).toBe(200)
+    const items = await response.json() as any[]
+    const repost = items.find(item => item.atUri === subjectUri)
+    expect(repost?.repostCount).toBe(1)
+    expect(repost.hasMedia).toBe(true)
+    // Before the fix the media read was skipped for reposts: action "none", the image shown uncovered.
+    expect(repost.moderation).toMatchObject({ action: 'blur-media', reasons: [{ kind: 'sensitive' }] })
+  })
+
+  it('blurs the media of a sensitive image post that comes in as a followed reply\'s thread anchor', async () => {
+    const anchorUri = 'at://did:plc:carol/app.bsky.feed.post/root1'
+    const replyUri = 'at://did:plc:bob/app.bsky.feed.post/reply1'
+    const webId = `${pod.url.origin}/alice`
+    restore = mockThreadDb(new Map<unknown, unknown[]>([
+      // Alice follows Bob, so Bob's reply is shown as the thread it belongs to: Carol's root post.
+      [atRecords, [{ authorDid: webId, collection: 'app.bsky.graph.follow', record: { subject: 'did:plc:bob' } }]],
+      [unifiedFeedView, [atRow(1, anchorUri, 'did:plc:carol')]],
+      [atPosts, [sensitiveImagePost(anchorUri)]],
+    ]), [{
+      id: 2, content: 'reply', hashtags: [], post_type: 'note', title: null, summary: null, canonical_url: null,
+      has_media: false, created_at: new Date('2026-12-06T00:00:00Z'), is_public: true, author_id: null,
+      author_name: 'bob', author_web_id: 'did:plc:bob', author_provider_endpoint: '', source: 'atproto',
+      at_uri: replyUri, object_uri: null, reply_parent_uri: anchorUri, reply_root_uri: anchorUri,
+      candidate_uri: replyUri, thread_reply_count: 0, like_count: 0, quote_count: 0,
+    }])
+    const response = await send(appFor(pod.url.origin, 'anchor-media-token'), 'GET', '/at/feed?limit=10&mode=chronological')
+    expect(response.status).toBe(200)
+    const items = await response.json() as any[]
+    expect(items.map(item => item.atUri)).toEqual([anchorUri])
+    expect(items[0].hasMedia).toBe(true)
+    expect(items[0].moderation).toMatchObject({ action: 'blur-media', reasons: [{ kind: 'sensitive' }] })
+  })
+})
+
+describe('atBridge.ts decides only on prepared rows', () => {
+  it('calls the projection decisions only inside the wrappers that take ModerationReadyRow', () => {
+    const source = readFileSync(new URL('./atBridge.ts', import.meta.url), 'utf8')
+    // Each unprepared name appears twice: imported under that name, then called once inside its wrapper.
+    for (const name of ['isRowHiddenForViewerUnprepared', 'applyViewerWarningFlagsUnprepared', 'filterViewerModeratedRowsUnprepared']) {
+      expect(source.split(name).length - 1).toBe(2)
+    }
+    // No route imports or calls the projection's decisions under their own names.
+    expect(source).not.toMatch(/\b(?<![.\w])(isRowHiddenForViewer|applyViewerWarningFlags|decideRow|decidePost)\(/)
   })
 })
