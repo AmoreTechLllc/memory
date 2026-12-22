@@ -101,4 +101,13 @@ describe('subscribed moderation lists', () => {
     expect(into.has('https://p/users/b')).toBe(false)
     expect(await cache.members('s', 'https://p/slow', async () => [])).toEqual(['https://p/users/b'])
   })
+  it('applies lists it has copies of even while four other lists are slow to read', async () => {
+    const cache = new ListMemberCache()
+    await cache.members('s', 'https://p/cached', async () => ['https://p/users/c'])
+    const into = new Set<string>()
+    const slow = Array.from({ length: 4 }, (_, i) => ({ list: `https://p/slow${i}`, protocol: 'activitypub-list' as const }))
+    await addSubscribedListMembers(into, [...slow, { list: 'https://p/cached', protocol: 'activitypub-list' }], 's',
+      ({ list }) => list.includes('slow') ? new Promise<string[]>(() => {}) : Promise.resolve([]), cache, quiet, 50)
+    expect([...into]).toEqual(['https://p/users/c'])
+  })
 })

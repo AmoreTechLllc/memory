@@ -70,6 +70,11 @@ export class ListMemberCache {
 
   constructor(private readonly now: () => number = Date.now) {}
 
+  /** Whether a copy of the list is kept (fresh or not). */
+  has(scope: string, list: string): boolean {
+    return this.entries.has(`${scope}\n${list}`)
+  }
+
   /** Drops a list's copy and any read still running, after its members were changed here, so the change applies. */
   forget(scope: string, list: string): void {
     const key = `${scope}\n${list}`
@@ -148,30 +153,40 @@ export async function addSubscribedListMembers(
   if (subscriptions.length > MAX_APPLIED_LISTS) {
     log.warn('[Moderation lists] Too many subscribed lists, applying the first', { lists: subscriptions.length, applied: MAX_APPLIED_LISTS })
   }
-  const queue = subscriptions.slice(0, MAX_APPLIED_LISTS)
-  let open = true
-  let late = 0
-  const worker = async () => {
-    for (let next = queue.shift(); next; next = queue.shift()) {
-      const subscription = next
-      try {
-        const keys = await cache.members(scope, subscription.list, () => readList(subscription))
-        if (!open) {
-          late += 1
-          continue
-        }
-        for (const key of keys) into.add(key)
-      } catch (error) {
-        if (open) log.warn('[Moderation lists] Members unavailable', { protocol: subscription.protocol, error: String(error) })
-      }
+  const applied = subscriptions.slice(0, MAX_APPLIED_LISTS)
+  // Only reads over the network wait for a turn (four at a time); a list with a usable copy is applied at once,
+  // whatever other lists are doing.
+  let running = 0
+  const turns: Array<() => void> = []
+  const limited = async (subscription: ListSubscription) => {
+    if (running >= CONCURRENCY) await new Promise<void>(resolve => turns.push(resolve))
+    running += 1
+    try {
+      return await readList(subscription)
+    } finally {
+      running -= 1
+      turns.shift()?.()
     }
   }
+  let open = true
+  let left = 0
+  const each = applied.map(async subscription => {
+    try {
+      const keys = await cache.members(scope, subscription.list, () => limited(subscription))
+      if (!open) return
+      for (const key of keys) into.add(key)
+    } catch (error) {
+      if (open) log.warn('[Moderation lists] Members unavailable', { protocol: subscription.protocol, error: String(error) })
+    }
+  })
   let timer: ReturnType<typeof setTimeout> | undefined
-  const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, waitMs) })
-  await Promise.race([Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker)), deadline])
+  const finished = Promise.all(each).then(() => true)
+  const deadline = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), waitMs) })
+  const allDone = await Promise.race([finished, deadline])
   open = false
   clearTimeout(timer)
-  if (queue.length > 0 || late > 0) {
-    log.warn('[Moderation lists] Some lists were still being read, left out of this request', { waiting: queue.length })
+  if (!allDone) {
+    for (const subscription of applied) if (!cache.has(scope, subscription.list)) left += 1
+    log.warn('[Moderation lists] Some lists were still being read, left out of this request', { waiting: left })
   }
 }
