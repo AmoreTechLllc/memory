@@ -1,3 +1,4 @@
+import { getFrontendOrigins } from './oidcClientDocument'
 import crypto from 'crypto'
 import ky from 'ky'
 import { readAsAccount } from './podRead'
@@ -500,8 +501,9 @@ export function getMemoryApplicationDocument() {
     'interop:hasAccessNeedGroup': getRequiredAccessNeedGroupUri(),
     'oidc:client_name': 'Memory',
     'oidc:client_uri': clientId,
-    'oidc:redirect_uris': [`${getFrontendUrl()}/auth/callback`],
-    'oidc:post_logout_redirect_uris': [getFrontendUrl()],
+    // Every Memory frontend (FRONTEND_URL plus FRONTEND_URLS), matching the Solid-OIDC client document.
+    'oidc:redirect_uris': getFrontendOrigins().map(origin => `${origin}/auth/callback`),
+    'oidc:post_logout_redirect_uris': getFrontendOrigins(),
     'oidc:scope': 'openid profile webid offline_access',
     'oidc:grant_types': ['authorization_code', 'refresh_token'],
     'oidc:response_types': ['code'],

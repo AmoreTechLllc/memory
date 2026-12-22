@@ -4,7 +4,7 @@ import { db } from '../db/client'
 import { users } from '../db/schema'
 import setupPlugin from './setup'
 import User from '../decorater/User'
-import { getTokenObject } from '../services/jwt'
+import { expiresAtOf, getTokenObject } from '../services/jwt'
 import { syncAtprotoIdentity } from '../services/WebIdProfileService'
 import { localeFromHeaders, translate } from '../i18n'
 import { toPublicUser } from '../services/PodTokenService'
@@ -66,6 +66,14 @@ const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
         authorizationUrl.searchParams.set('code_challenge', codeChallenge)
         authorizationUrl.searchParams.set('code_challenge_method', 'S256')
         authorizationUrl.searchParams.set('state', state)
+        // ActivityPods opens its own sign-up form (not the login form) for this authorization request
+        // when it carries is_signup=true, so a new account is made on the Pod provider's page.
+        // prompt=login makes the provider show that form even when the browser is already signed in
+        // there; otherwise the remembered session would answer for an existing account.
+        if (payload.signup === true) {
+          authorizationUrl.searchParams.set('is_signup', 'true')
+          authorizationUrl.searchParams.set('prompt', 'login')
+        }
 
         return {
           authorizationUrl: authorizationUrl.toString(),
@@ -180,8 +188,10 @@ const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
       const tokenObject = getTokenObject(new User(dbUser))
       const token = await jwt.sign(tokenObject)
 
+      // Same session shape as /signin, so every frontend knows when the session ends.
       return {
         token,
+        expiresAt: expiresAtOf(token),
         user: toPublicUser(dbUser)
       }
     } catch (e) {
