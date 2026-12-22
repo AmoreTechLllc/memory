@@ -95,15 +95,25 @@ export async function openActivityStream(user: User, abort: AbortSignal): Promis
   })
   await subscribed.body?.cancel().catch(() => undefined)
 
+  // The stream's own signal: Paper leaving ends it, and so does a sidecar that sends no headers in time. Once the
+  // headers are in, only Paper leaving ends it.
+  const stream = new AbortController()
+  const leave = () => stream.abort()
+  if (abort.aborted) leave()
+  else abort.addEventListener('abort', leave, { once: true })
+  const headersLate = setTimeout(() => stream.abort(), SETUP_TIMEOUT_MS)
   let upstream: Response
   try {
     upstream = await fetch(`${base}/streaming/stream`, {
       headers: { ...auth, Cookie: cookie, Accept: 'text/event-stream' },
       redirect: 'error',
-      signal: abort,
+      signal: stream.signal,
     })
   } catch (error) {
+    abort.removeEventListener('abort', leave)
     throw new PodStreamUnavailable(`The live stream could not be opened: ${(error as Error)?.message ?? error}`)
+  } finally {
+    clearTimeout(headersLate)
   }
   if (upstream.status === 401) throw new PodStreamLoginRequired()
   if (!upstream.ok || !upstream.body) throw new PodStreamUnavailable(`The live stream answered ${upstream.status}`)
