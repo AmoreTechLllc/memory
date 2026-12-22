@@ -1882,6 +1882,39 @@ const feedQuery = t.Object({
   since: t.Optional(t.String({ minLength: 10, maxLength: 64 })),
 })
 
+/**
+ * A post in GET /at/thread. The listed fields are always present; the object is open
+ * (additionalProperties) because the route returns the same items as GET /at/feed, with
+ * counts (likes, reposts, replies, the origin's counts), media, repost groups and content
+ * warnings. Elysia removes every property a closed response schema doesn't list, which
+ * dropped all of those from threads.
+ */
+export const threadPostResponse = t.Object(
+  {
+    id: t.Number(),
+    content: t.String(),
+    hashtags: t.Array(t.String()),
+    postType: t.String(),
+    title: t.Union([t.String(), t.Null()]),
+    summary: t.Union([t.String(), t.Null()]),
+    canonicalUrl: t.Union([t.String(), t.Null()]),
+    createdAt: t.Union([t.Date(), t.Null()]),
+    isPublic: t.Boolean(),
+    authorId: t.Union([t.Number(), t.Null()]),
+    authorName: t.String(),
+    authorWebId: t.String(),
+    authorProviderEndpoint: t.String(),
+    authorAvatar: t.Union([t.String(), t.Null()]),
+    source: t.Union([t.Literal('activitypods'), t.Literal('atproto')]),
+    atUri: t.Union([t.String(), t.Null()]),
+    objectUri: t.Union([t.String(), t.Null()]),
+    replyParentUri: t.Union([t.String(), t.Null()]),
+    replyRootUri: t.Union([t.String(), t.Null()]),
+    type: t.Union([t.Literal('post'), t.Literal('thread_summary')]),
+  },
+  { additionalProperties: true },
+)
+
 const threadQuery = t.Object({
   rootUri: t.String({ minLength: 3, maxLength: 3072 }),
   limit: t.Integer({ default: 20, maximum: 50, minimum: 1 }),
@@ -2242,53 +2275,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       response: {
         200: t.Object({
           rootUri: t.String(),
-          root: t.Union([
-            t.Null(),
-            t.Object({
-              id: t.Number(),
-              content: t.String(),
-              hashtags: t.Array(t.String()),
-              postType: t.String(),
-              title: t.Union([t.String(), t.Null()]),
-              summary: t.Union([t.String(), t.Null()]),
-              canonicalUrl: t.Union([t.String(), t.Null()]),
-              createdAt: t.Union([t.Date(), t.Null()]),
-              isPublic: t.Boolean(),
-              authorId: t.Union([t.Number(), t.Null()]),
-              authorName: t.String(),
-              authorWebId: t.String(),
-              authorProviderEndpoint: t.String(),
-              authorAvatar: t.Union([t.String(), t.Null()]),
-              source: t.Union([t.Literal('activitypods'), t.Literal('atproto')]),
-              atUri: t.Union([t.String(), t.Null()]),
-              objectUri: t.Union([t.String(), t.Null()]),
-              replyParentUri: t.Union([t.String(), t.Null()]),
-              replyRootUri: t.Union([t.String(), t.Null()]),
-              type: t.Union([t.Literal('post'), t.Literal('thread_summary')]),
-            }),
-          ]),
-          items: t.Array(t.Object({
-            id: t.Number(),
-            content: t.String(),
-            hashtags: t.Array(t.String()),
-            postType: t.String(),
-            title: t.Union([t.String(), t.Null()]),
-            summary: t.Union([t.String(), t.Null()]),
-            canonicalUrl: t.Union([t.String(), t.Null()]),
-            createdAt: t.Union([t.Date(), t.Null()]),
-            isPublic: t.Boolean(),
-            authorId: t.Union([t.Number(), t.Null()]),
-            authorName: t.String(),
-            authorWebId: t.String(),
-            authorProviderEndpoint: t.String(),
-            authorAvatar: t.Union([t.String(), t.Null()]),
-            source: t.Union([t.Literal('activitypods'), t.Literal('atproto')]),
-            atUri: t.Union([t.String(), t.Null()]),
-            objectUri: t.Union([t.String(), t.Null()]),
-            replyParentUri: t.Union([t.String(), t.Null()]),
-            replyRootUri: t.Union([t.String(), t.Null()]),
-            type: t.Union([t.Literal('post'), t.Literal('thread_summary')]),
-          })),
+          root: t.Union([t.Null(), threadPostResponse]),
+          items: t.Array(threadPostResponse),
           nextCursor: t.Union([t.String(), t.Null()]),
           hasMore: t.Boolean(),
           replyCount: t.Number(),
