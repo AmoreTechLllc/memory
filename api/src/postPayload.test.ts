@@ -128,4 +128,39 @@ describe('buildOutboxPost', () => {
 
     expect(result.attachment).toBeUndefined()
   })
+
+  it('sends a note\'s content warning as its summary and marks it sensitive, as Mastodon does', () => {
+    const result = buildOutboxPost({
+      user: mockUser,
+      content: 'The ending is a twist',
+      isPublic: true,
+      postType: 'note',
+      summary: '  Spoilers for <b>the</b>\nfinale ',
+    })
+    expect(result.summary).toBe('Spoilers for the finale')
+    expect(result.sensitive).toBe(true)
+    expect(result['@context']).toEqual(['https://www.w3.org/ns/activitystreams', { sensitive: 'as:sensitive' }])
+  })
+
+  it('marks a note sensitive without a warning, for its media, and leaves plain notes as they were', () => {
+    const sensitive = buildOutboxPost({ user: mockUser, content: 'photo', isPublic: true, sensitive: true })
+    expect(sensitive.sensitive).toBe(true)
+    expect(sensitive.summary).toBeUndefined()
+    const plain = buildOutboxPost({ user: mockUser, content: 'hello', isPublic: true })
+    expect(plain.sensitive).toBeUndefined()
+    expect(plain.summary).toBeUndefined()
+    expect(plain['@context']).toBe('https://www.w3.org/ns/activitystreams')
+  })
+
+  it('keeps the MFM context alongside sensitive', () => {
+    const result = buildOutboxPost({ user: mockUser, content: '$[x2 hi]', isPublic: true, sensitive: true })
+    expect(result['@context']).toEqual(['https://www.w3.org/ns/activitystreams', { sensitive: 'as:sensitive' }, { htmlMfm: 'https://w3id.org/fep/c16b#htmlMfm' }])
+  })
+
+  it('keeps an article\'s summary as its teaser, sensitive only when asked', () => {
+    const teaser = buildOutboxPost({ user: mockUser, content: 'Body', isPublic: true, postType: 'article', summary: 'Teaser' })
+    expect(teaser.sensitive).toBeUndefined()
+    const marked = buildOutboxPost({ user: mockUser, content: 'Body', isPublic: true, postType: 'article', summary: 'Graphic', sensitive: true })
+    expect(marked.sensitive).toBe(true)
+  })
 })

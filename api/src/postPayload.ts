@@ -2,6 +2,7 @@ import type User from './decorater/User'
 import type { MediaAttachmentInput, NoteCreateRequest } from './types'
 import { mergeHashtags, toActivityPubHashtagTags } from './utils/hashtags'
 import { FEP_C16B_CONTEXT, looksLikeMfm, renderMfmToHtml } from './utils/mfm'
+import { normalizeContentWarning } from './services/contentSafety'
 
 export type MemoryPostType = 'note' | 'article'
 
@@ -12,8 +13,21 @@ export interface BuildOutboxPostInput {
   isPublic: boolean
   postType?: MemoryPostType
   name?: string | null
+  /** On a note: its content warning (ActivityPub `summary`). On an article: its teaser. */
   summary?: string | null
+  /** The post (its media) is sensitive: ActivityPub `sensitive`, as Mastodon sends it. */
+  sensitive?: boolean | null
   attachments?: MediaAttachmentInput[] | null
+}
+
+/** Mastodon's term for `sensitive`; the ActivityStreams context does not define it. */
+export const SENSITIVE_CONTEXT = { sensitive: 'as:sensitive' } as const
+
+function contextFor(hasMfm: boolean, sensitive: boolean): NoteCreateRequest['@context'] {
+  const extras: Array<Record<string, unknown>> = []
+  if (sensitive) extras.push(SENSITIVE_CONTEXT)
+  if (hasMfm) extras.push(FEP_C16B_CONTEXT)
+  return extras.length > 0 ? ['https://www.w3.org/ns/activitystreams', ...extras] : 'https://www.w3.org/ns/activitystreams'
 }
 
 const MAX_MEDIA_ATTACHMENTS = 8
@@ -148,6 +162,7 @@ export function buildOutboxPost({
   postType = 'note',
   name,
   summary,
+  sensitive,
   attachments,
 }: BuildOutboxPostInput): NoteCreateRequest {
   const addressats = [`${user.endpoint}/${user.userName}/followers`]
@@ -159,12 +174,12 @@ export function buildOutboxPost({
   const normalizedHashtags = mergeHashtags(content, hashtags)
   const activityPubTags = toActivityPubHashtagTags(normalizedHashtags, user.endpoint)
   const mediaAttachments = mergeMediaAttachments(content, attachments)
+  // A note with a content warning is sensitive too, as Mastodon marks it, so every server folds it.
+  const isSensitive = sensitive === true || (postType === 'note' && normalizedSummary !== null)
 
   if (postType === 'article') {
     const post: NoteCreateRequest = {
-      '@context': hasMfm
-        ? ['https://www.w3.org/ns/activitystreams', FEP_C16B_CONTEXT]
-        : 'https://www.w3.org/ns/activitystreams',
+      '@context': contextFor(hasMfm, isSensitive),
       type: 'https://www.w3.org/ns/activitystreams#Article',
       attributedTo: `${user.endpoint}/${user.userName}`,
       content,
@@ -179,15 +194,14 @@ export function buildOutboxPost({
 
     if (normalizedName) post.name = normalizedName
     if (normalizedSummary) post.summary = plainTextToHtmlParagraphs(normalizedSummary)
+    if (isSensitive) post.sensitive = true
 
     return post
   }
 
   const renderedContent = hasMfm ? renderMfmToHtml(content) : content
   const post: NoteCreateRequest = {
-    '@context': hasMfm
-      ? ['https://www.w3.org/ns/activitystreams', FEP_C16B_CONTEXT]
-      : 'https://www.w3.org/ns/activitystreams',
+    '@context': contextFor(hasMfm, isSensitive),
     type: 'https://www.w3.org/ns/activitystreams#Note',
     attributedTo: `${user.endpoint}/${user.userName}`,
     content: renderedContent,
@@ -201,6 +215,10 @@ export function buildOutboxPost({
   }
 
   if (normalizedName) post.name = normalizedName
+  // A note's summary is its content warning: one line of plain text, as Mastodon sends it (no markup).
+  const warning = normalizeContentWarning(normalizedSummary)?.replace(/[<>]/g, '').trim()
+  if (warning) post.summary = warning
+  if (isSensitive) post.sensitive = true
 
   return post
 }

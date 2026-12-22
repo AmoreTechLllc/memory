@@ -13,8 +13,10 @@ import {
 } from '../onboarding'
 import { DiscoveryUnavailableError, suggestAccounts, suggestPacks } from '../services/Discovery'
 import {
+  applyContentWarningDisplay,
   applySafetyChoices,
   confirmEmailVerificationCode,
+  readContentSettings,
   emailVerificationStatus,
   followHashtags,
   ProviderAccountError,
@@ -64,16 +66,35 @@ function invalid(set: any, locale: ApiLocale, error: unknown) {
 
 type PreferencesRow = typeof onboardingPreferences.$inferSelect
 
-function publicPreferences(row: PreferencesRow | undefined) {
+type PodContentSettings = Awaited<ReturnType<typeof readContentSettings>>
+
+/** The onboarding answers for the provider's sensitive-media values (hide, warn, off). */
+const ONBOARDING_SENSITIVE_MEDIA = { warn: 'blur', off: 'show', hide: 'hide' } as const
+
+/**
+ * The saved app preferences. How content warnings show is the Pod's setting (every app reads it there): the Pod's
+ * value when it answered, else the copy Memory kept when it was saved (contentWarningsFrom says which).
+ */
+function publicPreferences(row: PreferencesRow | undefined, pod?: PodContentSettings | null) {
   if (!row) return null
   return {
     interests: row.interests,
     language: row.language,
     regions: row.regions,
     notifications: row.notifications,
-    contentWarnings: row.contentWarnings,
+    contentWarnings: pod ? (pod.expandContentWarnings ? 'expanded' : 'collapsed') : row.contentWarnings,
+    contentWarningsFrom: pod ? 'pod' as const : 'memory' as const,
     reach: row.reach,
     completedAt: row.completedAt?.toISOString() ?? null,
+  }
+}
+
+async function podContentSettings(user: any): Promise<PodContentSettings | null> {
+  try {
+    return await readContentSettings(user)
+  } catch (error) {
+    if (providerFailure(error) === UNAVAILABLE) console.warn('[onboarding] Pod content settings unavailable')
+    return null
   }
 }
 
@@ -96,7 +117,7 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
     detail: { description: 'The interests onboarding offers, each with the hashtags it follows. Send the ids in PUT /onboarding/preferences.' },
   })
   .get('/onboarding', async ({ user }: any) => {
-    const row = await preferencesOf(user.userId)
+    const [row, pod] = await Promise.all([preferencesOf(user.userId), podContentSettings(user)])
     let email: unknown = null
     try {
       email = await emailVerificationStatus(user)
@@ -104,10 +125,14 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
       // Onboarding still opens when the provider is slow; the client asks again before the code step.
       if (providerFailure(error) === UNAVAILABLE) console.warn('[onboarding] email status unavailable')
     }
-    return { email, preferences: publicPreferences(row) }
+    return {
+      email,
+      preferences: publicPreferences(row, pod),
+      safety: pod ? { sensitiveMedia: ONBOARDING_SENSITIVE_MEDIA[pod.sensitiveMedia] } : null,
+    }
   }, {
     ...signedIn,
-    detail: { description: 'Where onboarding stands: the email proof from the Pod provider (null when it did not answer) and the saved app preferences (null before the first save).' },
+    detail: { description: 'Where onboarding stands: the email proof from the Pod provider (null when it did not answer), the saved app preferences (null before the first save; contentWarnings is the Pod\'s setting when it answered, contentWarningsFrom pod, else Memory\'s copy) and the Pod\'s sensitive media setting (safety, null when it did not answer).' },
   })
   .post('/onboarding/email/send', async ({ user, headers, set }: any) => {
     const locale = localeFromHeaders(headers)
@@ -167,10 +192,19 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
         hashtagsFollowed = false
       }
     }
-    return { ...publicPreferences(row), hashtagsFollowed }
+    // How content warnings show is the Pod's setting, so Paper, other apps and the Pod's pages agree; Memory keeps
+    // its copy only for when the Pod can't be reached.
+    let contentWarningsSaved = false
+    try {
+      contentWarningsSaved = await applyContentWarningDisplay(user, choices.contentWarnings === 'expanded')
+    } catch (error) {
+      if (providerFailure(error) === UNAVAILABLE) console.error('[onboarding] content warning setting not saved on the Pod', error)
+    }
+    const pod = contentWarningsSaved ? { sensitiveMedia: 'warn' as const, expandContentWarnings: choices.contentWarnings === 'expanded' } : null
+    return { ...publicPreferences(row, pod), hashtagsFollowed, contentWarningsSaved }
   }, {
     ...signedIn,
-    detail: { description: 'Saves the account\'s app preferences: interests (ids from GET /onboarding/interests), language, regions (up to two), notifications, contentWarnings and reach (reach is kept for later: the Pod does not apply it yet). With followInterestHashtags: true, newly picked interests are followed as their hashtags on the Pod; hashtagsFollowed is false when the Pod did not take them (saving again with the yes retries them) and null when there were none to follow. Errors: 400 INVALID_CHOICES.' },
+    detail: { description: 'Saves the account\'s app preferences: interests (ids from GET /onboarding/interests), language, regions (up to two), notifications, contentWarnings and reach (reach is kept for later: the Pod does not apply it yet). contentWarnings (collapsed or expanded) is saved on the Pod (expand content warnings), where every app reads it; contentWarningsSaved is false when the Pod did not take it (saving again retries). With followInterestHashtags: true, newly picked interests are followed as their hashtags on the Pod; hashtagsFollowed is false when the Pod did not take them (saving again with the yes retries them) and null when there were none to follow. Errors: 400 INVALID_CHOICES.' },
   })
   .put('/onboarding/safety', async ({ user, body, headers, set }: any) => {
     const locale = localeFromHeaders(headers)

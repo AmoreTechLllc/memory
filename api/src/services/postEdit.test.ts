@@ -85,3 +85,22 @@ describe('buildPostEditUpdate', () => {
     expect(object['apods:editHistory']).toBeUndefined()
   })
 })
+
+describe('buildPostEditUpdate: content warnings and sensitive', () => {
+  test('adds a note\'s warning and the sensitive flag, keeping the stored context with the term added', () => {
+    const update = buildPostEditUpdate(alice(), storedNote(), { content: 'New text', summary: 'Spoilers', sensitive: false }, 'note')
+    const object = update.object as Record<string, unknown>
+    expect(object.summary).toBe('Spoilers')
+    expect(object.sensitive).toBe(true)
+    expect(object['@context']).toEqual(['https://www.w3.org/ns/activitystreams', { sensitive: 'as:sensitive' }])
+  })
+
+  test('removes the warning and the flag when the edit drops them, whatever the stored spelling', () => {
+    const update = buildPostEditUpdate(alice(), storedNote({ summary: 'Old', 'as:sensitive': true }), { content: 'New text', summary: null, sensitive: false }, 'note')
+    const object = update.object as Record<string, unknown>
+    expect(object.summary).toBeUndefined()
+    expect(object.sensitive).toBeUndefined()
+    expect(object['as:sensitive']).toBeUndefined()
+    expect(object['@context']).toBe('https://www.w3.org/ns/activitystreams')
+  })
+})

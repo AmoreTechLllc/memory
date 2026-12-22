@@ -50,6 +50,13 @@
       "when": 1797906618769,
       "tag": "0006_ap_remote_posts_author_created_at",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797951937257,
+      "tag": "0007_content_safety",
+      "breakpoints": true
     }
   ]
 }

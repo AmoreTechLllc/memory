@@ -124,6 +124,8 @@ integration('onboarding end to end, with the provider holding the email proof an
   expect(await (await request('GET', '/onboarding', me.token)).json()).toEqual({
     email: { email: 'a***@example.com', verified: false, verifiedAt: null },
     preferences: null,
+    // This stand-in Pod has no labels route.
+    safety: null,
   })
 
   // Email: the code goes through to the account's own provider, with the account's own Pod session.

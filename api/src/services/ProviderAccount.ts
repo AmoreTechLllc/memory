@@ -1,6 +1,7 @@
 import ky, { HTTPError } from 'ky'
 import type User from '../decorater/User'
 import { newKeywordFilters, PROVIDER_SENSITIVE_MEDIA, providerFilterFor, type SafetyChoices } from '../onboarding'
+import { LABELS_PATH, labelSettingsCache, parseLabelSettings, sessionKey } from './labelPreferences'
 
 /**
  * Calls to the signed-in account's own Pod provider for what the provider owns: the account's email proof
@@ -55,7 +56,7 @@ async function asProviderError(error: unknown): Promise<never> {
   throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
 }
 
-async function call<T>(user: User, method: 'get' | 'post' | 'put', path: string, json?: unknown): Promise<T> {
+async function call<T>(user: User, method: 'get' | 'post' | 'put' | 'patch', path: string, json?: unknown): Promise<T> {
   try {
     return await ky(`${providerOrigin(user.endpoint)}${path}`, {
       method,
@@ -99,16 +100,9 @@ async function listSettings(user: User, container: 'preferences' | 'filters'): P
  */
 export async function applySafetyChoices(user: User, choices: SafetyChoices) {
   const value = PROVIDER_SENSITIVE_MEDIA[choices.sensitiveMedia]
-  const preferences = await listSettings(user, 'preferences')
-  const existing = preferences.find(entry => entry.category === SENSITIVE_MEDIA_CATEGORY)
-  const resourceUri = existing?.['@id'] ?? existing?.id
-  if (typeof resourceUri === 'string') {
-    if (existing?.value !== value) {
-      await call(user, 'put', `${MODERATION}/preferences`, { resourceUri, data: { category: SENSITIVE_MEDIA_CATEGORY, value } })
-    }
-  } else {
-    await call(user, 'post', `${MODERATION}/preferences`, { data: { category: SENSITIVE_MEDIA_CATEGORY, value } })
-  }
+  // The Pod's labels route keeps it with the other content settings (labelers, adult content, content warnings);
+  // a Pod without that route takes it as a plain preference.
+  if (!await patchLabelSettings(user, { sensitiveMedia: value })) await setSensitiveMediaPreference(user, value)
 
   const added: string[] = []
   if (choices.keywordFilters.length) {
@@ -119,6 +113,49 @@ export async function applySafetyChoices(user: User, choices: SafetyChoices) {
     }
   }
   return { sensitiveMedia: choices.sensitiveMedia, keywordFiltersAdded: added }
+}
+
+/** PATCH the Pod's labels route; false when the Pod has no such route (older Pods), so the caller falls back. */
+async function patchLabelSettings(user: User, change: Record<string, unknown>): Promise<boolean> {
+  try {
+    await call(user, 'patch', LABELS_PATH, change)
+  } catch (error) {
+    if (error instanceof ProviderAccountError && error.status === 404) return false
+    throw error
+  } finally {
+    forgetLabelSettings(user)
+  }
+  return true
+}
+
+/** The Mastodon-style settings the Pod keeps: sensitive media (hide / warn / off) and expand content warnings. */
+export async function readContentSettings(user: User): Promise<{ sensitiveMedia: 'hide' | 'warn' | 'off', expandContentWarnings: boolean }> {
+  const settings = parseLabelSettings(await call<unknown>(user, 'get', LABELS_PATH))
+  if (!settings) throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
+  return { sensitiveMedia: settings.sensitiveMedia, expandContentWarnings: settings.expandContentWarnings }
+}
+
+/** Whether content warnings start expanded, on the Pod, where every app and the Pod's own pages read it. */
+export async function applyContentWarningDisplay(user: User, expanded: boolean): Promise<boolean> {
+  return patchLabelSettings(user, { expandContentWarnings: expanded })
+}
+
+function forgetLabelSettings(user: User) {
+  const key = sessionKey(user)
+  if (key) labelSettingsCache.forget(key)
+}
+
+async function setSensitiveMediaPreference(user: User, value: string) {
+  const preferences = await listSettings(user, 'preferences')
+  const existing = preferences.find(entry => entry.category === SENSITIVE_MEDIA_CATEGORY)
+  const resourceUri = existing?.['@id'] ?? existing?.id
+  if (typeof resourceUri === 'string') {
+    if (existing?.value !== value) {
+      await call(user, 'put', `${MODERATION}/preferences`, { resourceUri, data: { category: SENSITIVE_MEDIA_CATEGORY, value } })
+    }
+  } else {
+    await call(user, 'post', `${MODERATION}/preferences`, { data: { category: SENSITIVE_MEDIA_CATEGORY, value } })
+  }
 }
 
 /**

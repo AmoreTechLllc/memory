@@ -29,6 +29,8 @@ const postsRoutes = new Elysia({ name: 'posts' })
     async ({ set, body, user, headers }) => {
       const locale = localeFromHeaders(headers)
       const { content, hashtags, isPublic, postType = 'note', name, summary, attachments, attachmentIds = [] } = body
+      // Marked sensitive (Mastodon's flag; a note with a content warning is folded by every server either way).
+      const sensitive = body.sensitive === true
       if (content.trim().length === 0 && (!attachments || attachments.length === 0) && attachmentIds.length === 0) {
         set.status = 400
         return translate(locale, 'posts.contentOrAttachmentRequired')
@@ -52,6 +54,8 @@ const postsRoutes = new Elysia({ name: 'posts' })
             summary: summary ?? null,
             attachmentIds: normalizedAttachmentIds,
             attachments: attachments ?? [],
+            // Only when set, so a retry of a post sent before this field keeps its key.
+            ...(sensitive ? { sensitive: true } : {}),
           })
 
           const existingPost = await findIdempotentPost(user.userId, idempotencyKey)
@@ -86,6 +90,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
         postType,
         name,
         summary,
+        sensitive,
         attachments: outboxAttachments,
       })
 
@@ -124,6 +129,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
             postType,
             name: name ?? null,
             summary: summary ?? null,
+            sensitive,
             clientPostKey: idempotencyKey,
             clientPostRequestHash: idempotencyRequestHash,
           })
@@ -139,6 +145,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
           postType,
           name: name ?? null,
           summary: summary ?? null,
+          sensitive,
           authorId: user.userId,
           objectUri: newPosts[0].objectUri || objectUri || null,
           canonicalUrl: newPosts[0].canonicalUrl || canonicalUrl || null,
@@ -183,7 +190,8 @@ const postsRoutes = new Elysia({ name: 'posts' })
         isPublic: t.Boolean(),
         postType: t.Optional(t.Union([t.Literal('note'), t.Literal('article')], { default: 'note' })),
         name: t.Optional(t.String({ minLength: 1, maxLength: 160 })),
-        summary: t.Optional(t.String({ minLength: 1, maxLength: 500 })),
+        summary: t.Optional(t.String({ minLength: 1, maxLength: 500, description: 'On a note: its content warning (shown before the post, as on Mastodon). On an article: its teaser.' })),
+        sensitive: t.Optional(t.Boolean({ description: 'Marks the post (its media) sensitive: ActivityPub `sensitive`, and a self-label on Bluesky when it has media.' })),
         attachments: t.Optional(t.Array(t.Object({
           type: t.Union([t.Literal('Image'), t.Literal('Video')]),
           mediaType: t.String({ minLength: 3, maxLength: 120, pattern: '^(image/(avif|gif|jpeg|png|webp)|video/(mp4|quicktime|webm))$' }),
@@ -202,7 +210,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
     async ({ set, body, user, headers, params }) => {
       const locale = localeFromHeaders(headers)
       const postId = Number(params.id)
-      const { content, hashtags, name, summary } = body
+      const { content, hashtags, name, summary, sensitive } = body
       if (content.trim().length === 0) {
         set.status = 400
         return translate(locale, 'posts.editEmpty')
@@ -223,7 +231,9 @@ const postsRoutes = new Elysia({ name: 'posts' })
       const normalizedHashtags = mergeHashtags(content, hashtags)
       const isArticle = row.postType === 'article'
       const nextName = isArticle ? (name === undefined ? row.name : name) : null
-      const nextSummary = isArticle ? (summary === undefined ? row.summary : summary) : null
+      // A note's summary is its content warning: kept unless the edit changes it (null removes it).
+      const nextSummary = summary === undefined ? row.summary : summary
+      const nextSensitive = sensitive === undefined || sensitive === null ? row.sensitive : sensitive
 
       try {
         const stored = await ActivityPod.getOwnObject(user, row.objectUri)
@@ -233,6 +243,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
           hashtags: normalizedHashtags,
           name: nextName,
           summary: nextSummary,
+          sensitive: nextSensitive,
         }, postType)
         await ActivityPod.publishUpdate(user, update)
       } catch (error) {
@@ -252,10 +263,10 @@ const postsRoutes = new Elysia({ name: 'posts' })
       // The Pod holds the edit now; keep Memory's copy in step.
       const [updated] = await db
         .update(posts)
-        .set({ content, hashtags: normalizedHashtags, name: nextName, summary: nextSummary })
+        .set({ content, hashtags: normalizedHashtags, name: nextName, summary: nextSummary, sensitive: nextSensitive })
         .where(and(eq(posts.id, row.id), eq(posts.authorId, user.userId)))
         .returning()
-      return toSelectPost(updated ?? { ...row, content, hashtags: normalizedHashtags, name: nextName, summary: nextSummary }, user)
+      return toSelectPost(updated ?? { ...row, content, hashtags: normalizedHashtags, name: nextName, summary: nextSummary, sensitive: nextSensitive }, user)
     },
     {
       params: t.Object({ id: t.String({ pattern: '^[0-9]{1,12}$' }) }),
@@ -264,8 +275,9 @@ const postsRoutes = new Elysia({ name: 'posts' })
         hashtags: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 65 }), { maxItems: 50 })),
         name: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 160 }), t.Null()])),
         summary: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 500 }), t.Null()])),
+        sensitive: t.Optional(t.Union([t.Boolean(), t.Null()])),
       }),
-      detail: { description: 'Edits one of your own posts on your Pod' },
+      detail: { description: 'Edits one of your own posts on your Pod. summary is a note\'s content warning (an article\'s teaser); null removes it. sensitive marks the post sensitive; left out, both stay as they are.' },
       ...signedIn,
     }
   )
@@ -337,6 +349,7 @@ function toSelectPost(row: typeof posts.$inferSelect, user: any): SelectPost {
     postType: row.postType,
     name: row.name ?? null,
     summary: row.summary ?? null,
+    sensitive: row.sensitive === true,
     authorId: user.userId,
     objectUri: row.objectUri ?? null,
     canonicalUrl: row.canonicalUrl ?? null,
