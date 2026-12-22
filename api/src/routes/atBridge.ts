@@ -293,17 +293,22 @@ function mapFeedItemType(row: UnifiedFeedRow): FeedItemType {
  * Adds the media of posts made in Memory (rows from the posts table, which carry an author id), and starts
  * reading back from their authors' Pods any media not marked processed yet, without waiting for it.
  */
-export async function attachLocalPostMedia(items: UnifiedFeedResponseItem[]): Promise<UnifiedFeedResponseItem[]> {
+export async function attachLocalPostMedia(
+  items: UnifiedFeedResponseItem[],
+  preloaded?: Map<number, FeedMediaItem[]> | null,
+): Promise<UnifiedFeedResponseItem[]> {
   const localIds = items
     .filter(item => item.source === 'activitypods' && item.authorId != null)
     .map(item => item.id)
   if (localIds.length === 0) return items
-  let mediaByPost = new Map<number, FeedMediaItem[]>()
-  try {
-    mediaByPost = await loadLocalPostMedia(localIds)
-  } catch (error) {
-    console.warn('[AT Bridge] Local post media unavailable:', error)
-    return items
+  let mediaByPost = preloaded ?? new Map<number, FeedMediaItem[]>()
+  if (!preloaded) {
+    try {
+      mediaByPost = await loadLocalPostMedia(localIds)
+    } catch (error) {
+      console.warn('[AT Bridge] Local post media unavailable:', error)
+      return items
+    }
   }
   void refreshPendingPostMedia(localIds)
   return items.map(item => {
@@ -311,6 +316,33 @@ export async function attachLocalPostMedia(items: UnifiedFeedResponseItem[]): Pr
     const media = mediaByPost.get(item.id)
     return media && media.length > 0 ? { ...item, hasMedia: true, media } : item
   })
+}
+
+/**
+ * Reads the media of posts made in Memory before warnings are worked out, and marks those rows as having
+ * media: their rows come from the posts table with no media flag, so a blur filter would otherwise miss them.
+ * The media read is handed on to attachLocalPostMedia; null means it failed and is tried again there.
+ */
+export async function markLocalRowsWithMedia<T extends UnifiedFeedRow>(
+  rows: T[],
+  loadMedia: (postIds: number[]) => Promise<Map<number, FeedMediaItem[]>> = loadLocalPostMedia,
+): Promise<{ rows: T[]; media: Map<number, FeedMediaItem[]> | null }> {
+  const localIds = rows.filter(row => row.source === 'activitypods' && row.authorId != null).map(row => row.id)
+  if (localIds.length === 0) return { rows, media: new Map() }
+  try {
+    const media = await loadMedia(localIds)
+    return {
+      rows: rows.map(row =>
+        row.source === 'activitypods' && row.authorId != null && (media.get(row.id)?.length ?? 0) > 0
+          ? { ...row, hasMedia: true }
+          : row,
+      ),
+      media,
+    }
+  } catch (error) {
+    console.warn('[AT Bridge] Local post media unavailable:', error)
+    return { rows, media: null }
+  }
 }
 
 /**
@@ -2351,7 +2383,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const bumpedResults = await applyReplyThreadBumps(candidateRows, user)
         console.log('[AT Bridge /feed] Thread bumps applied', { duration: Date.now() - bumpStartTime, results: bumpedResults.length })
 
-        const warningResults = applyViewerWarningFlags(bumpedResults, moderationState)
+        // Media of Memory's own posts is read first, so blur filters see it.
+        const { rows: mediaMarkedResults, media: localMedia } = await markLocalRowsWithMedia(bumpedResults)
+        const warningResults = applyViewerWarningFlags(mediaMarkedResults, moderationState)
         const { visible: moderatedResults } = filterViewerModeratedRows(warningResults, moderationState)
         console.log('[AT Bridge /feed] Moderation filtered', { visible: moderatedResults.length, hidden: warningResults.length - moderatedResults.length })
 
@@ -2409,6 +2443,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
         const finalOutput = await withOriginCounts(await attachLocalPostMedia(
           applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse),
+          localMedia,
         ))
         const nextCursor = useCursorPaging && hasMore && cursorRow
           ? encodeFeedCursor(cursorRow)
@@ -2555,11 +2590,16 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           : null
 
         // Warn and blur filters (and media preferences) flag the root and the replies, as they do in feeds.
-        const visibleRoot = rootRow && !isRowHiddenForViewer(rootRow as UnifiedFeedRow, moderationState)
-          ? (await withOriginCounts(await attachLocalPostMedia([
-              mapFeedItemForResponse(applyViewerWarningFlags([rootRow as UnifiedFeedRow], moderationState)[0]),
-            ])))[0]
+        // Media of Memory's own posts is read first, so blur filters see it.
+        const markedRoot = rootRow && !isRowHiddenForViewer(rootRow as UnifiedFeedRow, moderationState)
+          ? await markLocalRowsWithMedia([rootRow as UnifiedFeedRow])
           : null
+        const visibleRoot = markedRoot
+          ? (await withOriginCounts(await attachLocalPostMedia([
+              mapFeedItemForResponse(applyViewerWarningFlags(markedRoot.rows, moderationState)[0]),
+            ], markedRoot.media)))[0]
+          : null
+        const markedReplies = await markLocalRowsWithMedia(visiblePage)
 
         const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri], moderationState)
         const threadMetrics = metricsByRootUri.get(normalizedRootUri) ?? buildViewerThreadMetrics([])
@@ -2568,7 +2608,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           rootUri: normalizedRootUri,
           root: visibleRoot,
           items: await withOriginCounts(await attachLocalPostMedia(
-            applyViewerWarningFlags(applyViewerThreadMetrics(visiblePage, metricsByRootUri), moderationState).map(mapFeedItemForResponse),
+            applyViewerWarningFlags(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse),
+            markedReplies.media,
           )),
           nextCursor,
           hasMore,
