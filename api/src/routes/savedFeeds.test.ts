@@ -8,6 +8,7 @@ const FEED = 'at://did:plc:abcdefghijklmnopqrstuvwx/app.bsky.feed.generator/cats
 let items = [{ id: '1', type: 'timeline', value: 'following', pinned: true }]
 const seen: { method: string, auth: string | null, body: unknown }[] = []
 let failStatus = 0
+let failType = 'NO_ATPROTO_ACCOUNT'
 
 const pod = Bun.serve({
   port: 0,
@@ -16,7 +17,7 @@ const pod = Bun.serve({
     if (url.pathname !== '/api/dashboard/feeds/saved') return new Response('not found', { status: 404 })
     const body = request.method === 'POST' ? await request.json() : null
     seen.push({ method: request.method, auth: request.headers.get('authorization'), body })
-    if (failStatus) return Response.json({ type: 'NO_ATPROTO_ACCOUNT' }, { status: failStatus })
+    if (failStatus) return Response.json({ type: failType }, { status: failStatus })
     if (request.method === 'POST') {
       const change = (body as any).data
       items = [...items.filter(item => item.value !== change.value), ...(change.remove ? [] : [{ id: '2', type: change.type, value: change.value, pinned: change.pinned }])]
@@ -63,4 +64,16 @@ test('the provider\'s answers an app can act on are passed on', async () => {
   expect(error).toBeInstanceOf(ProviderAccountError)
   expect(error.status).toBe(409)
   failStatus = 0
+})
+
+test('a missing Pin feeds approval is a 403 the app can explain, not an ended session', async () => {
+  failStatus = 403
+  failType = 'APP_CONSENT_REQUIRED'
+  const refused = await getSavedFeeds(user()).catch(e => e)
+  expect(refused).toMatchObject({ status: 403, type: 'APP_CONSENT_REQUIRED' })
+  // Any other refusal is still read as the session having ended.
+  failType = 'Forbidden'
+  expect(await getSavedFeeds(user()).catch(e => e)).toMatchObject({ status: 401, type: 'POD_SESSION_EXPIRED' })
+  failStatus = 0
+  failType = 'NO_ATPROTO_ACCOUNT'
 })

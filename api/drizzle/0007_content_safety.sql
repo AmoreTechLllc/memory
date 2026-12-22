@@ -28,7 +28,9 @@ CROSS JOIN LATERAL (
 CROSS JOIN LATERAL (
   SELECT
     l.labels,
-    (k.canonical AND k.cs->'sensitive' = 'true'::jsonb)
+    -- COALESCE: an intent without a sensitive key (only a warning or custom self-labels) is not sensitive, and
+    -- at_posts.sensitive is NOT NULL, so this must never be NULL (as contentSafetyFromCanonical reads it).
+    COALESCE(k.canonical AND k.cs->'sensitive' = 'true'::jsonb, false)
       OR l.labels && ARRAY['porn', 'sexual', 'nudity', 'graphic-media', 'nsfw', 'suggestive', 'gore']::text[] AS sensitive,
     CASE WHEN jsonb_typeof(k.cs->'contentWarning') = 'string' THEN NULLIF(LEFT(BTRIM(regexp_replace(
       replace(replace(replace(replace(replace(replace(

@@ -19,9 +19,11 @@ import {
   readContentSettings,
   emailVerificationStatus,
   followHashtags,
+  ModerationAccessRequiredError,
   ProviderAccountError,
   sendEmailVerificationCode,
 } from '../services/ProviderAccount'
+import { podLabelSettingsUrl } from '../services/podSettingsUrl'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
@@ -39,6 +41,8 @@ const PROVIDER_ERRORS: Record<string, { status: number, code: string, key: strin
   EMAIL_VERIFICATION_NO_EMAIL: { status: 409, code: 'NO_EMAIL', key: 'onboarding.noEmail' },
   POD_SESSION_EXPIRED: { status: 401, code: 'POD_SESSION_EXPIRED', key: 'onboarding.podSessionExpired' },
   POD_SESSION_MISSING: { status: 401, code: 'POD_SESSION_EXPIRED', key: 'onboarding.podSessionExpired' },
+  // The account has not approved Memory's moderation access on the Pod (the same code the labels routes answer).
+  APP_CONSENT_REQUIRED: { status: 403, code: 'MODERATION_ACCESS_REQUIRED', key: 'onboarding.moderationAccessRequired' },
 }
 const UNAVAILABLE = { status: 502, code: 'PROVIDER_UNAVAILABLE', key: 'onboarding.providerUnavailable' }
 
@@ -217,11 +221,26 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
     try {
       return await applySafetyChoices(user, choices)
     } catch (error) {
+      if (error instanceof ModerationAccessRequiredError) {
+        // Not an ended session: the person approves Memory's moderation access on their Pod, then saves again.
+        set.status = 403
+        let settingsUrl: string | null = null
+        try {
+          settingsUrl = await podLabelSettingsUrl({ webId: user.getWebId(), token: user.token, endpoint: user.endpoint })
+        } catch {
+          settingsUrl = null
+        }
+        return apiError('MODERATION_ACCESS_REQUIRED', translate(locale, 'onboarding.moderationAccessRequired'), {
+          settingsUrl,
+          sensitiveMediaSaved: error.saved.sensitiveMediaSaved,
+          keywordFiltersAdded: error.saved.keywordFiltersAdded,
+        })
+      }
       return failWith(set, locale, error, 'safety settings')
     }
   }, {
     ...signedIn,
-    detail: { description: 'Applies sensitiveMedia (blur, show or hide) and keywordFilters to the Pod\'s moderation settings, which filter on both protocols. Existing filters stay. Errors: 400 INVALID_CHOICES, 502 PROVIDER_UNAVAILABLE.' },
+    detail: { description: 'Applies sensitiveMedia (blur, show or hide) and keywordFilters to the Pod\'s moderation settings, which filter on both protocols. Existing filters stay. Errors: 400 INVALID_CHOICES, 403 MODERATION_ACCESS_REQUIRED (the account has not approved Memory\'s moderation access on its Pod; details: settingsUrl, and what was still saved: sensitiveMediaSaved, keywordFiltersAdded), 502 PROVIDER_UNAVAILABLE.' },
   })
   .post('/onboarding/complete', async ({ user }: any) => {
     const now = new Date()

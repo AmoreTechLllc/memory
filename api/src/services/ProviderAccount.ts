@@ -28,6 +28,30 @@ export class ProviderAccountError extends Error {
   }
 }
 
+/** The Pod's answer when the account has not granted the app the permission a route needs. */
+export const APP_CONSENT_REQUIRED = 'APP_CONSENT_REQUIRED'
+
+export function isConsentRefusal(error: unknown): error is ProviderAccountError {
+  return error instanceof ProviderAccountError && error.status === 403 && error.type === APP_CONSENT_REQUIRED
+}
+
+/** What applySafetyChoices saved when the Pod refused part of it. */
+export interface PartlySavedSafetyChoices {
+  sensitiveMediaSaved: boolean
+  keywordFiltersAdded: string[]
+}
+
+/**
+ * The Pod refused part of the safety choices because the account has not approved Memory's moderation access;
+ * `saved` is what it did take, so the app can say what is left once the access is granted.
+ */
+export class ModerationAccessRequiredError extends ProviderAccountError {
+  constructor(public readonly saved: PartlySavedSafetyChoices) {
+    super(403, APP_CONSENT_REQUIRED)
+    this.name = 'ModerationAccessRequiredError'
+  }
+}
+
 // Statuses whose meaning the app can show the person; anything else is the provider being unavailable.
 const PASSED_ON = new Set([400, 404, 409, 410, 422, 429, 503])
 
@@ -47,6 +71,9 @@ async function asProviderError(error: unknown): Promise<never> {
     const status = error.response.status
     const body = await error.response.clone().json().catch(() => null) as { type?: unknown, data?: { retryAfterSec?: unknown } } | null
     const type = typeof body?.type === 'string' ? body.type : 'PROVIDER_ERROR'
+    // The session is fine, but the account has not approved this app's access to that part of the Pod (the
+    // permission is asked for on the Pod's app approval screen): not an ended session, so not a 401.
+    if (status === 403 && type === APP_CONSENT_REQUIRED) throw new ProviderAccountError(403, APP_CONSENT_REQUIRED)
     if (status === 401 || status === 403) throw new ProviderAccountError(401, 'POD_SESSION_EXPIRED')
     if (PASSED_ON.has(status)) {
       const retry = typeof body?.data?.retryAfterSec === 'number' ? body.data.retryAfterSec : undefined
@@ -97,21 +124,42 @@ async function listSettings(user: User, container: 'preferences' | 'filters'): P
  * Applies the onboarding safety choices to the Pod's moderation settings: the sensitive-media preference is
  * set (created or updated), and each keyword not already filtered is added. Nothing already on the Pod is
  * removed, so a person who set filters elsewhere keeps them.
+ *
+ * A part the Pod refuses for want of the account's approval of Memory's moderation access does not stop the other
+ * parts; once they are done, ModerationAccessRequiredError says what was saved. (The plain preference fallback is
+ * not tried then: the Pod asks the same permission for it.)
  */
 export async function applySafetyChoices(user: User, choices: SafetyChoices) {
   const value = PROVIDER_SENSITIVE_MEDIA[choices.sensitiveMedia]
-  // The Pod's labels route keeps it with the other content settings (labelers, adult content, content warnings);
-  // a Pod without that route takes it as a plain preference.
-  if (!await patchLabelSettings(user, { sensitiveMedia: value })) await setSensitiveMediaPreference(user, value)
+  let refused = false
+  const refusedOnly = (error: unknown) => {
+    if (!isConsentRefusal(error)) throw error
+    refused = true
+  }
+
+  let sensitiveMediaSaved = false
+  try {
+    // The Pod's labels route keeps it with the other content settings (labelers, adult content, content
+    // warnings); a Pod without that route takes it as a plain preference.
+    if (!await patchLabelSettings(user, { sensitiveMedia: value })) await setSensitiveMediaPreference(user, value)
+    sensitiveMediaSaved = true
+  } catch (error) {
+    refusedOnly(error)
+  }
 
   const added: string[] = []
   if (choices.keywordFilters.length) {
-    const toAdd = newKeywordFilters(choices.keywordFilters, await listSettings(user, 'filters'))
-    for (const term of toAdd) {
-      await call(user, 'post', `${MODERATION}/filters`, { data: providerFilterFor(term) })
-      added.push(term)
+    try {
+      const toAdd = newKeywordFilters(choices.keywordFilters, await listSettings(user, 'filters'))
+      for (const term of toAdd) {
+        await call(user, 'post', `${MODERATION}/filters`, { data: providerFilterFor(term) })
+        added.push(term)
+      }
+    } catch (error) {
+      refusedOnly(error)
     }
   }
+  if (refused) throw new ModerationAccessRequiredError({ sensitiveMediaSaved, keywordFiltersAdded: added })
   return { sensitiveMedia: choices.sensitiveMedia, keywordFiltersAdded: added }
 }
 

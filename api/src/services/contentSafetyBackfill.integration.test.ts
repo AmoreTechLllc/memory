@@ -41,6 +41,12 @@ test.skipIf(!enabled)('the migration backfill gives older posts the self-labels,
     { key: 'intent-cw', record: canonical({ sensitive: false, contentWarning: '  Election   talk ', selfLabels: [] }) },
     { key: 'intent-flag', record: canonical({ sensitive: true }) },
     { key: 'intent-empty', record: canonical({ contentWarning: '<br>' }) },
+    // No sensitive key: the flag must come out false, not NULL (at_posts.sensitive is NOT NULL).
+    { key: 'intent-cw-only', record: canonical({ contentWarning: 'Spoilers' }) },
+    { key: 'intent-custom-only', record: canonical({ selfLabels: ['spoiler'] }) },
+    { key: 'intent-sensitive-label', record: canonical({ selfLabels: ['porn'] }) },
+    { key: 'intent-sensitive-string', record: canonical({ sensitive: 'true', contentWarning: 'cw' }) },
+    { key: 'intent-not-object', record: { ...canonical('x'), labels: { values: [{ val: 'porn' }] } } },
   ]
   const uri = (key: string) => prefix + key
   const uris = fixtures.map(fixture => uri(fixture.key))
@@ -86,4 +92,9 @@ test.skipIf(!enabled)('the migration backfill gives older posts the self-labels,
   expect(byKey.get('intent-cw')).toMatchObject({ sensitive: false, contentWarning: 'Election talk' })
   expect(byKey.get('intent-flag')).toMatchObject({ selfLabels: [], sensitive: true, contentWarning: null })
   expect(byKey.get('intent-empty')).toMatchObject({ contentWarning: null })
+  expect(byKey.get('intent-cw-only')).toMatchObject({ selfLabels: [], sensitive: false, contentWarning: 'Spoilers' })
+  expect(byKey.get('intent-custom-only')).toMatchObject({ selfLabels: ['spoiler'], sensitive: false, contentWarning: null })
+  expect(byKey.get('intent-sensitive-label')).toMatchObject({ selfLabels: ['porn'], sensitive: true })
+  expect(byKey.get('intent-sensitive-string')).toMatchObject({ sensitive: false, contentWarning: 'cw' })
+  expect(byKey.get('intent-not-object')).toMatchObject({ selfLabels: [], sensitive: false, contentWarning: null })
 })
