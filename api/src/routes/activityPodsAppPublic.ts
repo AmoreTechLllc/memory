@@ -11,7 +11,6 @@ const MAX_WEBHOOK_BODY_BYTES = 200_000
 const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public' })
   .get('/activitypods/app', ({ set, headers }) => {
     set.headers['Content-Type'] = 'application/ld+json'
-    set.headers['Access-Control-Allow-Origin'] = '*'
     // One URI, two documents: ActivityPods asks for the Solid-OIDC client
     // document with this header, and for the interop application otherwise.
     set.headers['Vary'] = 'JsonLdContext'
@@ -50,12 +49,10 @@ const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public'
       return 'Not found'
     }
     set.headers['Content-Type'] = 'application/ld+json'
-    set.headers['Access-Control-Allow-Origin'] = '*'
     return document
   })
   .get('/activitypods/access-needs/required', ({ set }) => {
     set.headers['Content-Type'] = 'application/ld+json'
-    set.headers['Access-Control-Allow-Origin'] = '*'
     return getRequiredAccessNeedGroupDocument()
   })
   .get('/activitypods/access-needs/required/:version', ({ params, set }) => {
@@ -64,7 +61,6 @@ const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public'
       return 'Not found'
     }
     set.headers['Content-Type'] = 'application/ld+json'
-    set.headers['Access-Control-Allow-Origin'] = '*'
     return getRequiredAccessNeedGroupDocument()
   })
   .post('/activitypods/webhooks/inbox/:userId', async ({ params, query, body, request, headers, set }) => {
