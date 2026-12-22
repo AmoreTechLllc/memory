@@ -68,7 +68,12 @@ const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
         authorizationUrl.searchParams.set('state', state)
         // ActivityPods opens its own sign-up form (not the login form) for this authorization request
         // when it carries is_signup=true, so a new account is made on the Pod provider's page.
-        if (payload.signup === true) authorizationUrl.searchParams.set('is_signup', 'true')
+        // prompt=login makes the provider show that form even when the browser is already signed in
+        // there; otherwise the remembered session would answer for an existing account.
+        if (payload.signup === true) {
+          authorizationUrl.searchParams.set('is_signup', 'true')
+          authorizationUrl.searchParams.set('prompt', 'login')
+        }
 
         return {
           authorizationUrl: authorizationUrl.toString(),
