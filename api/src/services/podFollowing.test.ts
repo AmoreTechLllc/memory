@@ -60,3 +60,38 @@ describe('podFollowCounts', () => {
     expect(await podFollowCounts(user())).toEqual({ followers: 2, following: 3 })
   })
 })
+
+describe('podFollowedActorIds on a slow Pod', () => {
+  test('waits briefly for a first read, then serves the read follows while refreshing behind them', async () => {
+    const delayMs = 4_000
+    let reads = 0
+    let slowOrigin = ''
+    const slow: ReturnType<typeof Bun.serve> = Bun.serve({
+      port: 0,
+      async fetch(request: Request): Promise<Response> {
+        const url = new URL(request.url)
+        if (url.pathname === '/bo') {
+          reads++
+          await Bun.sleep(delayMs)
+          return Response.json({ id: `${slowOrigin}/bo`, following: { id: `${slowOrigin}/bo/following`, type: 'OrderedCollection', orderedItems: ['https://masto.example/users/kim'] } })
+        }
+        if (url.pathname === '/bo/following') return Response.json({ id: `${slowOrigin}/bo/following`, type: 'OrderedCollection', orderedItems: ['https://masto.example/users/kim'] })
+        return new Response('not found', { status: 404 })
+      },
+    })
+    slowOrigin = `http://127.0.0.1:${slow.port}`
+    const bo = { token: 'pod-session', getWebId: () => `${slowOrigin}/bo` }
+    try {
+      const started = Date.now()
+      expect((await podFollowedActorIds(bo)).size).toBe(0)
+      expect(Date.now() - started).toBeLessThan(3_500)
+      // The first read carries on and fills the cache.
+      await Bun.sleep(delayMs)
+      expect([...await podFollowedActorIds(bo)]).toEqual(['https://masto.example/users/kim'])
+      expect(reads).toBe(1)
+    } finally {
+      forgetPodFollowing(`${slowOrigin}/bo`)
+      slow.stop(true)
+    }
+  }, 15_000)
+})

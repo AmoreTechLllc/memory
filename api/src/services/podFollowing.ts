@@ -12,8 +12,19 @@ const MAX_CACHED_ACCOUNTS = 2_000
 const MAX_FOLLOWING = 5_000
 const MAX_PAGES = 50
 const REQUEST_TIMEOUT_MS = 10_000
+// A feed waits this long at most for a first read of the account's follows; the read goes on and fills the cache.
+const FIRST_READ_WAIT_MS = 2_500
+// A read still running after this is abandoned, so a slow Pod can't hold a refresh forever.
+const READ_DEADLINE_MS = 30_000
 
-type Entry = { expiresAt: number; ids: Promise<Set<string>> }
+type Entry = {
+  /** When the follows below are due for a fresh read. */
+  expiresAt: number
+  /** The last follows read, served while a fresh read runs. */
+  ids: Set<string> | null
+  /** The read under way, if any. */
+  reading: Promise<Set<string>> | null
+}
 const cache = new Map<string, Entry>()
 
 function idOf(value: unknown): string | null {
@@ -38,31 +49,65 @@ async function readFollowing(webId: string, token: string): Promise<Set<string>>
   return new Set(uris)
 }
 
-/** The actor URIs the account follows on its Pod; empty when the Pod can't be read just now. */
+function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms)
+  })
+  return Promise.race([work, deadline]).finally(() => clearTimeout(timer))
+}
+
+function entryFor(webId: string): Entry {
+  let entry = cache.get(webId)
+  if (!entry) {
+    if (cache.size >= MAX_CACHED_ACCOUNTS) {
+      const oldest = cache.keys().next().value
+      if (oldest !== undefined) cache.delete(oldest)
+    }
+    entry = { expiresAt: 0, ids: null, reading: null }
+    cache.set(webId, entry)
+  }
+  return entry
+}
+
+function startRead(webId: string, token: string, entry: Entry): Promise<Set<string>> {
+  if (entry.reading) return entry.reading
+  const reading = withDeadline(readFollowing(webId, token), READ_DEADLINE_MS)
+    .then(ids => {
+      if (cache.get(webId) === entry) {
+        entry.ids = ids
+        entry.expiresAt = Date.now() + CACHE_TTL_MS
+      }
+      return ids
+    })
+    .catch(error => {
+      console.warn('[podFollowing] Could not read the account\'s following collection:', error instanceof Error ? error.message : error)
+      if (cache.get(webId) === entry) entry.expiresAt = Date.now() + FAILURE_TTL_MS
+      return entry.ids ?? new Set<string>()
+    })
+    .finally(() => {
+      if (entry.reading === reading) entry.reading = null
+    })
+  entry.reading = reading
+  return reading
+}
+
+/**
+ * The actor URIs the account follows on its Pod. Follows read before are served at once while a fresh read runs
+ * behind them; a first read is waited for briefly, so a slow or unreachable Pod never holds up a feed. Empty when
+ * nothing has been read yet.
+ */
 export async function podFollowedActorIds(user: { token?: string | null; getWebId?: (() => string) | undefined }): Promise<Set<string>> {
   const webId = typeof user.getWebId === 'function' ? user.getWebId() : null
   const token = typeof user.token === 'string' ? user.token : null
   if (!webId || !token) return new Set()
 
-  const now = Date.now()
-  const cached = cache.get(webId)
-  if (cached && cached.expiresAt > now) return cached.ids
-
-  const entry: Entry = {
-    expiresAt: now + CACHE_TTL_MS,
-    ids: readFollowing(webId, token).catch(error => {
-      console.warn('[podFollowing] Could not read the account\'s following collection:', error instanceof Error ? error.message : error)
-      entry.expiresAt = Date.now() + FAILURE_TTL_MS
-      return new Set<string>()
-    }),
-  }
-  if (cache.size >= MAX_CACHED_ACCOUNTS) {
-    const oldest = cache.keys().next().value
-    if (oldest !== undefined) cache.delete(oldest)
-  }
-  cache.delete(webId)
-  cache.set(webId, entry)
-  return entry.ids
+  const entry = entryFor(webId)
+  // Fresh follows, or a failed read waiting out its pause: no new read now.
+  if (entry.expiresAt > Date.now()) return entry.ids ?? new Set()
+  const reading = startRead(webId, token, entry)
+  if (entry.ids) return entry.ids
+  return withDeadline(reading, FIRST_READ_WAIT_MS).catch(() => new Set<string>())
 }
 
 /** Forget an account's cached follows after it follows or unfollows someone. */
