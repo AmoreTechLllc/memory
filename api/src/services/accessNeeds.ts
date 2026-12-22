@@ -26,7 +26,19 @@ export const MEMORY_ACCESS_NEEDS: readonly AccessNeedSpec[] = [
   { slug: 'files', shapeTree: 'shapetrees/File', accessModes: ['acl:Read', 'acl:Write'] },
 ]
 
-export const MEMORY_SPECIAL_RIGHTS = ['apods:ReadInbox', 'apods:ReadOutbox', 'apods:PostOutbox'] as const
+// Moderation works both ways, as it does for a Mastodon client: Memory reads the account's moderation and acts on it.
+// apods:WriteModeration: the account's filters, mutes, blocks, preferences and trusted moderation sources, which
+// Memory applies to every feed and which onboarding's safety choices write. It includes reading them.
+// apods:WriteBlocks / apods:WriteMutes: a block or mute made in Memory is the owner's own, on every protocol, as if
+// made in the Pod's Settings, and Memory can remove one (an unblock or unmute), whichever app made it.
+export const MEMORY_SPECIAL_RIGHTS = [
+  'apods:ReadInbox',
+  'apods:ReadOutbox',
+  'apods:PostOutbox',
+  'apods:WriteModeration',
+  'apods:WriteBlocks',
+  'apods:WriteMutes',
+] as const
 
 export function getShapeRepositoryUrl(env: NodeJS.ProcessEnv = process.env): string {
   return (env.SHAPE_REPOSITORY_URL || 'https://shapes.activitypods.org').trim().replace(/\/$/, '')
