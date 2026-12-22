@@ -39,6 +39,8 @@ import {
   isRowHiddenForViewer,
   type ModerationVisibilityAction,
   type ViewerModerationFilter,
+  type FilterContext,
+  type ModerationWarning,
   type ViewerModerationState,
   type ViewerThreadMetrics,
 } from './atBridgeViewerProjection'
@@ -67,10 +69,7 @@ type UnifiedFeedRow = {
   summary: string | null
   canonicalUrl: string | null
   hasMedia?: boolean
-  moderationWarning?: {
-    reason: 'sensitive-media' | 'atproto-labeler'
-    message: string
-  } | null
+  moderationWarning?: ModerationWarning | null
   createdAt: Date | null
   isPublic: boolean
   authorId: number | null
@@ -321,6 +320,25 @@ export async function attachLocalPostMedia(items: UnifiedFeedResponseItem[]): Pr
 
 // A JS array as a Postgres text[]: drizzle spreads an interpolated array into a parenthesised list, which
 // `::text[]` can't read ("malformed array literal" once the list has one item).
+// A keyword filter as apps send it; the Pod checks the values (actions, contexts and so on).
+const filterBody = t.Object({
+  pattern: t.String({ minLength: 1, maxLength: 200 }),
+  terms: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 200 }), { maxItems: 50 })),
+  action: t.Optional(t.String({ maxLength: 20 })),
+  matchType: t.Optional(t.String({ maxLength: 20 })),
+  includeHashtagVariants: t.Optional(t.Boolean()),
+  duration: t.Optional(t.String({ maxLength: 20 })),
+  expiresAt: t.Optional(t.Union([t.String({ maxLength: 64 }), t.Null()])),
+  enabled: t.Optional(t.Boolean()),
+  contexts: t.Optional(t.Array(t.String({ maxLength: 20 }), { maxItems: 10 })),
+  scope: t.Optional(t.String({ maxLength: 20 })),
+  reach: t.Optional(t.String({ maxLength: 20 })),
+  presentation: t.Optional(t.Union([t.String({ maxLength: 20 }), t.Null()])),
+  title: t.Optional(t.Union([t.String({ maxLength: 100 }), t.Null()])),
+})
+
+const filterWriteResponse = t.Object({ ok: t.Boolean(), filter: t.Union([t.Record(t.String(), t.Unknown()), t.Null()]) })
+
 const moderatedAccountResponse = t.Object({
   id: t.String(),
   subjectCanonicalId: t.String(),
@@ -389,26 +407,49 @@ function normalizeModerationSubjectKey(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim().toLowerCase() : null
 }
 
-function normalizeViewerFilter(value: Record<string, unknown>): ViewerModerationFilter | null {
+const FILTER_CONTEXTS: ReadonlySet<FilterContext> = new Set<FilterContext>([
+  'home', 'notifications', 'public', 'feeds', 'thread', 'account', 'search', 'messages',
+])
+
+/** A JSON-LD list with one value comes back as that value alone. */
+function stringList(value: unknown): string[] {
+  const list = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]
+  return list.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map(item => item.trim())
+}
+
+export function normalizeViewerFilter(value: Record<string, unknown>, now = Date.now()): ViewerModerationFilter | null {
   const action = normalizeString(value.action)?.toLowerCase()
-  if (action !== 'hide' && action !== 'warn' && action !== 'filter') {
+  if (action !== 'hide' && action !== 'warn' && action !== 'filter' && action !== 'blur') {
     return null
   }
+  // Paused, or past its end date: the filter is kept on the Pod but applies nowhere.
+  if (value.enabled === false || value.enabled === 'false') return null
+  const expiresAt = normalizeString(value.expiresAt)
+  if (expiresAt) {
+    const end = Date.parse(expiresAt)
+    if (!Number.isNaN(end) && end <= now) return null
+  }
 
-  const rawTerms = Array.isArray(value.terms)
-    ? value.terms.filter((term): term is string => typeof term === 'string' && term.trim().length > 0)
-    : []
+  const rawTerms = stringList(value.terms)
   const fallbackPattern = normalizeString(value.pattern)
   const terms = rawTerms.length > 0 ? rawTerms : (fallbackPattern ? [fallbackPattern] : [])
   if (terms.length === 0) return null
 
   const matchType = normalizeString(value.matchType)?.toLowerCase() === 'phrase' ? 'phrase' : 'word'
+  const contexts = stringList(value.contexts)
+    .map(context => context.toLowerCase())
+    .filter((context): context is FilterContext => FILTER_CONTEXTS.has(context as FilterContext))
+  const presentation = normalizeString(value.presentation)?.toLowerCase()
 
   return {
     action,
     matchType,
-    terms: terms.map(term => term.trim().toLowerCase()),
+    terms: terms.map(term => term.toLowerCase()),
     includeHashtagVariants: value.includeHashtagVariants !== false,
+    contexts: contexts.length > 0 ? contexts : null,
+    scope: normalizeString(value.scope)?.toLowerCase() === 'tags' ? 'tags' : 'text',
+    presentation: action === 'warn' && (presentation === 'dim' || presentation === 'tag') ? presentation : null,
+    title: normalizeString(value.title),
   }
 }
 
@@ -475,7 +516,7 @@ async function resolveViewerModerationState(
   return {
     hiddenSubjectKeys,
     filters: filters
-      .map(normalizeViewerFilter)
+      .map(filter => normalizeViewerFilter(filter))
       .filter((value): value is ViewerModerationFilter => value !== null),
     sensitiveMediaAction,
     atprotoLabelerAction,
@@ -1208,9 +1249,11 @@ async function applyViewerModerationProjection(
 async function safeResolveViewerModerationState(
   user: { endpoint?: string | null; token?: string | null },
   contextLabel: 'feed' | 'thread',
+  filterContext?: FilterContext,
 ): Promise<ViewerModerationState | null> {
   try {
-    return await resolveViewerModerationState(user)
+    const state = await resolveViewerModerationState(user)
+    return state && filterContext ? { ...state, filterContext } : state
   } catch (error) {
     console.warn(`[AT Bridge] ${contextLabel} moderation projection unavailable:`, error)
     return null
@@ -1361,6 +1404,104 @@ export async function removeViewerModerationDecision(
   if (response.status === 404) return 'not-found'
   if (response.status === 401 || response.status === 403) return 'forbidden'
   throw new Error(`Viewer moderation removal failed (${action}): ${response.status}`)
+}
+
+/** A Pod filter as Memory hands it to apps: the fields the Pod keeps, one list for each list field. */
+export function podFilterOf(entry: Record<string, unknown>): Record<string, unknown> | null {
+  const id = normalizeString(entry.id) ?? normalizeString(entry['@id'])
+  if (!id) return null
+  const terms = stringList(entry.terms)
+  const pattern = normalizeString(entry.pattern) ?? terms[0] ?? null
+  if (!pattern) return null
+  const out: Record<string, unknown> = {
+    id,
+    pattern,
+    terms: terms.length > 0 ? terms : [pattern],
+    action: normalizeString(entry.action) ?? 'hide',
+    matchType: normalizeString(entry.matchType) ?? 'word',
+    includeHashtagVariants: entry.includeHashtagVariants !== false,
+    duration: normalizeString(entry.duration) ?? 'indefinite',
+    expiresAt: normalizeString(entry.expiresAt),
+    enabled: entry.enabled !== false && entry.enabled !== 'false',
+    contexts: stringList(entry.contexts),
+    scope: normalizeString(entry.scope) ?? 'text',
+    reach: normalizeString(entry.reach),
+    presentation: normalizeString(entry.presentation),
+    title: normalizeString(entry.title),
+    createdAt: normalizeString(entry.createdAt),
+    updatedAt: normalizeString(entry.updatedAt),
+  }
+  return out
+}
+
+const FILTER_WRITE_FIELDS = [
+  'pattern', 'terms', 'action', 'matchType', 'includeHashtagVariants', 'duration', 'expiresAt',
+  'enabled', 'contexts', 'scope', 'reach', 'presentation', 'title',
+] as const
+
+function filterWriteData(body: Record<string, unknown>): Record<string, unknown> {
+  const data: Record<string, unknown> = {}
+  for (const key of FILTER_WRITE_FIELDS) {
+    if (body[key] !== undefined) data[key] = body[key]
+  }
+  return data
+}
+
+type FilterWriteOutcome =
+  | { ok: true; filter: Record<string, unknown> | null }
+  | { ok: false; status: 400 | 403 | 404 | 502; message: string }
+
+/**
+ * Create, change or remove one of the viewer's Pod filters through the Pod's app moderation API. A changed or
+ * removed filter must be on the viewer's own Pod, so the token never goes elsewhere.
+ */
+export async function writeViewerFilter(
+  user: { endpoint?: string | null; token?: string | null },
+  method: 'POST' | 'PUT' | 'DELETE',
+  options: { id?: string; data?: Record<string, unknown> },
+): Promise<FilterWriteOutcome> {
+  const baseUrl = getUserDashboardBaseUrl(user)
+  const accessToken = normalizeString(user.token)
+  if (!baseUrl || !accessToken) return { ok: false, status: 502, message: 'Your Pod is not connected for this session' }
+
+  let url = `${baseUrl}/api/dashboard/apps/moderation/filters`
+  if (method !== 'POST') {
+    const id = normalizeString(options.id)
+    let origin: string | null = null
+    try {
+      origin = id ? new URL(id).origin : null
+    } catch {
+      origin = null
+    }
+    if (!id || origin !== new URL(baseUrl).origin) return { ok: false, status: 404, message: 'That filter is not on your Pod' }
+    url += `?resourceUri=${encodeURIComponent(id)}`
+  }
+
+  const response = await fetchWithBackoff(url, {
+    method,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+      ...(method === 'DELETE' ? {} : { 'Content-Type': 'application/json' }),
+    },
+    ...(method === 'DELETE'
+      ? {}
+      : { body: JSON.stringify(method === 'PUT' ? { resourceUri: options.id, data: options.data } : { data: options.data }) }),
+  })
+  if (response.ok) {
+    const payload = await response.json().catch(() => null) as { data?: unknown } | null
+    const entry = payload && typeof payload.data === 'object' && payload.data ? payload.data as Record<string, unknown> : null
+    return { ok: true, filter: entry ? podFilterOf(entry) : null }
+  }
+  if (response.status === 400) {
+    const text = await response.text().catch(() => '')
+    return { ok: false, status: 400, message: text.slice(0, 300) || 'Your Pod did not accept that filter' }
+  }
+  if (response.status === 401 || response.status === 403) {
+    return { ok: false, status: 403, message: 'Your Pod has not let Memory change filters yet' }
+  }
+  if (response.status === 404) return { ok: false, status: 404, message: 'That filter is not on your Pod' }
+  throw new Error(`Viewer filter ${method} failed: ${response.status}`)
 }
 
 async function resolveViewedObjectIds(actorId: string, objectIds: string[]): Promise<Set<string>> {
@@ -2084,6 +2225,8 @@ const feedQuery = t.Object({
   excludeViewed: t.Optional(t.Boolean({ default: false })),
   /** ISO-8601 timestamp — return only posts created after this value (delta sync cursor). */
   since: t.Optional(t.String({ minLength: 10, maxLength: 64 })),
+  /** The view this feed is shown in, for filters limited to some views. Default home (public for a hashtag). */
+  context: t.Optional(t.Union([t.Literal('home'), t.Literal('public'), t.Literal('feeds'), t.Literal('account'), t.Literal('search')])),
 })
 
 const threadQuery = t.Object({
@@ -2131,7 +2274,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/feed',
-    async ({ query: { limit, offset, cursor, source, hashtag, mode, apWeight, atWeight, excludeViewed, since }, user, status }) => {
+    async ({ query: { limit, offset, cursor, source, hashtag, mode, apWeight, atWeight, excludeViewed, since, context: filterContext }, user, status }) => {
       const feedStartTime = Date.now()
       // cursor=start begins cursor paging from the newest item; any other cursor must be one this route issued.
       const startsCursorPaging = cursor === FEED_CURSOR_START
@@ -2147,7 +2290,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const viewer = user as { userId?: number; token?: string } | undefined
         if (viewer?.userId && viewer.token) void maintainInboxSubscription(viewer.userId, viewer.token)
 
-        const moderationState = await safeResolveViewerModerationState(user, 'feed')
+        // The view the feed is for, as Paper says (home, public, feeds, account, search); a hashtag feed is public.
+        const moderationState = await safeResolveViewerModerationState(user, 'feed', filterContext ?? (hashtag?.trim() ? 'public' : 'home'))
         const timelineMode: TimelineMode = mode ?? 'balanced'
         const normalizedApWeight = apWeight ?? 50
         const normalizedAtWeight = atWeight ?? 50
@@ -2342,7 +2486,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           requestConversationRefresh(normalizedRootUri)
         }
 
-        const moderationState = await safeResolveViewerModerationState(user, 'thread')
+        const moderationState = await safeResolveViewerModerationState(user, 'thread', 'thread')
 
         const visibleRows: UnifiedFeedRow[] = []
         let exhausted = false
@@ -2695,6 +2839,98 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         400: t.String(),
         502: t.String(),
       },
+    },
+  )
+
+  .get(
+    '/moderation/filters',
+    async ({ user, set }) => {
+      try {
+        const entries = await fetchViewerDashboardList(user, 'filters')
+        return { filters: entries.map(podFilterOf).filter((filter): filter is Record<string, unknown> => filter !== null) }
+      } catch (err) {
+        console.error('[AT Bridge] Failed to list filters:', err)
+        set.status = 502
+        return 'Could not read filters from your Pod'
+      }
+    },
+    {
+      detail: { description: "The viewer's keyword filters, from their Pod, whichever app or Settings made each" },
+      ...signedIn,
+      response: { 200: t.Object({ filters: t.Array(t.Record(t.String(), t.Unknown())) }), 502: t.String() },
+    },
+  )
+
+  .post(
+    '/moderation/filters',
+    async ({ body, user, set }) => {
+      try {
+        const outcome = await writeViewerFilter(user, 'POST', { data: filterWriteData(body) })
+        if (!outcome.ok) {
+          set.status = outcome.status
+          return outcome.message
+        }
+        return { ok: true, filter: outcome.filter }
+      } catch (err) {
+        console.error('[AT Bridge] Failed to create filter:', err)
+        set.status = 502
+        return 'Failed to save the filter'
+      }
+    },
+    {
+      body: filterBody,
+      detail: { description: 'Add a keyword filter to the viewer\'s Pod' },
+      ...signedIn,
+      response: { 200: filterWriteResponse, 400: t.String(), 403: t.String(), 404: t.String(), 502: t.String() },
+    },
+  )
+
+  .put(
+    '/moderation/filters',
+    async ({ query, body, user, set }) => {
+      try {
+        const outcome = await writeViewerFilter(user, 'PUT', { id: query.id, data: filterWriteData(body) })
+        if (!outcome.ok) {
+          set.status = outcome.status
+          return outcome.message
+        }
+        return { ok: true, filter: outcome.filter }
+      } catch (err) {
+        console.error('[AT Bridge] Failed to change filter:', err)
+        set.status = 502
+        return 'Failed to save the filter'
+      }
+    },
+    {
+      query: t.Object({ id: t.String({ minLength: 1, maxLength: 3072 }) }),
+      body: t.Partial(filterBody),
+      detail: { description: 'Change one of the viewer\'s Pod filters; fields left out stay as they are' },
+      ...signedIn,
+      response: { 200: filterWriteResponse, 400: t.String(), 403: t.String(), 404: t.String(), 502: t.String() },
+    },
+  )
+
+  .delete(
+    '/moderation/filters',
+    async ({ query, user, set }) => {
+      try {
+        const outcome = await writeViewerFilter(user, 'DELETE', { id: query.id })
+        if (!outcome.ok) {
+          set.status = outcome.status
+          return outcome.message
+        }
+        return { ok: true, filter: null }
+      } catch (err) {
+        console.error('[AT Bridge] Failed to remove filter:', err)
+        set.status = 502
+        return 'Failed to remove the filter'
+      }
+    },
+    {
+      query: t.Object({ id: t.String({ minLength: 1, maxLength: 3072 }) }),
+      detail: { description: 'Remove one of the viewer\'s Pod filters' },
+      ...signedIn,
+      response: { 200: filterWriteResponse, 403: t.String(), 404: t.String(), 502: t.String() },
     },
   )
 

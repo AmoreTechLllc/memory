@@ -1,10 +1,21 @@
 export type ProjectedFeedSource = 'activitypods' | 'atproto'
 
+/** Where a filter applies, as the Pod names it. A filter with no contexts applies everywhere. */
+export type FilterContext = 'home' | 'notifications' | 'public' | 'feeds' | 'thread' | 'account' | 'search' | 'messages'
+
 export type ViewerModerationFilter = {
-  action: 'hide' | 'warn' | 'filter'
+  /** hide and filter remove the post; warn puts it behind a warning; blur hides its media and keeps the text. */
+  action: 'hide' | 'warn' | 'filter' | 'blur'
   matchType: 'word' | 'phrase'
   terms: string[]
   includeHashtagVariants: boolean
+  /** null: everywhere. */
+  contexts?: FilterContext[] | null
+  /** tags: match hashtags only. */
+  scope?: 'text' | 'tags'
+  /** How an app that can should show a warned post. */
+  presentation?: 'dim' | 'tag' | null
+  title?: string | null
 }
 
 export type ModerationVisibilityAction = 'off' | 'warn' | 'hide'
@@ -12,14 +23,22 @@ export type ModerationVisibilityAction = 'off' | 'warn' | 'hide'
 export type ViewerModerationState = {
   hiddenSubjectKeys: Set<string>
   filters: ViewerModerationFilter[]
+  /** The view these rows are for; a filter limited to other contexts doesn't apply. Unset: every filter applies. */
+  filterContext?: FilterContext
   sensitiveMediaAction: ModerationVisibilityAction
   atprotoLabelerAction: ModerationVisibilityAction
   hasEnabledAtprotoLabelers: boolean
 }
 
 export type ModerationWarning = {
-  reason: 'sensitive-media' | 'atproto-labeler'
+  reason: 'sensitive-media' | 'atproto-labeler' | 'keyword-filter'
   message: string
+  /** keyword-filter only: warn (the post behind a warning) or blur (its media blurred, the text shown). */
+  filterAction?: 'warn' | 'blur'
+  /** keyword-filter only: dim or tag, for an app that shows a warned post that way. */
+  presentation?: 'dim' | 'tag' | null
+  /** keyword-filter only: the filter's title, or the term that matched. */
+  filterTitle?: string | null
 }
 
 export type ThreadProjectionRow = {
@@ -133,22 +152,44 @@ function expandFilterTerms(filter: ViewerModerationFilter): string[] {
   return [...expanded]
 }
 
-function matchesViewerKeywordFilter(row: ThreadProjectionRow, filters: ViewerModerationFilter[]): boolean {
-  if (filters.length === 0) return false
+function filterAppliesHere(filter: ViewerModerationFilter, context: FilterContext | undefined): boolean {
+  if (!context || !filter.contexts || filter.contexts.length === 0) return true
+  return filter.contexts.includes(context)
+}
 
-  const corpus = getRowSearchCorpus(row)
+/** The first filter whose terms the row matches, among those that apply in the state's view. */
+function matchingViewerKeywordFilter(
+  row: ThreadProjectionRow,
+  filters: ViewerModerationFilter[],
+  context: FilterContext | undefined,
+  actions: ReadonlySet<ViewerModerationFilter['action']>,
+): { filter: ViewerModerationFilter; term: string } | null {
+  if (filters.length === 0) return null
+
+  let corpus: ReturnType<typeof getRowSearchCorpus> | null = null
+  let tagCorpus: ReturnType<typeof getRowSearchCorpus> | null = null
   for (const filter of filters) {
-    if (filter.action === 'warn') continue
+    if (!actions.has(filter.action) || !filterAppliesHere(filter, context)) continue
 
+    const searched = filter.scope === 'tags'
+      ? (tagCorpus ??= getRowSearchCorpus({ ...row, content: '', title: null, summary: null }))
+      : (corpus ??= getRowSearchCorpus(row))
     const terms = expandFilterTerms(filter)
-    const matches = filter.matchType === 'phrase'
-      ? terms.some(term => corpus.combined.includes(term))
-      : terms.some(term => corpus.tokens.has(term))
+    const term = filter.matchType === 'phrase'
+      ? terms.find(candidate => searched.combined.includes(candidate))
+      : terms.find(candidate => searched.tokens.has(candidate))
 
-    if (matches) return true
+    if (term) return { filter, term }
   }
 
-  return false
+  return null
+}
+
+const REMOVING_ACTIONS: ReadonlySet<ViewerModerationFilter['action']> = new Set(['hide', 'filter'])
+const WARNING_ACTIONS: ReadonlySet<ViewerModerationFilter['action']> = new Set(['warn', 'blur'])
+
+function matchesViewerKeywordFilter(row: ThreadProjectionRow, state: ViewerModerationState): boolean {
+  return matchingViewerKeywordFilter(row, state.filters, state.filterContext, REMOVING_ACTIONS) !== null
 }
 
 function rowHasMedia(row: ThreadProjectionRow): boolean {
@@ -174,6 +215,19 @@ function shouldHideForMediaPolicy(row: ThreadProjectionRow, state: ViewerModerat
 }
 
 function resolveWarningForRow(row: ThreadProjectionRow, state: ViewerModerationState): ModerationWarning | null {
+  const keyword = matchingViewerKeywordFilter(row, state.filters, state.filterContext, WARNING_ACTIONS)
+  // A blur filter only has something to blur on a post with media; a warn filter covers the whole post.
+  if (keyword && (keyword.filter.action === 'warn' || rowHasMedia(row))) {
+    const filterTitle = keyword.filter.title ?? keyword.term
+    return {
+      reason: 'keyword-filter',
+      message: keyword.filter.action === 'blur' ? `Media blurred: ${filterTitle}` : `Filtered: ${filterTitle}`,
+      filterAction: keyword.filter.action === 'blur' ? 'blur' : 'warn',
+      presentation: keyword.filter.action === 'warn' ? keyword.filter.presentation ?? null : null,
+      filterTitle,
+    }
+  }
+
   if (!rowHasMedia(row)) return null
 
   if (
@@ -205,7 +259,7 @@ export function isRowHiddenForViewer(row: ThreadProjectionRow, state: ViewerMode
     if (state.hiddenSubjectKeys.has(key)) return true
   }
 
-  if (matchesViewerKeywordFilter(row, state.filters)) return true
+  if (matchesViewerKeywordFilter(row, state)) return true
   if (shouldHideForMediaPolicy(row, state)) return true
 
   return false
