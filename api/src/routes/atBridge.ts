@@ -371,6 +371,40 @@ export async function markLocalRowsWithMedia<T extends UnifiedFeedRow>(
 }
 
 /**
+ * What the hide decision reads off a row, read before any row is left out: what its author said about it
+ * (sensitive, content warning, self-labels) and whether it has media. Rows from the candidates view carry no
+ * media flag for Memory's own posts or for Bluesky posts, so a "hide sensitive media" setting would otherwise
+ * miss them. One batched read per table for the whole set, run side by side; the local media read is handed
+ * on (null when it failed) for attachLocalPostMedia.
+ */
+export async function prepareRowsForModeration<T extends UnifiedFeedRow>(
+  rows: T[],
+  readers: {
+    contentSafety?: (rows: T[]) => Promise<T[]>
+    atprotoMedia?: (rows: T[]) => Promise<T[]>
+    localMedia?: (rows: T[]) => Promise<{ rows: T[]; media: Map<number, FeedMediaItem[]> | null }>
+  } = {},
+): Promise<{ rows: T[]; media: Map<number, FeedMediaItem[]> | null }> {
+  if (rows.length === 0) return { rows, media: new Map() }
+  const [safety, atMedia, local] = await Promise.all([
+    (readers.contentSafety ?? attachContentSafety)(rows),
+    (readers.atprotoMedia ?? applyAtprotoMediaFlags)(rows).catch(error => {
+      console.warn('[AT Bridge] Bluesky media flags unavailable:', error)
+      return null
+    }),
+    (readers.localMedia ?? markLocalRowsWithMedia)(rows),
+  ])
+  // Each reader keeps the rows in order, so the flags line up by position.
+  return {
+    rows: safety.map((row, index) => {
+      const hasMedia = row.hasMedia === true || atMedia?.[index]?.hasMedia === true || local.rows[index]?.hasMedia === true
+      return hasMedia === (row.hasMedia === true) ? row : { ...row, hasMedia }
+    }),
+    media: local.media,
+  }
+}
+
+/**
  * Remote posts with their origin's counts (the larger of Memory's and the origin's), classified again
  * afterwards: a remote first post can pass the thread-summary threshold only by its origin's reply count.
  */
@@ -837,7 +871,7 @@ function hasEmbedsMedia(embeds: unknown): boolean {
   return false
 }
 
-async function applyAtprotoMediaFlags(rows: UnifiedFeedRow[]): Promise<UnifiedFeedRow[]> {
+async function applyAtprotoMediaFlags<T extends UnifiedFeedRow>(rows: T[]): Promise<T[]> {
   const atUris = [...new Set(
     rows
       .filter(row => row.source === 'atproto' && typeof row.atUri === 'string' && row.atUri.length > 0)
@@ -1432,12 +1466,14 @@ async function loadViewerThreadMetricsByRootUri(
     )
     .orderBy(desc(unifiedFeedCandidatesView.createdAt), desc(unifiedFeedCandidatesView.id))) as UnifiedFeedRow[]
 
+  // Replies a setting hides aren't counted: their safety and media are read first, in one batch.
+  const { rows: preparedReplyRows } = await prepareRowsForModeration(replyRows)
   const visibleRowsByRootUri = new Map<string, UnifiedFeedRow[]>()
 
-  for (const row of replyRows) {
+  for (const row of preparedReplyRows) {
     const rootUri = normalizeString(row.replyRootUri) ?? normalizeString(row.replyParentUri)
     if (!rootUri) continue
-    if (moderationState && isRowHiddenForViewer(row, moderationState)) continue
+    if (isRowHiddenForViewer(row, moderationState)) continue
 
     const existing = visibleRowsByRootUri.get(rootUri)
     if (existing) {
@@ -2861,8 +2897,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
 
         const moderationState = await safeResolveViewerModerationState(user, 'thread', 'thread')
-        // The root's own safety; its labels are read with the first replies.
-        const preparedRoot: UnifiedFeedRow | null = rootRow ? (await attachContentSafety([rootRow as UnifiedFeedRow]))[0] : null
+        // The root's own safety and media; its labels are read with the first replies.
+        const rootPrepared = rootRow ? await prepareRowsForModeration([rootRow as UnifiedFeedRow]) : null
+        const preparedRoot: UnifiedFeedRow | null = rootPrepared?.rows[0] ?? null
+        // Media of Memory's own replies, read with each batch, handed on to attachLocalPostMedia (null: read again there).
+        let replyMedia: Map<number, FeedMediaItem[]> | null = new Map()
 
         const visibleRows: UnifiedFeedRow[] = []
         let exhausted = false
@@ -2903,9 +2942,13 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             break
           }
 
-          // Replies a label hides are left out as muted ones are: their safety and labels are read first.
-          const batch = await attachContentSafety(fetched)
+          // Replies a label or setting hides are left out as muted ones are: their safety, media and labels are
+          // read first, so a sensitive reply with media under "hide" is left out rather than taking a slot.
+          // Labels go after: they are read by each post's CID, which the safety read fills in.
+          const { rows: batch, media: batchMedia } = await prepareRowsForModeration(fetched)
           await attachPageLabels(preparedRoot && scannedRows === 0 ? [preparedRoot, ...batch] : batch, moderationState)
+          if (batchMedia && replyMedia) for (const [id, items] of batchMedia) replyMedia.set(id, items)
+          else replyMedia = null
 
           scannedRows += batch.length
 
@@ -2913,7 +2956,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           queryCursor = lastBatchCursor ? decodeFeedCursor(lastBatchCursor) : null
 
           for (const row of batch) {
-            if (moderationState && isRowHiddenForViewer(row, moderationState)) {
+            if (isRowHiddenForViewer(row, moderationState)) {
               continue
             }
             visibleRows.push(row)
@@ -2934,28 +2977,16 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           ? encodeFeedCursor(visiblePage[visiblePage.length - 1])
           : null
 
-        // Warn and blur filters (and media preferences) flag the root and the replies, as they do in feeds.
-        // Media of Memory's own posts is read first, so blur filters see it.
-        // The thread view carries no media flag for Bluesky posts either, so it is read from their embeds.
-        const withAtprotoMedia = async (rows: UnifiedFeedRow[]) => {
-          try {
-            return await applyAtprotoMediaFlags(rows)
-          } catch (error) {
-            console.warn('[AT Bridge] Bluesky media flags unavailable for thread:', error)
-            return rows
-          }
-        }
+        // Warn and blur filters (and media preferences) flag the root and the replies, as they do in feeds; their
+        // media (Memory's own posts, Bluesky embeds) was read before the hide decision, so blur filters see it too.
         // Opened directly, the root is never left out for a label: it stays reachable, behind a cover.
         if (preparedRoot && !moderationState?.labelIndex) await attachPageLabels([preparedRoot], moderationState)
-        const markedRoot = preparedRoot && !isRowHiddenForViewer(preparedRoot, moderationState, 'view')
-          ? await markLocalRowsWithMedia(await withAtprotoMedia([preparedRoot]))
-          : null
-        const visibleRoot = markedRoot
+        const visibleRoot = preparedRoot && rootPrepared && !isRowHiddenForViewer(preparedRoot, moderationState, 'view')
           ? (await withOriginCounts(await attachLocalPostMedia([
-              mapFeedItemForResponse(applyViewerWarningFlags(markedRoot.rows, moderationState, 'view')[0]),
-            ], markedRoot.media)))[0]
+              mapFeedItemForResponse(applyViewerWarningFlags([preparedRoot], moderationState, 'view')[0]),
+            ], rootPrepared.media)))[0]
           : null
-        const markedReplies = await markLocalRowsWithMedia(await withAtprotoMedia(visiblePage))
+        const markedReplies = { rows: visiblePage, media: replyMedia }
 
         const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri], moderationState)
         const threadMetrics = metricsByRootUri.get(normalizedRootUri) ?? buildViewerThreadMetrics([])

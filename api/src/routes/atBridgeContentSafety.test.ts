@@ -1,9 +1,10 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import Elysia from 'elysia'
-import atBridgePlugin from './atBridge'
+import atBridgePlugin, { prepareRowsForModeration } from './atBridge'
 import setupPlugin from './setup'
 import { db } from '../db/client'
 import { apRemotePosts, atPosts, unifiedFeedCandidatesView } from '../db/atBridgeSchema'
+import { mediaAttachments, posts } from '../db/schema'
 import { clearPodSettingsUrlCache } from '../services/podSettingsUrl'
 
 // A stand-in Pod: the account's actor and authorization agent (for the Settings page), and the labels route.
@@ -172,6 +173,83 @@ describe('GET /at/thread keeps the moderation fields', () => {
     const reply = body.items.find((item: any) => item.objectUri === replyUri)
     expect(reply.moderation).toMatchObject({ action: 'blur-media', reasons: [{ kind: 'sensitive' }] })
     expect(reply.moderationWarning).toMatchObject({ reason: 'sensitive-media' })
+  })
+})
+
+describe('GET /at/thread leaves out replies a sensitive-media "hide" setting hides', () => {
+  let restore: (() => void) | null = null
+  const savedSensitiveMedia = labelsAnswer.data.sensitiveMedia
+  afterEach(() => {
+    restore?.(); restore = null
+    labelsAnswer.data.sensitiveMedia = savedSensitiveMedia
+  })
+
+  it('omits a sensitive Memory reply with media before paging, and leaves it out of the reply count', async () => {
+    labelsAnswer.data.sensitiveMedia = 'hide'
+    const uri = (id: number) => `https://pods.example/alice/posts/${id}`
+    const rootUri = uri(1)
+    const row = (id: number, parent: string | null) => ({
+      id, content: `post ${id}`, hashtags: [], postType: 'note', title: null, summary: null,
+      canonicalUrl: uri(id), createdAt: new Date(`2026-12-0${10 - id}T00:00:00Z`), isPublic: true, authorId: 5,
+      authorName: 'alice', authorWebId: 'https://pods.example/alice', authorProviderEndpoint: 'pods.example',
+      authorAvatar: null, source: 'activitypods', atUri: null, objectUri: uri(id), replyParentUri: parent, replyRootUri: parent,
+      candidateUri: uri(id), threadParentAuthorId: null, threadRootAuthorId: null, threadReplyCount: 0, threadParticipantCount: 0,
+      threadLastActivityAt: null,
+    })
+    const media = (postId: number) => ({
+      id: postId, postId, state: 'ready', kind: 'image', canonicalUrl: `https://media.example/${postId}.avif`, sourceUrl: null,
+      previewUrl: null, altText: null, width: null, height: null, blurhash: null, createdAt: new Date('2026-12-01T00:00:00Z'),
+    })
+    restore = mockThreadDb(new Map<unknown, unknown[]>([
+      // The candidates view carries no media flag for Memory's own posts: hasMedia is absent here.
+      [unifiedFeedCandidatesView, [row(1, null), row(2, rootUri), row(3, rootUri)]],
+      [posts, [
+        { id: 1, sensitive: false, summary: null, postType: 'note' },
+        { id: 2, sensitive: true, summary: null, postType: 'note' },
+        { id: 3, sensitive: false, summary: null, postType: 'note' },
+      ]],
+      [mediaAttachments, [media(2), media(3)]],
+    ]))
+    const response = await send(appFor(pod.url.origin, 'thread-hide-token'), 'GET', `/at/thread?rootUri=${encodeURIComponent(rootUri)}&limit=2`)
+    expect(response.status).toBe(200)
+    const body = await response.json() as any
+    const ids = body.items.map((item: any) => item.id)
+    // Before the fix the sensitive reply took a slot and came back with moderation.action "hide".
+    expect(ids).not.toContain(2)
+    expect(ids).toContain(3)
+    expect(body.items.every((item: any) => item.moderation?.action !== 'hide')).toBe(true)
+    expect(body.items.find((item: any) => item.id === 3).media).toHaveLength(1)
+    expect(body.replyCount).toBe(1)
+  })
+})
+
+describe('prepareRowsForModeration', () => {
+  it('puts the safety read and both media reads on the rows, by position, before any hide decision', async () => {
+    const rows = [
+      { id: 1, source: 'activitypods', authorId: 3, hasMedia: false },
+      { id: 2, source: 'atproto', authorId: null, hasMedia: false, atUri: 'at://did:plc:a/app.bsky.feed.post/2' },
+      { id: 3, source: 'activitypods', authorId: null, hasMedia: false, objectUri: 'https://remote.example/3' },
+    ] as any[]
+    const media = new Map([[1, [{ type: 'image' as const, url: 'https://media.example/1.avif' }]]])
+    const prepared = await prepareRowsForModeration(rows, {
+      contentSafety: async input => input.map(row => ({ ...row, contentSafety: { sensitive: true, contentWarning: null, selfLabels: [] }, hasMedia: row.id === 3 })),
+      atprotoMedia: async input => input.map(row => ({ ...row, hasMedia: row.id === 2 })),
+      localMedia: async input => ({ rows: input.map(row => (row.id === 1 ? { ...row, hasMedia: true } : row)), media }),
+    })
+    expect(prepared.rows.map(row => row.hasMedia)).toEqual([true, true, true])
+    expect(prepared.rows.every(row => row.contentSafety?.sensitive === true)).toBe(true)
+    expect(prepared.media).toBe(media)
+  })
+
+  it('keeps going when the Bluesky media read fails, and hands on a failed local read as null', async () => {
+    const rows = [{ id: 1, source: 'atproto', authorId: null, hasMedia: true }] as any[]
+    const prepared = await prepareRowsForModeration(rows, {
+      contentSafety: async input => input,
+      atprotoMedia: async () => { throw new Error('down') },
+      localMedia: async input => ({ rows: input, media: null }),
+    })
+    expect(prepared.rows[0].hasMedia).toBe(true)
+    expect(prepared.media).toBeNull()
   })
 })
 
