@@ -3,7 +3,16 @@ import { apiError } from '../errors'
 import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
 import { ProviderAccountError } from '../services/ProviderAccount'
 import { listActivity, markActivityRead, PodNotificationsUnavailable, unreadActivity } from '../services/PodNotifications'
-import { InvalidPushSubscription, pushKey, pushStatus, PushUnavailable, subscribePush, unsubscribePush } from '../services/PodPush'
+import {
+  choicesOf,
+  InvalidPushSubscription,
+  pushKey,
+  pushStatus,
+  PushUnavailable,
+  saveChoices,
+  subscribePush,
+  unsubscribePush,
+} from '../services/PodPush'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
@@ -75,6 +84,15 @@ const activityPlugin = new Elysia({ name: 'activity' })
     ...signedIn,
     body: t.Object({ lastReadId: t.Optional(ID) }),
     detail: { description: 'Marks read every notification up to lastReadId, or up to the newest one. The Pod\'s read marker only moves forward, so every app and device agrees.' },
+  })
+  .get('/activity/choices', async ({ user }: any) => ({ data: await choicesOf(user.userId) }), {
+    ...signedIn,
+    detail: { description: 'What the account wants to hear about: { replies, followers, requests, likes } (replies covers mentions, quotes and messages; likes covers reactions and reposts). Onboarding\'s defaults until chosen.' },
+  })
+  .put('/activity/choices', async ({ user, body }: any) => ({ data: await saveChoices(user.userId, body) }), {
+    ...signedIn,
+    body: t.Object({ replies: t.Boolean(), followers: t.Boolean(), requests: t.Boolean(), likes: t.Boolean() }),
+    detail: { description: 'Saves what the account wants to hear about, and nothing else of its onboarding answers. Each device then sends POST /activity/push again so its pushes follow.' },
   })
   .get('/activity/push/key', async ({ user, set, headers }: any) => {
     try {

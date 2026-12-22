@@ -7,7 +7,7 @@ import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { onboardingPreferences } from '../db/schema'
 import type User from '../decorater/User'
-import { DEFAULT_NOTIFICATIONS, type NotificationChoices } from '../onboarding'
+import { DEFAULT_NOTIFICATIONS, DEFAULT_REACH, type NotificationChoices } from '../onboarding'
 import {
   podPushKey,
   podPushSubscribe,
@@ -38,7 +38,8 @@ export function alertsFor(choices: NotificationChoices): Record<string, boolean>
   return alerts
 }
 
-async function choicesOf(userId: number): Promise<NotificationChoices> {
+/** The account's notification choices, with onboarding's defaults for any never made. */
+export async function choicesOf(userId: number): Promise<NotificationChoices> {
   const [row] = await db.select({ notifications: onboardingPreferences.notifications })
     .from(onboardingPreferences).where(eq(onboardingPreferences.userId, userId)).limit(1)
   const saved = (row?.notifications ?? {}) as Partial<NotificationChoices>
@@ -98,4 +99,21 @@ export async function subscribePush(
 
 export async function unsubscribePush(user: User, endpoint: string): Promise<void> {
   await onPod(() => podPushUnsubscribe(user, endpoint))
+}
+
+/**
+ * Saves only the notification choices (Settings), leaving the other onboarding answers as they are; an account
+ * that never finished onboarding gets its defaults for the rest.
+ */
+export async function saveChoices(userId: number, choices: NotificationChoices): Promise<NotificationChoices> {
+  const notifications = {
+    replies: choices.replies === true,
+    followers: choices.followers === true,
+    requests: choices.requests === true,
+    likes: choices.likes === true,
+  }
+  await db.insert(onboardingPreferences)
+    .values({ userId, notifications, reach: DEFAULT_REACH, updatedAt: new Date() })
+    .onConflictDoUpdate({ target: onboardingPreferences.userId, set: { notifications, updatedAt: new Date() } })
+  return notifications
 }
