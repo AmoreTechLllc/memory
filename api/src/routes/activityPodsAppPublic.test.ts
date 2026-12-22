@@ -99,7 +99,7 @@ describe('ActivityPods application routes', () => {
     const group = await response.json() as Record<string, unknown>
     expect(group.id).toBe(groupUri)
 
-    expect(group['apods:hasSpecialRights']).toEqual(['apods:ReadInbox', 'apods:ReadOutbox', 'apods:PostOutbox'])
+    expect(group['apods:hasSpecialRights']).toEqual(['apods:ReadInbox', 'apods:ReadOutbox', 'apods:PostOutbox', 'apods:WriteModeration'])
     const needs = group['interop:hasAccessNeed'] as string[]
     const noteUri = `${API_URL}/activitypods/access-need/${ACCESS_NEEDS_VERSION}/notes`
     expect(needs).toContain(noteUri)

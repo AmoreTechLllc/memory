@@ -26,7 +26,9 @@ export const MEMORY_ACCESS_NEEDS: readonly AccessNeedSpec[] = [
   { slug: 'files', shapeTree: 'shapetrees/File', accessModes: ['acl:Read', 'acl:Write'] },
 ]
 
-export const MEMORY_SPECIAL_RIGHTS = ['apods:ReadInbox', 'apods:ReadOutbox', 'apods:PostOutbox'] as const
+// apods:WriteModeration: the account's filters, mutes, blocks, preferences and trusted moderation sources, which
+// Memory applies to every feed and which onboarding's safety choices write. It includes reading them.
+export const MEMORY_SPECIAL_RIGHTS = ['apods:ReadInbox', 'apods:ReadOutbox', 'apods:PostOutbox', 'apods:WriteModeration'] as const
 
 export function getShapeRepositoryUrl(env: NodeJS.ProcessEnv = process.env): string {
   return (env.SHAPE_REPOSITORY_URL || 'https://shapes.activitypods.org').trim().replace(/\/$/, '')
