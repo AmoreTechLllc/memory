@@ -19,6 +19,7 @@ export interface PostEditInput {
   hashtags?: string[] | null
   name?: string | null
   summary?: string | null
+  sensitive?: boolean | null
 }
 
 export class PostEditError extends Error {
@@ -28,7 +29,9 @@ export class PostEditError extends Error {
 }
 
 /** Fields Memory rewrites on an edit. Any of them missing from the new text is removed. */
-const REWRITTEN_FIELDS = ['content', 'source', 'htmlMfm', 'name', 'summary'] as const
+const REWRITTEN_FIELDS = ['content', 'source', 'htmlMfm', 'name', 'summary', 'sensitive'] as const
+/** Other spellings of rewritten fields a stored object may carry (compacted with another context). */
+const REWRITTEN_ALIASES = ['as:sensitive', `https://www.w3.org/ns/activitystreams#sensitive`]
 
 /** Fields the Pod manages itself and Memory never sends back. */
 const POD_MANAGED_FIELDS = ['updated', 'apods:editHistory', 'editHistory', 'http://activitypods.org/ns/core#editHistory']
@@ -90,6 +93,18 @@ export function assertEditable(user: User, objectUri: string, stored: JsonRecord
   return postType
 }
 
+/** The stored context with the rendered one's extra term definitions added, each once. */
+function mergeContexts(stored: unknown, rendered: unknown): unknown {
+  if (stored === undefined) return rendered
+  const extras = asArray(rendered).filter(entry => entry && typeof entry === 'object')
+  if (extras.length === 0) return stored
+  const merged = asArray(stored)
+  const has = (entry: unknown) => merged.some(existing => JSON.stringify(existing) === JSON.stringify(entry))
+  for (const extra of extras) if (!has(extra)) merged.push(extra)
+  if (!merged.some(entry => typeof entry === 'string')) merged.unshift('https://www.w3.org/ns/activitystreams')
+  return merged
+}
+
 /** Builds the Update activity for an edit of the stored post. */
 export function buildPostEditUpdate(user: User, stored: JsonRecord, edit: PostEditInput, postType: MemoryPostType) {
   const audience = [...asArray(stored.to), ...asArray(stored.cc)]
@@ -107,11 +122,12 @@ export function buildPostEditUpdate(user: User, stored: JsonRecord, edit: PostEd
     postType,
     name: edit.name,
     summary: edit.summary,
+    sensitive: edit.sensitive,
     attachments: null,
   }) as unknown as JsonRecord
 
   const object: JsonRecord = { ...stored }
-  for (const field of [...REWRITTEN_FIELDS, ...POD_MANAGED_FIELDS]) delete object[field]
+  for (const field of [...REWRITTEN_FIELDS, ...REWRITTEN_ALIASES, ...POD_MANAGED_FIELDS]) delete object[field]
   for (const field of REWRITTEN_FIELDS) {
     if (rendered[field] !== undefined) object[field] = rendered[field]
   }
@@ -123,9 +139,8 @@ export function buildPostEditUpdate(user: User, stored: JsonRecord, edit: PostEd
   if (tags.length > 0) object.tag = tags
   else delete object.tag
 
-  // The rendered context covers MFM; keep the stored context otherwise.
-  if (Array.isArray(rendered['@context'])) object['@context'] = rendered['@context']
-  else if (object['@context'] === undefined) object['@context'] = rendered['@context']
+  // The stored context stays, with the terms the new text needs (MFM, sensitive) added to it.
+  object['@context'] = mergeContexts(object['@context'], rendered['@context'])
 
   const webId = user.getWebId()
   return {

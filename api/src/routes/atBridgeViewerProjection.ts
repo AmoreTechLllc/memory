@@ -1,3 +1,16 @@
+import { NO_CONTENT_SAFETY, type ContentSafety } from '../services/contentSafety'
+import {
+  DEFAULT_LABEL_SETTINGS,
+  decideAccount,
+  decidePost,
+  publicLabels,
+  type LabelDefinitions,
+  type LabelSettings,
+  type ModerationDecision,
+  type ViewContext,
+} from '../services/moderationDecision'
+import type { LabelIndex } from '../services/labelLookup'
+
 export type ProjectedFeedSource = 'activitypods' | 'atproto'
 
 /** Where a filter applies, as the Pod names it. A filter with no contexts applies everywhere. */
@@ -25,13 +38,28 @@ export type ViewerModerationState = {
   filters: ViewerModerationFilter[]
   /** The view these rows are for; a filter limited to other contexts doesn't apply. Unset: every filter applies. */
   filterContext?: FilterContext
+  /** Media marked sensitive (ActivityPub `sensitive`): hide, warn (blur) or off. */
   sensitiveMediaAction: ModerationVisibilityAction
-  atprotoLabelerAction: ModerationVisibilityAction
-  hasEnabledAtprotoLabelers: boolean
+  /** Content warnings start expanded (Mastodon's setting). */
+  expandContentWarnings?: boolean
+  /** The viewer's Pod label settings; null or unset: the defaults (adult content off). */
+  labelSettings?: LabelSettings | null
+  /** Labels on this page's posts and authors, from the viewer's labelers (attachPageLabels). */
+  labelIndex?: LabelIndex | null
+  /** The viewer's labelers' own label definitions. */
+  labelDefinitions?: LabelDefinitions | null
+  /** The viewer's own ids (WebID, DID, lower case): their own posts are never removed. */
+  viewerKeys?: Set<string>
+  /** No longer read: labels are looked up per post (labelIndex). */
+  atprotoLabelerAction?: ModerationVisibilityAction
+  /** No longer read. */
+  hasEnabledAtprotoLabelers?: boolean
 }
 
+export type PublicLabel = { src: string, val: string, labelerName?: string | null, name?: string | null }
+
 export type ModerationWarning = {
-  reason: 'sensitive-media' | 'atproto-labeler' | 'keyword-filter'
+  reason: 'sensitive-media' | 'atproto-labeler' | 'keyword-filter' | 'content-warning'
   message: string
   /** keyword-filter only: warn (the post behind a warning) or blur (its media blurred, the text shown). */
   filterAction?: 'warn' | 'blur'
@@ -52,7 +80,15 @@ export type ThreadProjectionRow = {
   summary: string | null
   hashtags: string[]
   hasMedia?: boolean | null
+  /** The record's CID (ATProto), for label lookups. */
+  cid?: string | null
+  /** What the author said: sensitive, content warning, self-labels. */
+  contentSafety?: ContentSafety | null
   moderationWarning?: ModerationWarning | null
+  moderation?: ModerationDecision | null
+  labels?: PublicLabel[]
+  authorLabels?: PublicLabel[]
+  authorModeration?: ModerationDecision | null
   createdAt: Date | null
   replyParentUri?: string | null
   replyRootUri?: string | null
@@ -198,79 +234,118 @@ function rowHasMedia(row: ThreadProjectionRow): boolean {
   return row.hasMedia === true
 }
 
-function shouldHideForMediaPolicy(row: ThreadProjectionRow, state: ViewerModerationState): boolean {
-  if (!rowHasMedia(row)) return false
+/** The DID of an ATProto row's author, for account labels. */
+export function rowAuthorDid(row: ThreadProjectionRow): string | null {
+  if (row.source !== 'atproto') return null
+  const did = row.atUri ? parseAtUri(row.atUri)?.did : null
+  if (did && did.startsWith('did:')) return did
+  return row.authorWebId.startsWith('did:') ? row.authorWebId : null
+}
 
-  if (state.sensitiveMediaAction === 'hide') {
-    return true
+function effectiveLabelSettings(state: ViewerModerationState | null): LabelSettings {
+  const base = state?.labelSettings ?? DEFAULT_LABEL_SETTINGS
+  if (!state) return base
+  return {
+    ...base,
+    sensitiveMedia: state.sensitiveMediaAction,
+    expandContentWarnings: state.labelSettings ? state.labelSettings.expandContentWarnings : state.expandContentWarnings === true,
   }
+}
 
-  if (
-    state.hasEnabledAtprotoLabelers &&
-    row.source === 'atproto' &&
-    state.atprotoLabelerAction === 'hide'
-  ) {
-    return true
-  }
+function labelerNamesOf(state: ViewerModerationState | null) {
+  const names = new Map<string, string>()
+  for (const labeler of effectiveLabelSettings(state).labelers) if (labeler.name) names.set(labeler.did, labeler.name)
+  for (const labeler of DEFAULT_LABEL_SETTINGS.labelers) if (labeler.name && !names.has(labeler.did)) names.set(labeler.did, labeler.name)
+  return { labelerName: (did: string) => names.get(did) ?? null }
+}
 
+function isOwnRow(row: ThreadProjectionRow, state: ViewerModerationState | null): boolean {
+  if (!state?.viewerKeys?.size) return false
+  for (const key of getRowSubjectKeys(row)) if (state.viewerKeys.has(key)) return true
   return false
 }
 
-function resolveWarningForRow(row: ThreadProjectionRow, state: ViewerModerationState): ModerationWarning | null {
-  const keyword = matchingViewerKeywordFilter(row, state.filters, state.filterContext, WARNING_ACTIONS)
-  if (keyword) {
-    const filterTitle = keyword.filter.title ?? keyword.term
-    return {
-      reason: 'keyword-filter',
-      message: keyword.filter.action === 'blur' ? `Media blurred: ${filterTitle}` : `Filtered: ${filterTitle}`,
-      filterAction: keyword.filter.action === 'blur' ? 'blur' : 'warn',
-      presentation: keyword.filter.action === 'warn' ? keyword.filter.presentation ?? null : null,
-      filterTitle,
-    }
-  }
-
-  if (!rowHasMedia(row)) return null
-
-  if (
-    state.hasEnabledAtprotoLabelers &&
-    row.source === 'atproto' &&
-    state.atprotoLabelerAction === 'warn'
-  ) {
-    return {
-      reason: 'atproto-labeler',
-      message: 'Hidden preview: trusted ATProto labelers flagged this media as sensitive.',
-    }
-  }
-
-  if (state.sensitiveMediaAction === 'warn') {
-    return {
-      reason: 'sensitive-media',
-      message: 'Hidden preview: your sensitive media preference is set to warn.',
-    }
-  }
-
-  return null
+/**
+ * The decision for a row: labels on it and its author, what its author said, the viewer's settings and warn or
+ * blur keyword filters. `list` for feeds and replies (hide removes the row), `view` for a post opened directly.
+ */
+export function decideRow(row: ThreadProjectionRow, state: ViewerModerationState | null, context: ViewContext = 'list'): ModerationDecision {
+  const settings = effectiveLabelSettings(state)
+  const authorDid = rowAuthorDid(row)
+  const index = state?.labelIndex ?? null
+  const postUri = row.source === 'atproto' ? row.atUri : null
+  const keyword = state ? matchingViewerKeywordFilter(row, state.filters, state.filterContext, WARNING_ACTIONS) : null
+  const labelsUnavailable = Boolean(index && ((postUri && index.unavailable.has(postUri)) || (authorDid && index.unavailable.has(authorDid))))
+  return decidePost({
+    hasMedia: rowHasMedia(row),
+    contentSafety: row.contentSafety ?? NO_CONTENT_SAFETY,
+    postLabels: postUri ? index?.bySubject.get(postUri) ?? [] : [],
+    accountLabels: authorDid ? index?.bySubject.get(authorDid) ?? [] : [],
+    isOwn: isOwnRow(row, state),
+    keyword: keyword ? { action: keyword.filter.action === 'blur' ? 'blur' : 'warn', title: keyword.filter.title ?? keyword.term } : null,
+    labelsUnavailable,
+  }, settings, state?.labelDefinitions ?? null, context, labelerNamesOf(state))
 }
 
-export function isRowHiddenForViewer(row: ThreadProjectionRow, state: ViewerModerationState | null): boolean {
-  if (!state) return false
-
-  const rowSubjectKeys = getRowSubjectKeys(row)
-  for (const key of rowSubjectKeys) {
-    if (state.hiddenSubjectKeys.has(key)) return true
+/** The warning the current Paper shows, from the decision (kept while Paper moves to `moderation`). */
+function legacyWarning(row: ThreadProjectionRow, decision: ModerationDecision, state: ViewerModerationState | null): ModerationWarning | null {
+  if (decision.action !== 'cover' && decision.action !== 'blur-media') return null
+  const top = decision.reasons.filter(reason => reason.action === decision.action)
+  const keywordReason = top.find(reason => reason.kind === 'keyword-filter')
+  if (keywordReason && state) {
+    const keyword = matchingViewerKeywordFilter(row, state.filters, state.filterContext, WARNING_ACTIONS)
+    if (keyword) {
+      const filterTitle = keyword.filter.title ?? keyword.term
+      return {
+        reason: 'keyword-filter',
+        message: keyword.filter.action === 'blur' ? `Media blurred: ${filterTitle}` : `Filtered: ${filterTitle}`,
+        filterAction: keyword.filter.action === 'blur' ? 'blur' : 'warn',
+        presentation: keyword.filter.action === 'warn' ? keyword.filter.presentation ?? null : null,
+        filterTitle,
+      }
+    }
   }
+  const primary = top[0]
+  if (!primary) return null
+  switch (primary.kind) {
+    case 'label':
+    case 'account-label':
+      return {
+        reason: 'atproto-labeler',
+        message: `Hidden preview: ${primary.labelerName ?? 'a labeler you use'} labeled this ${primary.kind === 'account-label' ? 'account' : 'post'} "${primary.label}".`,
+      }
+    case 'content-warning':
+      return { reason: 'content-warning', message: `Content warning: ${primary.title ?? ''}`.trim() }
+    case 'keyword-filter':
+      return { reason: 'keyword-filter', message: `Filtered: ${primary.title ?? ''}`.trim(), filterAction: primary.action === 'blur-media' ? 'blur' : 'warn', presentation: null, filterTitle: primary.title ?? null }
+    default:
+      return { reason: 'sensitive-media', message: 'Hidden preview: marked as sensitive by its author.' }
+  }
+}
 
-  if (matchesViewerKeywordFilter(row, state)) return true
-  if (shouldHideForMediaPolicy(row, state)) return true
+/**
+ * Whether the row is left out: a muted or blocked author, a hide filter, or (in a list) a label or setting that
+ * hides it. Opened directly (`view`) only mutes, blocks and hide filters leave a post out; labels cover it.
+ */
+export function isRowHiddenForViewer(row: ThreadProjectionRow, state: ViewerModerationState | null, context: ViewContext = 'list'): boolean {
+  if (state) {
+    const rowSubjectKeys = getRowSubjectKeys(row)
+    for (const key of rowSubjectKeys) {
+      if (state.hiddenSubjectKeys.has(key)) return true
+    }
 
-  return false
+    if (matchesViewerKeywordFilter(row, state)) return true
+  }
+  // Without a viewer state the author's own labels and flags still apply, with the defaults (adult content off).
+  if (context === 'view' || (!state && !row.contentSafety)) return false
+  return decideRow(row, state, 'list').action === 'hide'
 }
 
 export function filterViewerModeratedRows<T extends ThreadProjectionRow>(
   rows: T[],
   state: ViewerModerationState | null,
 ): { visible: T[]; hiddenCount: number } {
-  if (!state || rows.length === 0) {
+  if (rows.length === 0 || (!state && !rows.some(row => row.contentSafety))) {
     return { visible: rows, hiddenCount: 0 }
   }
 
@@ -288,17 +363,39 @@ export function filterViewerModeratedRows<T extends ThreadProjectionRow>(
   return { visible, hiddenCount }
 }
 
+/**
+ * Puts each row's decision on it, for Paper: `moderation`, `contentSafety`, `labels` (on the post), `authorLabels`
+ * and `authorModeration` (on its author), and `moderationWarning`, derived from the decision for the current Paper.
+ * `view` is for a post opened directly: what would remove it from a list covers it instead.
+ */
 export function applyViewerWarningFlags<T extends ThreadProjectionRow>(
   rows: T[],
   state: ViewerModerationState | null,
+  context: ViewContext = 'list',
 ): T[] {
-  if (!state || rows.length === 0) return rows
+  if (rows.length === 0) return rows
+  const names = labelerNamesOf(state)
+  const settings = effectiveLabelSettings(state)
+  const definitions = state?.labelDefinitions ?? null
+  const index = state?.labelIndex ?? null
 
   return rows.map(row => {
-    const warning = resolveWarningForRow(row, state)
+    const decision = decideRow(row, state, context)
+    const postUri = row.source === 'atproto' ? row.atUri : null
+    const authorDid = rowAuthorDid(row)
+    const postLabels = postUri ? index?.bySubject.get(postUri) ?? [] : []
+    const accountLabels = authorDid ? index?.bySubject.get(authorDid) ?? [] : []
     return {
       ...row,
-      moderationWarning: warning,
+      contentSafety: row.contentSafety ?? { ...NO_CONTENT_SAFETY, selfLabels: [] },
+      moderation: decision,
+      labels: publicLabels(postLabels, definitions, names),
+      authorLabels: publicLabels(accountLabels, definitions, names),
+      authorModeration: decideAccount(accountLabels, settings, definitions, names, {
+        isOwn: isOwnRow(row, state),
+        labelsUnavailable: Boolean(authorDid && index?.unavailable.has(authorDid)),
+      }),
+      moderationWarning: legacyWarning(row, decision, state),
     }
   })
 }

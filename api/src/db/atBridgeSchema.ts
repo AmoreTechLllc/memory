@@ -145,6 +145,15 @@ export const atPosts = table('at_posts', {
 
   /** Pre-computed hashtag array extracted from facets (populated asynchronously). */
   hashtags: text('hashtags').array().default(sql`ARRAY[]::text[]`),
+
+  /**
+   * What the author said about the post's safety: the record's self-labels (com.atproto.label.defs#selfLabels),
+   * and, for posts that came as canonical intents, the content warning and sensitive flag the other network set.
+   * Labelers' labels are read when the post is shown, never stored here.
+   */
+  selfLabels: text('self_labels').array().notNull().default(sql`ARRAY[]::text[]`),
+  contentWarning: text('content_warning'),
+  sensitive: boolean('sensitive').notNull().default(false),
 })
 
 // ---------------------------------------------------------------------------
@@ -237,6 +246,12 @@ export const apRemotePosts = table('ap_remote_posts', {
 
   /** Optional summary / content warning. */
   summary: text('summary'),
+
+  /** The post (its media, without a summary) is marked sensitive: ActivityPub `sensitive`, or Misskey's `nsfw`. */
+  sensitive: boolean('sensitive').notNull().default(false),
+
+  /** The post carries image, video or audio attachments (they are not stored here). */
+  hasMedia: boolean('has_media').notNull().default(false),
 
   /** Optional canonical URL for long-form content. */
   canonicalUrl: varchar('canonical_url', { length: 3072 }),

@@ -17,6 +17,8 @@ const podSettings: Record<string, Record<string, unknown>[]> = { preferences: []
 let verified = false
 const followedTags: string[] = []
 let importFails = false
+// The account has not approved Memory's moderation access on the Pod: its moderation routes refuse.
+let moderationRefused = false
 const sidecarCalls: { auth: string | null, body: any }[] = []
 
 // A stand-in sidecar: its discovery index answers with one account on each protocol and one it should not keep.
@@ -46,6 +48,9 @@ const pod = enabled ? Bun.serve({
     const body = request.method === 'GET' ? null : await request.json().catch(() => null) as any
     calls.push({ auth: request.headers.get('authorization'), method: request.method, path: url.pathname, body })
     const json = (value: unknown, status = 200) => Response.json(value, { status })
+    if (moderationRefused && url.pathname.startsWith('/api/dashboard/apps/moderation/')) {
+      return json({ name: 'MoleculerError', message: 'Forbidden', code: 403, type: 'APP_CONSENT_REQUIRED' }, 403)
+    }
     switch (`${request.method} ${url.pathname}`) {
       case 'GET /api/email-verification/status':
         return json({ email: 'a***@example.com', verified, verifiedAt: verified ? '2026-12-19T00:00:00.000Z' : null })
@@ -124,6 +129,8 @@ integration('onboarding end to end, with the provider holding the email proof an
   expect(await (await request('GET', '/onboarding', me.token)).json()).toEqual({
     email: { email: 'a***@example.com', verified: false, verifiedAt: null },
     preferences: null,
+    // This stand-in Pod has no labels route.
+    safety: null,
   })
 
   // Email: the code goes through to the account's own provider, with the account's own Pod session.
@@ -169,6 +176,15 @@ integration('onboarding end to end, with the provider holding the email proof an
     .toEqual({ sensitiveMedia: 'show', keywordFiltersAdded: [] })
   expect(podSettings.preferences).toEqual([expect.objectContaining({ category: 'sensitive-media-display', value: 'off' })])
   expect(podSettings.filters.map(filter => filter.pattern)).toEqual(['crypto', 'Spoilers'])
+
+  // Without the account's approval of Memory's moderation access, the app is told that, not that the session ended.
+  moderationRefused = true
+  const refused = await request('PUT', '/onboarding/safety', me.token, { sensitiveMedia: 'hide', keywordFilters: ['Later'] })
+  expect(refused.status).toBe(403)
+  expect(await refused.json()).toMatchObject({
+    error: { code: 'MODERATION_ACCESS_REQUIRED', details: { sensitiveMediaSaved: false, keywordFiltersAdded: [] } },
+  })
+  moderationRefused = false
 
   // Suggestions: from the sidecar, sent only the interests' hashtags, one entry per account, unsafe entries dropped.
   const suggested = await (await request('GET', '/onboarding/suggestions', me.token)).json() as any

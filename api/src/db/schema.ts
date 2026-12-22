@@ -59,7 +59,10 @@ export const posts = table('posts', {
   canonicalUrl: varchar('canonical_url', { length: 3072 }),
   postType: text('post_type', { enum: ['note', 'article'] }).notNull().default('note'),
   name: text('name'),
+  /** On a note: its content warning. On an article: its teaser. */
   summary: text('summary'),
+  /** The author marked the post (its media) sensitive, as ActivityPub `sensitive`. */
+  sensitive: boolean('sensitive').notNull().default(false),
   clientPostKey: varchar('client_post_key', { length: 128 }),
   clientPostRequestHash: varchar('client_post_request_hash', { length: 64 }),
   /**

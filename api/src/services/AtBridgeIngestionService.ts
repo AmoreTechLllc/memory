@@ -27,6 +27,7 @@
  *     incoming webhook calls from the ingress pipeline.
  */
 
+import { contentSafetyFromCanonical, hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { db } from '../db/client'
 import { atPosts, atIdentities, atFirehoseCursors, atRecords } from '../db/atBridgeSchema'
 import { posts, users } from '../db/schema'
@@ -110,6 +111,8 @@ export interface CanonicalContent {
   attachments: Array<Record<string, unknown>>
   externalUrl?: string | null
   linkPreview?: Record<string, unknown> | null
+  /** What the author said about the post's safety: sensitive, content warning, ATProto self-labels. */
+  contentSafety?: { sensitive?: boolean, contentWarning?: string | null, selfLabels?: string[] } | null
 }
 
 export interface CanonicalIntentBase {
@@ -556,6 +559,8 @@ export class AtBridgeIngestionService {
     const title = extractRecordTitle(record)
     const summary = extractRecordSummary(record)
     const canonicalUrl = extractRecordCanonicalUrl(record)
+    // The author's own self-labels (porn, sexual, nudity, graphic-media, ...); labelers' labels are read when shown.
+    const selfLabels = selfLabelsFromAtRecord(record)
 
     await db
       .insert(atPosts)
@@ -578,6 +583,8 @@ export class AtBridgeIngestionService {
         ingestedAt: new Date(),
         sourceRelay: source,
         firehoseSeq: seq,
+        selfLabels,
+        sensitive: hasSensitiveSelfLabel(selfLabels),
       })
       .onConflictDoUpdate({
         target: atPosts.atUri,
@@ -592,6 +599,8 @@ export class AtBridgeIngestionService {
           embeds: record?.embed ?? null,
           isPublic: true,
           firehoseSeq: seq,
+          selfLabels,
+          sensitive: hasSensitiveSelfLabel(selfLabels),
         },
       })
   }
@@ -713,6 +722,8 @@ export class AtBridgeIngestionService {
         const title = titleFromCanonical(intent)
         const summary = summaryFromCanonical(intent)
         const canonicalUrl = canonicalUrlFromIntent(intent)
+        // What the author said on their network: sensitive, content warning, self-labels (sidecar contentSafety).
+        const safety = contentSafetyFromCanonical(intent.content?.contentSafety)
         await db
           .insert(atPosts)
           .values({
@@ -734,6 +745,9 @@ export class AtBridgeIngestionService {
             ingestedAt: new Date(),
             sourceRelay: `canonical:${intent.sourceProtocol}:${intent.provenance.originProtocol}`,
             firehoseSeq: null,
+            sensitive: safety.sensitive,
+            contentWarning: safety.contentWarning,
+            selfLabels: safety.selfLabels,
           })
           .onConflictDoUpdate({
             target: atPosts.atUri,
@@ -748,6 +762,9 @@ export class AtBridgeIngestionService {
               embeds: intent.content?.attachments ?? null,
               isPublic: true,
               createdAt,
+              sensitive: safety.sensitive,
+              contentWarning: safety.contentWarning,
+              selfLabels: safety.selfLabels,
             },
           })
       }

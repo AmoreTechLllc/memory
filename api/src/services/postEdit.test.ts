@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import User from '../decorater/User'
 import { assertEditable, buildPostEditUpdate, PostEditError } from './postEdit'
+import { publishedSensitive } from '../postPayload'
 
 const ENDPOINT = 'https://pod.example'
 const WEB_ID = `${ENDPOINT}/alice`
@@ -83,5 +84,39 @@ describe('buildPostEditUpdate', () => {
   test('leaves updated and the edit history to the Pod', () => {
     expect(object.updated).toBeUndefined()
     expect(object['apods:editHistory']).toBeUndefined()
+  })
+})
+
+describe('buildPostEditUpdate: content warnings and sensitive', () => {
+  test('adds a note\'s warning and the sensitive flag, keeping the stored context with the term added', () => {
+    const update = buildPostEditUpdate(alice(), storedNote(), { content: 'New text', summary: 'Spoilers', sensitive: false }, 'note')
+    const object = update.object as Record<string, unknown>
+    expect(object.summary).toBe('Spoilers')
+    expect(object.sensitive).toBe(true)
+    expect(object['@context']).toEqual(['https://www.w3.org/ns/activitystreams', { sensitive: 'as:sensitive' }])
+  })
+
+  test('removes the warning and the flag when the edit drops them, whatever the stored spelling', () => {
+    const update = buildPostEditUpdate(alice(), storedNote({ summary: 'Old', 'as:sensitive': true }), { content: 'New text', summary: null, sensitive: false }, 'note')
+    const object = update.object as Record<string, unknown>
+    expect(object.summary).toBeUndefined()
+    expect(object.sensitive).toBeUndefined()
+    expect(object['as:sensitive']).toBeUndefined()
+    expect(object['@context']).toBe('https://www.w3.org/ns/activitystreams')
+  })
+
+  test('publishes the same flag Memory stores for the edit (publishedSensitive)', () => {
+    const edits = [
+      { summary: 'Spoilers', sensitive: false },
+      { summary: 'Spoilers', sensitive: null },
+      { summary: null, sensitive: true },
+      { summary: null, sensitive: false },
+    ]
+    for (const edit of edits) {
+      const stored = publishedSensitive({ postType: 'note', ...edit })
+      const update = buildPostEditUpdate(alice(), storedNote(), { content: 'New text', ...edit, sensitive: stored }, 'note')
+      expect((update.object as Record<string, unknown>).sensitive === true).toBe(stored)
+      expect(publishedSensitive({ postType: 'note', ...edit })).toBe(publishedSensitive({ postType: 'note', ...edit, sensitive: stored }))
+    }
   })
 })

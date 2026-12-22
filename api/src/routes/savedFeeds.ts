@@ -9,6 +9,8 @@ import { signedIn } from './elysiaCompat'
 const KNOWN: Record<number, { code: string, key: string }> = {
   400: { code: 'INVALID_SAVED_FEED', key: 'savedFeeds.invalid' },
   401: { code: 'POD_SESSION_EXPIRED', key: 'onboarding.podSessionExpired' },
+  // The account has not approved Memory's Pin feeds permission on the Pod (not an ended session).
+  403: { code: 'FEEDS_ACCESS_REQUIRED', key: 'savedFeeds.accessRequired' },
   409: { code: 'NO_ATPROTO_ACCOUNT', key: 'savedFeeds.noAtprotoAccount' },
   503: { code: 'TRY_AGAIN', key: 'savedFeeds.tryAgain' },
 }

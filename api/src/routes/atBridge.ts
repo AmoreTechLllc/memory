@@ -22,6 +22,7 @@ import Elysia, { t } from 'elysia'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { db } from '../db/client'
+import { posts } from '../db/schema'
 import { atPosts, atIdentities, atFirehoseCursors, unifiedFeedView, atRecords, unifiedFeedCandidatesView, apRemotePosts, apActorCache } from '../db/atBridgeSchema'
 import { desc, eq, and, sql, ilike, or, gt, inArray, type SQL } from 'drizzle-orm'
 import { isPublicHttpUrl } from '../utils/urlGuards'
@@ -32,18 +33,23 @@ import { applyFollowedReplyThreadBumps, type ThreadBumpMeta } from '../utils/thr
 import crypto from 'crypto'
 import {
   applyViewerThreadMetrics,
-  applyViewerWarningFlags,
+  // Decisions are made only through the wrappers below (flagRowsForViewer, filterViewerModeratedRows,
+  // rowHiddenForViewer), which take rows prepareRowsForModeration read: these names appear nowhere else here.
+  applyViewerWarningFlags as applyViewerWarningFlagsUnprepared,
   buildViewerThreadMetrics,
-  filterViewerModeratedRows as filterViewerModeratedRowsBase,
+  filterViewerModeratedRows as filterViewerModeratedRowsUnprepared,
   getThreadRootUri,
-  isRowHiddenForViewer,
+  isRowHiddenForViewer as isRowHiddenForViewerUnprepared,
+  rowAuthorDid,
   type ModerationVisibilityAction,
   type ViewerModerationFilter,
   type FilterContext,
   type ModerationWarning,
+  type PublicLabel,
   type ViewerModerationState,
   type ViewerThreadMetrics,
 } from './atBridgeViewerProjection'
+import type { ModerationDecision, ViewContext as ModerationViewContext } from '../services/moderationDecision'
 import {
   groupRepostsBySubject,
   REPOST_RECORD_COLLECTIONS,
@@ -60,6 +66,20 @@ import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { attachOriginCounts } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
 import { podFollowedActorIds } from '../services/podFollowing'
+import { contentSafetyOf, type ContentSafety } from '../services/contentSafety'
+import { labelerDefinitionsCache, queryLabels, type LabelSubject } from '../services/labelLookup'
+import {
+  ADULT_CONTENT_WEB_ONLY,
+  callPodLabels,
+  labelersToQuery,
+  labelSettingsCache,
+  parseLabelSettings,
+  PodLabelsError,
+  sessionKey,
+  viewerLabelSettings,
+} from '../services/labelPreferences'
+import { podLabelSettingsUrl } from '../services/podSettingsUrl'
+import { apiError } from '../errors'
 
 type UnifiedFeedRow = {
   id: number
@@ -70,7 +90,13 @@ type UnifiedFeedRow = {
   summary: string | null
   canonicalUrl: string | null
   hasMedia?: boolean
+  cid?: string | null
+  contentSafety?: ContentSafety | null
   moderationWarning?: ModerationWarning | null
+  moderation?: ModerationDecision | null
+  labels?: PublicLabel[]
+  authorLabels?: PublicLabel[]
+  authorModeration?: ModerationDecision | null
   createdAt: Date | null
   isPublic: boolean
   authorId: number | null
@@ -346,6 +372,86 @@ export async function markLocalRowsWithMedia<T extends UnifiedFeedRow>(
   }
 }
 
+declare const moderationReadyBrand: unique symbol
+/**
+ * A row prepareRowsForModeration read: its author's safety flags, its CID and whether it has media (Memory's own
+ * posts and Bluesky embeds included). The only rows a hide or warn decision is made on in this file, so a path that
+ * skips the reads (a repost, a thread anchor, a reply) can't reach a decision.
+ */
+export type ModerationReadyRow<T extends UnifiedFeedRow = UnifiedFeedRow> = T & { readonly [moderationReadyBrand]: true }
+
+/**
+ * What the hide decision reads off a row, read before any row is left out: what its author said about it
+ * (sensitive, content warning, self-labels) and whether it has media. Rows from the candidates view carry no
+ * media flag for Memory's own posts or for Bluesky posts, so a "hide sensitive media" setting would otherwise
+ * miss them. One batched read per table for the whole set, run side by side; the local media read is handed
+ * on (null when it failed) for attachLocalPostMedia.
+ */
+export async function prepareRowsForModeration<T extends UnifiedFeedRow>(
+  rows: T[],
+  readers: {
+    contentSafety?: (rows: T[]) => Promise<T[]>
+    atprotoMedia?: (rows: T[]) => Promise<T[]>
+    localMedia?: (rows: T[]) => Promise<{ rows: T[]; media: Map<number, FeedMediaItem[]> | null }>
+  } = {},
+): Promise<{ rows: ModerationReadyRow<T>[]; media: Map<number, FeedMediaItem[]> | null }> {
+  if (rows.length === 0) return { rows: [], media: new Map() }
+  const [safety, atMedia, local] = await Promise.all([
+    (readers.contentSafety ?? attachContentSafety)(rows),
+    (readers.atprotoMedia ?? applyAtprotoMediaFlags)(rows).catch(error => {
+      console.warn('[AT Bridge] Bluesky media flags unavailable:', error)
+      return null
+    }),
+    (readers.localMedia ?? markLocalRowsWithMedia)(rows),
+  ])
+  // Each reader keeps the rows in order, so the flags line up by position.
+  return {
+    rows: safety.map((row, index) => {
+      const hasMedia = row.hasMedia === true || atMedia?.[index]?.hasMedia === true || local.rows[index]?.hasMedia === true
+      return (hasMedia === (row.hasMedia === true) ? row : { ...row, hasMedia }) as ModerationReadyRow<T>
+    }),
+    media: local.media,
+  }
+}
+
+/** Whether a prepared row is left out for the viewer (see isRowHiddenForViewer). */
+function rowHiddenForViewer(row: ModerationReadyRow, state: ViewerModerationState | null, context: ModerationViewContext = 'list'): boolean {
+  return isRowHiddenForViewerUnprepared(row, state, context)
+}
+
+/** Puts the viewer's decision on prepared rows (see applyViewerWarningFlags). */
+function flagRowsForViewer<T extends UnifiedFeedRow>(
+  rows: ModerationReadyRow<T>[],
+  state: ViewerModerationState | null,
+  context: ModerationViewContext = 'list',
+): ModerationReadyRow<T>[] {
+  return applyViewerWarningFlagsUnprepared(rows, state, context)
+}
+
+/** Leaves out the prepared rows the viewer's mutes, blocks, filters, labels and settings hide. */
+function filterViewerModeratedRows<T extends UnifiedFeedRow>(
+  rows: ModerationReadyRow<T>[],
+  state: ViewerModerationState | null,
+): { visible: ModerationReadyRow<T>[]; hiddenCount: number } {
+  return filterViewerModeratedRowsUnprepared(rows, state)
+}
+
+/**
+ * The feed's moderation, whatever brought a row in (the candidate query, a repost, a followed reply's thread
+ * anchor): the safety and media reads, then the labels (read by each post's CID, which the safety read fills in),
+ * then the decisions. The local media read is handed on for attachLocalPostMedia.
+ */
+export async function moderateFeedRows(
+  rows: UnifiedFeedRow[],
+  state: ViewerModerationState | null,
+): Promise<{ visible: ModerationReadyRow[]; flagged: number; media: Map<number, FeedMediaItem[]> | null }> {
+  const { rows: prepared, media } = await prepareRowsForModeration(rows)
+  await attachPageLabels(prepared, state)
+  const flagged = flagRowsForViewer(prepared, state)
+  const { visible } = filterViewerModeratedRows(flagged, state)
+  return { visible, flagged: flagged.length, media }
+}
+
 /**
  * Remote posts with their origin's counts (the larger of Memory's and the origin's), classified again
  * afterwards: a remote first post can pass the thread-summary threshold only by its origin's reply count.
@@ -516,16 +622,8 @@ function getStringPreference(
   return null
 }
 
-function hasEnabledAtprotoLabelerSource(trustSources: Array<Record<string, unknown>>): boolean {
-  return trustSources.some(source => {
-    if (normalizeString(source.sourceType) !== 'atproto-labeler') return false
-    if (source.enabled === false) return false
-    return true
-  })
-}
-
 async function resolveViewerModerationState(
-  user: { endpoint?: string | null; token?: string | null },
+  user: { endpoint?: string | null; token?: string | null; webId?: string | null; atprotoDid?: string | null },
 ): Promise<ViewerModerationState | null> {
   const baseUrl = getUserDashboardBaseUrl(user)
   const accessToken = normalizeString(user.token)
@@ -533,12 +631,14 @@ async function resolveViewerModerationState(
     return null
   }
 
-  const [blocks, mutes, filters, preferences, trustSources] = await Promise.all([
+  // The label settings (labelers, Off / Warn / Hide, adult content, sensitive media, content warnings) come from
+  // the Pod's labels route, kept a short while per session; the other reads are the account's mutes, blocks and
+  // filters.
+  const [blocks, mutes, filters, labelSettings] = await Promise.all([
     fetchViewerDashboardList(user, 'blocks'),
     fetchViewerDashboardList(user, 'mutes'),
     fetchViewerDashboardList(user, 'filters'),
-    fetchViewerDashboardList(user, 'preferences'),
-    fetchViewerDashboardList(user, 'trust-sources'),
+    viewerLabelSettings(user).catch(() => null),
   ])
 
   const hiddenSubjectKeys = new Set<string>()
@@ -556,16 +656,22 @@ async function resolveViewerModerationState(
     listMemberCache,
   )
 
-  const sensitiveMediaAction = normalizeVisibilityAction(
-    getStringPreference(preferences, 'sensitive-media-display'),
-    'warn',
-  )
+  // A Pod without the labels route (or one that didn't answer in time): the older sensitive-media preference.
+  const sensitiveMediaAction = labelSettings
+    ? labelSettings.sensitiveMedia
+    : normalizeVisibilityAction(
+        getStringPreference(await fetchViewerDashboardList(user, 'preferences').catch(() => []), 'sensitive-media-display'),
+        'warn',
+      )
 
-  const atprotoLabelerAction = normalizeVisibilityAction(
-    getStringPreference(preferences, 'atproto-labeler-default-action')
-      ?? getStringPreference(preferences, 'atproto-labeler-action'),
-    sensitiveMediaAction,
-  )
+  const viewerKeys = new Set<string>()
+  const webId = typeof (user as { getWebId?: () => string }).getWebId === 'function'
+    ? (user as { getWebId: () => string }).getWebId()
+    : user.webId
+  for (const id of [webId, user.atprotoDid]) {
+    const key = normalizeModerationSubjectKey(id)
+    if (key) viewerKeys.add(key)
+  }
 
   return {
     hiddenSubjectKeys,
@@ -573,9 +679,201 @@ async function resolveViewerModerationState(
       .map(filter => normalizeViewerFilter(filter))
       .filter((value): value is ViewerModerationFilter => value !== null),
     sensitiveMediaAction,
-    atprotoLabelerAction,
-    hasEnabledAtprotoLabelers: hasEnabledAtprotoLabelerSource(trustSources),
+    expandContentWarnings: labelSettings?.expandContentWarnings ?? false,
+    labelSettings,
+    viewerKeys,
   }
+}
+
+/**
+ * What each row's author said about it (sensitive, content warning, self-labels) and its CID, from the tables
+ * Memory keeps: Memory's own posts, remote ActivityPub posts and ATProto posts, one query each.
+ */
+export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): Promise<T[]> {
+  const localIds = [...new Set(rows.filter(row => row.source === 'activitypods' && row.authorId != null).map(row => row.id))]
+  const remoteUris = [...new Set(rows
+    .filter(row => row.source === 'activitypods' && row.authorId == null && row.objectUri)
+    .map(row => row.objectUri as string))]
+  const atUris = [...new Set(rows.filter(row => row.source === 'atproto' && row.atUri).map(row => row.atUri as string))]
+  if (localIds.length === 0 && remoteUris.length === 0 && atUris.length === 0) return rows
+
+  try {
+    const [local, remote, at] = await Promise.all([
+      localIds.length
+        ? db.select({ id: posts.id, sensitive: posts.sensitive, summary: posts.summary, postType: posts.postType })
+            .from(posts).where(inArray(posts.id, localIds))
+        : Promise.resolve([]),
+      remoteUris.length
+        ? db.select({ uri: apRemotePosts.objectUri, sensitive: apRemotePosts.sensitive, summary: apRemotePosts.summary, postType: apRemotePosts.postType, hasMedia: apRemotePosts.hasMedia })
+            .from(apRemotePosts).where(inArray(apRemotePosts.objectUri, remoteUris))
+        : Promise.resolve([]),
+      atUris.length
+        ? db.select({ uri: atPosts.atUri, cid: atPosts.cid, sensitive: atPosts.sensitive, contentWarning: atPosts.contentWarning, selfLabels: atPosts.selfLabels })
+            .from(atPosts).where(inArray(atPosts.atUri, atUris))
+        : Promise.resolve([]),
+    ])
+    // A note's summary is its content warning; an article's is its teaser, unless the article is marked sensitive.
+    const warningOf = (value: { summary: string | null, postType: string, sensitive: boolean }) =>
+      value.postType === 'note' || value.sensitive ? value.summary : null
+    const localById = new Map((local as Array<{ id: number, sensitive: boolean, summary: string | null, postType: string }>)
+      .map(row => [row.id, row]))
+    const remoteByUri = new Map((remote as Array<{ uri: string, sensitive: boolean, summary: string | null, postType: string, hasMedia: boolean }>)
+      .map(row => [row.uri, row]))
+    const atByUri = new Map((at as Array<{ uri: string, cid: string | null, sensitive: boolean, contentWarning: string | null, selfLabels: string[] | null }>)
+      .map(row => [row.uri, row]))
+
+    return rows.map(row => {
+      if (row.source === 'atproto') {
+        const found = row.atUri ? atByUri.get(row.atUri) : undefined
+        if (!found) return row
+        return {
+          ...row,
+          cid: found.cid ?? row.cid ?? null,
+          contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: found.contentWarning, selfLabels: found.selfLabels }),
+        }
+      }
+      if (row.authorId != null) {
+        const found = localById.get(row.id)
+        if (!found) return row
+        return { ...row, contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found) }) }
+      }
+      const found = row.objectUri ? remoteByUri.get(row.objectUri) : undefined
+      if (!found) return row
+      return {
+        ...row,
+        hasMedia: row.hasMedia === true || found.hasMedia === true,
+        contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found) }),
+      }
+    })
+  } catch (error) {
+    console.warn('[AT Bridge] Content safety unavailable:', error)
+    return rows
+  }
+}
+
+/**
+ * Reads, from the viewer's labelers, the labels on these rows' ATProto posts and on their authors, into the
+ * state (added to what earlier rows of the same request read). Within the page's wait; what isn't answered is
+ * marked unavailable on the rows it concerns.
+ */
+export async function attachPageLabels(rows: UnifiedFeedRow[], state: ViewerModerationState | null): Promise<void> {
+  if (!state || rows.length === 0) return
+  const known = state.labelIndex
+  const subjects: LabelSubject[] = []
+  for (const row of rows) {
+    if (row.source !== 'atproto' || !row.atUri) continue
+    if (!labelsKnownFor(known, row.atUri)) subjects.push({ uri: row.atUri, cid: row.cid ?? null })
+    const did = rowAuthorDid(row)
+    if (did && !labelsKnownFor(known, did)) subjects.push({ uri: did })
+  }
+  if (subjects.length === 0) return
+  const labelers = labelersToQuery(state.labelSettings ?? null)
+  const [index, definitions] = await Promise.all([
+    queryLabels(subjects, labelers),
+    // No labelers asked (all turned off): there are no labeler definitions to read.
+    state.labelDefinitions || (labelers && labelers.length === 0)
+      ? Promise.resolve(null)
+      : labelerDefinitionsCache.get(labelers).catch(() => null),
+  ])
+  if (definitions) state.labelDefinitions = definitions.definitions
+  if (!known) {
+    state.labelIndex = index
+    return
+  }
+  for (const [uri, labels] of index.bySubject) known.bySubject.set(uri, labels)
+  for (const uri of index.unavailable) known.unavailable.add(uri)
+  if (index.checked) {
+    known.checked ??= new Set()
+    for (const uri of index.checked) known.checked.add(uri)
+  }
+}
+
+/** Whether this request already asked about the subject (labelled, unlabelled or unavailable). */
+function labelsKnownFor(known: ViewerModerationState['labelIndex'], uri: string): boolean {
+  return Boolean(known && (known.bySubject.has(uri) || known.unavailable.has(uri) || known.checked?.has(uri)))
+}
+
+/**
+ * At most this many replies per request have their labels read for thread metrics (reply and participant counts,
+ * last activity), newest first: 200 replies are at most 400 subjects (post and author), one label lookup within its
+ * usual wait. Replies past the cap are counted without labeler labels (their author's own flags and the viewer's
+ * blocks, mutes and filters still apply), and the request logs that the metrics' labels were incomplete.
+ */
+export const MAX_METRIC_LABEL_ROWS = 200
+
+/**
+ * Reads the labels of thread-metric replies the page hasn't already looked up, so a reply a labeler hides isn't
+ * counted (the same decision as fetching the replies). Bounded by MAX_METRIC_LABEL_ROWS; fails open like the page's
+ * own lookup. Returns whether some replies were left without a lookup.
+ */
+export async function attachMetricRowLabels(
+  rows: readonly UnifiedFeedRow[],
+  state: ViewerModerationState | null,
+  attach: typeof attachPageLabels = attachPageLabels,
+): Promise<{ labelsIncomplete: boolean }> {
+  if (!state || rows.length === 0) return { labelsIncomplete: false }
+  const known = state.labelIndex
+  const needed = rows.filter(row => {
+    if (row.source !== 'atproto' || !row.atUri) return false
+    const did = rowAuthorDid(row)
+    return !labelsKnownFor(known, row.atUri) || Boolean(did && !labelsKnownFor(known, did))
+  })
+  if (needed.length === 0) return { labelsIncomplete: false }
+  try {
+    await attach(needed.slice(0, MAX_METRIC_LABEL_ROWS), state)
+  } catch (error) {
+    console.warn('[AT Bridge] Thread metric labels unavailable:', error)
+    return { labelsIncomplete: true }
+  }
+  return { labelsIncomplete: needed.length > MAX_METRIC_LABEL_ROWS }
+}
+
+const LABELER_DID = /^did:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-]$/
+
+/** The Pod's Settings page where the owner turns adult content on, or null. */
+async function podLabelSettingsUrlFor(user: User): Promise<string | null> {
+  try {
+    return await podLabelSettingsUrl({ webId: user.getWebId(), token: user.token, endpoint: user.endpoint })
+  } catch {
+    return null
+  }
+}
+
+/** The Pod's answer for Paper, kept as this session's settings so the next feed shows a change at once. */
+function labelsAnswer(user: User, payload: unknown, settingsUrl: string | null) {
+  const settings = parseLabelSettings(payload)
+  const key = sessionKey(user)
+  if (settings && key) labelSettingsCache.put(key, settings)
+  const data = payload && typeof payload === 'object' && (payload as { data?: unknown }).data && typeof (payload as { data?: unknown }).data === 'object'
+    ? (payload as { data: Record<string, unknown> }).data
+    : (payload as Record<string, unknown> | null) ?? {}
+  return { ...data, adultContentChangeable: false, settingsUrl }
+}
+
+const ADULT_CONTENT_MESSAGE =
+  'Adult content is turned on or off only by you, on your Pod\'s own website (Settings, Content labels and adult content), not in apps.'
+
+function labelsFailure(set: { status?: number | string }, error: unknown, settingsUrl: string | null, doing: 'read' | 'change') {
+  if (error instanceof PodLabelsError) {
+    if (error.type === ADULT_CONTENT_WEB_ONLY) {
+      set.status = 403
+      return apiError(ADULT_CONTENT_WEB_ONLY, ADULT_CONTENT_MESSAGE, { settingsUrl })
+    }
+    if (error.status === 400) {
+      const message = error.body && typeof error.body === 'object' && typeof (error.body as { message?: unknown }).message === 'string'
+        ? (error.body as { message: string }).message.slice(0, 300)
+        : 'The Pod did not accept these label settings'
+      set.status = 400
+      return apiError(error.type ?? 'INVALID_LABEL_PREFERENCES', message)
+    }
+    if (error.status === 401 || error.status === 403) {
+      set.status = 403
+      return apiError('MODERATION_ACCESS_REQUIRED', 'Memory needs the moderation permission on your Pod (Settings, App permissions) for this.', { settingsUrl })
+    }
+  }
+  console.warn(`[AT Bridge] Pod label settings ${doing} failed:`, error instanceof Error ? error.message : String(error))
+  set.status = 502
+  return apiError('POD_UNAVAILABLE', doing === 'read' ? 'Could not read label settings from your Pod' : 'Your Pod did not take the change. Try again.')
 }
 
 const blueskyAppViewClient = BlueskyAppViewClient.fromEnv(process.env, console)
@@ -668,10 +966,11 @@ function hasEmbedsMedia(embeds: unknown): boolean {
   return false
 }
 
-async function applyAtprotoMediaFlags(rows: UnifiedFeedRow[]): Promise<UnifiedFeedRow[]> {
+async function applyAtprotoMediaFlags<T extends UnifiedFeedRow>(rows: T[]): Promise<T[]> {
   const atUris = [...new Set(
     rows
-      .filter(row => row.source === 'atproto' && typeof row.atUri === 'string' && row.atUri.length > 0)
+      // A row already known to have media needs no read.
+      .filter(row => row.source === 'atproto' && row.hasMedia !== true && typeof row.atUri === 'string' && row.atUri.length > 0)
       .map(row => row.atUri as string),
   )]
 
@@ -697,7 +996,7 @@ async function applyAtprotoMediaFlags(rows: UnifiedFeedRow[]): Promise<UnifiedFe
     const uri = row.atUri ?? ''
     return {
       ...row,
-      hasMedia: mediaByUri.get(uri) === true,
+      hasMedia: row.hasMedia === true || mediaByUri.get(uri) === true,
     }
   })
 }
@@ -1231,13 +1530,6 @@ export async function queryFeedCandidates(params: {
   return mergeRepostRows(postRows, repostRows, fetchLimit)
 }
 
-function filterViewerModeratedRows(
-  rows: UnifiedFeedRow[],
-  state: ViewerModerationState | null,
-): { visible: UnifiedFeedRow[]; hiddenCount: number } {
-  return filterViewerModeratedRowsBase(rows, state)
-}
-
 async function loadViewerThreadMetricsByRootUri(
   rootUris: string[],
   moderationState: ViewerModerationState | null,
@@ -1263,12 +1555,21 @@ async function loadViewerThreadMetricsByRootUri(
     )
     .orderBy(desc(unifiedFeedCandidatesView.createdAt), desc(unifiedFeedCandidatesView.id))) as UnifiedFeedRow[]
 
+  // Replies a setting or a labeler hides aren't counted: their safety, media and labels are read first, at once
+  // (labels only for replies the page hasn't already looked up, at most MAX_METRIC_LABEL_ROWS of them).
+  const [{ rows: preparedReplyRows }, { labelsIncomplete }] = await Promise.all([
+    prepareRowsForModeration(replyRows),
+    attachMetricRowLabels(replyRows, moderationState),
+  ])
+  if (labelsIncomplete) {
+    console.warn('[AT Bridge] Thread metrics counted some replies without labels', { replies: replyRows.length, cap: MAX_METRIC_LABEL_ROWS })
+  }
   const visibleRowsByRootUri = new Map<string, UnifiedFeedRow[]>()
 
-  for (const row of replyRows) {
+  for (const row of preparedReplyRows) {
     const rootUri = normalizeString(row.replyRootUri) ?? normalizeString(row.replyParentUri)
     if (!rootUri) continue
-    if (moderationState && isRowHiddenForViewer(row, moderationState)) continue
+    if (rowHiddenForViewer(row, moderationState)) continue
 
     const existing = visibleRowsByRootUri.get(rootUri)
     if (existing) {
@@ -1283,21 +1584,6 @@ async function loadViewerThreadMetricsByRootUri(
   }
 
   return metricsByRootUri
-}
-
-async function applyViewerModerationProjection(
-  rows: UnifiedFeedRow[],
-  user: { endpoint?: string | null; token?: string | null },
-): Promise<{ visible: UnifiedFeedRow[]; hiddenCount: number }> {
-  if (rows.length === 0) return { visible: rows, hiddenCount: 0 }
-
-  try {
-    const state = await resolveViewerModerationState(user)
-    return filterViewerModeratedRows(rows, state)
-  } catch (error) {
-    console.warn('[AT Bridge] Viewer moderation projection unavailable:', error)
-    return { visible: rows, hiddenCount: 0 }
-  }
 }
 
 async function safeResolveViewerModerationState(
@@ -2388,6 +2674,83 @@ const threadQuery = t.Object({
   cursor: t.Optional(t.String({ minLength: 1, maxLength: 128 })),
 })
 
+const moderationReasonSchema = t.Object({
+  kind: t.Union([
+    t.Literal('label'), t.Literal('account-label'), t.Literal('self-label'), t.Literal('sensitive'),
+    t.Literal('content-warning'), t.Literal('keyword-filter'),
+  ]),
+  action: t.Union([t.Literal('inform'), t.Literal('blur-media'), t.Literal('cover'), t.Literal('hide')]),
+  label: t.Optional(t.String()),
+  labeler: t.Optional(t.String()),
+  labelerName: t.Optional(t.Union([t.String(), t.Null()])),
+  severity: t.Optional(t.Union([t.Literal('alert'), t.Literal('inform'), t.Literal('none')])),
+  visibility: t.Optional(t.String()),
+  title: t.Optional(t.Union([t.String(), t.Null()])),
+  adultOnly: t.Optional(t.Boolean()),
+})
+
+/** One decision: what Paper does with the post (or its author), and why. */
+export const moderationDecisionSchema = t.Object({
+  action: t.Union([t.Literal('none'), t.Literal('inform'), t.Literal('blur-media'), t.Literal('cover'), t.Literal('hide')]),
+  reasons: t.Array(moderationReasonSchema),
+  adultLocked: t.Optional(t.Boolean()),
+  noOverride: t.Optional(t.Boolean()),
+  blurMedia: t.Optional(t.Boolean()),
+  mediaLocked: t.Optional(t.Boolean()),
+  labelsUnavailable: t.Optional(t.Boolean()),
+})
+
+const publicLabelSchema = t.Object({
+  src: t.String(),
+  val: t.String(),
+  labelerName: t.Optional(t.Union([t.String(), t.Null()])),
+  name: t.Optional(t.Union([t.String(), t.Null()])),
+})
+
+/**
+ * A post in a thread. Fields beyond these (counts, media, thread metrics) are passed on as they are: the schema
+ * documents the post, it doesn't cut what the feed shows for the same post.
+ */
+const threadItemSchema = t.Object({
+  id: t.Number(),
+  content: t.String(),
+  hashtags: t.Array(t.String()),
+  postType: t.String(),
+  title: t.Union([t.String(), t.Null()]),
+  summary: t.Union([t.String(), t.Null()]),
+  canonicalUrl: t.Union([t.String(), t.Null()]),
+  createdAt: t.Union([t.Date(), t.Null()]),
+  isPublic: t.Boolean(),
+  authorId: t.Union([t.Number(), t.Null()]),
+  authorName: t.String(),
+  authorWebId: t.String(),
+  authorProviderEndpoint: t.String(),
+  authorAvatar: t.Union([t.String(), t.Null()]),
+  source: t.Union([t.Literal('activitypods'), t.Literal('atproto')]),
+  atUri: t.Union([t.String(), t.Null()]),
+  objectUri: t.Union([t.String(), t.Null()]),
+  replyParentUri: t.Union([t.String(), t.Null()]),
+  replyRootUri: t.Union([t.String(), t.Null()]),
+  type: t.Union([t.Literal('post'), t.Literal('thread_summary')]),
+  hasMedia: t.Optional(t.Boolean()),
+  contentSafety: t.Optional(t.Union([t.Null(), t.Object({
+    sensitive: t.Boolean(),
+    contentWarning: t.Union([t.String(), t.Null()]),
+    selfLabels: t.Array(t.String()),
+  })])),
+  labels: t.Optional(t.Array(publicLabelSchema)),
+  moderation: t.Optional(t.Union([t.Null(), moderationDecisionSchema])),
+  authorLabels: t.Optional(t.Array(publicLabelSchema)),
+  authorModeration: t.Optional(t.Union([t.Null(), moderationDecisionSchema])),
+  moderationWarning: t.Optional(t.Union([t.Null(), t.Object({
+    reason: t.String(),
+    message: t.String(),
+    filterAction: t.Optional(t.String()),
+    presentation: t.Optional(t.Union([t.String(), t.Null()])),
+    filterTitle: t.Optional(t.Union([t.String(), t.Null()])),
+  }, { additionalProperties: true })])),
+}, { additionalProperties: true })
+
 const feedViewedBody = t.Object({
   objectId: t.Optional(t.String({ minLength: 1, maxLength: 2048 })),
   objectIds: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 2048 }), { minItems: 1, maxItems: 100 })),
@@ -2504,11 +2867,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const bumpedResults = await applyReplyThreadBumps(candidateRows, user)
         console.log('[AT Bridge /feed] Thread bumps applied', { duration: Date.now() - bumpStartTime, results: bumpedResults.length })
 
-        // Media of Memory's own posts is read first, so blur filters see it.
-        const { rows: mediaMarkedResults, media: localMedia } = await markLocalRowsWithMedia(bumpedResults)
-        const warningResults = applyViewerWarningFlags(mediaMarkedResults, moderationState)
-        const { visible: moderatedResults } = filterViewerModeratedRows(warningResults, moderationState)
-        console.log('[AT Bridge /feed] Moderation filtered', { visible: moderatedResults.length, hidden: warningResults.length - moderatedResults.length })
+        // Every row, however it came in (a post, a repost from the candidates view, a followed reply's thread anchor),
+        // has its author's flags, its media (Memory's own posts and Bluesky embeds) and its labels read before
+        // anything is decided, so a labelled or sensitive image post is blurred or left out whichever way it arrived.
+        const { visible: moderatedResults, flagged, media: localMedia } = await moderateFeedRows(bumpedResults, moderationState)
+        console.log('[AT Bridge /feed] Moderation filtered', { visible: moderatedResults.length, hidden: flagged - moderatedResults.length })
 
         const results = moderatedResults
 
@@ -2643,8 +3006,13 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
 
         const moderationState = await safeResolveViewerModerationState(user, 'thread', 'thread')
+        // The root's own safety and media; its labels are read with the first replies.
+        const rootPrepared = rootRow ? await prepareRowsForModeration([rootRow as UnifiedFeedRow]) : null
+        const preparedRoot: ModerationReadyRow | null = rootPrepared?.rows[0] ?? null
+        // Media of Memory's own replies, read with each batch, handed on to attachLocalPostMedia (null: read again there).
+        let replyMedia: Map<number, FeedMediaItem[]> | null = new Map()
 
-        const visibleRows: UnifiedFeedRow[] = []
+        const visibleRows: ModerationReadyRow[] = []
         let exhausted = false
         let hasMore = false
         let queryCursor = threadCursor
@@ -2671,17 +3039,25 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             )`)
           }
 
-          const batch = (await db
+          const fetched = (await db
             .select()
             .from(unifiedFeedCandidatesView)
             .where(and(...threadFilters))
             .orderBy(desc(unifiedFeedCandidatesView.createdAt), desc(unifiedFeedCandidatesView.id))
             .limit(batchSize)) as UnifiedFeedRow[]
 
-          if (batch.length === 0) {
+          if (fetched.length === 0) {
             exhausted = true
             break
           }
+
+          // Replies a label or setting hides are left out as muted ones are: their safety, media and labels are
+          // read first, so a sensitive reply with media under "hide" is left out rather than taking a slot.
+          // Labels go after: they are read by each post's CID, which the safety read fills in.
+          const { rows: batch, media: batchMedia } = await prepareRowsForModeration(fetched)
+          await attachPageLabels(preparedRoot && scannedRows === 0 ? [preparedRoot, ...batch] : batch, moderationState)
+          if (batchMedia && replyMedia) for (const [id, items] of batchMedia) replyMedia.set(id, items)
+          else replyMedia = null
 
           scannedRows += batch.length
 
@@ -2689,7 +3065,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           queryCursor = lastBatchCursor ? decodeFeedCursor(lastBatchCursor) : null
 
           for (const row of batch) {
-            if (moderationState && isRowHiddenForViewer(row, moderationState)) {
+            if (rowHiddenForViewer(row, moderationState)) {
               continue
             }
             visibleRows.push(row)
@@ -2710,26 +3086,16 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           ? encodeFeedCursor(visiblePage[visiblePage.length - 1])
           : null
 
-        // Warn and blur filters (and media preferences) flag the root and the replies, as they do in feeds.
-        // Media of Memory's own posts is read first, so blur filters see it.
-        // The thread view carries no media flag for Bluesky posts either, so it is read from their embeds.
-        const withAtprotoMedia = async (rows: UnifiedFeedRow[]) => {
-          try {
-            return await applyAtprotoMediaFlags(rows)
-          } catch (error) {
-            console.warn('[AT Bridge] Bluesky media flags unavailable for thread:', error)
-            return rows
-          }
-        }
-        const markedRoot = rootRow && !isRowHiddenForViewer(rootRow as UnifiedFeedRow, moderationState)
-          ? await markLocalRowsWithMedia(await withAtprotoMedia([rootRow as UnifiedFeedRow]))
-          : null
-        const visibleRoot = markedRoot
+        // Warn and blur filters (and media preferences) flag the root and the replies, as they do in feeds; their
+        // media (Memory's own posts, Bluesky embeds) was read before the hide decision, so blur filters see it too.
+        // Opened directly, the root is never left out for a label: it stays reachable, behind a cover.
+        if (preparedRoot && !moderationState?.labelIndex) await attachPageLabels([preparedRoot], moderationState)
+        const visibleRoot = preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
           ? (await withOriginCounts(await attachLocalPostMedia([
-              mapFeedItemForResponse(applyViewerWarningFlags(markedRoot.rows, moderationState)[0]),
-            ], markedRoot.media)))[0]
+              mapFeedItemForResponse(flagRowsForViewer([preparedRoot], moderationState, 'view')[0]),
+            ], rootPrepared.media)))[0]
           : null
-        const markedReplies = await markLocalRowsWithMedia(await withAtprotoMedia(visiblePage))
+        const markedReplies = { rows: visiblePage, media: replyMedia }
 
         const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri], moderationState)
         const threadMetrics = metricsByRootUri.get(normalizedRootUri) ?? buildViewerThreadMetrics([])
@@ -2738,7 +3104,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           rootUri: normalizedRootUri,
           root: visibleRoot,
           items: await withOriginCounts(await attachLocalPostMedia(
-            applyViewerWarningFlags(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse),
+            flagRowsForViewer(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse),
             markedReplies.media,
           )),
           nextCursor,
@@ -2764,8 +3130,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       response: {
         200: t.Object({
           rootUri: t.String(),
-          root: t.Union([t.Null(), threadPostResponse]),
-          items: t.Array(threadPostResponse),
+          root: t.Union([t.Null(), threadItemSchema]),
+          items: t.Array(threadItemSchema),
           nextCursor: t.Union([t.String(), t.Null()]),
           hasMore: t.Boolean(),
           replyCount: t.Number(),
@@ -2968,6 +3334,106 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         400: t.String(),
         502: t.String(),
       },
+    },
+  )
+
+  // -------------------------------------------------------------------------
+  // Labels: the viewer's labelers, Off / Warn / Hide per label, adult content, sensitive media, content warnings
+  // -------------------------------------------------------------------------
+  .get(
+    '/moderation/labels',
+    async ({ user, set }) => {
+      const [answer, settingsUrl] = await Promise.all([
+        callPodLabels(user, 'GET').then(payload => ({ payload }), (error: unknown) => ({ error })),
+        podLabelSettingsUrlFor(user),
+      ])
+      if ('error' in answer) return labelsFailure(set, answer.error, settingsUrl, 'read')
+      return labelsAnswer(user, answer.payload, settingsUrl)
+    },
+    {
+      detail: {
+        description:
+          "The viewer's label settings, from their Pod: the labelers they subscribe to (Bluesky and Blacksky by default), " +
+          'Off / Warn / Hide per label (`labels`: { labeler DID or null for every labeler, label, visibility ignore | warn | hide }), ' +
+          'the global labels with their defaults and effective setting, `adultContentEnabled` (off unless the owner turned it on ' +
+          'on the Pod\'s own website, `settingsUrl`), media marked sensitive (`sensitiveMedia` hide | warn | off) and ' +
+          '`expandContentWarnings`. Errors: 403 MODERATION_ACCESS_REQUIRED, 502 POD_UNAVAILABLE.',
+      },
+      ...signedIn,
+    },
+  )
+
+  .patch(
+    '/moderation/labels',
+    async ({ user, body, set }) => {
+      if (body.adultContentEnabled !== undefined) {
+        return labelsFailure(set, new PodLabelsError(403, ADULT_CONTENT_WEB_ONLY, null), await podLabelSettingsUrlFor(user), 'change')
+      }
+      const { adultContentEnabled: _adult, ...change } = body
+      const [answer, settingsUrl] = await Promise.all([
+        callPodLabels(user, 'PATCH', change).then(payload => ({ payload }), (error: unknown) => ({ error })),
+        podLabelSettingsUrlFor(user),
+      ])
+      if ('error' in answer) return labelsFailure(set, answer.error, settingsUrl, 'change')
+      return labelsAnswer(user, answer.payload, settingsUrl)
+    },
+    {
+      body: t.Object({
+        labels: t.Optional(t.Array(t.Object({
+          labeler: t.Optional(t.Union([t.String({ minLength: 5, maxLength: 2048 }), t.Null()])),
+          label: t.String({ minLength: 1, maxLength: 128 }),
+          visibility: t.Union([t.Literal('ignore'), t.Literal('warn'), t.Literal('hide'), t.Null()]),
+        }), { maxItems: 150 })),
+        sensitiveMedia: t.Optional(t.Union([t.Literal('hide'), t.Literal('warn'), t.Literal('off')])),
+        expandContentWarnings: t.Optional(t.Boolean()),
+        labelers: t.Optional(t.Object({
+          add: t.Optional(t.Array(t.String({ minLength: 5, maxLength: 2048 }), { maxItems: 20 })),
+          remove: t.Optional(t.Array(t.String({ minLength: 5, maxLength: 2048 }), { maxItems: 20 })),
+        })),
+        // Accepted only to answer it: adult content is the owner's to turn on, on the Pod's website.
+        adultContentEnabled: t.Optional(t.Boolean()),
+      }),
+      detail: {
+        description:
+          'Changes the viewer\'s label settings on their Pod; only what is sent changes. `labels`: set Off (ignore) / Warn / ' +
+          'Hide for a label, from one labeler or (labeler null) every labeler; visibility null drops the setting. ' +
+          '`labelers`: subscribe (add) or unsubscribe (remove) labeler DIDs. `sensitiveMedia` and `expandContentWarnings` as ' +
+          'on Mastodon. Answers as GET. `adultContentEnabled` is refused: 403 ADULT_CONTENT_WEB_ONLY, with `settingsUrl`, ' +
+          'the Pod\'s own page where the account owner turns adult content on or off. Errors: 400 INVALID_LABEL_PREFERENCES, ' +
+          '403 MODERATION_ACCESS_REQUIRED, 502 POD_UNAVAILABLE.',
+      },
+      ...signedIn,
+    },
+  )
+
+  .get(
+    '/moderation/labelers',
+    async ({ user, query, set }) => {
+      const asked = typeof query.dids === 'string'
+        ? [...new Set(query.dids.split(',').map(did => did.trim()).filter(Boolean))]
+        : []
+      if (asked.some(did => !LABELER_DID.test(did)) || asked.length > 20) {
+        set.status = 400
+        return apiError('INVALID_LABELERS', 'dids must be up to 20 labeler DIDs, comma separated')
+      }
+      const labelers = asked.length > 0 ? asked : labelersToQuery(await viewerLabelSettings(user).catch(() => null))
+      const answer = await labelerDefinitionsCache.get(labelers, { waitMs: 8000 })
+      if (!answer) {
+        set.status = 503
+        return apiError('LABELERS_UNAVAILABLE', 'Labeler definitions could not be read just now. Try again shortly.')
+      }
+      return answer.body
+    },
+    {
+      query: t.Object({ dids: t.Optional(t.String({ maxLength: 20 * 2100 })) }),
+      detail: {
+        description:
+          'Each labeler\'s declared label values and definitions (severity alert | inform | none, blurs content | media | none, ' +
+          'defaultSetting, adultOnly, locales with names and descriptions) and Bluesky\'s global label definitions, as the ' +
+          'sidecar reads them. `dids`: comma-separated labeler DIDs; left out, the viewer\'s labelers (Bluesky and Blacksky ' +
+          'by default). Kept for ten minutes. Errors: 400 INVALID_LABELERS, 503 LABELERS_UNAVAILABLE.',
+      },
+      ...signedIn,
     },
   )
 

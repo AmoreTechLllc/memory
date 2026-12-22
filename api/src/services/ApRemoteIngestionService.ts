@@ -18,6 +18,7 @@
  *     the sidecar does not retry on transient write failures.
  */
 
+import { apObjectHasMedia, contentSafetyFromApObject } from './contentSafety'
 import { queueReference, resolveBatch } from './apObjectResolution'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { db } from '../db/client'
@@ -525,8 +526,12 @@ async function ingestSingleActivity(
     }
   }
 
+  // What the author said about the post's safety (Mastodon's sensitive flag and content warning, the summary).
+  const { sensitive } = contentSafetyFromApObject(noteObject, postType)
+  const hasMedia = apObjectHasMedia(noteObject)
+
   const fields = {
-    content, postType, title, summary, canonicalUrl, hashtags, replyParentUri,
+    content, postType, title, summary, canonicalUrl, hashtags, replyParentUri, sensitive, hasMedia,
     replyRootUri: null, quotedPostUri, isPublic: true,
     revisedAt, ingestedAt: new Date(), sourceRelay: sourceRelayUri ?? null,
   }

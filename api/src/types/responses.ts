@@ -98,6 +98,8 @@ export type SelectPost = {
   postType: 'note' | 'article';
   name?: string | null;
   summary?: string | null;
+  /** Marked sensitive (ActivityPub `sensitive`). */
+  sensitive?: boolean;
   authorId: number;
   author: {
     id: number;

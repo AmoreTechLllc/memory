@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { buildOutboxPost } from './postPayload'
+import { buildOutboxPost, publishedSensitive } from './postPayload'
 
 const mockUser = {
   endpoint: 'https://pods.example',
@@ -127,5 +127,60 @@ describe('buildOutboxPost', () => {
     })
 
     expect(result.attachment).toBeUndefined()
+  })
+
+  it('sends a note\'s content warning as its summary and marks it sensitive, as Mastodon does', () => {
+    const result = buildOutboxPost({
+      user: mockUser,
+      content: 'The ending is a twist',
+      isPublic: true,
+      postType: 'note',
+      summary: '  Spoilers for <b>the</b>\nfinale ',
+    })
+    expect(result.summary).toBe('Spoilers for the finale')
+    expect(result.sensitive).toBe(true)
+    expect(result['@context']).toEqual(['https://www.w3.org/ns/activitystreams', { sensitive: 'as:sensitive' }])
+  })
+
+  it('marks a note sensitive without a warning, for its media, and leaves plain notes as they were', () => {
+    const sensitive = buildOutboxPost({ user: mockUser, content: 'photo', isPublic: true, sensitive: true })
+    expect(sensitive.sensitive).toBe(true)
+    expect(sensitive.summary).toBeUndefined()
+    const plain = buildOutboxPost({ user: mockUser, content: 'hello', isPublic: true })
+    expect(plain.sensitive).toBeUndefined()
+    expect(plain.summary).toBeUndefined()
+    expect(plain['@context']).toBe('https://www.w3.org/ns/activitystreams')
+  })
+
+  it('keeps the MFM context alongside sensitive', () => {
+    const result = buildOutboxPost({ user: mockUser, content: '$[x2 hi]', isPublic: true, sensitive: true })
+    expect(result['@context']).toEqual(['https://www.w3.org/ns/activitystreams', { sensitive: 'as:sensitive' }, { htmlMfm: 'https://w3id.org/fep/c16b#htmlMfm' }])
+  })
+
+  it('keeps an article\'s summary as its teaser, sensitive only when asked', () => {
+    const teaser = buildOutboxPost({ user: mockUser, content: 'Body', isPublic: true, postType: 'article', summary: 'Teaser' })
+    expect(teaser.sensitive).toBeUndefined()
+    const marked = buildOutboxPost({ user: mockUser, content: 'Body', isPublic: true, postType: 'article', summary: 'Graphic', sensitive: true })
+    expect(marked.sensitive).toBe(true)
+  })
+
+  it('stores what it publishes: publishedSensitive matches the sensitive flag on the outbox post', () => {
+    const media = [{ type: 'Image' as const, mediaType: 'image/jpeg', url: 'https://media.example/a.jpg' }]
+    const cases = [
+      { postType: 'note' as const, summary: 'Spoilers', sensitive: undefined, attachments: media },
+      { postType: 'note' as const, summary: 'Spoilers', sensitive: false, attachments: media },
+      { postType: 'note' as const, summary: null, sensitive: true, attachments: media },
+      { postType: 'note' as const, summary: '  ', sensitive: undefined, attachments: media },
+      { postType: 'note' as const, summary: '<>', sensitive: undefined, attachments: null },
+      { postType: 'note' as const, summary: null, sensitive: undefined, attachments: null },
+      { postType: 'article' as const, summary: 'Teaser', sensitive: undefined, attachments: null },
+      { postType: 'article' as const, summary: 'Teaser', sensitive: true, attachments: null },
+    ]
+    for (const input of cases) {
+      const post = buildOutboxPost({ user: mockUser, content: 'Body', isPublic: true, ...input })
+      expect(publishedSensitive(input)).toBe(post.sensitive === true)
+    }
+    // A note with media and a warning but no sensitive flag is published, and so stored, as sensitive.
+    expect(publishedSensitive({ postType: 'note', summary: 'Spoilers' })).toBe(true)
   })
 })

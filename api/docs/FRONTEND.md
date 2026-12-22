@@ -91,6 +91,7 @@ The API has 55 frontend paths, grouped below; `/docs` has each one's fields. Eve
 | Group conversations | `GET /conversations`, `GET /conversations/{id}`, `POST /conversations`, `POST /conversations/{id}/messages` | A second messaging API, separate from /chat: confirm with the backend team which one to build on |
 | Media | `POST /media/uploads`, `GET /media/uploads/{id}`, `DELETE /media/uploads/{id}` | See the media section |
 | Bluesky extras | `GET /at/status`, `GET /at/identities`, `GET /at/posts`, `GET /at/records`, `POST /at/subscribe`, `POST /at/moderation/author` | Mostly for settings and admin screens |
+| Content labels | `GET /at/moderation/labels`, `PATCH /at/moderation/labels`, `GET /at/moderation/labelers` | The account's labelers, Off / Warn / Hide per label, sensitive media and content warnings, kept on the Pod. Labelers the account turned off stay off, Bluesky's and Blacksky's included: with none on, no labeler is asked. Adult content is turned on only on the Pod's own website (`settingsUrl`); a PATCH with `adultContentEnabled` is a 403 `ADULT_CONTENT_WEB_ONLY` |
 | Utilities | `GET /link-preview`, `POST /actor-metadata/verify`, `POST /actor-metadata/verify-link` | Link cards; profile link verification |
 | Pod app setup | `GET /activitypods/app`, `GET /activitypods/access-needs/required` | Public; used when the user approves the app in their pod |
 
@@ -112,11 +113,15 @@ One feed mixes posts from both networks. Each item says where it came from, and 
 | `objectUri` / `atUri` | The post's id on its network: `objectUri` for ActivityPub, `atUri` for Bluesky |
 | `authorName`, `authorAvatar`, `authorWebId` | Who wrote it |
 | `content`, `createdAt`, `hashtags` | The post itself |
-| `postType`, `title`, `summary` | `note` for short posts; `article` for long-form, which also has a title and summary |
+| `postType`, `title`, `summary` | `note` for short posts; `article` for long-form, which also has a title and summary (a note's `summary` is its content warning) |
 | `likeCount`, `repostCount`, `quoteCount` | Engagement counts |
 | `viewerHasLiked`, `viewerHasReposted` | Whether the signed-in user already did; use them for the button state |
 | `replyParentUri`, `replyRootUri` | Set when the post is a reply |
-| `moderationWarning` | When set, blur the post and show its `message` |
+| `contentSafety` | What the author said: `sensitive`, `contentWarning`, `selfLabels` (either network) |
+| `labels`, `authorLabels` | Labels from the viewer's labelers on the post and on its author: `{ src, val, labelerName?, name? }` |
+| `moderation` | What to do with the post: `action` `none` / `inform` (badge) / `blur-media` / `cover` (behind a warning) / `hide` (a post opened directly is covered instead), with `reasons` (`kind`, `label`, `labeler`, `severity`, `title`...), `adultLocked` / `noOverride` (the cover can't be opened; adult content is turned on on the Pod's website), `blurMedia` (media stays blurred under an opened cover) and `labelsUnavailable` (some labelers couldn't be read: show a quiet note) |
+| `authorModeration` | The same for the author: `blur-media` blurs their avatar and banner, `cover` puts their profile behind a warning |
+| `moderationWarning` | Older form of `moderation`, kept for now: when set, blur the post and show its `message` |
 
 **Acting on a post**
 
@@ -124,6 +129,7 @@ One feed mixes posts from both networks. Each item says where it came from, and 
 - **On a Bluesky post**, the action becomes a real Bluesky record in the user's account, once their Bluesky identity exists (`user.atprotoDid` is set). Before that, likes and reposts are kept in the app only, and replies are refused with a message.
 - **Bluesky replies** are limited to 300 characters; longer replies get a 400 with a message.
 - **Undoing** uses `POST /v1/at/likes/remove` and `POST /v1/at/reposts/remove` with the same body.
+- **Content warnings and sensitive media:** `POST /v1/posts` and `PATCH /v1/posts/{id}` take `summary` (a note's content warning) and `sensitive`; both networks see them (ActivityPub `summary` and `sensitive`, Bluesky a `CW:` line and a self-label on media). A note with a content warning is always sensitive; the post's `sensitive` in answers is the flag as published. Removing a warning in an edit keeps the post sensitive unless the edit sends `sensitive: false`.
 - **Retrying is safe:** a like sent twice is applied once, and `POST /v1/posts` takes an `idempotencyKey` (send a new one per post, and the same one on retries).
 
 ## Media uploads

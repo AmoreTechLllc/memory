@@ -59,6 +59,8 @@ export interface NoteCreateRequest {
   inReplyTo?: string
   name?: string
   summary?: string
+  /** ActivityPub `sensitive` (Mastodon), defined by the context's { sensitive: 'as:sensitive' }. */
+  sensitive?: boolean
   url?: string | Record<string, unknown> | Array<string | Record<string, unknown>>
   to: string[]
   /** FEP-c16b: true when `content` is FEP-c16b-compliant MFM-rendered HTML */
