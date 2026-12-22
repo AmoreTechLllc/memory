@@ -56,47 +56,84 @@ export function memberKeysOf(payload: unknown): string[] {
 
 type Entry = { keys: string[]; readAt: number }
 
+/** How long a request waits for lists it has no copy of; later answers are kept for the next request. */
+export const FOREGROUND_WAIT_MS = 2500
+/** After a failed read, a list is not asked for again for this long (its last copy, if any, stays in force). */
+const RETRY_AFTER_MS = 60_000
+
 export class ListMemberCache {
   private entries = new Map<string, Entry>()
   private reading = new Map<string, Promise<string[]>>()
+  private failedAt = new Map<string, number>()
+  // Bumped when a list is changed here: a read started before that can't write its older answer back.
+  private epochs = new Map<string, number>()
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  /** Drops a list's copy, after its members were changed here, so the change applies at once. */
+  /** Drops a list's copy and any read still running, after its members were changed here, so the change applies. */
   forget(scope: string, list: string): void {
-    this.entries.delete(`${scope}\n${list}`)
+    const key = `${scope}\n${list}`
+    this.entries.delete(key)
+    this.reading.delete(key)
+    this.failedAt.delete(key)
+    this.epochs.set(key, (this.epochs.get(key) ?? 0) + 1)
   }
 
-  /** The list's member keys: a fresh copy, or a read (shared while it runs), or on failure a copy under an hour old. */
+  /**
+   * The list's member keys. A fresh copy is answered at once; an older copy (under an hour) is answered at once
+   * while a new read runs behind it; with no copy, the caller waits for the read. A read that failed is not
+   * repeated for a minute.
+   */
   async members(scope: string, list: string, read: () => Promise<string[]>): Promise<string[]> {
     const key = `${scope}\n${list}`
+    const now = this.now()
     const cached = this.entries.get(key)
-    if (cached && this.now() - cached.readAt < FRESH_MS) return cached.keys
-    const running = this.reading.get(key)
-    if (running) return running
-    const request = read()
-      .then(keys => {
-        this.entries.delete(key)
-        this.entries.set(key, { keys, readAt: this.now() })
-        while (this.entries.size > MAX_CACHED_LISTS) {
-          const oldest = this.entries.keys().next().value
-          if (oldest === undefined) break
-          this.entries.delete(oldest)
-        }
-        return keys
-      })
-      .catch(error => {
-        if (cached && this.now() - cached.readAt < STALE_MS) return cached.keys
-        throw error
-      })
-      .finally(() => this.reading.delete(key))
-    this.reading.set(key, request)
-    return request
+    if (cached && now - cached.readAt < FRESH_MS) return cached.keys
+    const usable = cached && now - cached.readAt < STALE_MS ? cached.keys : null
+    const failed = this.failedAt.get(key)
+    if (failed !== undefined && now - failed < RETRY_AFTER_MS) {
+      if (usable) return usable
+      throw new Error('list read failed recently')
+    }
+    let running = this.reading.get(key)
+    if (!running) {
+      const epoch = this.epochs.get(key) ?? 0
+      const current = () => (this.epochs.get(key) ?? 0) === epoch
+      const request: Promise<string[]> = read()
+        .then(keys => {
+          if (current()) {
+            this.failedAt.delete(key)
+            this.entries.delete(key)
+            this.entries.set(key, { keys, readAt: this.now() })
+            while (this.entries.size > MAX_CACHED_LISTS) {
+              const oldest = this.entries.keys().next().value
+              if (oldest === undefined) break
+              this.entries.delete(oldest)
+            }
+          }
+          return keys
+        })
+        .catch(error => {
+          if (current()) this.failedAt.set(key, this.now())
+          throw error
+        })
+        .finally(() => {
+          if (this.reading.get(key) === request) this.reading.delete(key)
+        })
+      this.reading.set(key, request)
+      running = request
+    }
+    if (usable) {
+      running.catch(() => { /* The older copy stays in force; the failure is noted above. */ })
+      return usable
+    }
+    return running
   }
 }
 
 /**
- * Adds the members of every subscribed list to `into`. A list that can't be read is left out and logged; the
+ * Adds the members of every subscribed list to `into`. A list that can't be read, or isn't read within
+ * FOREGROUND_WAIT_MS, is left out of this request (its read goes on and serves the next one) and logged; the
  * account's other lists and single mutes and blocks still apply.
  */
 export async function addSubscribedListMembers(
@@ -106,20 +143,35 @@ export async function addSubscribedListMembers(
   readList: (subscription: ListSubscription) => Promise<string[]>,
   cache: ListMemberCache,
   log: Pick<Console, 'warn'> = console,
+  waitMs = FOREGROUND_WAIT_MS,
 ): Promise<void> {
   if (subscriptions.length > MAX_APPLIED_LISTS) {
     log.warn('[Moderation lists] Too many subscribed lists, applying the first', { lists: subscriptions.length, applied: MAX_APPLIED_LISTS })
   }
   const queue = subscriptions.slice(0, MAX_APPLIED_LISTS)
+  let open = true
+  let late = 0
   const worker = async () => {
     for (let next = queue.shift(); next; next = queue.shift()) {
       const subscription = next
       try {
-        for (const key of await cache.members(scope, subscription.list, () => readList(subscription))) into.add(key)
+        const keys = await cache.members(scope, subscription.list, () => readList(subscription))
+        if (!open) {
+          late += 1
+          continue
+        }
+        for (const key of keys) into.add(key)
       } catch (error) {
-        log.warn('[Moderation lists] Members unavailable', { protocol: subscription.protocol, error: String(error) })
+        if (open) log.warn('[Moderation lists] Members unavailable', { protocol: subscription.protocol, error: String(error) })
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, waitMs) })
+  await Promise.race([Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker)), deadline])
+  open = false
+  clearTimeout(timer)
+  if (queue.length > 0 || late > 0) {
+    log.warn('[Moderation lists] Some lists were still being read, left out of this request', { waiting: queue.length })
+  }
 }
