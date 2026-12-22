@@ -656,14 +656,17 @@ export function isAddressOnlyName(name: string, actorId: string) {
  */
 async function nameRepostActors(repostGroups: Map<string, RepostGroup>) {
   const shown = [...repostGroups.values()].flatMap(group => group.actors)
-  const ids = [...new Set(shown.filter(actor => isAddressOnlyName(actor.displayName, actor.actorId)).map(actor => actor.actorId))]
+  // Reposters missing a real name or a picture; a name that is more than an address is never replaced.
+  const ids = [...new Set(shown
+    .filter(actor => isAddressOnlyName(actor.displayName, actor.actorId) || !actor.avatar)
+    .map(actor => actor.actorId))]
   if (ids.length === 0) return
 
   const names = new Map<string, { name?: string | null; avatar?: string | null }>()
   const dids = ids.filter(id => id.startsWith('did:'))
   const actorUris = ids.filter(id => /^https?:\/\//i.test(id))
   try {
-    const [identities, cachedActors, remoteAuthors] = await Promise.all([
+    const [identities, cachedActors] = await Promise.all([
       dids.length === 0 ? [] : db
         .select({ id: atIdentities.did, name: atIdentities.displayName, handle: atIdentities.handle, avatar: atIdentities.avatarUrl })
         .from(atIdentities)
@@ -672,20 +675,25 @@ async function nameRepostActors(repostGroups: Map<string, RepostGroup>) {
         .select({ id: apActorCache.actorUri, name: apActorCache.displayName, handle: apActorCache.preferredUsername, avatar: apActorCache.avatarUrl })
         .from(apActorCache)
         .where(inArray(apActorCache.actorUri, actorUris)),
-      actorUris.length === 0 ? [] : db.execute(sql`
-        SELECT DISTINCT ON (author_web_id) author_web_id AS id, author_name AS name
-        FROM ap_remote_posts
-        WHERE author_web_id = ANY(${sqlTextArray(actorUris)})
-        ORDER BY author_web_id, created_at DESC
-      `),
     ])
     for (const row of identities) names.set(row.id, { name: row.name || row.handle, avatar: row.avatar })
     for (const row of cachedActors) names.set(row.id, { name: row.name || row.handle, avatar: row.avatar })
-    const remoteRows = Array.isArray(remoteAuthors) ? remoteAuthors : ((remoteAuthors as { rows?: unknown[] }).rows ?? [])
-    for (const row of remoteRows as Array<{ id?: string; name?: string }>) {
-      if (!row.id) continue
-      const known = names.get(row.id)
-      if (!known?.name) names.set(row.id, { name: row.name, avatar: known?.avatar })
+
+    // Fediverse reposters the actor cache can't name, and only those whose shown name is still an address: the
+    // author name on the latest post Memory has from them (indexed by author and time).
+    const unnamed = actorUris.filter(id => !names.get(id)?.name &&
+      shown.some(actor => actor.actorId === id && isAddressOnlyName(actor.displayName, actor.actorId)))
+    if (unnamed.length > 0) {
+      const remoteAuthors = await db.execute(sql`
+        SELECT DISTINCT ON (author_web_id) author_web_id AS id, author_name AS name
+        FROM ap_remote_posts
+        WHERE author_web_id = ANY(${sqlTextArray(unnamed)})
+        ORDER BY author_web_id, created_at DESC
+      `)
+      const remoteRows = Array.isArray(remoteAuthors) ? remoteAuthors : ((remoteAuthors as { rows?: unknown[] }).rows ?? [])
+      for (const row of remoteRows as Array<{ id?: string; name?: string }>) {
+        if (row.id) names.set(row.id, { name: row.name, avatar: names.get(row.id)?.avatar })
+      }
     }
   } catch (error) {
     // Names are a nicety: the reposts still show, with the address Paper can shorten.
@@ -695,7 +703,9 @@ async function nameRepostActors(repostGroups: Map<string, RepostGroup>) {
 
   for (const actor of shown) {
     const found = names.get(actor.actorId)
-    if (found?.name && !isAddressOnlyName(found.name, actor.actorId)) actor.displayName = found.name
+    if (found?.name && isAddressOnlyName(actor.displayName, actor.actorId) && !isAddressOnlyName(found.name, actor.actorId)) {
+      actor.displayName = found.name
+    }
     if (found?.avatar && !actor.avatar) actor.avatar = found.avatar
   }
 }
