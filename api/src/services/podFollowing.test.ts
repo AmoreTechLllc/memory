@@ -1,0 +1,62 @@
+import { afterAll, describe, expect, test } from 'bun:test'
+import { forgetPodFollowing, podFollowCounts, podFollowedActorIds } from './podFollowing'
+
+let origin = ''
+let followingReads = 0
+const pod = Bun.serve({
+  port: 0,
+  fetch(request) {
+    const url = new URL(request.url)
+    if (request.headers.get('authorization') !== 'Bearer pod-session') return new Response('no', { status: 401 })
+    if (url.pathname === '/alice') {
+      return Response.json({ id: `${origin}/alice`, type: 'Person', following: `${origin}/alice/following`, followers: { id: `${origin}/alice/followers` } })
+    }
+    if (url.pathname === '/alice/following' && !url.search) {
+      followingReads++
+      return Response.json({ id: `${origin}/alice/following`, type: 'OrderedCollection', totalItems: 3, first: `${origin}/alice/following?page=1` })
+    }
+    if (url.pathname === '/alice/followers') return Response.json({ id: `${origin}/alice/followers`, type: 'OrderedCollection', totalItems: 7 })
+    if (url.search === '?page=1') {
+      return Response.json({ type: 'OrderedCollectionPage', orderedItems: ['https://flipboard.example/users/damon_', { id: 'https://masto.example/users/kim' }], next: `${origin}/alice/following?page=2` })
+    }
+    if (url.search === '?page=2') return Response.json({ type: 'OrderedCollectionPage', orderedItems: ['https://bsky.brid.example/ap/did:plc:abc'] })
+    return new Response('not found', { status: 404 })
+  },
+})
+origin = `http://127.0.0.1:${pod.port}`
+const user = (token = 'pod-session') => ({ token, getWebId: () => `${origin}/alice` })
+
+afterAll(() => pod.stop(true))
+
+describe('podFollowedActorIds', () => {
+  test('reads every page of the Pod following collection and caches it', async () => {
+    const ids = await podFollowedActorIds(user())
+    expect([...ids].sort()).toEqual([
+      'https://bsky.brid.example/ap/did:plc:abc',
+      'https://flipboard.example/users/damon_',
+      'https://masto.example/users/kim',
+    ])
+    const before = followingReads
+    await podFollowedActorIds(user())
+    expect(followingReads).toBe(before)
+    forgetPodFollowing(`${origin}/alice`)
+    await podFollowedActorIds(user())
+    expect(followingReads).toBe(before + 1)
+  })
+
+  test('answers empty when the Pod refuses, without throwing', async () => {
+    forgetPodFollowing(`${origin}/alice`)
+    expect((await podFollowedActorIds(user('wrong'))).size).toBe(0)
+    forgetPodFollowing(`${origin}/alice`)
+  })
+
+  test('answers empty with no session', async () => {
+    expect((await podFollowedActorIds({ token: null, getWebId: () => `${origin}/alice` })).size).toBe(0)
+  })
+})
+
+describe('podFollowCounts', () => {
+  test('reads the totals of the Pod collections', async () => {
+    expect(await podFollowCounts(user())).toEqual({ followers: 7, following: 3 })
+  })
+})

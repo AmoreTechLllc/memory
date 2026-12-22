@@ -14,6 +14,7 @@ export async function readOwnCollectionItemUris(
   token: string,
   collectionUri: string,
   max: number,
+  maxPages = MAX_PAGES,
 ): Promise<string[]> {
   const ownPrefix = `${String(user.webId).replace(/\/$/, '')}/`
   const read = async (uri: string) => {
@@ -39,7 +40,7 @@ export async function readOwnCollectionItemUris(
   const collection = await read(collectionUri)
   add(itemsOf(collection))
   let next: unknown = collection.first
-  for (let pages = 0; uris.length < max && next && pages < MAX_PAGES; pages++) {
+  for (let pages = 0; uris.length < max && next && pages < maxPages; pages++) {
     const page = typeof next === 'string' ? await read(next) : (next as Record<string, unknown>)
     // An embedded page with no items is only a link to the real page.
     const items = itemsOf(page)
