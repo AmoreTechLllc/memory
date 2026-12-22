@@ -21,7 +21,6 @@ const oidcClientPlugin = new Elysia({ prefix: '/oauth' }).get('/client.json', ({
   const apiUrl = (process.env.API_URL || `http://localhost:${process.env.API_PORT || 8794}`).replace(/\/$/, '')
 
   set.headers['Content-Type'] = 'application/ld+json'
-  set.headers['Access-Control-Allow-Origin'] = '*'
   set.headers['Cache-Control'] = 'public, max-age=3600'
 
   return buildOidcClientDocument(`${apiUrl}/oauth/client.json`)
