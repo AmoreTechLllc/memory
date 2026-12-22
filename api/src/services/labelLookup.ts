@@ -10,6 +10,7 @@
  * page usually has them.
  */
 import type { AppliedLabel, LabelDefinition, LabelDefinitions } from './moderationDecision'
+import { isLabelIdentifier } from './labelSyntax'
 
 export const MAX_SUBJECTS_PER_CALL = 100
 /** At most this many subjects per page; the rest are read on a later page. */
@@ -54,7 +55,7 @@ function appliedLabelsOf(raw: unknown, labelers: ReadonlySet<string> | null): Ap
   for (const item of raw) {
     const label = item && typeof item === 'object' ? item as Record<string, unknown> : null
     if (!label || typeof label.src !== 'string' || typeof label.val !== 'string') continue
-    if (!DID.test(label.src) || !/^[a-z!][a-z0-9-]{0,127}$/.test(label.val)) continue
+    if (!DID.test(label.src) || !isLabelIdentifier(label.val)) continue
     // Only the labelers asked: an answer can't add a labeler the viewer doesn't follow.
     if (labelers && !labelers.has(label.src)) continue
     if (typeof label.exp === 'string' && Date.parse(label.exp) <= Date.now()) continue
@@ -138,7 +139,8 @@ export async function queryLabels(
 
 function definitionOf(raw: unknown): LabelDefinition | null {
   const entry = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null
-  if (!entry || typeof entry.identifier !== 'string' || !/^[a-z][a-z0-9-]{0,127}$/.test(entry.identifier)) return null
+  // Labelers can't define the system values ("!" ones): those keep Bluesky's global definitions.
+  if (!entry || !isLabelIdentifier(entry.identifier) || entry.identifier.startsWith('!')) return null
   const severity = entry.severity === 'alert' || entry.severity === 'inform' || entry.severity === 'none' ? entry.severity : null
   const blurs = entry.blurs === 'content' || entry.blurs === 'media' || entry.blurs === 'none' ? entry.blurs : null
   if (!severity || !blurs) return null

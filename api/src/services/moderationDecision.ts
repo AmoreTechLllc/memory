@@ -84,12 +84,25 @@ export type ModerationReason = {
 export type ModerationDecision = {
   action: ModerationAction
   reasons: ModerationReason[]
-  /** An adult-only label while adult content is off: the cover or blur can't be opened (turned on on the Pod's website). */
+  /**
+   * An adult-only label while adult content is off covers or blurs something on the post (turned on only on the
+   * Pod's website). Taken from every reason, not only the strongest.
+   */
   adultLocked?: boolean
-  /** The cover or blur can't be opened (a system label such as !hide, or adultLocked). */
+  /**
+   * Something the post is covered or blurred by can't be opened (a system label such as !hide, or adultLocked).
+   * Taken from every reason that covers or blurs, so a weaker locked reason (adult media) still locks under a
+   * stronger unlocked one (a content warning). Without mediaLocked: nothing on the post opens.
+   */
   noOverride?: boolean
   /** With a cover: the media stays blurred once the cover is opened (Mastodon's sensitive media under a warning). */
   blurMedia?: boolean
+  /**
+   * With a cover, blurMedia and noOverride: only the media is locked. The cover (a content warning or a keyword
+   * filter) opens to show the text, and the media stays blurred and can't be revealed (adult media under a
+   * content warning while adult content is off).
+   */
+  mediaLocked?: boolean
   /** Some labelers could not be read for this post: labels may be missing. */
   labelsUnavailable?: boolean
 }
@@ -239,10 +252,18 @@ function combine(causes: Cause[], labelsUnavailable: boolean | undefined, isOwn:
     action,
     reasons: sorted.map(({ locked: _locked, noOverride: _noOverride, ...reason }) => reason),
   }
-  const strongest = sorted.filter(cause => cause.action === action)
-  if (!isOwn && strongest.some(cause => cause.locked)) decision.adultLocked = true
-  if (!isOwn && strongest.some(cause => cause.noOverride)) decision.noOverride = true
-  if (action === 'cover' && sorted.some(cause => cause.action === 'blur-media')) decision.blurMedia = true
+  // Locks come from every reason that covers or blurs, not only the strongest: an ordinary content warning or
+  // keyword cover over locked adult media must never make that media revealable. (A locked inform-only reason,
+  // such as an adult label on the author's account, covers nothing, so it locks nothing.)
+  const locking = isOwn ? [] : sorted.filter(cause => RANK[cause.action] >= RANK['blur-media'])
+  if (locking.some(cause => cause.locked)) decision.adultLocked = true
+  if (locking.some(cause => cause.noOverride)) decision.noOverride = true
+  if (action === 'cover' && sorted.some(cause => cause.action === 'blur-media')) {
+    decision.blurMedia = true
+    const coverLocked = locking.some(cause => cause.action === 'cover' && cause.noOverride)
+    const mediaLocked = locking.some(cause => cause.action === 'blur-media' && cause.noOverride)
+    if (mediaLocked && !coverLocked) decision.mediaLocked = true
+  }
   if (labelsUnavailable) decision.labelsUnavailable = true
   return decision
 }

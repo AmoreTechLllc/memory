@@ -48,6 +48,17 @@ describe('Pod label settings', () => {
     expect(parseLabelSettings({ data: { nothing: true } })).toBeNull()
   })
 
+  it('keeps saved settings for label values with digits, the same syntax labels are read with', () => {
+    const parsed = parseLabelSettings({ data: { labels: [
+      { labeler: null, label: 'test2', visibility: 'warn' },
+      { labeler: null, label: 'rule-34b', visibility: 'hide' },
+      { labeler: null, label: '!hide', visibility: 'ignore' },
+      { labeler: null, label: '2fast', visibility: 'hide' },
+      { labeler: null, label: 'a_b', visibility: 'hide' },
+    ] } })
+    expect(parsed?.labels.map(pref => pref.label)).toEqual(['test2', 'rule-34b', '!hide'])
+  })
+
   it('asks the enabled labelers, or the sidecar defaults when there are none', () => {
     expect(labelersToQuery(parseLabelSettings(podAnswer))).toEqual(['did:plc:ar7c4by46qjdydhdevvrndac'])
     expect(labelersToQuery(null)).toBeNull()

@@ -19,6 +19,7 @@ import {
   type SensitiveMediaSetting,
   type SubscribedLabeler,
 } from './moderationDecision'
+import { isLabelIdentifier } from './labelSyntax'
 
 export const LABELS_PATH = '/api/dashboard/apps/moderation/labels'
 export const ADULT_CONTENT_WEB_ONLY = 'ADULT_CONTENT_WEB_ONLY'
@@ -31,7 +32,6 @@ export const SETTINGS_WAIT_MS = 1500
 const REQUEST_TIMEOUT_MS = 5000
 
 const DID = /^did:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-]$/
-const LABEL_VALUE = /^[a-z!][a-z-]{0,127}$/
 const VISIBILITIES: ReadonlySet<string> = new Set(['ignore', 'warn', 'hide'])
 const SENSITIVE: ReadonlySet<string> = new Set(['hide', 'warn', 'off'])
 
@@ -50,7 +50,7 @@ export function parseLabelSettings(payload: unknown): LabelSettings | null {
   const labels: LabelPreference[] = []
   for (const raw of Array.isArray(data.labels) ? data.labels : []) {
     const entry = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null
-    if (!entry || typeof entry.label !== 'string' || !LABEL_VALUE.test(entry.label)) continue
+    if (!entry || typeof entry.label !== 'string' || !isLabelIdentifier(entry.label)) continue
     if (typeof entry.visibility !== 'string' || !VISIBILITIES.has(entry.visibility)) continue
     const labeler = typeof entry.labeler === 'string' && DID.test(entry.labeler) ? entry.labeler : null
     labels.push({ labeler, label: entry.label, visibility: entry.visibility as LabelVisibility })

@@ -2546,6 +2546,7 @@ export const moderationDecisionSchema = t.Object({
   adultLocked: t.Optional(t.Boolean()),
   noOverride: t.Optional(t.Boolean()),
   blurMedia: t.Optional(t.Boolean()),
+  mediaLocked: t.Optional(t.Boolean()),
   labelsUnavailable: t.Optional(t.Boolean()),
 })
 

@@ -7,6 +7,7 @@
  * The sidecar carries the same three on canonical intents (content.contentSafety). This is never a moderation
  * decision: labelers' labels and the viewer's settings are applied when a post is shown (moderationDecision.ts).
  */
+import { isLabelIdentifier } from './labelSyntax'
 
 export type ContentSafety = {
   /** The author marked the post (or its media) sensitive. */
@@ -20,7 +21,6 @@ export type ContentSafety = {
 export const NO_CONTENT_SAFETY: ContentSafety = Object.freeze({ sensitive: false, contentWarning: null, selfLabels: [] }) as ContentSafety
 
 const MAX_SELF_LABELS = 32
-const SELF_LABEL_VALUE = /^[a-z0-9!][a-z0-9-]{0,127}$/
 export const MAX_CONTENT_WARNING = 2048
 
 function truthyFlag(value: unknown): boolean | null {
@@ -37,7 +37,7 @@ export function normalizeSelfLabels(values: unknown): string[] {
   for (const value of values) {
     if (typeof value !== 'string') continue
     const label = value.trim().toLowerCase()
-    if (SELF_LABEL_VALUE.test(label) && !out.includes(label)) out.push(label)
+    if (isLabelIdentifier(label) && !out.includes(label)) out.push(label)
     if (out.length >= MAX_SELF_LABELS) break
   }
   return out

@@ -142,6 +142,43 @@ describe('decidePost: labelers', () => {
   })
 })
 
+describe('decidePost: locks under a stronger cover', () => {
+  const porn = { hasMedia: true, contentSafety: safety({ selfLabels: ['porn'], contentWarning: 'cw' }) }
+
+  it('adult media under a content warning: the warning opens to the text, the media stays blurred and locked', () => {
+    const decision = decidePost(porn, settings(), null, 'view')
+    expect(decision).toMatchObject({ action: 'cover', blurMedia: true, mediaLocked: true, adultLocked: true, noOverride: true })
+    expect(decision.reasons.map(reason => reason.kind)).toEqual(['content-warning', 'self-label'])
+  })
+
+  it('adult media under a warn keyword filter, and under a labeler\'s label, keeps the media locked too', () => {
+    const keyword = decidePost({ hasMedia: true, contentSafety: safety(), postLabels: [{ src: BSKY, val: 'sexual' }], keyword: { action: 'warn', title: 'Politics' } }, settings(), null, 'view')
+    expect(keyword).toMatchObject({ action: 'cover', blurMedia: true, mediaLocked: true, adultLocked: true, noOverride: true })
+  })
+
+  it('a locked cover locks everything: no mediaLocked, so nothing on the post opens', () => {
+    const decision = decidePost({ hasMedia: true, contentSafety: safety({ contentWarning: 'cw' }), postLabels: [{ src: BSKY, val: '!hide' }, { src: BSKY, val: 'porn' }] }, settings(), null, 'view')
+    expect(decision).toMatchObject({ action: 'cover', blurMedia: true, noOverride: true, adultLocked: true })
+    expect(decision.mediaLocked).toBeUndefined()
+  })
+
+  it('nothing is locked with adult content on, or on the viewer\'s own post', () => {
+    for (const decision of [decidePost(porn, settings({ adultContentEnabled: true }), null, 'view'), decidePost({ ...porn, isOwn: true }, settings(), null, 'view')]) {
+      expect(decision).toMatchObject({ action: 'cover', blurMedia: true })
+      expect(decision.mediaLocked).toBeUndefined()
+      expect(decision.noOverride).toBeUndefined()
+      expect(decision.adultLocked).toBeUndefined()
+    }
+  })
+
+  it('an ordinary warning over ordinary sensitive media stays openable', () => {
+    const decision = decidePost({ hasMedia: true, contentSafety: safety({ sensitive: true, contentWarning: 'cw' }) }, settings(), null, 'view')
+    expect(decision).toMatchObject({ action: 'cover', blurMedia: true })
+    expect(decision.mediaLocked).toBeUndefined()
+    expect(decision.noOverride).toBeUndefined()
+  })
+})
+
 describe('decidePost: what the author said', () => {
   it('honours self-labels as Bluesky does: adult ones hide while adult content is off', () => {
     const input = { hasMedia: true, contentSafety: safety({ sensitive: true, selfLabels: ['graphic-media'] }) }
