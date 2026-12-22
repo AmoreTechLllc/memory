@@ -194,7 +194,9 @@ async function ownPostTexts(uris: string[]): Promise<Map<string, string>> {
     at.length ? db.select({ uri: atPosts.atUri, text: atPosts.content }).from(atPosts).where(inArray(atPosts.atUri, at)) : Promise.resolve([]),
   ])
   const texts = new Map<string, string>()
-  for (const row of [...local, ...bluesky]) if (row.uri && row.text) texts.set(row.uri, plainText(row.text).slice(0, 280))
+  // Memory's own posts are kept as HTML; ATProto text is plain text, kept as written.
+  for (const row of local) if (row.uri && row.text) texts.set(row.uri, plainText(row.text).slice(0, 280))
+  for (const row of bluesky) if (row.uri && row.text) texts.set(row.uri, row.text.replace(/\s+/g, ' ').trim().slice(0, 280))
   return texts
 }
 
