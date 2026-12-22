@@ -714,9 +714,9 @@ export async function attachPageLabels(rows: UnifiedFeedRow[], state: ViewerMode
   const subjects: LabelSubject[] = []
   for (const row of rows) {
     if (row.source !== 'atproto' || !row.atUri) continue
-    if (!known?.bySubject.has(row.atUri) && !known?.unavailable.has(row.atUri)) subjects.push({ uri: row.atUri, cid: row.cid ?? null })
+    if (!labelsKnownFor(known, row.atUri)) subjects.push({ uri: row.atUri, cid: row.cid ?? null })
     const did = rowAuthorDid(row)
-    if (did && !known?.bySubject.has(did) && !known?.unavailable.has(did)) subjects.push({ uri: did })
+    if (did && !labelsKnownFor(known, did)) subjects.push({ uri: did })
   }
   if (subjects.length === 0) return
   const labelers = labelersToQuery(state.labelSettings ?? null)
@@ -731,6 +731,50 @@ export async function attachPageLabels(rows: UnifiedFeedRow[], state: ViewerMode
   }
   for (const [uri, labels] of index.bySubject) known.bySubject.set(uri, labels)
   for (const uri of index.unavailable) known.unavailable.add(uri)
+  if (index.checked) {
+    known.checked ??= new Set()
+    for (const uri of index.checked) known.checked.add(uri)
+  }
+}
+
+/** Whether this request already asked about the subject (labelled, unlabelled or unavailable). */
+function labelsKnownFor(known: ViewerModerationState['labelIndex'], uri: string): boolean {
+  return Boolean(known && (known.bySubject.has(uri) || known.unavailable.has(uri) || known.checked?.has(uri)))
+}
+
+/**
+ * At most this many replies per request have their labels read for thread metrics (reply and participant counts,
+ * last activity), newest first: 200 replies are at most 400 subjects (post and author), one label lookup within its
+ * usual wait. Replies past the cap are counted without labeler labels (their author's own flags and the viewer's
+ * blocks, mutes and filters still apply), and the request logs that the metrics' labels were incomplete.
+ */
+export const MAX_METRIC_LABEL_ROWS = 200
+
+/**
+ * Reads the labels of thread-metric replies the page hasn't already looked up, so a reply a labeler hides isn't
+ * counted (the same decision as fetching the replies). Bounded by MAX_METRIC_LABEL_ROWS; fails open like the page's
+ * own lookup. Returns whether some replies were left without a lookup.
+ */
+export async function attachMetricRowLabels(
+  rows: readonly UnifiedFeedRow[],
+  state: ViewerModerationState | null,
+  attach: typeof attachPageLabels = attachPageLabels,
+): Promise<{ labelsIncomplete: boolean }> {
+  if (!state || rows.length === 0) return { labelsIncomplete: false }
+  const known = state.labelIndex
+  const needed = rows.filter(row => {
+    if (row.source !== 'atproto' || !row.atUri) return false
+    const did = rowAuthorDid(row)
+    return !labelsKnownFor(known, row.atUri) || Boolean(did && !labelsKnownFor(known, did))
+  })
+  if (needed.length === 0) return { labelsIncomplete: false }
+  try {
+    await attach(needed.slice(0, MAX_METRIC_LABEL_ROWS), state)
+  } catch (error) {
+    console.warn('[AT Bridge] Thread metric labels unavailable:', error)
+    return { labelsIncomplete: true }
+  }
+  return { labelsIncomplete: needed.length > MAX_METRIC_LABEL_ROWS }
 }
 
 const LABELER_DID = /^did:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-]$/
@@ -1466,8 +1510,15 @@ async function loadViewerThreadMetricsByRootUri(
     )
     .orderBy(desc(unifiedFeedCandidatesView.createdAt), desc(unifiedFeedCandidatesView.id))) as UnifiedFeedRow[]
 
-  // Replies a setting hides aren't counted: their safety and media are read first, in one batch.
-  const { rows: preparedReplyRows } = await prepareRowsForModeration(replyRows)
+  // Replies a setting or a labeler hides aren't counted: their safety, media and labels are read first, at once
+  // (labels only for replies the page hasn't already looked up, at most MAX_METRIC_LABEL_ROWS of them).
+  const [{ rows: preparedReplyRows }, { labelsIncomplete }] = await Promise.all([
+    prepareRowsForModeration(replyRows),
+    attachMetricRowLabels(replyRows, moderationState),
+  ])
+  if (labelsIncomplete) {
+    console.warn('[AT Bridge] Thread metrics counted some replies without labels', { replies: replyRows.length, cap: MAX_METRIC_LABEL_ROWS })
+  }
   const visibleRowsByRootUri = new Map<string, UnifiedFeedRow[]>()
 
   for (const row of preparedReplyRows) {

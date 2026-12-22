@@ -37,6 +37,8 @@ export type LabelIndex = {
   bySubject: Map<string, AppliedLabel[]>
   /** Subjects some labeler could not be read for, or that were not asked in time. */
   unavailable: Set<string>
+  /** Subjects already asked in this request (labelled or not), so a later lookup in the same request skips them. */
+  checked?: Set<string>
   /** Labelers the sidecar read (the viewer's, or its defaults). */
   labelers: string[]
 }
@@ -73,7 +75,7 @@ export async function queryLabels(
   labelers: readonly string[] | null,
   options: { fetchImpl?: FetchLike, waitMs?: number, log?: Pick<Console, 'warn'> } = {},
 ): Promise<LabelIndex> {
-  const index: LabelIndex = { bySubject: new Map(), unavailable: new Set(), labelers: labelers ? [...labelers] : [] }
+  const index: LabelIndex = { bySubject: new Map(), unavailable: new Set(), checked: new Set(), labelers: labelers ? [...labelers] : [] }
   const unique = new Map<string, LabelSubject>()
   for (const subject of subjects) {
     if (!subject?.uri || !isLabelSubject(subject.uri)) continue
@@ -83,6 +85,7 @@ export async function queryLabels(
   const all = [...unique.values()]
   if (all.length === 0) return index
   const asked = all.slice(0, MAX_SUBJECTS_PER_PAGE)
+  for (const subject of asked) index.checked!.add(subject.uri)
   for (const subject of all.slice(MAX_SUBJECTS_PER_PAGE)) index.unavailable.add(subject.uri)
   if (!labelLookupConfigured()) {
     for (const subject of asked) index.unavailable.add(subject.uri)
