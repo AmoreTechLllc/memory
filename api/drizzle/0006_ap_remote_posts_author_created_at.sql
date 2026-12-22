@@ -1,0 +1,1 @@
+CREATE INDEX "ap_remote_posts_author_created_at_idx" ON "ap_remote_posts" USING btree ("author_web_id","created_at");

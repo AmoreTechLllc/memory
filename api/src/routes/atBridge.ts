@@ -644,6 +644,72 @@ function feedRowUri(row: UnifiedFeedRow): string | null {
   return normalizeString(row.atUri) ?? normalizeString(row.objectUri) ?? normalizeString(row.candidateUri)
 }
 
+/** A name that is only the account's address (an actor URL or a DID): something to replace with its real name. */
+export function isAddressOnlyName(name: string, actorId: string) {
+  return !name || name === actorId || /^https?:\/\//i.test(name) || name.startsWith('did:')
+}
+
+/**
+ * Gives the reposters shown on a repost their names and pictures from what Memory already holds: ATProto
+ * identities, the fediverse actors it has cached, and else the latest post it has from that account. A repost record
+ * often carries only the reposter's address, and Paper would otherwise show that address as the name.
+ */
+async function nameRepostActors(repostGroups: Map<string, RepostGroup>) {
+  const shown = [...repostGroups.values()].flatMap(group => group.actors)
+  // Reposters missing a real name or a picture; a name that is more than an address is never replaced.
+  const ids = [...new Set(shown
+    .filter(actor => isAddressOnlyName(actor.displayName, actor.actorId) || !actor.avatar)
+    .map(actor => actor.actorId))]
+  if (ids.length === 0) return
+
+  const names = new Map<string, { name?: string | null; avatar?: string | null }>()
+  const dids = ids.filter(id => id.startsWith('did:'))
+  const actorUris = ids.filter(id => /^https?:\/\//i.test(id))
+  try {
+    const [identities, cachedActors] = await Promise.all([
+      dids.length === 0 ? [] : db
+        .select({ id: atIdentities.did, name: atIdentities.displayName, handle: atIdentities.handle, avatar: atIdentities.avatarUrl })
+        .from(atIdentities)
+        .where(inArray(atIdentities.did, dids)),
+      actorUris.length === 0 ? [] : db
+        .select({ id: apActorCache.actorUri, name: apActorCache.displayName, handle: apActorCache.preferredUsername, avatar: apActorCache.avatarUrl })
+        .from(apActorCache)
+        .where(inArray(apActorCache.actorUri, actorUris)),
+    ])
+    for (const row of identities) names.set(row.id, { name: row.name || row.handle, avatar: row.avatar })
+    for (const row of cachedActors) names.set(row.id, { name: row.name || row.handle, avatar: row.avatar })
+
+    // Fediverse reposters the actor cache can't name, and only those whose shown name is still an address: the
+    // author name on the latest post Memory has from them (indexed by author and time).
+    const unnamed = actorUris.filter(id => !names.get(id)?.name &&
+      shown.some(actor => actor.actorId === id && isAddressOnlyName(actor.displayName, actor.actorId)))
+    if (unnamed.length > 0) {
+      const remoteAuthors = await db.execute(sql`
+        SELECT DISTINCT ON (author_web_id) author_web_id AS id, author_name AS name
+        FROM ap_remote_posts
+        WHERE author_web_id = ANY(${sqlTextArray(unnamed)})
+        ORDER BY author_web_id, created_at DESC
+      `)
+      const remoteRows = Array.isArray(remoteAuthors) ? remoteAuthors : ((remoteAuthors as { rows?: unknown[] }).rows ?? [])
+      for (const row of remoteRows as Array<{ id?: string; name?: string }>) {
+        if (row.id) names.set(row.id, { name: row.name, avatar: names.get(row.id)?.avatar })
+      }
+    }
+  } catch (error) {
+    // Names are a nicety: the reposts still show, with the address Paper can shorten.
+    console.warn('[AT Bridge] could not name reposters:', error instanceof Error ? error.message : error)
+    return
+  }
+
+  for (const actor of shown) {
+    const found = names.get(actor.actorId)
+    if (found?.name && isAddressOnlyName(actor.displayName, actor.actorId) && !isAddressOnlyName(found.name, actor.actorId)) {
+      actor.displayName = found.name
+    }
+    if (found?.avatar && !actor.avatar) actor.avatar = found.avatar
+  }
+}
+
 function applyRepostGroupToRow(row: UnifiedFeedRow, repostGroup: RepostGroup): UnifiedFeedRow {
   return {
     ...row,
@@ -731,6 +797,7 @@ async function loadRepostCandidateRows(params: {
 
   const repostGroups = groupRepostsBySubject(boostRecords as RepostRecordInput[], viewerIds)
   if (repostGroups.size === 0) return []
+  await nameRepostActors(repostGroups)
 
   const subjectUris = [...repostGroups.keys()]
   const atSubjects = subjectUris.filter(uri => uri.startsWith('at://'))

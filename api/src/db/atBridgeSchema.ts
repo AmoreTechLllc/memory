@@ -276,7 +276,10 @@ export const apRemotePosts = table('ap_remote_posts', {
   originRepostCount: integer('origin_repost_count'),
   originReplyCount: integer('origin_reply_count'),
   originCountsAt: timestamp('origin_counts_at', { withTimezone: true }),
-})
+}, t => [
+  // A fediverse account's latest post: the name Memory shows for a reposter it has no cached profile for.
+  index('ap_remote_posts_author_created_at_idx').on(t.authorWebId, t.createdAt),
+])
 
 // ---------------------------------------------------------------------------
 // AP Actor Cache (remote ActivityPub actor profile data)

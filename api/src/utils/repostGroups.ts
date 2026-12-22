@@ -17,6 +17,8 @@ export interface RepostRecordInput {
 export interface RepostActor {
   actorId: string
   displayName: string
+  /** The reposter's profile picture, where Memory knows it. */
+  avatar?: string | null
   sourceProtocol: 'activitypub' | 'atproto' | 'canonical'
   boostedAt: Date
   repostUri: string
