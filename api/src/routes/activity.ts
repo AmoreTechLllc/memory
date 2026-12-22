@@ -14,7 +14,7 @@ import {
   unsubscribePush,
 } from '../services/PodPush'
 import setupPlugin from './setup'
-import { openActivityStream, PodStreamLoginRequired, PodStreamUnavailable } from '../services/PodStream'
+import { openActivityStream, PodStreamLoginRequired, PodStreamTooMany, PodStreamUnavailable } from '../services/PodStream'
 import { signedIn } from './elysiaCompat'
 
 // What the Pod answered that an app can act on; anything else is the provider being unavailable (502).
@@ -90,6 +90,10 @@ const activityPlugin = new Elysia({ name: 'activity' })
       if (error instanceof PodStreamLoginRequired) {
         set.status = 401
         return apiError('POD_SESSION_EXPIRED', translate(locale, 'notifications.streamLogin'))
+      }
+      if (error instanceof PodStreamTooMany) {
+        set.status = 429
+        return apiError('TOO_MANY_STREAMS', translate(locale, 'notifications.streamUnavailable'))
       }
       if (error instanceof PodStreamUnavailable) {
         console.warn('[activity] live stream unavailable', error.message)

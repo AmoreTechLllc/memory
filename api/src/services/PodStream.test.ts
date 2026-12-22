@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { frameMeansChange, openActivityStream, PodStreamLoginRequired, ticketCookie } from './PodStream'
+import { frameMeansChange, openActivityStream, PodStreamLoginRequired, PodStreamTooMany, ticketCookie } from './PodStream'
 
 describe('the live stream from the sidecar', () => {
   test('the ticket comes from Set-Cookie, and nothing else is taken from it', () => {
@@ -25,7 +25,11 @@ describe('the live stream from the sidecar', () => {
         const url = new URL(req.url)
         const auth = req.headers.get('authorization')
         seen.push({ path: url.pathname, auth, cookie: req.headers.get('cookie'), body: req.method === 'POST' ? await req.text() : undefined })
-        if (auth !== 'Bearer pod-token') return new Response('{}', { status: 401 })
+        if (auth !== 'Bearer pod-token' && auth !== 'Bearer held') return new Response('{}', { status: 401 })
+        if (url.pathname === '/streaming/stream' && auth === 'Bearer held') {
+          // Stays open, as a real stream does.
+          return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(': open\n\n')) } }), { headers: { 'Content-Type': 'text/event-stream' } })
+        }
         if (url.pathname === '/streaming/control') {
           return new Response('{}', { status: 201, headers: { 'Set-Cookie': 'ap_stream_ticket=T1; Path=/streaming; HttpOnly' } })
         }
@@ -44,7 +48,7 @@ describe('the live stream from the sidecar', () => {
   afterAll(() => server.stop(true))
 
   test('opens with the account token, subscribes to notifications, and passes on only that something changed', async () => {
-    const stream = await openActivityStream({ token: 'pod-token' } as any, new AbortController().signal)
+    const stream = await openActivityStream({ token: 'pod-token', userId: 1 } as any, new AbortController().signal)
     const text = await new Response(stream).text()
     expect(text).toContain('event: activity\ndata: {}')
     expect(text).not.toContain('muted')
@@ -52,7 +56,23 @@ describe('the live stream from the sidecar', () => {
     expect(seen.filter(s => s.path === '/streaming/stream')[0]?.cookie).toBe('ap_stream_ticket=T1')
   })
 
+  test('an account holds at most six streams, and a closed one makes room', async () => {
+    const aborts = Array.from({ length: 6 }, () => new AbortController())
+    const streams = await Promise.all(aborts.map(a => openActivityStream({ token: 'held', userId: 3 } as any, a.signal)))
+    await expect(openActivityStream({ token: 'held', userId: 3 } as any, new AbortController().signal)).rejects.toBeInstanceOf(PodStreamTooMany)
+    await streams[0].cancel()
+    const again = await openActivityStream({ token: 'held', userId: 3 } as any, new AbortController().signal)
+    await again.cancel()
+    for (const s of streams.slice(1)) await s.cancel()
+  })
+
+  test('a failed setup gives its place back', async () => {
+    for (let i = 0; i < 8; i += 1) {
+      await expect(openActivityStream({ token: 'stale', userId: 4 } as any, new AbortController().signal)).rejects.toBeInstanceOf(PodStreamLoginRequired)
+    }
+  })
+
   test('a token the Pod refuses asks for a new sign-in', async () => {
-    await expect(openActivityStream({ token: 'stale' } as any, new AbortController().signal)).rejects.toBeInstanceOf(PodStreamLoginRequired)
+    await expect(openActivityStream({ token: 'stale', userId: 2 } as any, new AbortController().signal)).rejects.toBeInstanceOf(PodStreamLoginRequired)
   })
 })

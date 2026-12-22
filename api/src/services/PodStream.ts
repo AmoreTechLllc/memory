@@ -21,6 +21,9 @@ const PING_MS = 25_000
 /** A frame past this is not one of the sidecar's: the stream is dropped rather than buffered without end. */
 const MAX_FRAME_BYTES = 256 * 1024
 const TOPICS = ['notifications']
+/** Open streams per account here (tabs and devices); one more is refused until one closes. */
+const MAX_STREAMS_PER_ACCOUNT = 6
+const openStreams = new Map<number, number>()
 
 export class PodStreamUnavailable extends Error {
   constructor(message: string) {
@@ -30,6 +33,14 @@ export class PodStreamUnavailable extends Error {
 }
 
 /** The sidecar refused the account's token (401): the account signs in to its Pod again. */
+/** The account already holds MAX_STREAMS_PER_ACCOUNT streams here. */
+export class PodStreamTooMany extends Error {
+  constructor() {
+    super('Too many live streams are open for this account')
+    this.name = 'PodStreamTooMany'
+  }
+}
+
 export class PodStreamLoginRequired extends Error {
   constructor() {
     super('The Pod did not accept the account token for its live stream')
@@ -81,10 +92,33 @@ export async function openActivityStream(user: User, abort: AbortSignal): Promis
   const base = sidecarBaseUrl()
   if (!base) throw new PodStreamUnavailable('No FEDIFY_SIDECAR_URL')
   if (!user.token) throw new PodStreamLoginRequired()
+  const account = Number(user.userId)
+  const held = openStreams.get(account) ?? 0
+  if (held >= MAX_STREAMS_PER_ACCOUNT) throw new PodStreamTooMany()
+  // Counted from here, so streams being set up count too; given back once if setting up fails or when it closes.
+  openStreams.set(account, held + 1)
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    const now = (openStreams.get(account) ?? 1) - 1
+    if (now <= 0) openStreams.delete(account)
+    else openStreams.set(account, now)
+  }
+  try {
+    return await openCounted(user, abort, base, release)
+  } catch (error) {
+    release()
+    throw error
+  }
+}
+
+async function openCounted(user: User, abort: AbortSignal, base: string, release: () => void): Promise<ReadableStream<Uint8Array>> {
   const auth = { Authorization: `Bearer ${user.token}` }
 
   const control = await step(`${base}/streaming/control`, { method: 'POST', headers: { ...auth, Accept: 'application/json' } })
-  const cookie = ticketCookie(control.headers.get('set-cookie'))
+  const setCookies = typeof control.headers.getSetCookie === 'function' ? control.headers.getSetCookie() : []
+  const cookie = setCookies.map(value => ticketCookie(value)).find(Boolean) ?? ticketCookie(control.headers.get('set-cookie'))
   await control.body?.cancel().catch(() => undefined)
   if (!cookie) throw new PodStreamUnavailable('The live stream gave no ticket')
 
@@ -129,6 +163,7 @@ export async function openActivityStream(user: User, abort: AbortSignal): Promis
       const close = () => {
         if (closed) return
         closed = true
+        release()
         clearInterval(ping)
         reader.cancel().catch(() => undefined)
         try { controller.close() } catch { /* already closed */ }
@@ -164,6 +199,7 @@ export async function openActivityStream(user: User, abort: AbortSignal): Promis
       })()
     },
     cancel() {
+      if (!closed) release()
       closed = true
       clearInterval(ping)
       reader.cancel().catch(() => undefined)
