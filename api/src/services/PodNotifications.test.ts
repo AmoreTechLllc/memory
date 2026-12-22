@@ -102,6 +102,16 @@ describe('activity from the Pod’s notification list', () => {
     expect(calls.find(c => c.path.startsWith('/api/notifications/grouped'))?.path).toBe('/api/notifications/grouped?limit=30&max_id=60')
   })
 
+  it('a filter that matches hashtags only reads the hashtags in the notification’s text', async () => {
+    filters = [{ action: 'hide', terms: ['spoilers'], contexts: ['notifications'], scope: 'tags' }]
+    groups = [
+      group({ group_key: 'reply:t', type: 'reply', status: { uri: 'u1', excerpt: 'Please avoid #Spoilers here' } }),
+      group({ group_key: 'reply:w', type: 'reply', status: { uri: 'u2', excerpt: 'No spoilers, only words' } }),
+    ]
+    const { items } = await listActivity(account(), null, lookups)
+    expect(items.map(i => i.id)).toEqual(['reply:w'])
+  })
+
   it('counts unread after the marker, without direct messages or hidden replies', async () => {
     marker = '40'
     filters = [{ action: 'hide', terms: ['spoilers'], contexts: ['notifications'] }]

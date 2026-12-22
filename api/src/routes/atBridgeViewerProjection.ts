@@ -1,3 +1,4 @@
+import { extractHashtagsFromText } from '../utils/hashtags'
 import { NO_CONTENT_SAFETY, type ContentSafety } from '../services/contentSafety'
 import {
   DEFAULT_LABEL_SETTINGS,
@@ -237,7 +238,9 @@ export function notificationFilterMatch(
   filters: ViewerModerationFilter[],
 ): { action: 'hide' | 'warn'; title: string | null } | null {
   if (!text || filters.length === 0) return null
-  const row = { content: text, title: null, summary: null, hashtags: [] } as unknown as ThreadProjectionRow
+  // The notification carries its text only: its hashtags are read from it, for filters that match hashtags only.
+  const hashtags = extractHashtagsFromText(text)
+  const row = { content: text, title: null, summary: null, hashtags } as unknown as ThreadProjectionRow
   const hidden = matchingViewerKeywordFilter(row, filters, 'notifications', REMOVING_ACTIONS)
   if (hidden) return { action: 'hide', title: hidden.filter.title ?? hidden.term }
   const warned = matchingViewerKeywordFilter(row, filters, 'notifications', NOTIFICATION_WARNING_ACTIONS)
