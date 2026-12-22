@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import User from '../decorater/User'
 import { assertEditable, buildPostEditUpdate, PostEditError } from './postEdit'
+import { publishedSensitive } from '../postPayload'
 
 const ENDPOINT = 'https://pod.example'
 const WEB_ID = `${ENDPOINT}/alice`
@@ -102,5 +103,20 @@ describe('buildPostEditUpdate: content warnings and sensitive', () => {
     expect(object.sensitive).toBeUndefined()
     expect(object['as:sensitive']).toBeUndefined()
     expect(object['@context']).toBe('https://www.w3.org/ns/activitystreams')
+  })
+
+  test('publishes the same flag Memory stores for the edit (publishedSensitive)', () => {
+    const edits = [
+      { summary: 'Spoilers', sensitive: false },
+      { summary: 'Spoilers', sensitive: null },
+      { summary: null, sensitive: true },
+      { summary: null, sensitive: false },
+    ]
+    for (const edit of edits) {
+      const stored = publishedSensitive({ postType: 'note', ...edit })
+      const update = buildPostEditUpdate(alice(), storedNote(), { content: 'New text', ...edit, sensitive: stored }, 'note')
+      expect((update.object as Record<string, unknown>).sensitive === true).toBe(stored)
+      expect(publishedSensitive({ postType: 'note', ...edit })).toBe(publishedSensitive({ postType: 'note', ...edit, sensitive: stored }))
+    }
   })
 })

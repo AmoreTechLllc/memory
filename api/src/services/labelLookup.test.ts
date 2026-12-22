@@ -52,7 +52,16 @@ describe('queryLabels', () => {
     expect(index.unavailable.size).toBe(0)
   })
 
-  it('asks the sidecar defaults when the viewer has no labelers', async () => {
+  it('asks nothing, and marks nothing unavailable, when the viewer turned every labeler off', async () => {
+    const calls: any[] = []
+    const index = await queryLabels([{ uri: post(1) }, { uri: 'did:plc:someone' }], [], { log: quiet, fetchImpl: sidecar(() => ({ subjects: [] }), calls) })
+    expect(calls).toEqual([])
+    expect(index.unavailable.size).toBe(0)
+    expect([...index.checked!]).toEqual([post(1), 'did:plc:someone'])
+    expect(index.bySubject.size).toBe(0)
+  })
+
+  it('asks the sidecar defaults when no settings could be had', async () => {
     const calls: any[] = []
     await queryLabels([{ uri: 'did:plc:someone' }], null, { log: quiet, fetchImpl: sidecar(() => ({ subjects: [] }), calls) })
     expect(calls[0].body.labelers).toBeUndefined()
@@ -122,5 +131,15 @@ describe('labeler definitions', () => {
     expect((await cache.get([BSKY], { fetchImpl }))?.definitions.get(BSKY)?.has('spam')).toBe(true)
     await cache.get([BSKY], { fetchImpl })
     expect(reads).toBe(1)
+  })
+
+  it('answers no labelers for an empty list, never sending the sidecar an empty one', async () => {
+    const cache = new LabelerDefinitionsCache()
+    const sent: unknown[] = []
+    const fetchImpl = async (_url: string, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body))); return Response.json(body) }
+    const answer = await cache.get([], { fetchImpl })
+    expect(answer?.definitions.size).toBe(0)
+    expect(answer?.body).toEqual({ labelers: [], globalDefinitions: [] })
+    expect(sent).toEqual([{}])
   })
 })

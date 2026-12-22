@@ -10,6 +10,8 @@ import { clearPodSettingsUrlCache } from '../services/podSettingsUrl'
 // A stand-in Pod: the account's actor and authorization agent (for the Settings page), and the labels route.
 const podCalls: Array<{ method: string, path: string, auth: string | null, body: unknown }> = []
 let podAnswersAdultRefusal = false
+/** When set, the labelers the Pod lists (for a viewer who turned theirs off). */
+let podLabelers: unknown[] | null = null
 const labelsAnswer = {
   data: {
     labelers: [{ did: 'did:plc:ar7c4by46qjdydhdevvrndac', name: 'Bluesky Moderation', enabled: true, resourceUri: null, default: true }],
@@ -35,7 +37,7 @@ const pod = Bun.serve({
         return Response.json({ name: 'MoleculerError', message: 'only the owner', code: 403, type: 'ADULT_CONTENT_WEB_ONLY' }, { status: 403 })
       }
       if (request.method === 'PATCH') return Response.json({ data: { ...labelsAnswer.data, ...(body as object) } })
-      return Response.json(labelsAnswer)
+      return Response.json(podLabelers ? { data: { ...labelsAnswer.data, labelers: podLabelers } } : labelsAnswer)
     }
     return Response.json({ data: [] })
   },
@@ -65,6 +67,7 @@ const send = (app: ReturnType<typeof appFor>, method: string, path: string, body
 beforeEach(() => {
   podCalls.length = 0
   podAnswersAdultRefusal = false
+  podLabelers = null
   clearPodSettingsUrlCache()
 })
 
@@ -319,5 +322,38 @@ describe('GET /at/feed applies labels from the viewer\'s labelers', () => {
     expect(query?.body.labelers).toEqual(['did:plc:ar7c4by46qjdydhdevvrndac'])
     expect(query?.body.subjects).toContainEqual({ uri: 'at://did:plc:a1/app.bsky.feed.post/p1', cid: 'bafyreione' })
     expect(query?.body.subjects).toContain('did:plc:a1')
+  })
+
+  it('asks no labeler when the viewer turned every labeler off, Bluesky and Blacksky included', async () => {
+    podLabelers = [
+      { did: 'did:plc:ar7c4by46qjdydhdevvrndac', name: 'Bluesky Moderation', enabled: false, default: true },
+      { did: 'did:plc:d2mkddsbmnrgr3domzg5qexf', name: 'Blacksky Moderation', enabled: false, default: true },
+    ]
+    sidecarCalls.length = 0
+    const feedRow = (n: number) => ({
+      id: 400 + n, content: `Post ${n}`, hashtags: [], post_type: 'note', title: null, summary: null, canonical_url: null,
+      has_media: true, created_at: new Date(Date.UTC(2026, 11, 1, 12, n)), is_public: true, author_id: null,
+      author_name: `a${n}`, author_web_id: `did:plc:a${n}`, author_provider_endpoint: '', source: 'atproto',
+      at_uri: `at://did:plc:a${n}/app.bsky.feed.post/p${n}`, object_uri: null, reply_parent_uri: null, reply_root_uri: null,
+      candidate_uri: `at://did:plc:a${n}/app.bsky.feed.post/p${n}`, thread_reply_count: 0, like_count: 0, quote_count: 0,
+    })
+    restore = mockThreadDb(new Map<unknown, unknown[]>([
+      [atPosts, [
+        { uri: 'at://did:plc:a1/app.bsky.feed.post/p1', cid: 'bafyreione', sensitive: false, contentWarning: null, selfLabels: [] },
+        { uri: 'at://did:plc:a2/app.bsky.feed.post/p2', cid: null, sensitive: true, contentWarning: null, selfLabels: ['graphic-media'] },
+        { uri: 'at://did:plc:a3/app.bsky.feed.post/p3', cid: null, sensitive: false, contentWarning: null, selfLabels: [] },
+      ]],
+    ]), [feedRow(1), feedRow(2), feedRow(3)])
+
+    const response = await send(appFor(pod.url.origin, 'labelers-off-token'), 'GET', '/at/feed?limit=10&mode=chronological')
+    expect(response.status).toBe(200)
+    const items = await response.json() as any[]
+    // The labeler's porn label on p1 is not read; the author's own self-label on p2 still applies.
+    expect(items.map(item => item.content)).toEqual(['Post 3', 'Post 1'])
+    for (const item of items) {
+      expect(item.moderation.action).toBe('none')
+      expect(item.moderation.labelsUnavailable).toBeFalsy()
+    }
+    expect(sidecarCalls.filter(call => call.path.startsWith('/internal/labels/'))).toEqual([])
   })
 })

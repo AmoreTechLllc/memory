@@ -40,13 +40,22 @@ export function parseLabelSettings(payload: unknown): LabelSettings | null {
   const root = payload && typeof payload === 'object' ? payload as Record<string, unknown> : null
   const data = root && root.data && typeof root.data === 'object' ? root.data as Record<string, unknown> : root
   if (!data || !Array.isArray(data.labels) && !Array.isArray(data.labelers)) return null
+  // No labelers list in the answer: the Pod said nothing about them, so the defaults stand. A list (even an empty
+  // one, or one with every labeler turned off) is the account's own choice and holds.
+  if (!Array.isArray(data.labelers)) {
+    return { ...settingsFrom(data, []), labelers: DEFAULT_LABEL_SETTINGS.labelers.map(labeler => ({ ...labeler })) }
+  }
   const labelers: SubscribedLabeler[] = []
-  for (const raw of Array.isArray(data.labelers) ? data.labelers : []) {
+  for (const raw of data.labelers) {
     const entry = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null
     const did = typeof entry?.did === 'string' ? entry.did.trim() : ''
     if (!DID.test(did) || labelers.some(labeler => labeler.did === did)) continue
     labelers.push({ did, name: typeof entry?.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, 120) : null, enabled: entry?.enabled !== false })
   }
+  return settingsFrom(data, labelers)
+}
+
+function settingsFrom(data: Record<string, unknown>, labelers: SubscribedLabeler[]): LabelSettings {
   const labels: LabelPreference[] = []
   for (const raw of Array.isArray(data.labels) ? data.labels : []) {
     const entry = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null
@@ -67,10 +76,14 @@ export function parseLabelSettings(payload: unknown): LabelSettings | null {
   }
 }
 
-/** The labelers to ask for labels: the enabled ones the Pod lists, else null (the sidecar's defaults). */
+/**
+ * The labelers to ask for labels. null: no settings could be had, so the sidecar's defaults (Bluesky, Blacksky).
+ * Otherwise the enabled ones the Pod lists, which may be none: the account turned them all off (or follows none),
+ * and then no labeler is asked at all (the author's own flags, self-labels and the viewer's filters still apply).
+ */
 export function labelersToQuery(settings: LabelSettings | null): string[] | null {
-  const enabled = (settings?.labelers ?? []).filter(labeler => labeler.enabled).map(labeler => labeler.did)
-  return enabled.length > 0 ? enabled.slice(0, 20) : null
+  if (!settings) return null
+  return settings.labelers.filter(labeler => labeler.enabled).map(labeler => labeler.did).slice(0, 20)
 }
 
 type Entry = { settings: LabelSettings, readAt: number }

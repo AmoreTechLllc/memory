@@ -8,7 +8,7 @@ import { db } from '../db/client'
 import setupPlugin from './setup'
 import { and, eq, ilike, or, sql } from 'drizzle-orm'
 import { localeFromHeaders, translate } from '../i18n'
-import { buildOutboxPost } from '../postPayload'
+import { buildOutboxPost, publishedSensitive } from '../postPayload'
 import { deriveArticleCanonicalUrl } from '../articleShare'
 import { mergeHashtags, normalizeHashtag } from '../utils/hashtags'
 import {
@@ -29,7 +29,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
     async ({ set, body, user, headers }) => {
       const locale = localeFromHeaders(headers)
       const { content, hashtags, isPublic, postType = 'note', name, summary, attachments, attachmentIds = [] } = body
-      // Marked sensitive (Mastodon's flag; a note with a content warning is folded by every server either way).
+      // Asked to be marked sensitive (Mastodon's flag). What is published and stored is publishedSensitive below.
       const sensitive = body.sensitive === true
       if (content.trim().length === 0 && (!attachments || attachments.length === 0) && attachmentIds.length === 0) {
         set.status = 400
@@ -82,6 +82,8 @@ const postsRoutes = new Elysia({ name: 'posts' })
         ...(attachments ?? []),
       ]
 
+      // The flag as published (a note with a content warning is sensitive too); Memory keeps the same value.
+      const effectiveSensitive = publishedSensitive({ postType, summary, sensitive })
       const post: NoteCreateRequest = buildOutboxPost({
         user,
         content,
@@ -90,7 +92,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
         postType,
         name,
         summary,
-        sensitive,
+        sensitive: effectiveSensitive,
         attachments: outboxAttachments,
       })
 
@@ -129,7 +131,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
             postType,
             name: name ?? null,
             summary: summary ?? null,
-            sensitive,
+            sensitive: effectiveSensitive,
             clientPostKey: idempotencyKey,
             clientPostRequestHash: idempotencyRequestHash,
           })
@@ -145,7 +147,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
           postType,
           name: name ?? null,
           summary: summary ?? null,
-          sensitive,
+          sensitive: effectiveSensitive,
           authorId: user.userId,
           objectUri: newPosts[0].objectUri || objectUri || null,
           canonicalUrl: newPosts[0].canonicalUrl || canonicalUrl || null,
@@ -233,11 +235,16 @@ const postsRoutes = new Elysia({ name: 'posts' })
       const nextName = isArticle ? (name === undefined ? row.name : name) : null
       // A note's summary is its content warning: kept unless the edit changes it (null removes it).
       const nextSummary = summary === undefined ? row.summary : summary
-      const nextSensitive = sensitive === undefined || sensitive === null ? row.sensitive : sensitive
+      // As published: a note that keeps or gains a warning is sensitive. Left out, the stored flag stays (a post
+      // whose warning is removed stays sensitive unless the edit sends sensitive: false).
+      const askedSensitive = sensitive === undefined || sensitive === null ? row.sensitive : sensitive
+      let nextSensitive = publishedSensitive({ postType: isArticle ? 'article' : 'note', summary: nextSummary, sensitive: askedSensitive })
 
       try {
         const stored = await ActivityPod.getOwnObject(user, row.objectUri)
         const postType = assertEditable(user, row.objectUri, stored)
+        // The Pod's type decides how the edit is published; keep the stored flag to what goes out.
+        nextSensitive = publishedSensitive({ postType, summary: nextSummary, sensitive: askedSensitive })
         const update = buildPostEditUpdate(user, stored, {
           content,
           hashtags: normalizedHashtags,
@@ -277,7 +284,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
         summary: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 500 }), t.Null()])),
         sensitive: t.Optional(t.Union([t.Boolean(), t.Null()])),
       }),
-      detail: { description: 'Edits one of your own posts on your Pod. summary is a note\'s content warning (an article\'s teaser); null removes it. sensitive marks the post sensitive; left out, both stay as they are.' },
+      detail: { description: 'Edits one of your own posts on your Pod. summary is a note\'s content warning (an article\'s teaser); null removes it. sensitive marks the post sensitive (a note with a warning always is); left out, both stay as they are, so removing a warning keeps the post sensitive unless sensitive: false is sent.' },
       ...signedIn,
     }
   )

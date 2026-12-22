@@ -30,6 +30,23 @@ function contextFor(hasMfm: boolean, sensitive: boolean): NoteCreateRequest['@co
   return extras.length > 0 ? ['https://www.w3.org/ns/activitystreams', ...extras] : 'https://www.w3.org/ns/activitystreams'
 }
 
+/** A note's content warning as it is published: one line of plain text (no markup), or null. */
+export function publishedContentWarning(summary: string | null | undefined): string | null {
+  return normalizeContentWarning(normalizeOptionalText(summary))?.replace(/[<>]/g, '').trim() || null
+}
+
+/**
+ * Whether the post is published as sensitive: marked so, or a note with a content warning (Mastodon marks those
+ * sensitive, so every server folds them). Memory stores this same value, so its own decisions match the post.
+ */
+export function publishedSensitive({ postType = 'note', summary, sensitive }: {
+  postType?: MemoryPostType
+  summary?: string | null
+  sensitive?: boolean | null
+}): boolean {
+  return sensitive === true || (postType === 'note' && publishedContentWarning(summary) !== null)
+}
+
 const MAX_MEDIA_ATTACHMENTS = 8
 
 const MEDIA_EXTENSION_MIME_TYPES: Record<string, string> = {
@@ -174,8 +191,7 @@ export function buildOutboxPost({
   const normalizedHashtags = mergeHashtags(content, hashtags)
   const activityPubTags = toActivityPubHashtagTags(normalizedHashtags, user.endpoint)
   const mediaAttachments = mergeMediaAttachments(content, attachments)
-  // A note with a content warning is sensitive too, as Mastodon marks it, so every server folds it.
-  const isSensitive = sensitive === true || (postType === 'note' && normalizedSummary !== null)
+  const isSensitive = publishedSensitive({ postType, summary, sensitive })
 
   if (postType === 'article') {
     const post: NoteCreateRequest = {
@@ -216,7 +232,7 @@ export function buildOutboxPost({
 
   if (normalizedName) post.name = normalizedName
   // A note's summary is its content warning: one line of plain text, as Mastodon sends it (no markup).
-  const warning = normalizeContentWarning(normalizedSummary)?.replace(/[<>]/g, '').trim()
+  const warning = publishedContentWarning(normalizedSummary)
   if (warning) post.summary = warning
   if (isSensitive) post.sensitive = true
 

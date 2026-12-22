@@ -59,10 +59,23 @@ describe('Pod label settings', () => {
     expect(parsed?.labels.map(pref => pref.label)).toEqual(['test2', 'rule-34b', '!hide'])
   })
 
-  it('asks the enabled labelers, or the sidecar defaults when there are none', () => {
+  it('asks the enabled labelers; the sidecar defaults only when no settings could be had', () => {
     expect(labelersToQuery(parseLabelSettings(podAnswer))).toEqual(['did:plc:ar7c4by46qjdydhdevvrndac'])
     expect(labelersToQuery(null)).toBeNull()
-    expect(labelersToQuery({ ...parseLabelSettings(podAnswer)!, labelers: [] })).toBeNull()
+  })
+
+  it('holds an explicit "none": every labeler turned off, or none listed, asks no labeler (not the defaults)', () => {
+    const allOff = parseLabelSettings({ data: { labels: [], labelers: [
+      { did: 'did:plc:ar7c4by46qjdydhdevvrndac', name: 'Bluesky Moderation', enabled: false, default: true },
+      { did: 'did:plc:d2mkddsbmnrgr3domzg5qexf', name: 'Blacksky Moderation', enabled: false, default: true },
+    ] } })
+    expect(labelersToQuery(allOff)).toEqual([])
+    expect(labelersToQuery(parseLabelSettings({ data: { labels: [], labelers: [] } }))).toEqual([])
+  })
+
+  it('keeps the default labelers when the Pod answer says nothing about labelers', () => {
+    const parsed = parseLabelSettings({ data: { labels: [{ labeler: null, label: 'porn', visibility: 'hide' }] } })
+    expect(labelersToQuery(parsed)).toEqual(['did:plc:ar7c4by46qjdydhdevvrndac', 'did:plc:d2mkddsbmnrgr3domzg5qexf'])
   })
 
   it('keeps one copy per session, never shared between tokens', () => {

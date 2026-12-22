@@ -84,6 +84,11 @@ export async function queryLabels(
   }
   const all = [...unique.values()]
   if (all.length === 0) return index
+  // No labelers (the viewer turned them all off): nothing to ask, and nothing is missing.
+  if (labelers && labelers.length === 0) {
+    for (const subject of all) index.checked!.add(subject.uri)
+    return index
+  }
   const asked = all.slice(0, MAX_SUBJECTS_PER_PAGE)
   for (const subject of asked) index.checked!.add(subject.uri)
   for (const subject of all.slice(MAX_SUBJECTS_PER_PAGE)) index.unavailable.add(subject.uri)
@@ -195,6 +200,13 @@ export class LabelerDefinitionsCache {
     options: { fetchImpl?: FetchLike, waitMs?: number } = {},
   ): Promise<{ body: unknown, definitions: LabelDefinitions } | null> {
     if (!labelLookupConfigured()) return null
+    // No labelers: no labeler definitions, only Bluesky's global ones (read with the defaults' answer).
+    if (labelers && labelers.length === 0) {
+      const defaults = await this.get(null, options)
+      if (!defaults) return null
+      const body = defaults.body && typeof defaults.body === 'object' ? defaults.body as Record<string, unknown> : {}
+      return { body: { ...body, labelers: [] }, definitions: new Map() }
+    }
     const key = this.keyOf(labelers)
     const now = this.now()
     const cached = this.entries.get(key)

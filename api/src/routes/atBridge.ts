@@ -722,7 +722,10 @@ export async function attachPageLabels(rows: UnifiedFeedRow[], state: ViewerMode
   const labelers = labelersToQuery(state.labelSettings ?? null)
   const [index, definitions] = await Promise.all([
     queryLabels(subjects, labelers),
-    state.labelDefinitions ? Promise.resolve(null) : labelerDefinitionsCache.get(labelers).catch(() => null),
+    // No labelers asked (all turned off): there are no labeler definitions to read.
+    state.labelDefinitions || (labelers && labelers.length === 0)
+      ? Promise.resolve(null)
+      : labelerDefinitionsCache.get(labelers).catch(() => null),
   ])
   if (definitions) state.labelDefinitions = definitions.definitions
   if (!known) {

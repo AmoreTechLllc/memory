@@ -91,7 +91,7 @@ The API has 55 frontend paths, grouped below; `/docs` has each one's fields. Eve
 | Group conversations | `GET /conversations`, `GET /conversations/{id}`, `POST /conversations`, `POST /conversations/{id}/messages` | A second messaging API, separate from /chat: confirm with the backend team which one to build on |
 | Media | `POST /media/uploads`, `GET /media/uploads/{id}`, `DELETE /media/uploads/{id}` | See the media section |
 | Bluesky extras | `GET /at/status`, `GET /at/identities`, `GET /at/posts`, `GET /at/records`, `POST /at/subscribe`, `POST /at/moderation/author` | Mostly for settings and admin screens |
-| Content labels | `GET /at/moderation/labels`, `PATCH /at/moderation/labels`, `GET /at/moderation/labelers` | The account's labelers, Off / Warn / Hide per label, sensitive media and content warnings, kept on the Pod. Adult content is turned on only on the Pod's own website (`settingsUrl`); a PATCH with `adultContentEnabled` is a 403 `ADULT_CONTENT_WEB_ONLY` |
+| Content labels | `GET /at/moderation/labels`, `PATCH /at/moderation/labels`, `GET /at/moderation/labelers` | The account's labelers, Off / Warn / Hide per label, sensitive media and content warnings, kept on the Pod. Labelers the account turned off stay off, Bluesky's and Blacksky's included: with none on, no labeler is asked. Adult content is turned on only on the Pod's own website (`settingsUrl`); a PATCH with `adultContentEnabled` is a 403 `ADULT_CONTENT_WEB_ONLY` |
 | Utilities | `GET /link-preview`, `POST /actor-metadata/verify`, `POST /actor-metadata/verify-link` | Link cards; profile link verification |
 | Pod app setup | `GET /activitypods/app`, `GET /activitypods/access-needs/required` | Public; used when the user approves the app in their pod |
 
@@ -129,7 +129,7 @@ One feed mixes posts from both networks. Each item says where it came from, and 
 - **On a Bluesky post**, the action becomes a real Bluesky record in the user's account, once their Bluesky identity exists (`user.atprotoDid` is set). Before that, likes and reposts are kept in the app only, and replies are refused with a message.
 - **Bluesky replies** are limited to 300 characters; longer replies get a 400 with a message.
 - **Undoing** uses `POST /v1/at/likes/remove` and `POST /v1/at/reposts/remove` with the same body.
-- **Content warnings and sensitive media:** `POST /v1/posts` and `PATCH /v1/posts/{id}` take `summary` (a note's content warning) and `sensitive`; both networks see them (ActivityPub `summary` and `sensitive`, Bluesky a `CW:` line and a self-label on media).
+- **Content warnings and sensitive media:** `POST /v1/posts` and `PATCH /v1/posts/{id}` take `summary` (a note's content warning) and `sensitive`; both networks see them (ActivityPub `summary` and `sensitive`, Bluesky a `CW:` line and a self-label on media). A note with a content warning is always sensitive; the post's `sensitive` in answers is the flag as published. Removing a warning in an edit keeps the post sensitive unless the edit sends `sensitive: false`.
 - **Retrying is safe:** a like sent twice is applied once, and `POST /v1/posts` takes an `idempotencyKey` (send a new one per post, and the same one on retries).
 
 ## Media uploads
