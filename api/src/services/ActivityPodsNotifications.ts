@@ -63,7 +63,11 @@ export const APP_CONTEXT = [
   },
 ]
 // Bump whenever the application document changes, so Pods offer the upgrade.
-const APP_MODIFIED_AT = '2026-12-19T12:30:00.000Z'
+// The Pod compares this date with its stored copy of the app to know when the person must approve new access.
+// Change it whenever the access needs or special rights change: APP_MODIFIED_FOR_ACCESS_NEEDS records the
+// ACCESS_NEEDS_VERSION it was set for, and a test fails when the two drift apart.
+export const APP_MODIFIED_AT = '2026-12-22T03:30:00Z'
+export const APP_MODIFIED_FOR_ACCESS_NEEDS = 'c12263bb1bfc'
 const POD_REQUEST_TIMEOUT_MS = 12_000
 const ENABLE_REGISTRATION_RESET_FALLBACK = process.env.ACTIVITYPODS_ENABLE_REGISTRATION_RESET_FALLBACK === 'true'
 const DEFAULT_FRONTEND_SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000
