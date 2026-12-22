@@ -66,6 +66,9 @@ const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
         authorizationUrl.searchParams.set('code_challenge', codeChallenge)
         authorizationUrl.searchParams.set('code_challenge_method', 'S256')
         authorizationUrl.searchParams.set('state', state)
+        // ActivityPods opens its own sign-up form (not the login form) for this authorization request
+        // when it carries is_signup=true, so a new account is made on the Pod provider's page.
+        if (payload.signup === true) authorizationUrl.searchParams.set('is_signup', 'true')
 
         return {
           authorizationUrl: authorizationUrl.toString(),
