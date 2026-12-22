@@ -14,9 +14,13 @@ export async function readOwnCollectionItemUris(
   token: string,
   collectionUri: string,
   max: number,
+  maxPages = MAX_PAGES,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   const ownPrefix = `${String(user.webId).replace(/\/$/, '')}/`
   const read = async (uri: string) => {
+    // Stop between pages once the caller has given up: each page read is itself bounded by its timeout.
+    signal?.throwIfAborted()
     if (!uri.startsWith(ownPrefix)) throw new Error('The collection page is not on the user\'s Pod')
     // readAsAccount never follows a redirect, so the token cannot be carried off the user's own Pod.
     const response = await readAsAccount({ token, webId: String(user.webId) }, uri, {
@@ -39,7 +43,7 @@ export async function readOwnCollectionItemUris(
   const collection = await read(collectionUri)
   add(itemsOf(collection))
   let next: unknown = collection.first
-  for (let pages = 0; uris.length < max && next && pages < MAX_PAGES; pages++) {
+  for (let pages = 0; uris.length < max && next && pages < maxPages; pages++) {
     const page = typeof next === 'string' ? await read(next) : (next as Record<string, unknown>)
     // An embedded page with no items is only a link to the real page.
     const items = itemsOf(page)
