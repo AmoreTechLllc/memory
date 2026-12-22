@@ -3,6 +3,7 @@ import { signedInGuard } from './elysiaCompat'
 import ActivityPod from '../services/ActivityPod'
 import setupPlugin from './setup'
 import { localeFromHeaders, translate } from '../i18n'
+import { forgetPodFollowing } from '../services/podFollowing'
 
 const isAbsoluteHttpsUrl = (value: string): boolean => {
   try {
@@ -53,6 +54,7 @@ const followPlugin = new Elysia({ name: 'follow' })
       }
       try {
         await ActivityPod.followObject(user, objectUri)
+        forgetPodFollowing(typeof user.getWebId === 'function' ? user.getWebId() : null)
       } catch (e) {
         console.error('Error while following object:', e)
         return status(502, translate(locale, 'follow.failed'))

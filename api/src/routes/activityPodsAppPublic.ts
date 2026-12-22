@@ -4,6 +4,7 @@ import { buildOidcClientDocument, isSolidOidcContextRequest } from '../services/
 import { ACCESS_NEEDS_VERSION } from '../services/accessNeeds'
 import { getAccessNeedDocument, getFrontendRegistrationCallbackUrl, getMemoryAppUri, getMemoryApplicationDocument, getRequiredAccessNeedGroupDocument, getUserById, recordNotificationDelivery, verifyWebhookTarget } from '../services/ActivityPodsNotifications'
 import { handleOrRelease } from '../services/InboxCatchUp'
+import { clearReturnCookieHeader, readAuthorizeState, returnCookieHeader, returnFrontendFromCookies } from '../services/appRegistrationReturn'
 
 const MAX_WEBHOOK_BODY_BYTES = 200_000
 
@@ -19,7 +20,29 @@ const activityPodsAppPublicPlugin = new Elysia({ name: 'activitypods-app-public'
     }
     return getMemoryApplicationDocument()
   })
-  .get('/activitypods/authorization-callback', ({ redirect }) => redirect(getFrontendRegistrationCallbackUrl(), 302))
+  // A frontend opens this signed link to approve Memory on the Pod: remember which frontend, then go on.
+  .get('/activitypods/authorize', ({ query, set }) => {
+    const state = readAuthorizeState(typeof query.state === 'string' ? query.state : null)
+    if (!state) {
+      set.status = 400
+      return 'This approval link has expired. Please start again from Memory.'
+    }
+    set.headers['Set-Cookie'] = returnCookieHeader(state.frontend)
+    set.headers['Cache-Control'] = 'no-store'
+    set.headers['Referrer-Policy'] = 'no-referrer'
+    set.status = 302
+    set.headers['Location'] = state.to
+    return ''
+  })
+  // The Pod sends the user here once they approve Memory; send them on to the frontend they started from.
+  .get('/activitypods/authorization-callback', ({ headers, set }) => {
+    const frontend = returnFrontendFromCookies(headers['cookie'])
+    if (frontend) set.headers['Set-Cookie'] = clearReturnCookieHeader()
+    set.headers['Cache-Control'] = 'no-store'
+    set.status = 302
+    set.headers['Location'] = getFrontendRegistrationCallbackUrl(frontend)
+    return ''
+  })
   .get('/activitypods/access-need/:version/:slug', ({ params, set }) => {
     const document = params.version === ACCESS_NEEDS_VERSION ? getAccessNeedDocument(params.slug) : null
     if (!document) {

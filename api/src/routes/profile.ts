@@ -3,6 +3,7 @@ import { signedInGuard } from './elysiaCompat'
 import ActivityPod from '../services/ActivityPod'
 import setupPlugin from './setup'
 import { applyLocaleHeaders, localeFromHeaders, translate } from '../i18n'
+import { podFollowCounts } from '../services/podFollowing'
 import { normalizeProfileActorUpdate, ProfileStatusValidationError } from '../profileStatus'
 import { normalizeProfileAuthorAttribution, ProfileAuthorAttributionValidationError } from '../profileAuthorAttribution'
 import { normalizeProfileDiscovery, ProfileDiscoveryValidationError } from '../profileDiscovery'
@@ -15,6 +16,28 @@ const MAX_PROFILE_IMAGE_BYTES = parseProfileImageLimit(process.env.MEMORY_PROFIL
 const profilePlugin = new Elysia({ name: 'profile' })
   .use(setupPlugin)
   .guard(signedInGuard)
+  .get(
+    '/profile/counts',
+    async ({ set, user, headers }: any) => {
+      const locale = localeFromHeaders(headers)
+      applyLocaleHeaders(set, locale)
+      try {
+        return await podFollowCounts(user)
+      } catch (e) {
+        console.error('Error while reading follow counts:', e)
+        set.status = 502
+        return translate(locale, 'profile.fetchFailed')
+      }
+    },
+    {
+      response: {
+        200: t.Object({ followers: t.Nullable(t.Number()), following: t.Nullable(t.Number()) }),
+        401: t.String(),
+        502: t.String()
+      },
+      detail: { description: 'Return how many accounts follow the current user and how many they follow, from their Pod' }
+    }
+  )
   .get(
     '/profile',
     async ({ set, user, headers }: any) => {
