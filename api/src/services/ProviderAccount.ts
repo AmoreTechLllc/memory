@@ -251,3 +251,34 @@ export async function getSavedFeeds(user: User): Promise<SavedFeed[]> {
 export async function changeSavedFeed(user: User, change: SavedFeedChange): Promise<SavedFeed[]> {
   return savedFeedsOf(await call<{ data?: { items?: unknown } }>(user, 'post', SAVED_FEEDS, { data: change }))
 }
+
+// The account's notifications, kept by the Pod for both protocols, its mutes and blocks already applied.
+const NOTIFICATIONS = '/api/notifications'
+
+/** One page of the Pod's grouped notifications (Mastodon 4.3 shape), newest first. */
+export function podNotificationGroups(user: User, query: { limit?: number, maxId?: string | null }) {
+  const params = new URLSearchParams()
+  if (query.limit) params.set('limit', String(query.limit))
+  if (query.maxId) params.set('max_id', query.maxId)
+  const search = params.size > 0 ? `?${params}` : ''
+  return call<{ notification_groups?: unknown, next_max_id?: unknown }>(user, 'get', `${NOTIFICATIONS}/grouped${search}`)
+}
+
+/** The Pod's notifications after its read marker (ungrouped, newest first), for the unread count. */
+export function podUnreadNotifications(user: User, sinceId: string, limit: number) {
+  const params = new URLSearchParams({ since_id: sinceId, limit: String(limit) })
+  return call<unknown>(user, 'get', `${NOTIFICATIONS}?${params}`)
+}
+
+export const podNotificationMarker = (user: User) =>
+  call<{ last_read_id?: unknown }>(user, 'get', `${NOTIFICATIONS}/marker`)
+
+export const podUnreadNotificationCount = (user: User) =>
+  call<{ count?: unknown }>(user, 'get', `${NOTIFICATIONS}/unread_count`)
+
+/** Moves the Pod's read marker forward (never back) to this notification. */
+export const setPodNotificationMarker = (user: User, lastReadId: string) =>
+  call<{ last_read_id?: unknown }>(user, 'post', `${NOTIFICATIONS}/marker`, { last_read_id: lastReadId })
+
+/** The account's keyword filters, as the Pod keeps them (the AT bridge reads the same ones for feeds). */
+export const keywordFilters = (user: User) => listSettings(user, 'filters')
