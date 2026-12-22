@@ -1,6 +1,6 @@
 import User from '../decorater/User'
 import cors from '@elysiajs/cors'
-import { corsOrigins } from '../services/corsOrigins'
+import { corsOriginPolicy } from '../services/corsOrigins'
 import { sessionTtlSeconds } from '../services/jwt'
 import jwt from '@elysiajs/jwt'
 import Elysia from 'elysia'
@@ -22,7 +22,7 @@ const setupPlugin = new Elysia({ name: 'setup' })
       exp: `${sessionTtlSeconds()}s`
     })
   )
-  .use(cors({ origin: corsOrigins() }))
+  .use(cors({ origin: corsOriginPolicy() }))
   // Scoped so it reaches the routes of every module that uses this plugin, not only its own.
   .derive({ as: 'scoped' }, context => {
     const { headers, set } = context
