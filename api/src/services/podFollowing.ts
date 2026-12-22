@@ -35,7 +35,7 @@ function idOf(value: unknown): string | null {
   return typeof id === 'string' ? id : null
 }
 
-async function readFollowing(webId: string, token: string): Promise<Set<string>> {
+async function readFollowing(webId: string, token: string, signal: AbortSignal): Promise<Set<string>> {
   const account = { token, webId }
   const actor = await (await readAsAccount(account, webId, {
     accept: 'application/ld+json',
@@ -44,8 +44,9 @@ async function readFollowing(webId: string, token: string): Promise<Set<string>>
   })).json() as Record<string, unknown>
   const following = idOf(actor.following) ?? idOf(actor['as:following'])
   if (!following) return new Set()
+  signal.throwIfAborted()
   // readOwnCollectionItemUris only reads pages under the account's own WebID, so the token stays on its Pod.
-  const uris = await readOwnCollectionItemUris({ webId }, token, following, MAX_FOLLOWING, MAX_PAGES)
+  const uris = await readOwnCollectionItemUris({ webId }, token, following, MAX_FOLLOWING, MAX_PAGES, signal)
   return new Set(uris)
 }
 
@@ -72,7 +73,11 @@ function entryFor(webId: string): Entry {
 
 function startRead(webId: string, token: string, entry: Entry): Promise<Set<string>> {
   if (entry.reading) return entry.reading
-  const reading = withDeadline(readFollowing(webId, token), READ_DEADLINE_MS)
+  // At the deadline the traversal stops before its next page, and no new read starts until it has stopped,
+  // so a slow Pod never has two traversals of the same account running against it.
+  const controller = new AbortController()
+  const traversal = readFollowing(webId, token, controller.signal)
+  const reading = withDeadline(traversal, READ_DEADLINE_MS)
     .then(ids => {
       if (cache.get(webId) === entry) {
         entry.ids = ids
@@ -81,14 +86,16 @@ function startRead(webId: string, token: string, entry: Entry): Promise<Set<stri
       return ids
     })
     .catch(error => {
+      controller.abort()
       console.warn('[podFollowing] Could not read the account\'s following collection:', error instanceof Error ? error.message : error)
       if (cache.get(webId) === entry) entry.expiresAt = Date.now() + FAILURE_TTL_MS
       return entry.ids ?? new Set<string>()
     })
-    .finally(() => {
-      if (entry.reading === reading) entry.reading = null
-    })
   entry.reading = reading
+  // Cleared only once the traversal itself has settled, not when the deadline gave up on it.
+  void traversal.catch(() => undefined).finally(() => reading.finally(() => {
+    if (entry.reading === reading) entry.reading = null
+  }))
   return reading
 }
 

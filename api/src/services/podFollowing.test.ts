@@ -95,3 +95,14 @@ describe('podFollowedActorIds on a slow Pod', () => {
     }
   }, 15_000)
 })
+
+describe('readOwnCollectionItemUris with a signal', () => {
+  test('stops before the next page once the signal is aborted', async () => {
+    const { readOwnCollectionItemUris } = await import('./podCollections')
+    const controller = new AbortController()
+    const pagesBefore = followingReads
+    controller.abort()
+    await expect(readOwnCollectionItemUris({ webId: `${origin}/alice` }, 'pod-session', `${origin}/alice/following`, 100, 50, controller.signal)).rejects.toThrow()
+    expect(followingReads).toBe(pagesBefore)
+  })
+})

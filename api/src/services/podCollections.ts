@@ -15,9 +15,12 @@ export async function readOwnCollectionItemUris(
   collectionUri: string,
   max: number,
   maxPages = MAX_PAGES,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   const ownPrefix = `${String(user.webId).replace(/\/$/, '')}/`
   const read = async (uri: string) => {
+    // Stop between pages once the caller has given up: each page read is itself bounded by its timeout.
+    signal?.throwIfAborted()
     if (!uri.startsWith(ownPrefix)) throw new Error('The collection page is not on the user\'s Pod')
     // readAsAccount never follows a redirect, so the token cannot be carried off the user's own Pod.
     const response = await readAsAccount({ token, webId: String(user.webId) }, uri, {
