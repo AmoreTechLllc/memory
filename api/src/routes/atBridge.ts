@@ -321,6 +321,17 @@ export async function attachLocalPostMedia(items: UnifiedFeedResponseItem[]): Pr
 
 // A JS array as a Postgres text[]: drizzle spreads an interpolated array into a parenthesised list, which
 // `::text[]` can't read ("malformed array literal" once the list has one item).
+const moderatedAccountResponse = t.Object({
+  id: t.String(),
+  subjectCanonicalId: t.String(),
+  subjectProtocol: t.String(),
+  name: t.Union([t.String(), t.Null()]),
+  handle: t.Union([t.String(), t.Null()]),
+  avatar: t.Union([t.String(), t.Null()]),
+  settingsOnly: t.Boolean(),
+  createdAt: t.Union([t.String(), t.Null()]),
+})
+
 export function sqlTextArray(values: readonly string[]): SQL {
   return values.length === 0
     ? sql`ARRAY[]::text[]`
@@ -654,6 +665,64 @@ export function isAddressOnlyName(name: string, actorId: string) {
  * identities, the fediverse actors it has cached, and else the latest post it has from that account. A repost record
  * often carries only the reposter's address, and Paper would otherwise show that address as the name.
  */
+type ActorName = { name?: string | null; handle?: string | null; avatar?: string | null }
+
+/**
+ * Names and pictures for actors (ATProto DIDs and fediverse actor URIs) from what Memory already has: its identity
+ * and actor caches, then, for fediverse actors in `fallbackIds` that the cache can't name, the author name on the
+ * latest post Memory has from them (indexed by author and time). Throws on a database error.
+ */
+export async function lookupActorNames(ids: readonly string[], fallbackIds: readonly string[] = []): Promise<Map<string, ActorName>> {
+  const names = new Map<string, ActorName>()
+  const unique = [...new Set(ids)]
+  const dids = unique.filter(id => id.startsWith('did:'))
+  const actorUris = unique.filter(id => /^https?:\/\//i.test(id))
+  if (dids.length === 0 && actorUris.length === 0) return names
+
+  const [identities, cachedActors] = await Promise.all([
+    dids.length === 0 ? [] : db
+      .select({ id: atIdentities.did, name: atIdentities.displayName, handle: atIdentities.handle, avatar: atIdentities.avatarUrl })
+      .from(atIdentities)
+      .where(inArray(atIdentities.did, dids)),
+    actorUris.length === 0 ? [] : db
+      .select({ id: apActorCache.actorUri, name: apActorCache.displayName, handle: apActorCache.preferredUsername, avatar: apActorCache.avatarUrl })
+      .from(apActorCache)
+      .where(inArray(apActorCache.actorUri, actorUris)),
+  ])
+  for (const row of identities) {
+    names.set(row.id, { name: row.name || row.handle, handle: row.handle ? `@${row.handle}` : null, avatar: row.avatar })
+  }
+  for (const row of cachedActors) {
+    names.set(row.id, { name: row.name || row.handle, handle: fediverseHandle(row.handle, row.id), avatar: row.avatar })
+  }
+
+  const unnamed = fallbackIds.filter(id => /^https?:\/\//i.test(id) && !names.get(id)?.name)
+  if (unnamed.length > 0) {
+    const remoteAuthors = await db.execute(sql`
+      SELECT DISTINCT ON (author_web_id) author_web_id AS id, author_name AS name
+      FROM ap_remote_posts
+      WHERE author_web_id = ANY(${sqlTextArray([...new Set(unnamed)])})
+      ORDER BY author_web_id, created_at DESC
+    `)
+    const remoteRows = Array.isArray(remoteAuthors) ? remoteAuthors : ((remoteAuthors as { rows?: unknown[] }).rows ?? [])
+    for (const row of remoteRows as Array<{ id?: string; name?: string }>) {
+      if (row.id) names.set(row.id, { ...names.get(row.id), name: row.name })
+    }
+  }
+  return names
+}
+
+/** @user@host for a fediverse actor, from its preferred username and its URI's host; null when either is missing. */
+function fediverseHandle(username: string | null | undefined, actorUri: string): string | null {
+  const user = typeof username === 'string' ? username.trim().replace(/^@/, '') : ''
+  if (!user) return null
+  try {
+    return `@${user}@${new URL(actorUri).host}`
+  } catch {
+    return null
+  }
+}
+
 async function nameRepostActors(repostGroups: Map<string, RepostGroup>) {
   const shown = [...repostGroups.values()].flatMap(group => group.actors)
   // Reposters missing a real name or a picture; a name that is more than an address is never replaced.
@@ -662,39 +731,11 @@ async function nameRepostActors(repostGroups: Map<string, RepostGroup>) {
     .map(actor => actor.actorId))]
   if (ids.length === 0) return
 
-  const names = new Map<string, { name?: string | null; avatar?: string | null }>()
-  const dids = ids.filter(id => id.startsWith('did:'))
-  const actorUris = ids.filter(id => /^https?:\/\//i.test(id))
+  // Fediverse reposters whose shown name is still an address may fall back to the name on their latest post.
+  const addressOnly = ids.filter(id => shown.some(actor => actor.actorId === id && isAddressOnlyName(actor.displayName, actor.actorId)))
+  let names: Map<string, ActorName>
   try {
-    const [identities, cachedActors] = await Promise.all([
-      dids.length === 0 ? [] : db
-        .select({ id: atIdentities.did, name: atIdentities.displayName, handle: atIdentities.handle, avatar: atIdentities.avatarUrl })
-        .from(atIdentities)
-        .where(inArray(atIdentities.did, dids)),
-      actorUris.length === 0 ? [] : db
-        .select({ id: apActorCache.actorUri, name: apActorCache.displayName, handle: apActorCache.preferredUsername, avatar: apActorCache.avatarUrl })
-        .from(apActorCache)
-        .where(inArray(apActorCache.actorUri, actorUris)),
-    ])
-    for (const row of identities) names.set(row.id, { name: row.name || row.handle, avatar: row.avatar })
-    for (const row of cachedActors) names.set(row.id, { name: row.name || row.handle, avatar: row.avatar })
-
-    // Fediverse reposters the actor cache can't name, and only those whose shown name is still an address: the
-    // author name on the latest post Memory has from them (indexed by author and time).
-    const unnamed = actorUris.filter(id => !names.get(id)?.name &&
-      shown.some(actor => actor.actorId === id && isAddressOnlyName(actor.displayName, actor.actorId)))
-    if (unnamed.length > 0) {
-      const remoteAuthors = await db.execute(sql`
-        SELECT DISTINCT ON (author_web_id) author_web_id AS id, author_name AS name
-        FROM ap_remote_posts
-        WHERE author_web_id = ANY(${sqlTextArray(unnamed)})
-        ORDER BY author_web_id, created_at DESC
-      `)
-      const remoteRows = Array.isArray(remoteAuthors) ? remoteAuthors : ((remoteAuthors as { rows?: unknown[] }).rows ?? [])
-      for (const row of remoteRows as Array<{ id?: string; name?: string }>) {
-        if (row.id) names.set(row.id, { name: row.name, avatar: names.get(row.id)?.avatar })
-      }
-    }
+    names = await lookupActorNames(ids, addressOnly)
   } catch (error) {
     // Names are a nicety: the reposts still show, with the address Paper can shorten.
     console.warn('[AT Bridge] could not name reposters:', error instanceof Error ? error.message : error)
@@ -1224,6 +1265,102 @@ async function createViewerModerationDecision(
   if (!response.ok) {
     throw new Error(`Viewer moderation create failed (${action}): ${response.status}`)
   }
+}
+
+type ModeratedAccount = {
+  id: string
+  subjectCanonicalId: string
+  subjectProtocol: string
+  name: string | null
+  handle: string | null
+  avatar: string | null
+  /** Made by an app without the block right: recorded in Settings, not federated. */
+  settingsOnly: boolean
+  createdAt: string | null
+}
+
+export function moderatedAccountOf(entry: Record<string, unknown>): ModeratedAccount | null {
+  const id = normalizeString(entry.id) ?? normalizeString(entry['@id'])
+  const subject = normalizeString(entry.subjectCanonicalId)
+  if (!id || !subject) return null
+  return {
+    id,
+    subjectCanonicalId: subject,
+    subjectProtocol: normalizeString(entry.subjectProtocol) ?? (subject.startsWith('did:') ? 'atproto' : 'activitypub'),
+    name: null,
+    handle: null,
+    avatar: null,
+    settingsOnly: normalizeString(entry.enforcement) === 'settings-only',
+    createdAt: normalizeString(entry.createdAt),
+  }
+}
+
+/**
+ * The accounts the viewer blocks and mutes, read from their Pod, so a block or mute made in any app or in the Pod's
+ * Settings shows here, named from what Memory already has.
+ */
+async function listViewerModeratedAccounts(
+  user: { endpoint?: string | null; token?: string | null },
+): Promise<{ blocks: ModeratedAccount[]; mutes: ModeratedAccount[] }> {
+  const [blockEntries, muteEntries] = await Promise.all([
+    fetchViewerDashboardList(user, 'blocks'),
+    fetchViewerDashboardList(user, 'mutes'),
+  ])
+  const blocks = blockEntries.map(moderatedAccountOf).filter((entry): entry is ModeratedAccount => entry !== null)
+  const mutes = muteEntries.map(moderatedAccountOf).filter((entry): entry is ModeratedAccount => entry !== null)
+  const subjects = [...blocks, ...mutes].map(entry => entry.subjectCanonicalId)
+  try {
+    const names = await lookupActorNames(subjects, subjects)
+    for (const entry of [...blocks, ...mutes]) {
+      const found = names.get(entry.subjectCanonicalId)
+      entry.name = found?.name ?? null
+      entry.handle = found?.handle ?? null
+      entry.avatar = found?.avatar ?? null
+    }
+  } catch (error) {
+    // Names are a nicety: the list still shows each account by its address.
+    console.warn('[AT Bridge] could not name moderated accounts:', error instanceof Error ? error.message : error)
+  }
+  return { blocks, mutes }
+}
+
+type RemoveModerationOutcome = 'removed' | 'not-found' | 'forbidden'
+
+/**
+ * Unblock or unmute: removes the Pod entry with the owner's own effect (an ActivityPub Undo, the ATProto record
+ * deleted), whichever app or Settings made it. The entry must be one of the viewer's own Pod resources.
+ */
+export async function removeViewerModerationDecision(
+  user: { endpoint?: string | null; token?: string | null },
+  action: ViewerModerationAction,
+  resourceUri: string,
+): Promise<RemoveModerationOutcome> {
+  const baseUrl = getUserDashboardBaseUrl(user)
+  const accessToken = normalizeString(user.token)
+  if (!baseUrl || !accessToken) {
+    throw new Error('Viewer moderation is unavailable for the current session')
+  }
+  let resourceOrigin: string
+  try {
+    resourceOrigin = new URL(resourceUri).origin
+  } catch {
+    return 'not-found'
+  }
+  if (resourceOrigin !== new URL(baseUrl).origin) return 'not-found'
+
+  const container = action === 'block' ? 'blocks' : 'mutes'
+  const url = `${baseUrl}/api/dashboard/apps/moderation/${container}?resourceUri=${encodeURIComponent(resourceUri)}`
+  const response = await fetchWithBackoff(url, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+    },
+  })
+  if (response.ok) return 'removed'
+  if (response.status === 404) return 'not-found'
+  if (response.status === 401 || response.status === 403) return 'forbidden'
+  throw new Error(`Viewer moderation removal failed (${action}): ${response.status}`)
 }
 
 async function resolveViewedObjectIds(actorId: string, objectIds: string[]): Promise<Set<string>> {
@@ -2556,6 +2693,63 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           subjectProtocol: t.String(),
         }),
         400: t.String(),
+        502: t.String(),
+      },
+    },
+  )
+
+  .get(
+    '/moderation/accounts',
+    async ({ user, set }) => {
+      try {
+        return await listViewerModeratedAccounts(user)
+      } catch (err) {
+        console.error('[AT Bridge] Failed to list moderated accounts:', err)
+        set.status = 502
+        return 'Could not read blocks and mutes from your Pod'
+      }
+    },
+    {
+      detail: { description: 'The accounts the viewer blocks and mutes, from their Pod, whichever app or Settings made each' },
+      ...signedIn,
+      response: {
+        200: t.Object({ blocks: t.Array(moderatedAccountResponse), mutes: t.Array(moderatedAccountResponse) }),
+        502: t.String(),
+      },
+    },
+  )
+
+  .delete(
+    '/moderation/author',
+    async ({ query, user, set }) => {
+      try {
+        const outcome = await removeViewerModerationDecision(user, query.action, query.id)
+        if (outcome === 'not-found') {
+          set.status = 404
+          return 'That block or mute is not on your Pod'
+        }
+        if (outcome === 'forbidden') {
+          set.status = 403
+          return 'Your Pod has not let Memory remove blocks and mutes yet'
+        }
+        return { ok: true, action: query.action, id: query.id }
+      } catch (err) {
+        console.error('[AT Bridge] Failed to remove viewer moderation decision:', err)
+        set.status = 502
+        return 'Failed to remove the block or mute'
+      }
+    },
+    {
+      query: t.Object({
+        action: t.Union([t.Literal('block'), t.Literal('mute')]),
+        id: t.String({ minLength: 1, maxLength: 3072 }),
+      }),
+      detail: { description: "Unblock or unmute: remove one of the viewer's Pod blocks or mutes, with the owner's own effect" },
+      ...signedIn,
+      response: {
+        200: t.Object({ ok: t.Boolean(), action: t.Union([t.Literal('block'), t.Literal('mute')]), id: t.String() }),
+        403: t.String(),
+        404: t.String(),
         502: t.String(),
       },
     },
