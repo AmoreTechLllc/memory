@@ -1,3 +1,4 @@
+import { extractHashtagsFromText } from '../utils/hashtags'
 import { NO_CONTENT_SAFETY, type ContentSafety } from '../services/contentSafety'
 import {
   DEFAULT_LABEL_SETTINGS,
@@ -225,6 +226,26 @@ function matchingViewerKeywordFilter(
 
 const REMOVING_ACTIONS: ReadonlySet<ViewerModerationFilter['action']> = new Set(['hide', 'filter'])
 const WARNING_ACTIONS: ReadonlySet<ViewerModerationFilter['action']> = new Set(['warn', 'blur'])
+const NOTIFICATION_WARNING_ACTIONS: ReadonlySet<ViewerModerationFilter['action']> = new Set(['warn'])
+
+/**
+ * A notification's text (a reply, a mention, a quote, a message) against the viewer's keyword filters, as feeds
+ * match posts, in the notifications context: hide (hide and filter filters) wins over warn. Blur filters have no
+ * media to blur here.
+ */
+export function notificationFilterMatch(
+  text: string,
+  filters: ViewerModerationFilter[],
+): { action: 'hide' | 'warn'; title: string | null } | null {
+  if (!text || filters.length === 0) return null
+  // The notification carries its text only: its hashtags are read from it, for filters that match hashtags only.
+  const hashtags = extractHashtagsFromText(text)
+  const row = { content: text, title: null, summary: null, hashtags } as unknown as ThreadProjectionRow
+  const hidden = matchingViewerKeywordFilter(row, filters, 'notifications', REMOVING_ACTIONS)
+  if (hidden) return { action: 'hide', title: hidden.filter.title ?? hidden.term }
+  const warned = matchingViewerKeywordFilter(row, filters, 'notifications', NOTIFICATION_WARNING_ACTIONS)
+  return warned ? { action: 'warn', title: warned.filter.title ?? warned.term } : null
+}
 
 function matchesViewerKeywordFilter(row: ThreadProjectionRow, state: ViewerModerationState): boolean {
   return matchingViewerKeywordFilter(row, state.filters, state.filterContext, REMOVING_ACTIONS) !== null
