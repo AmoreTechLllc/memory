@@ -63,6 +63,7 @@ import ActivityPod from '../services/ActivityPod'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listSubscriptionsOf, memberKeysOf } from '../services/moderationListMembers'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
+import { takeInTagPosts } from '../services/Discovery'
 import { attachOriginCounts } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
 import { podFollowedActorIds } from '../services/podFollowing'
@@ -2961,7 +2962,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             : []
         }
 
-        const candidateRows = dedupeFeedRows(await queryFeedCandidates({
+        const readCandidates = async () => dedupeFeedRows(await queryFeedCandidates({
           fetchLimit,
           source: source && source !== 'all' ? source : null,
           hashtag: hashtag?.trim().length ? hashtag : null,
@@ -2970,6 +2971,19 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           followedAuthorIds: followedIds ? [...followedIds] : undefined,
           keysetCursor,
         }))
+        let candidateRows = await readCandidates()
+        // Someone opened a hashtag Memory has little or nothing of: the sidecar takes recent posts in from both networks.
+        const openedTag = filterContext === 'search' && startsCursorPaging && !authorIds.length && hashtag ? normalizeHashtag(hashtag)?.slice(1) : null
+        if (openedTag && candidateRows.length < limit) {
+          const taking = takeInTagPosts(openedTag)
+          if (!candidateRows.length && (await taking)) {
+            // They arrive within a second or two; the first to come are shown.
+            for (let wait = 0; wait < 5 && !candidateRows.length; wait++) {
+              await Bun.sleep(600)
+              candidateRows = await readCandidates()
+            }
+          }
+        }
         const queryDuration = Date.now() - queryStartTime
         console.log('[AT Bridge /feed] Query executed', { duration: queryDuration, rows: candidateRows.length })
 

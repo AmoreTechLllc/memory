@@ -8,7 +8,7 @@ import User from '../decorater/User'
 import { normalizeOnboardingPreferences } from '../onboarding'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
-import { queryFeedCandidates } from './atBridge'
+import atBridgePlugin, { queryFeedCandidates } from './atBridge'
 import explorePlugin from './explore'
 import setupPlugin from './setup'
 
@@ -21,11 +21,24 @@ const apPost = (id: string) => `https://a.example/${name}/${id}`
 const atPost = `at://did:plc:shown/app.bsky.feed.post/${name}`
 const blockedPost = apPost('blocked')
 
+const openedTag = `opened${name.slice(8)}`
+const remote = (id: string, tag: string, author: string) => ({
+  objectUri: apPost(id), authorName: author, authorWebId: `https://a.example/users/${author}`, isPublic: true, content: `<p>#<span>${tag}</span></p>`,
+  hashtags: [tag], createdAt: new Date(),
+})
+
 const sidecar = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   async fetch(request) {
     const path = new URL(request.url).pathname
     sidecarCalls.push({ path, body: await request.json() })
+    if (path.endsWith('/tag-posts')) {
+      const { tag } = sidecarCalls.at(-1)!.body
+      if (tag !== openedTag) return Response.json({ taken: 0 })
+      // As the sidecar does: answers first, and the posts arrive a moment later.
+      setTimeout(async () => { await db.insert(apRemotePosts).values(remote('opened', openedTag, 'ada')) }, 300)
+      return Response.json({ taken: 1 })
+    }
     if (path.endsWith('/trending')) {
       return Response.json({ trends: [{ name: '#tides', tag: 'tides', people: 5, posts: 9, networks: ['ap', 'at'], source: 'relays' }] })
     }
@@ -64,6 +77,7 @@ const app = new Elysia({ aot: false })
     return jwt.sign(getTokenObject(user))
   })
   .use(explorePlugin)
+  .use(atBridgePlugin)
 
 let userId = 0
 const before = { url: process.env.FEDIFY_SIDECAR_URL, token: process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN }
@@ -75,7 +89,7 @@ afterAll(async () => {
     else process.env[key] = value
   }
   if (!userId) return
-  await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [blockedPost, apPost('tides'), apPost('tidesong')]))
+  await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [blockedPost, apPost('tides'), apPost('tidesong'), apPost('opened')]))
   await db.delete(atPosts).where(eq(atPosts.atUri, atPost))
   await db.delete(onboardingPreferences).where(eq(onboardingPreferences.userId, userId))
   await db.delete(users).where(eq(users.id, userId))
@@ -110,18 +124,15 @@ integration('Explore lists people without those the account blocks or mutes, and
   await get('/explore/suggested')
   expect(sidecarCalls.at(-1)!.body.tags).toContain('photography')
 
-  expect((await get('/explore/trending?limit=5')).body.data).toEqual([
-    { name: '#tides', tag: 'tides', people: 5, posts: 9, networks: ['ap', 'at'], source: 'relays', category: null },
-  ])
+  // Nothing with the tag yet: not listed, and the sidecar is asked for posts.
+  expect((await get('/explore/trending?limit=5')).body.data).toEqual([])
+  for (let wait = 0; wait < 50 && !sidecarCalls.at(-1)!.path.endsWith('/tag-posts'); wait++) await Bun.sleep(10)
+  expect(sidecarCalls.at(-1)).toEqual({ path: '/internal/discovery/tag-posts', body: { tags: ['tides'] } })
 
   // Popular posts keep the sidecar's order; those Memory doesn't have or the account hides are left out.
-  const remote = (id: string, tag: string, author: string) => ({
-    objectUri: apPost(id), authorName: author, authorWebId: `https://a.example/users/${author}`, isPublic: true, content: `<p>#<span>${tag}</span></p>`,
-    hashtags: [tag], createdAt: new Date(),
-  })
   await db.insert(apRemotePosts).values([remote('blocked', 'tides', 'Blocked'), remote('tides', 'tides', 'ada'), remote('tidesong', 'tidesong', 'ben')])
   await db.insert(atPosts).values({
-    atUri: atPost, authorDid: 'did:plc:shown', rkey: name, cid: 'bafyfixture', content: 'High #tides!', isPublic: true, createdAt: new Date(Date.now() - 60_000),
+    atUri: atPost, authorDid: 'did:plc:shown', rkey: name, cid: 'bafyfixture', content: 'High #tides!', hashtags: ['#tides'], isPublic: true, createdAt: new Date(Date.now() - 60_000),
   } as any)
   const popular = await get('/explore/popular?category=science')
   expect(popular.status).toBe(200)
@@ -130,6 +141,17 @@ integration('Explore lists people without those the account blocks or mutes, and
     .toEqual([[atPost, 'science', ['at']], [apPost('tides'), 'science', ['ap', 'at']]])
   expect(popular.body.data[0].item).toMatchObject({ source: 'atproto', likeCount: 0, viewerHasLiked: false })
   expect((await get('/explore/popular?category=astrology')).status).toBe(422)
+
+  // Now that there are posts with it, the hashtag is listed.
+  expect((await get('/explore/trending?limit=5')).body.data).toEqual([
+    { name: '#tides', tag: 'tides', people: 5, posts: 9, networks: ['ap', 'at'], source: 'relays', category: null },
+  ])
+
+  // Opening a hashtag Memory has nothing of brings posts in, and shows them.
+  const opened = await get(`/at/feed?hashtag=${openedTag}&context=search&cursor=start&limit=10`)
+  expect(opened.status).toBe(200)
+  expect(opened.body.items.map((item: any) => item.objectUri)).toEqual([apPost('opened')])
+  expect(sidecarCalls.at(-1)).toEqual({ path: '/internal/discovery/tag-posts', body: { tag: openedTag } })
 
   // A hashtag feed has the posts with that tag, on both networks, and not those with a longer one.
   const tagged = (await queryFeedCandidates({ fetchLimit: 200, hashtag: 'tides' })).map(row => row.atUri ?? row.objectUri)

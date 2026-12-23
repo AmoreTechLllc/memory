@@ -59,6 +59,16 @@ export async function discoveryRequest<T>(path: string, json: Record<string, unk
   }
 }
 
+/** Has the sidecar take in recent posts with a hashtag (without #) from both networks; how many. 0 when it can't or did lately. */
+export async function takeInTagPosts(tag: string): Promise<number> {
+  try {
+    const { taken } = await discoveryRequest<{ taken?: unknown }>('tag-posts', { tag }, 9000)
+    return typeof taken === 'number' && taken > 0 ? taken : 0
+  } catch {
+    return 0
+  }
+}
+
 function httpsUrl(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 2048) return null
   try {
