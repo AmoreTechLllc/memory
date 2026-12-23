@@ -319,9 +319,16 @@ export async function accountProfile(
 }
 
 export class FollowSelf extends Error {}
+/** The account to follow is only on Bluesky's network, and this one has no identity there. */
+export class NoAtprotoIdentity extends Error {}
 
 /** Follows by one path: ActivityPub when the person has an actor, otherwise a Bluesky follow record. */
-export async function follow(user: User, id: string, sources: ProfileSources = SOURCES): Promise<{ following: boolean, requested: boolean }> {
+export async function follow(
+  user: User,
+  id: string,
+  sources: ProfileSources = SOURCES,
+  followKeys: (user: User, did: string) => Promise<string[]> = atFollowKeys,
+): Promise<{ following: boolean, requested: boolean }> {
   const profile = await publicProfile(id, sources)
   if (isSelf(user, profile)) throw new FollowSelf()
   if (profile.uri) {
@@ -329,7 +336,9 @@ export async function follow(user: User, id: string, sources: ProfileSources = S
     forgetPodFollowing(user.getWebId())
     return { following: !profile.locked, requested: profile.locked }
   }
-  if (!user.atprotoDid) throw new Error('This account has no Bluesky identity to follow from')
+  if (!user.atprotoDid) throw new NoAtprotoIdentity()
+  // Someone followed already, here or from a Bluesky app, gets no second record.
+  if ((await followKeys(user, profile.did!)).length) return { following: true, requested: false }
   await createAtRecord(
     user,
     { did: user.atprotoDid, collection: 'app.bsky.graph.follow', rkey: newTid() },

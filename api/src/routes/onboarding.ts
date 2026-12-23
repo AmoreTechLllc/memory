@@ -277,7 +277,7 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
   }, {
     ...signedIn,
     query: t.Object({ interests: t.Optional(t.String({ maxLength: 2000 })) }),
-    detail: { description: 'Accounts suggested for the given interest ids (comma separated; the saved interests when left out), on both protocols: people who feature or post the interests\' hashtags, and popular accounts, each having consented to being found. Follow one that has an actorUri with POST /follows. Errors: 400 INVALID_CHOICES, 503 SUGGESTIONS_UNAVAILABLE.' },
+    detail: { description: 'Accounts suggested for the given interest ids (comma separated; the saved interests when left out), on both protocols: people who feature or post the interests\' hashtags, and popular accounts, each having consented to being found. Follow one with POST /accounts/follow, by its actorUri or, when that is null, its did. Errors: 400 INVALID_CHOICES, 503 SUGGESTIONS_UNAVAILABLE.' },
   })
   .get('/onboarding/pack-suggestions', async ({ user, query, headers, set }: any) => {
     const locale = localeFromHeaders(headers)

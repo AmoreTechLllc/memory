@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'bun:test'
 import User from '../decorater/User'
-import { AccountNotFound, accountProfile, follow, FollowSelf, forgetProfiles, plainText, publicProfile, unfollow, type ProfileSources } from './AccountProfiles'
+import { AccountNotFound, accountProfile, follow, FollowSelf, forgetProfiles, NoAtprotoIdentity, plainText, publicProfile, unfollow, type ProfileSources } from './AccountProfiles'
 
 const BOB = 'https://remote.example/users/bob'
 const DID = 'did:plc:abcdefghijklmnopqrstuvwx'
@@ -136,9 +136,18 @@ describe('follow and unfollow by one path', () => {
 
   it('follows a Bluesky-only account with a follow record', async () => {
     const src = sources({}, { [SOLO]: { did: SOLO, handle: 'solo.bsky.social' } })
-    expect(await follow(account(), SOLO, src)).toEqual({ following: true, requested: false })
+    expect(await follow(account(), SOLO, src, async () => [])).toEqual({ following: true, requested: false })
     const write = calls.find(c => c.path === '/api/atproto/records')!
     expect(write.body).toMatchObject({ collection: 'app.bsky.graph.follow', record: { $type: 'app.bsky.graph.follow', subject: SOLO } })
+  })
+
+  it('writes no second follow record, and says when the account has no Bluesky identity', async () => {
+    const src = sources({}, { [SOLO]: { did: SOLO, handle: 'solo.bsky.social' } })
+    expect(await follow(account(), SOLO, src, async () => ['3laaaaaaaaaaa'])).toEqual({ following: true, requested: false })
+    expect(calls.some(c => c.path === '/api/atproto/records')).toBe(false)
+    const user = account()
+    user.atprotoDid = null as any
+    await expect(follow(user, SOLO, src, async () => [])).rejects.toBeInstanceOf(NoAtprotoIdentity)
   })
 
   it('unfollows on both networks and refuses the account itself', async () => {

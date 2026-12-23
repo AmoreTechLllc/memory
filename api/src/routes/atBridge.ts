@@ -514,6 +514,12 @@ function getUserDashboardBaseUrl(user: { endpoint?: string | null }): string | n
   return endpoint.replace(/\/$/, '')
 }
 
+class ViewerModerationLookupError extends Error {
+  constructor(container: string, readonly status: number) {
+    super(`Viewer moderation lookup failed (${container}): ${status}`)
+  }
+}
+
 async function fetchViewerDashboardList(
   user: { endpoint?: string | null; token?: string | null },
   container: 'blocks' | 'mutes' | 'filters' | 'preferences' | 'trust-sources',
@@ -533,7 +539,7 @@ async function fetchViewerDashboardList(
   })
 
   if (!response.ok) {
-    throw new Error(`Viewer moderation lookup failed (${container}): ${response.status}`)
+    throw new ViewerModerationLookupError(container, response.status)
   }
 
   const payload = (await response.json()) as DashboardListResponse
@@ -622,6 +628,42 @@ function getStringPreference(
   return null
 }
 
+/** The accounts these blocks and mutes hide, by actor URI or DID in lower case. */
+async function hiddenSubjectsOf(entries: Array<Record<string, unknown>>, baseUrl: string, accessToken: string): Promise<Set<string>> {
+  const hiddenSubjectKeys = new Set<string>()
+  for (const item of entries) {
+    if (LIST_PROTOCOLS.has(normalizeString(item.subjectProtocol) ?? '')) continue
+    const key = normalizeModerationSubjectKey(item.subjectCanonicalId)
+    if (key) hiddenSubjectKeys.add(key)
+  }
+  // Lists the account mutes or blocks: their members are hidden as single mutes and blocks are.
+  await addSubscribedListMembers(
+    hiddenSubjectKeys,
+    listSubscriptionsOf(entries),
+    baseUrl,
+    subscription => fetchViewerListMembers(baseUrl, accessToken, subscription.list),
+    listMemberCache,
+  )
+  return hiddenSubjectKeys
+}
+
+/**
+ * The accounts the viewer blocks or mutes, for screens that list people. Null when the account has not given Memory
+ * moderation access on its Pod (the feeds then show everyone too); throws when the Pod did not answer.
+ */
+export async function resolveHiddenSubjects(user: { endpoint?: string | null; token?: string | null }): Promise<Set<string> | null> {
+  const baseUrl = getUserDashboardBaseUrl(user)
+  const accessToken = normalizeString(user.token)
+  if (!baseUrl || !accessToken) return null
+  try {
+    const [blocks, mutes] = await Promise.all([fetchViewerDashboardList(user, 'blocks'), fetchViewerDashboardList(user, 'mutes')])
+    return await hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken)
+  } catch (error) {
+    if (error instanceof ViewerModerationLookupError && error.status === 403) return null
+    throw error
+  }
+}
+
 async function resolveViewerModerationState(
   user: { endpoint?: string | null; token?: string | null; webId?: string | null; atprotoDid?: string | null },
 ): Promise<ViewerModerationState | null> {
@@ -641,20 +683,7 @@ async function resolveViewerModerationState(
     viewerLabelSettings(user).catch(() => null),
   ])
 
-  const hiddenSubjectKeys = new Set<string>()
-  for (const item of [...blocks, ...mutes]) {
-    if (LIST_PROTOCOLS.has(normalizeString(item.subjectProtocol) ?? '')) continue
-    const key = normalizeModerationSubjectKey(item.subjectCanonicalId)
-    if (key) hiddenSubjectKeys.add(key)
-  }
-  // Lists the account mutes or blocks: their members are hidden as single mutes and blocks are.
-  await addSubscribedListMembers(
-    hiddenSubjectKeys,
-    listSubscriptionsOf([...blocks, ...mutes]),
-    baseUrl,
-    subscription => fetchViewerListMembers(baseUrl, accessToken, subscription.list),
-    listMemberCache,
-  )
+  const hiddenSubjectKeys = await hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken)
 
   // A Pod without the labels route (or one that didn't answer in time): the older sensitive-media preference.
   const sensitiveMediaAction = labelSettings
@@ -1254,11 +1283,7 @@ async function loadRepostCandidateRows(params: {
 
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
   if (normalizedTag) {
-    const tagPattern = `%${normalizedTag}%`
-    rowFilters.push(or(
-      ilike(unifiedFeedCandidatesView.content, tagPattern),
-      sql`${unifiedFeedCandidatesView.hashtags} @> ARRAY[${normalizedTag}]::text[]`,
-    )!)
+    rowFilters.push(hasHashtag(sql`${unifiedFeedCandidatesView.hashtags}`, sql`${unifiedFeedCandidatesView.content}`, normalizedTag))
   }
 
   const rows = (await db
@@ -1284,6 +1309,47 @@ async function loadRepostCandidateRows(params: {
 }
 
 /**
+ * Posts with this hashtag (`#tag`, as normalizeHashtag writes it). Memory's own posts store their tags with the #,
+ * fediverse ones without. In the text the tag must end there, so #art doesn't bring in #artist.
+ */
+function hasHashtag(hashtags: SQL, content: SQL, tag: string): SQL {
+  return sql`(${hashtags} && ${sqlTextArray([tag, tag.slice(1)])} OR ${content} ~* ${`${tag}(?![[:alnum:]_])`})`
+}
+
+/**
+ * These posts as the viewer sees them in a feed (their blocks, mutes, filters, labels and settings applied), in the
+ * order given. Posts Memory doesn't have are left out. Throws when the Pod can't say what the viewer hides; without
+ * moderation access on the Pod nothing is hidden, as in the feeds.
+ */
+export async function feedPostsByUri(uris: readonly string[], user: any): Promise<UnifiedFeedResponseItem[]> {
+  if (!uris.length) return []
+  const [moderationState, found] = await Promise.all([
+    resolveViewerModerationState(user).catch((error) => {
+      if (error instanceof ViewerModerationLookupError && error.status === 403) return null
+      throw error
+    }),
+    queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds: extractCurrentUserIds(user) }),
+  ])
+  const rows = dedupeFeedRows(found)
+  const unnamed = [...new Set(rows.filter(row => row.authorName === row.authorWebId && row.authorWebId.startsWith('did:')).map(row => row.authorWebId))]
+  if (unnamed.length) {
+    const handles = await resolveAndCacheHandles(unnamed)
+    for (const row of rows) row.authorName = handles.get(row.authorWebId) ?? row.authorName
+  }
+
+  const { visible, media } = await moderateFeedRows(rows, moderationState && { ...moderationState, filterContext: 'public' })
+  const place = new Map(uris.map((uri, index) => [uri, index]))
+  const ordered = visible.sort((a, b) => (place.get(feedRowUri(a) ?? '') ?? 0) - (place.get(feedRowUri(b) ?? '') ?? 0))
+  const metrics = await loadViewerThreadMetricsByRootUri(
+    ordered.map(getThreadRootUri).filter((value): value is string => !!value), moderationState,
+  ).catch((error) => {
+    console.warn('[AT Bridge] Thread metrics unavailable for popular posts:', error)
+    return new Map<string, ViewerThreadMetrics>()
+  })
+  return withOriginCounts(await attachLocalPostMedia(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse), media))
+}
+
+/**
  * Fast feed query using MATERIALIZED CTEs to push LIMIT before thread joins.
  * Prevents PostgreSQL from scanning all 3M+ rows before applying LIMIT — a
  * 530× improvement over the equivalent view-based query (36 s → ~70 ms).
@@ -1296,8 +1362,10 @@ export async function queryFeedCandidates(params: {
   viewerIds?: ReadonlySet<string>
   followedAuthorIds?: readonly string[]
   keysetCursor?: FeedCursorPayload | null
+  /** Only these posts, by object URI or at:// address; reposts of them are not added. */
+  uris?: readonly string[]
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds, keysetCursor } = params
+  const { fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds, keysetCursor, uris } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
@@ -1310,14 +1378,20 @@ export async function queryFeedCandidates(params: {
   const apRemoteFilters: SQL[] = [sql`apr.is_public = true`]
 
   if (normalizedTag) {
-    const tagPattern = `%${normalizedTag}%`
-    atFilters.push(sql`(ap.content ILIKE ${tagPattern} OR ap.hashtags @> ARRAY[${normalizedTag}]::text[])`)
-    apFilters.push(sql`(p.content ILIKE ${tagPattern} OR p.hashtags @> ARRAY[${normalizedTag}]::text[])`)
+    atFilters.push(hasHashtag(sql`ap.hashtags`, sql`ap.content`, normalizedTag))
+    apFilters.push(hasHashtag(sql`p.hashtags`, sql`p.content`, normalizedTag))
+    apRemoteFilters.push(hasHashtag(sql`apr.hashtags`, sql`apr.content`, normalizedTag))
   }
   if (sinceDate) {
     atFilters.push(sql`ap.created_at > ${sinceDate}`)
     apFilters.push(sql`p.created_at > ${sinceDate}`)
     apRemoteFilters.push(sql`apr.created_at > ${sinceDate}`)
+  }
+
+  if (uris) {
+    atFilters.push(sql`ap.at_uri = ANY(${sqlTextArray(uris)})`)
+    apFilters.push(sql`p.object_uri = ANY(${sqlTextArray(uris)})`)
+    apRemoteFilters.push(sql`apr.object_uri = ANY(${sqlTextArray(uris)})`)
   }
 
   if (normalizedFollowed.length > 0) {
@@ -1518,6 +1592,7 @@ export async function queryFeedCandidates(params: {
   const result = await db.execute(fullQuery)
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows
   const postRows = rows.map(mapDbRowToFeedRow)
+  if (uris) return postRows
   const repostRows = await loadRepostCandidateRows({
     fetchLimit,
     source,
