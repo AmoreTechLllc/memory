@@ -2,6 +2,8 @@ import { afterAll, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import User from '../decorater/User'
 import {
+  BlueskyChatRefusal,
+  blueskyChat,
   chatConversationItems,
   chatMessages,
   chatSend,
@@ -27,7 +29,7 @@ const pod = Bun.serve({
     const url = new URL(request.url)
     const body = request.method === 'GET' || request.method === 'DELETE' ? null : await request.json()
     seen.push({ method: request.method, path: url.pathname, search: url.search, auth: request.headers.get('authorization'), body })
-    if (fail) return Response.json({ type: fail.type }, { status: fail.status })
+    if (fail) return Response.json({ type: fail.type, message: 'recipient has disabled incoming messages', data: { error: 'InvalidRequest' } }, { status: fail.status })
     switch (`${request.method} ${url.pathname}`) {
       case 'GET /api/chat/messages': return Response.json({ items: [{ id: 'a1' }], next: 'c2' })
       case 'POST /api/chat/outbox': return Response.json({ id: `${ALICE}/activities/1` })
@@ -36,6 +38,8 @@ const pod = Bun.serve({
       case 'GET /api/chat/vault': return Response.json({ items: [{ itemKey: 'filters', kind: 'filters', keyId: 'k', version: 2, modified: 'm' }], next: null })
       case 'PUT /api/chat/vault': return Response.json({ itemKey: 'filters', kind: 'filters', keyId: 'k', version: 3, modified: 'm' })
       case 'DELETE /api/chat/vault': return Response.json({ deleted: true })
+      case 'GET /api/chat/bsky/chat.bsky.convo.listConvos': return Response.json({ convos: [{ id: 'c1' }] })
+      case 'POST /api/chat/bsky/chat.bsky.convo.sendMessage': return Response.json({ id: 'm1' })
       default: return new Response('not found', { status: 404 })
     }
   },
@@ -141,4 +145,28 @@ test('reads only well-formed KeyPackages of that actor, from their own server', 
 test('a KeyPackage too large for the Pod’s limit is left out', () => {
   expect(keyPackageOf(keyPackage(1, { content: b64(17 * 1024) }), BOB)).toBeNull()
   expect(keyPackageOf(keyPackage(1), BOB)).toMatchObject({ id: `${BOB}/kp/1` })
+})
+
+test('Bluesky chat goes to the Pod with the query or the body, and only convo methods', async () => {
+  seen.length = 0
+  expect(await blueskyChat(user(), 'GET', 'chat.bsky.convo.listConvos', { limit: '20', status: ['request'] })).toEqual({ convos: [{ id: 'c1' }] })
+  expect(seen[0]).toMatchObject({ method: 'GET', path: '/api/chat/bsky/chat.bsky.convo.listConvos', search: '?limit=20&status=request', auth: 'Bearer pod-token' })
+  expect(await blueskyChat(user(), 'POST', 'chat.bsky.convo.sendMessage', { convoId: 'c1', message: { text: 'hi' } })).toEqual({ id: 'm1' })
+  expect(seen[1]!.body).toEqual({ convoId: 'c1', message: { text: 'hi' } })
+  await expect(blueskyChat(user(), 'GET', 'app.bsky.feed.getTimeline', {})).rejects.toMatchObject({ status: 400 })
+  expect(seen).toHaveLength(2)
+})
+
+test('Bluesky chat passes on the chat service refusal and a missing Bluesky identity', async () => {
+  fail = { status: 400, type: 'BSKY_CHAT_ERROR' }
+  const refusal: any = await blueskyChat(user(), 'POST', 'chat.bsky.convo.sendMessage', {}).catch(e => e)
+  expect(refusal).toBeInstanceOf(BlueskyChatRefusal)
+  expect(refusal.error).toBe('InvalidRequest')
+  fail = { status: 403, type: 'BSKY_CHAT_ERROR' }
+  expect(await blueskyChat(user(), 'GET', 'chat.bsky.convo.getConvo', {}).catch(e => e)).toBeInstanceOf(BlueskyChatRefusal)
+  fail = { status: 404, type: 'NO_BLUESKY_ACCOUNT' }
+  await expect(blueskyChat(user(), 'GET', 'chat.bsky.convo.listConvos', {})).rejects.toMatchObject({ status: 404, type: 'NO_BLUESKY_ACCOUNT' })
+  fail = { status: 403, type: 'APP_CONSENT_REQUIRED' }
+  await expect(blueskyChat(user(), 'GET', 'chat.bsky.convo.listConvos', {})).rejects.toMatchObject({ status: 403 })
+  fail = null
 })
