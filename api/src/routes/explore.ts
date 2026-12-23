@@ -5,12 +5,13 @@ import { onboardingPreferences } from '../db/schema'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { tagsForInterests } from '../interests'
-import { MAX_TRENDS, maySearch, searchPeople, suggestedPeople, trending, type Viewer } from '../services/Explore'
-import { resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
+import { CATEGORIES, MAX_POPULAR, MAX_TRENDS, maySearch, popularPosts, searchPeople, suggestedPeople, trending, type Viewer } from '../services/Explore'
+import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
 const MAX_SUGGESTED = 20
+const categoryQuery = t.Optional(t.Union(CATEGORIES.map(category => t.Literal(category))))
 
 /** Blocks must be known before people are listed; without the follows, everyone shows as not followed. */
 async function viewerOf(user: any): Promise<Viewer> {
@@ -65,17 +66,40 @@ const explorePlugin = new Elysia({ name: 'explore' })
   })
   .get('/explore/trending', async ({ query, headers, set }: any) => {
     try {
-      return { data: await trending(query.limit ?? 10) }
+      return { data: await trending(query.limit ?? 10, query.category) }
     } catch (error) {
       return unavailable(set, headers, error, 'trending')
     }
   }, {
     ...signedIn,
-    query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_TRENDS })) }),
+    query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_TRENDS })), category: categoryQuery }),
     detail: {
-      description: 'What is trending, best first: { data: [{ name, tag, people, posts, networks, source }] }. source relays: '
-        + 'hashtags counted from every relay Paper reads, by different people in the last day. source bluesky: Bluesky\'s own '
+      description: 'What is trending, best first: { data: [{ name, tag, people, posts, networks, source, category }] }, of one '
+        + `category when asked (${CATEGORIES.join(', ')}). The fediverse and ATProto are ranked apart and then put together by place, so `
+        + 'neither buries the other. source relays: hashtags counted across the networks Paper reads, by different people in the last day. source bluesky: Bluesky\'s own '
         + 'trends, added after them. Open a tag with GET /at/feed?hashtag=. Errors: 503 TRY_AGAIN.',
+    },
+  })
+  .get('/explore/popular', async ({ user, query, headers, set }: any) => {
+    try {
+      const popular = new Map((await popularPosts(query.category)).map(post => [post.uri, post]))
+      const items = (await feedPostsByUri([...popular.keys()], user)).slice(0, query.limit ?? 20)
+      return {
+        data: items.map((item) => {
+          const { category, networks } = popular.get(item.atUri ?? '') ?? popular.get(item.objectUri ?? '') ?? { category: null, networks: [] }
+          return { item, category, networks }
+        }),
+      }
+    } catch (error) {
+      return unavailable(set, headers, error, 'popular posts')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_POPULAR })), category: categoryQuery }),
+    detail: {
+      description: 'Posts popular now on the fediverse and ATProto, best first, one per author: { data: [{ item, category, networks }] }. '
+        + 'item is a post as in GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied. networks has both '
+        + 'when the post is bridged. Errors: 503 TRY_AGAIN.',
     },
   })
   .get('/explore/suggested', async ({ user, headers, set }: any) => {

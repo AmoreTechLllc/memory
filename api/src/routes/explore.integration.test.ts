@@ -1,12 +1,14 @@
 import { afterAll, expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { db } from '../db/client'
 import { onboardingPreferences, users } from '../db/schema'
+import { apRemotePosts, atPosts } from '../db/atBridgeSchema'
 import User from '../decorater/User'
 import { normalizeOnboardingPreferences } from '../onboarding'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
+import { queryFeedCandidates } from './atBridge'
 import explorePlugin from './explore'
 import setupPlugin from './setup'
 
@@ -15,6 +17,9 @@ const name = `explore-${crypto.randomUUID().slice(0, 8)}`
 const sidecarCalls: { path: string, body: any }[] = []
 /** What the stand-in Pod answers for blocks and mutes. */
 let moderation = 200
+const apPost = (id: string) => `https://a.example/${name}/${id}`
+const atPost = `at://did:plc:shown/app.bsky.feed.post/${name}`
+const blockedPost = apPost('blocked')
 
 const sidecar = Bun.serve({
   hostname: '127.0.0.1', port: 0,
@@ -23,6 +28,12 @@ const sidecar = Bun.serve({
     sidecarCalls.push({ path, body: await request.json() })
     if (path.endsWith('/trending')) {
       return Response.json({ trends: [{ name: '#tides', tag: 'tides', people: 5, posts: 9, networks: ['ap', 'at'], source: 'relays' }] })
+    }
+    if (path.endsWith('/popular-posts')) {
+      return Response.json({ posts: [
+        { uri: atPost, category: 'science', networks: ['at'] }, { uri: apPost('not-here-yet'), category: null, networks: ['ap'] },
+        { uri: blockedPost, category: null, networks: ['ap'] }, { uri: apPost('tides'), category: 'science', networks: ['ap', 'at'] },
+      ] })
     }
     return Response.json({ accounts: [
       { protocol: 'ap', actorUri: 'https://a.example/users/Blocked', handle: '@Blocked@a.example' },
@@ -64,6 +75,8 @@ afterAll(async () => {
     else process.env[key] = value
   }
   if (!userId) return
+  await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [blockedPost, apPost('tides'), apPost('tidesong')]))
+  await db.delete(atPosts).where(eq(atPosts.atUri, atPost))
   await db.delete(onboardingPreferences).where(eq(onboardingPreferences.userId, userId))
   await db.delete(users).where(eq(users.id, userId))
 })
@@ -98,8 +111,31 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(sidecarCalls.at(-1)!.body.tags).toContain('photography')
 
   expect((await get('/explore/trending?limit=5')).body.data).toEqual([
-    { name: '#tides', tag: 'tides', people: 5, posts: 9, networks: ['ap', 'at'], source: 'relays' },
+    { name: '#tides', tag: 'tides', people: 5, posts: 9, networks: ['ap', 'at'], source: 'relays', category: null },
   ])
+
+  // Popular posts keep the sidecar's order; those Memory doesn't have or the account hides are left out.
+  const remote = (id: string, tag: string, author: string) => ({
+    objectUri: apPost(id), authorName: author, authorWebId: `https://a.example/users/${author}`, isPublic: true, content: `<p>#<span>${tag}</span></p>`,
+    hashtags: [tag], createdAt: new Date(),
+  })
+  await db.insert(apRemotePosts).values([remote('blocked', 'tides', 'Blocked'), remote('tides', 'tides', 'ada'), remote('tidesong', 'tidesong', 'ben')])
+  await db.insert(atPosts).values({
+    atUri: atPost, authorDid: 'did:plc:shown', rkey: name, cid: 'bafyfixture', content: 'High #tides!', isPublic: true, createdAt: new Date(Date.now() - 60_000),
+  } as any)
+  const popular = await get('/explore/popular?category=science')
+  expect(popular.status).toBe(200)
+  expect(sidecarCalls.find(call => call.path.endsWith('/popular-posts'))!.body).toEqual({ limit: 50, category: 'science' })
+  expect(popular.body.data.map((entry: any) => [entry.item.atUri ?? entry.item.objectUri, entry.category, entry.networks]))
+    .toEqual([[atPost, 'science', ['at']], [apPost('tides'), 'science', ['ap', 'at']]])
+  expect(popular.body.data[0].item).toMatchObject({ source: 'atproto', likeCount: 0, viewerHasLiked: false })
+  expect((await get('/explore/popular?category=astrology')).status).toBe(422)
+
+  // A hashtag feed has the posts with that tag, on both networks, and not those with a longer one.
+  const tagged = (await queryFeedCandidates({ fetchLimit: 200, hashtag: 'tides' })).map(row => row.atUri ?? row.objectUri)
+  expect(tagged).toContain(atPost)
+  expect(tagged).toContain(apPost('tides'))
+  expect(tagged).not.toContain(apPost('tidesong'))
 
   // Without the account's moderation access Memory can't know its blocks, as in the feeds; a Pod that fails may
   // have blocks to say, so nobody is listed.
@@ -107,4 +143,5 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect((await get('/explore/people?q=sh')).body.data).toHaveLength(3)
   moderation = 404
   expect((await get('/explore/people?q=sh')).body.error.code).toBe('TRY_AGAIN')
+  expect((await get('/explore/popular')).body.error.code).toBe('TRY_AGAIN')
 })

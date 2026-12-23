@@ -9,6 +9,12 @@ import { discoveryRequest, toSuggestion, type FollowSuggestion } from './Discove
 
 export const MAX_PEOPLE = 25
 export const MAX_TRENDS = 25
+export const MAX_POPULAR = 30
+/** The sidecar's topic categories (discovery/Categories.ts there), in the order apps list them. */
+export const CATEGORIES = [
+  'news', 'sports', 'entertainment', 'music', 'gaming', 'tech', 'science', 'arts', 'life', 'nature', 'business', 'social-web',
+] as const
+export type Category = typeof CATEGORIES[number]
 const PER_MINUTE = 40
 
 export interface ExplorePerson extends Omit<FollowSuggestion, 'reason' | 'tags'> {
@@ -26,6 +32,7 @@ export interface ExploreTrend {
   posts: number | null
   networks: ('ap' | 'at')[]
   source: 'relays' | 'bluesky'
+  category: Category | null
 }
 
 export interface Viewer {
@@ -50,6 +57,9 @@ export function forViewer(accounts: FollowSuggestion[], viewer: Viewer): Explore
   return people
 }
 
+const networksOf = (value: unknown) => (['ap', 'at'] as const).filter(network => Array.isArray(value) && value.includes(network))
+const categoryOf = (value: unknown): Category | null => CATEGORIES.find(category => category === value) ?? null
+
 /** One trend from the sidecar, kept only when it has a name. Exported for tests. */
 export function toTrend(raw: unknown): ExploreTrend | null {
   if (!raw || typeof raw !== 'object') return null
@@ -62,8 +72,9 @@ export function toTrend(raw: unknown): ExploreTrend | null {
     tag: typeof entry.tag === 'string' && /^[\p{L}\p{M}\p{N}_]{1,100}$/u.test(entry.tag) ? entry.tag : null,
     people: number(entry.people),
     posts: number(entry.posts),
-    networks: (['ap', 'at'] as const).filter(network => Array.isArray(entry.networks) && entry.networks.includes(network)),
+    networks: networksOf(entry.networks),
     source: entry.source === 'bluesky' ? 'bluesky' : 'relays',
+    category: categoryOf(entry.category),
   }
 }
 
@@ -76,9 +87,25 @@ export async function searchPeople(q: string, viewer: Viewer): Promise<{ people:
   return { people: forViewer(accountsOf(body), viewer), partial: body.partial === true }
 }
 
-export async function trending(limit: number): Promise<ExploreTrend[]> {
-  const body = await discoveryRequest<{ trends?: unknown }>('trending', { limit: Math.min(limit, MAX_TRENDS) }, 8000)
+export async function trending(limit: number, category?: Category): Promise<ExploreTrend[]> {
+  const body = await discoveryRequest<{ trends?: unknown }>('trending', { limit: Math.min(limit, MAX_TRENDS), ...(category ? { category } : {}) }, 8000)
   return (Array.isArray(body.trends) ? body.trends : []).map(toTrend).filter((trend): trend is ExploreTrend => trend !== null)
+}
+
+export interface PopularPost { uri: string, category: Category | null, networks: ('ap' | 'at')[] }
+
+/** One popular post from the sidecar: its address, category and networks. Exported for tests. */
+export function toPopularPost(raw: unknown): PopularPost | null {
+  const entry = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  if (typeof entry.uri !== 'string' || entry.uri.length > 3072 || !/^(https|at):\/\/\S+$/.test(entry.uri)) return null
+  return { uri: entry.uri, category: categoryOf(entry.category), networks: networksOf(entry.networks) }
+}
+
+/** Popular posts on both networks, best first. All of them, since some may not be here yet or be hidden for the viewer. */
+export async function popularPosts(category?: Category): Promise<PopularPost[]> {
+  const body = await discoveryRequest<{ posts?: unknown }>('popular-posts', { limit: 50, ...(category ? { category } : {}) }, 10_000)
+  const posts = (Array.isArray(body.posts) ? body.posts : []).map(toPopularPost).filter((post): post is PopularPost => post !== null)
+  return [...new Map(posts.map(post => [post.uri, post])).values()]
 }
 
 /** Accounts for these interest hashtags that the viewer doesn't follow yet; popular ones when there are no hashtags. */

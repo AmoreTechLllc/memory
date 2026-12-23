@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { DiscoveryUnavailableError } from './Discovery'
-import { maySearch, searchPeople, suggestedPeople, toTrend, trending } from './Explore'
+import { maySearch, popularPosts, searchPeople, suggestedPeople, toTrend, trending } from './Explore'
 
 const asked: { path: string, auth: string | null, body: any }[] = []
 let answer: (path: string, body: any) => Response = () => Response.json({})
@@ -61,11 +61,20 @@ describe('people on the Explore page', () => {
 })
 
 test('trends keep their source and drop what has no name', () => {
-  expect(toTrend({ name: '#leonids', tag: 'leonids', people: 12, posts: 40, networks: ['ap', 'at', 'x'], source: 'relays' }))
-    .toEqual({ name: '#leonids', tag: 'leonids', people: 12, posts: 40, networks: ['ap', 'at'], source: 'relays' })
-  expect(toTrend({ name: 'Meteor shower', tag: null, people: null, posts: -1, networks: ['at'], source: 'bluesky' }))
-    .toEqual({ name: 'Meteor shower', tag: null, people: null, posts: null, networks: ['at'], source: 'bluesky' })
+  expect(toTrend({ name: '#leonids', tag: 'leonids', people: 12, posts: 40, networks: ['ap', 'at', 'x'], source: 'relays', category: 'science' }))
+    .toEqual({ name: '#leonids', tag: 'leonids', people: 12, posts: 40, networks: ['ap', 'at'], source: 'relays', category: 'science' })
+  expect(toTrend({ name: 'Meteor shower', tag: null, people: null, posts: -1, networks: ['at'], source: 'bluesky', category: 'astrology' }))
+    .toEqual({ name: 'Meteor shower', tag: null, people: null, posts: null, networks: ['at'], source: 'bluesky', category: null })
   expect(toTrend({ name: '  ' })).toBeNull()
+})
+
+test('popular posts are kept only with an address, once, and the category is passed on', async () => {
+  const uri = 'at://did:plc:a/app.bsky.feed.post/1'
+  answer = () => Response.json({ posts: [
+    { uri, category: 'music', networks: ['at'] }, { uri, category: 'music', networks: ['at'] }, { uri: 'javascript:alert(1)' }, { category: 'music' }, null,
+  ] })
+  expect(await popularPosts('music')).toEqual([{ uri, category: 'music', networks: ['at'] }])
+  expect(asked.at(-1)).toMatchObject({ path: '/internal/discovery/popular-posts', body: { limit: 50, category: 'music' } })
 })
 
 test('one account may search 40 times a minute', () => {
