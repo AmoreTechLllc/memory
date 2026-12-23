@@ -6,6 +6,7 @@
  * the viewer are left out, and each account says whether the viewer follows it.
  */
 import { discoveryRequest, toSuggestion, type FollowSuggestion } from './Discovery'
+import { friendsOfFriends, friendSuggestionsEnabled, rankSuggestions, type SharedFollow } from './FriendSuggestions'
 
 export const MAX_PEOPLE = 25
 export const MAX_TRENDS = 25
@@ -21,6 +22,8 @@ export interface ExplorePerson extends Omit<FollowSuggestion, 'reason' | 'tags'>
   /** What to send to POST /accounts/follow and GET /accounts/profile: the actor URI, or the DID. */
   id: string
   following: boolean
+  /** On suggestions: how many people the viewer follows follow this account. Left out when none are known. */
+  followedByCount?: number
 }
 
 export interface ExploreTrend {
@@ -126,14 +129,45 @@ export async function popularPosts(category?: Category, languages: string[] = []
   return [...new Map(posts.map(post => [post.uri, post])).values()]
 }
 
-/** Accounts for these interest hashtags that the viewer doesn't follow yet; popular ones when there are no hashtags. */
+/**
+ * Accounts the viewer doesn't follow yet: for these interest hashtags and, when turned on, those that people the
+ * viewer follows follow. Popular accounts when there are none of these.
+ */
 export async function suggestedPeople(tags: string[], limit: number, viewer: Viewer): Promise<ExplorePerson[]> {
-  const ask = (asked: string[]) => discoveryRequest<{ accounts?: unknown }>(
-    'suggestions', { tags: asked.slice(0, 200), limit: 30, ...(asked.length ? {} : { popularOnly: true }) }, 8000,
-  )
-  const pick = (body: { accounts?: unknown }) => forViewer(accountsOf(body), viewer).filter(person => !person.following)
-  const people = pick(await ask(tags))
-  return (people.length || !tags.length ? people : pick(await ask([]))).slice(0, limit)
+  if (!friendSuggestionsEnabled()) return suggestedByInterest(tags, limit, viewer)
+  const [byInterest, shared] = await Promise.allSettled([suggestedAccounts(tags), friendsOfFriends(viewer)])
+  if (shared.status === 'fulfilled' && shared.value.length) {
+    try {
+      return await withFriends(tags, limit, viewer, byInterest.status === 'fulfilled' ? byInterest.value : [], shared.value)
+    } catch (error) {
+      console.warn('[explore] suggestions could not be ranked:', error instanceof Error ? error.message : error)
+    }
+  }
+  if (byInterest.status === 'rejected') throw byInterest.reason
+  return suggestedByInterest(tags, limit, viewer, byInterest.value)
+}
+
+async function withFriends(tags: string[], limit: number, viewer: Viewer, accounts: FollowSuggestion[], shared: SharedFollow[]): Promise<ExplorePerson[]> {
+  // Left out before ranking, so those the viewer follows or hides don't take places.
+  const shown = new Set(forViewer([...accounts, ...shared.map(({ account }) => account)], viewer).filter(person => !person.following).map(({ id }) => id))
+  const mayShow = (account: FollowSuggestion) => shown.has(idsOf(account)[0]!)
+  const ranked = await rankSuggestions(tags, accounts.filter(mayShow), shared.filter(({ account }) => mayShow(account)), limit)
+  const counts = new Map(ranked.map(({ account, followedByCount }) => [idsOf(account)[0]!, followedByCount]))
+  // Popular accounts match no interest, so they follow the ranked ones.
+  return forViewer([...ranked.map(({ account }) => account), ...accounts], viewer)
+    .filter(person => !person.following)
+    .slice(0, limit)
+    .map(person => (counts.get(person.id) ? { ...person, followedByCount: counts.get(person.id) } : person))
+}
+
+const suggestedAccounts = async (tags: string[]) => accountsOf(await discoveryRequest<{ accounts?: unknown }>(
+  'suggestions', { tags: tags.slice(0, 200), limit: 30, ...(tags.length ? {} : { popularOnly: true }) }, 8000,
+))
+
+async function suggestedByInterest(tags: string[], limit: number, viewer: Viewer, found?: FollowSuggestion[]): Promise<ExplorePerson[]> {
+  const pick = (accounts: FollowSuggestion[]) => forViewer(accounts, viewer).filter(person => !person.following)
+  const people = pick(found ?? await suggestedAccounts(tags))
+  return (people.length || !tags.length ? people : pick(await suggestedAccounts([]))).slice(0, limit)
 }
 
 const searches = new Map<number, { since: number, count: number }>()
