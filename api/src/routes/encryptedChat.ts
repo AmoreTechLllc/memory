@@ -61,7 +61,7 @@ const CURSOR = t.Optional(t.String({ maxLength: 2048 }))
 const LIMIT = t.Optional(t.Numeric({ minimum: 1, maximum: 100 }))
 const ACTOR = t.String({ minLength: 8, maxLength: 2048, pattern: '^https?://' })
 const ITEM_KEY = t.String({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' })
-const BSKY_NSID = t.String({ maxLength: 60, pattern: '^chat\\.bsky\\.convo\\.[a-zA-Z]{1,40}$' })
+const BSKY_NSID = t.String({ maxLength: 60, pattern: '^chat\\.bsky\\.(convo\\.[a-zA-Z]{1,40}|group\\.[a-zA-Z]{1,40}|actor\\.getStatus)$' })
 const KIND = t.Union([t.Literal('history'), t.Literal('recovery'), t.Literal('filters'), t.Literal('settings')])
 
 async function relay<T>(set: any, headers: any, label: string, task: () => Promise<T>) {
@@ -144,14 +144,14 @@ const encryptedChatPlugin = new Elysia({ name: 'encryptedChat' })
     relay(set, headers, 'bluesky chat read', () => blueskyChat(user, 'GET', params.nsid, query)), {
     ...signedIn,
     params: t.Object({ nsid: BSKY_NSID }),
-    detail: { description: 'A Bluesky chat read (chat.bsky.convo.*: listConvos, getConvo, getConvoForMembers, getConvoAvailability, getMessages, getLog), for people on Bluesky only. Not encrypted. Answers as Bluesky\'s chat service does.' },
+    detail: { description: 'A Bluesky chat read (chat.bsky.convo.*: listConvos, listConvoRequests, getConvo, getConvoMembers, getConvoForMembers, getConvoAvailability, getMessages, getLog; chat.bsky.group.listJoinRequests, getJoinLinkPreviews; chat.bsky.actor.getStatus), for people on Bluesky only. Not encrypted. Answers as Bluesky\'s chat service does.' },
   })
   .post('/chat/bsky/:nsid', ({ user, params, body, set, headers }: any) =>
     relay(set, headers, 'bluesky chat write', () => blueskyChat(user, 'POST', params.nsid, body ?? {})), {
     ...signedIn,
     params: t.Object({ nsid: BSKY_NSID }),
     body: t.Record(t.String(), t.Unknown()),
-    detail: { description: 'A Bluesky chat write (sendMessage, sendMessageBatch, updateRead, updateAllRead, acceptConvo, leaveConvo, muteConvo, unmuteConvo, deleteMessageForSelf, addReaction, removeReaction). 400 BSKY_CHAT_REFUSED with details.upstream when the chat service refuses it.' },
+    detail: { description: 'A Bluesky chat write (sendMessage, sendMessageBatch, updateRead, updateAllRead, acceptConvo, leaveConvo, muteConvo, unmuteConvo, deleteMessageForSelf, addReaction, removeReaction, lockConvo, unlockConvo; chat.bsky.group.* to make and manage group chats, their join links and join requests). 400 BSKY_CHAT_REFUSED with details.upstream when the chat service refuses it.' },
   })
   .delete('/chat/e2ee/vault', ({ user, query, set, headers }: any) =>
     relay(set, headers, 'vault delete', () => vaultDelete(user, query.itemKey, query.ifVersion)), {
