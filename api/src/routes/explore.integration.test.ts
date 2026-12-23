@@ -91,7 +91,7 @@ integration('Explore lists people without those the account blocks or mutes, and
   userId = row.id
   const token = await (await app.handle(new Request(`http://localhost/token?id=${userId}`))).text()
   const get = async (path: string, signedIn = true) => {
-    const response = await app.handle(new Request(`http://localhost${path}`, { headers: signedIn ? { authorization: `Bearer ${token}` } : {} }))
+    const response = await app.handle(new Request(`http://localhost${path}`, { headers: { 'accept-language': 'ja, en;q=0.8', ...(signedIn ? { authorization: `Bearer ${token}` } : {}) } }))
     return { status: response.status, body: await response.json().catch(() => null) as any }
   }
 
@@ -125,7 +125,7 @@ integration('Explore lists people without those the account blocks or mutes, and
   } as any)
   const popular = await get('/explore/popular?category=science')
   expect(popular.status).toBe(200)
-  expect(sidecarCalls.find(call => call.path.endsWith('/popular-posts'))!.body).toEqual({ limit: 50, category: 'science' })
+  expect(sidecarCalls.find(call => call.path.endsWith('/popular-posts'))!.body).toEqual({ limit: 50, category: 'science', languages: ['ja', 'en'] })
   expect(popular.body.data.map((entry: any) => [entry.item.atUri ?? entry.item.objectUri, entry.category, entry.networks]))
     .toEqual([[atPost, 'science', ['at']], [apPost('tides'), 'science', ['ap', 'at']]])
   expect(popular.body.data[0].item).toMatchObject({ source: 'atproto', likeCount: 0, viewerHasLiked: false })

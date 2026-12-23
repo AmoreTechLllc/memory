@@ -1,6 +1,6 @@
 /**
  * The Explore page's data, from the fedify-sidecar: people search and trending across ActivityPub and ATProto, and
- * accounts to suggest. The sidecar is sent the words or hashtags only, never who is asking.
+ * accounts to suggest. The sidecar is sent the words, hashtags or language codes only, never who is asking.
  *
  * What only Memory knows is applied here: accounts the viewer blocks or mutes (theirs or by a subscribed list) and
  * the viewer are left out, and each account says whether the viewer follows it.
@@ -78,6 +78,18 @@ export function toTrend(raw: unknown): ExploreTrend | null {
   }
 }
 
+/** The languages a browser asks for, as codes such as "en", most wanted first; what is in them is listed first. Exported for tests. */
+export function readerLanguages(acceptLanguage: unknown): string[] {
+  if (typeof acceptLanguage !== 'string') return []
+  const wanted = acceptLanguage.slice(0, 500).split(',').flatMap((part) => {
+    const [range = '', ...parameters] = part.split(';').map(piece => piece.trim())
+    const code = /^([a-z]{2,3})(?:-[a-z0-9]{1,8})*$/i.exec(range)?.[1]?.toLowerCase()
+    const quality = Number(parameters.find(parameter => /^q=/i.test(parameter))?.slice(2) ?? 1)
+    return code && quality > 0 ? [{ code, quality }] : []
+  })
+  return [...new Set(wanted.sort((a, b) => b.quality - a.quality).map(({ code }) => code))].slice(0, 10)
+}
+
 const accountsOf = (body: { accounts?: unknown }) =>
   (Array.isArray(body.accounts) ? body.accounts : []).map(toSuggestion).filter((account): account is FollowSuggestion => account !== null)
 
@@ -87,10 +99,16 @@ export async function searchPeople(q: string, viewer: Viewer): Promise<{ people:
   return { people: forViewer(accountsOf(body), viewer), partial: body.partial === true }
 }
 
-export async function trending(limit: number, category?: Category): Promise<ExploreTrend[]> {
-  const body = await discoveryRequest<{ trends?: unknown }>('trending', { limit: Math.min(limit, MAX_TRENDS), ...(category ? { category } : {}) }, 8000)
+async function trends(path: string, limit: number, category: Category | undefined, languages: string[]): Promise<ExploreTrend[]> {
+  const body = await discoveryRequest<{ trends?: unknown }>(path, { limit: Math.min(limit, MAX_TRENDS), languages, ...(category ? { category } : {}) }, 8000)
   return (Array.isArray(body.trends) ? body.trends : []).map(toTrend).filter((trend): trend is ExploreTrend => trend !== null)
 }
+
+/** What clearly rises above its usual level now. */
+export const trending = (limit: number, category?: Category, languages: string[] = []) => trends('trending', limit, category, languages)
+
+/** The hashtags most people use now, rising or not. */
+export const popularTags = (limit: number, category?: Category, languages: string[] = []) => trends('popular-tags', limit, category, languages)
 
 export interface PopularPost { uri: string, category: Category | null, networks: ('ap' | 'at')[] }
 
@@ -102,8 +120,8 @@ export function toPopularPost(raw: unknown): PopularPost | null {
 }
 
 /** Popular posts on both networks, best first. All of them, since some may not be here yet or be hidden for the viewer. */
-export async function popularPosts(category?: Category): Promise<PopularPost[]> {
-  const body = await discoveryRequest<{ posts?: unknown }>('popular-posts', { limit: 50, ...(category ? { category } : {}) }, 10_000)
+export async function popularPosts(category?: Category, languages: string[] = []): Promise<PopularPost[]> {
+  const body = await discoveryRequest<{ posts?: unknown }>('popular-posts', { limit: 50, languages, ...(category ? { category } : {}) }, 10_000)
   const posts = (Array.isArray(body.posts) ? body.posts : []).map(toPopularPost).filter((post): post is PopularPost => post !== null)
   return [...new Map(posts.map(post => [post.uri, post])).values()]
 }
