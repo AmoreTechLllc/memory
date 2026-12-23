@@ -1986,6 +1986,53 @@ export async function writeViewerFilter(
   throw new Error(`Viewer filter ${method} failed: ${response.status}`)
 }
 
+/** The Pod's "Share keyword filters with other apps" preference (off unless true). */
+export const FILTER_SHARING_CATEGORY = 'keyword-filter-sharing'
+
+/** Whether the viewer shares keyword filters with other apps; the newest stored copy counts. */
+// The newest stored copy, as the Pod picks it (by updatedAt), so a read and a write see the same one.
+function newestSharingEntry(entries: Array<Record<string, unknown>>): Record<string, unknown> | undefined {
+  return entries
+    .filter(entry => entry.category === FILTER_SHARING_CATEGORY)
+    .sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))[0]
+}
+
+export async function readFilterSharing(user: { endpoint?: string | null; token?: string | null }): Promise<boolean> {
+  return newestSharingEntry(await fetchViewerDashboardList(user, 'preferences'))?.value === true
+}
+
+/** Sets the viewer's sharing preference on their Pod: the stored copy is changed, or one is made. */
+export async function writeFilterSharing(
+  user: { endpoint?: string | null; token?: string | null },
+  sharing: boolean,
+): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
+  const baseUrl = getUserDashboardBaseUrl(user)
+  const accessToken = normalizeString(user.token)
+  if (!baseUrl || !accessToken) return { ok: false, status: 502, message: 'Your Pod is not connected for this session' }
+  const entries = await fetchViewerDashboardList(user, 'preferences')
+  const existing = newestSharingEntry(entries)
+  const resourceUri = normalizeString(existing?.['@id']) ?? normalizeString(existing?.id)
+  // The URI must be on the viewer's own Pod, so the token never goes elsewhere.
+  let own = false
+  try {
+    own = !!resourceUri && new URL(resourceUri).origin === new URL(baseUrl).origin
+  } catch {
+    own = false
+  }
+  const data = { category: FILTER_SHARING_CATEGORY, value: sharing }
+  const response = await fetchWithBackoff(`${baseUrl}/api/dashboard/apps/moderation/preferences`, {
+    method: own ? 'PUT' : 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(own ? { resourceUri, data } : { data }),
+  })
+  if (response.ok) return { ok: true }
+  if (response.status === 401 || response.status === 403) {
+    return { ok: false, status: 403, message: 'Your Pod has not let Memory change filters yet' }
+  }
+  if (response.status === 400) return { ok: false, status: 400, message: 'Your Pod did not accept that setting' }
+  throw new Error(`Filter sharing write failed: ${response.status}`)
+}
+
 async function resolveViewedObjectIds(actorId: string, objectIds: string[]): Promise<Set<string>> {
   if (!isViewershipIntegrationEnabled() || objectIds.length === 0) {
     return new Set<string>()
@@ -3624,6 +3671,56 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       detail: { description: 'Remove one of the viewer\'s Pod filters' },
       ...signedIn,
       response: { 200: filterWriteResponse, 403: t.String(), 404: t.String(), 502: t.String() },
+    },
+  )
+
+  .get(
+    '/moderation/filter-sharing',
+    async ({ user, set }) => {
+      try {
+        return { sharing: await readFilterSharing(user) }
+      } catch (err) {
+        if (err instanceof ViewerModerationLookupError && (err.status === 401 || err.status === 403)) {
+          set.status = 403
+          return 'Your Pod has not let Memory read filters yet'
+        }
+        console.error('[AT Bridge] Failed to read filter sharing:', err)
+        set.status = 502
+        return 'Could not read the setting from your Pod'
+      }
+    },
+    {
+      detail: { description: 'Whether the viewer shares their keyword filters with other apps (a readable copy on their Pod)' },
+      ...signedIn,
+      response: { 200: t.Object({ sharing: t.Boolean() }), 403: t.String(), 502: t.String() },
+    },
+  )
+
+  .put(
+    '/moderation/filter-sharing',
+    async ({ body, user, set }) => {
+      try {
+        const outcome = await writeFilterSharing(user, body.sharing)
+        if (!outcome.ok) {
+          set.status = outcome.status
+          return outcome.message
+        }
+        return { sharing: body.sharing }
+      } catch (err) {
+        if (err instanceof ViewerModerationLookupError && (err.status === 401 || err.status === 403)) {
+          set.status = 403
+          return 'Your Pod has not let Memory change filters yet'
+        }
+        console.error('[AT Bridge] Failed to change filter sharing:', err)
+        set.status = 502
+        return 'Could not save the setting on your Pod'
+      }
+    },
+    {
+      body: t.Object({ sharing: t.Boolean() }),
+      detail: { description: 'Turns sharing keyword filters with other apps on or off on the viewer\'s Pod' },
+      ...signedIn,
+      response: { 200: t.Object({ sharing: t.Boolean() }), 400: t.String(), 403: t.String(), 502: t.String() },
     },
   )
 
