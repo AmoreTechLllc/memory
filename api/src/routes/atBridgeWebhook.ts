@@ -14,7 +14,8 @@
  *
  * Authentication:
  *   - All requests must include the FIREHOSE_BRIDGE_SECRET in the
- *     X-Bridge-Secret header.
+ *     X-Bridge-Secret header, or the AP_BRIDGE_SECRET when that is not set
+ *     (the same sidecar sends both kinds).
  *   - Requests without a valid secret are rejected with 401.
  *
  * Security notes:
@@ -37,6 +38,8 @@ function safeCompare(a: string, b: string): boolean {
   return crypto.timingSafeEqual(new Uint8Array(Buffer.from(a)), new Uint8Array(Buffer.from(b)))
 }
 
+const bridgeSecretOf = () => process.env.FIREHOSE_BRIDGE_SECRET || process.env.AP_BRIDGE_SECRET
+
 // ---------------------------------------------------------------------------
 // Webhook route
 // ---------------------------------------------------------------------------
@@ -50,9 +53,9 @@ const atBridgeWebhookPlugin = new Elysia({ name: 'at-bridge-webhook', prefix: '/
     '/ingress',
     async ({ body, headers, set }) => {
       // Authenticate the request
-      const bridgeSecret = process.env.FIREHOSE_BRIDGE_SECRET
+      const bridgeSecret = bridgeSecretOf()
       if (!bridgeSecret) {
-        console.error('[AtBridgeWebhook] FIREHOSE_BRIDGE_SECRET is not configured')
+        console.error('[AtBridgeWebhook] Neither FIREHOSE_BRIDGE_SECRET nor AP_BRIDGE_SECRET is configured')
         set.status = 503
         return 'Bridge not configured'
       }
@@ -172,7 +175,7 @@ const atBridgeWebhookPlugin = new Elysia({ name: 'at-bridge-webhook', prefix: '/
     () => ({
       status: 'ok',
       timestamp: new Date().toISOString(),
-      bridgeConfigured: !!process.env.FIREHOSE_BRIDGE_SECRET,
+      bridgeConfigured: !!bridgeSecretOf(),
     }),
     {
       detail: { description: 'AT Protocol bridge webhook health check' },

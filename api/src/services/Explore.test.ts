@@ -70,12 +70,23 @@ test('trends keep their source and drop what has no name', () => {
 
 test('trending and popular hashtags are asked for apart, with languages and nothing else about the reader', async () => {
   answer = path => Response.json({ trends: [{ name: path.endsWith('trending') ? '#rising' : '#busy', source: 'relays' }] })
-  expect((await trending(5, undefined, ['de'])).map(trend => trend.name)).toEqual(['#rising'])
-  expect((await popularTags(5, 'arts', ['de'])).map(trend => trend.name)).toEqual(['#busy'])
+  const all = async (tags: string[]) => new Set(tags)
+  expect((await trending(5, undefined, ['de'], all)).map(trend => trend.name)).toEqual(['#rising'])
+  expect((await popularTags(5, 'arts', ['de'], all)).map(trend => trend.name)).toEqual(['#busy'])
   expect(asked.map(({ path, body }) => [path, body])).toEqual([
-    ['/internal/discovery/trending', { limit: 5, languages: ['de'] }],
-    ['/internal/discovery/popular-tags', { limit: 5, category: 'arts', languages: ['de'] }],
+    ['/internal/discovery/trending', { limit: 25, languages: ['de'] }],
+    ['/internal/discovery/popular-tags', { limit: 25, category: 'arts', languages: ['de'] }],
   ])
+})
+
+test('only trends that open to posts are listed, each once, and posts are asked for the others', async () => {
+  answer = () => Response.json({ trends: [
+    { name: '#empty', tag: 'empty' }, { name: 'Meteor shower', tag: null }, { name: '#meteorshower', tag: 'meteorshower' }, { name: '#tides', tag: 'tides' }, { name: '#late', tag: 'late' },
+  ] })
+  const listed = await trending(2, undefined, [], async () => new Set(['meteorshower', 'tides', 'late']))
+  expect(listed.map(({ name, tag }) => [name, tag])).toEqual([['Meteor shower', 'meteorshower'], ['#tides', 'tides']])
+  for (let wait = 0; wait < 50 && asked.length < 2; wait++) await Bun.sleep(10)
+  expect(asked[1]).toMatchObject({ path: '/internal/discovery/tag-posts', body: { tags: ['empty'] } })
 })
 
 test('languages come from what the browser asks for', () => {

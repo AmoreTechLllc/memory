@@ -5,6 +5,9 @@
  * What only Memory knows is applied here: accounts the viewer blocks or mutes (theirs or by a subscribed list) and
  * the viewer are left out, and each account says whether the viewer follows it.
  */
+import { sql } from 'drizzle-orm'
+import { db } from '../db/client'
+import { normalizeHashtag } from '../utils/hashtags'
 import { discoveryRequest, toSuggestion, type FollowSuggestion } from './Discovery'
 import { friendsOfFriends, friendSuggestionsEnabled, rankSuggestions, type SharedFollow } from './FriendSuggestions'
 
@@ -102,16 +105,51 @@ export async function searchPeople(q: string, viewer: Viewer): Promise<{ people:
   return { people: forViewer(accountsOf(body), viewer), partial: body.partial === true }
 }
 
-async function trends(path: string, limit: number, category: Category | undefined, languages: string[]): Promise<ExploreTrend[]> {
-  const body = await discoveryRequest<{ trends?: unknown }>(path, { limit: Math.min(limit, MAX_TRENDS), languages, ...(category ? { category } : {}) }, 8000)
-  return (Array.isArray(body.trends) ? body.trends : []).map(toTrend).filter((trend): trend is ExploreTrend => trend !== null)
+/** The hashtag that opens a trend: its own, or a topic's name written as one. Exported for tests. */
+export function openingTag(trend: Pick<ExploreTrend, 'tag' | 'name'>): string | null {
+  return trend.tag ?? normalizeHashtag(trend.name.replace(/^#/, '').replace(/[^\p{L}\p{M}\p{N}_]+/gu, ''))?.slice(1) ?? null
+}
+
+/**
+ * Trends that open to posts: hashtags are counted across whole networks, of which Memory has a part. One Memory has
+ * no post with is left out, and the sidecar is asked to take some in, so it can be listed soon after.
+ */
+async function trends(path: string, limit: number, category: Category | undefined, languages: string[], withPosts = tagsWithPosts): Promise<ExploreTrend[]> {
+  const body = await discoveryRequest<{ trends?: unknown }>(path, { limit: MAX_TRENDS, languages, ...(category ? { category } : {}) }, 8000)
+  const all = (Array.isArray(body.trends) ? body.trends : []).map(toTrend)
+    .flatMap(trend => (trend ? [{ ...trend, tag: openingTag(trend) }] : []))
+  const tags = [...new Set(all.flatMap(({ tag }) => (tag ? [tag] : [])))]
+  const here = await withPosts(tags)
+  const missing = tags.filter(tag => !here.has(tag))
+  if (missing.length) {
+    void discoveryRequest('tag-posts', { tags: missing }).catch((error) => {
+      console.warn('[explore] posts for hashtags could not be asked for:', error instanceof Error ? error.message : error)
+    })
+  }
+  const listed = new Set<string>()
+  return all.filter(({ tag }) => tag !== null && here.has(tag) && !listed.has(tag) && Boolean(listed.add(tag))).slice(0, Math.min(limit, MAX_TRENDS))
+}
+
+/** Which of these hashtags (without #) Memory has a public post with from the last week. */
+async function tagsWithPosts(tags: string[]): Promise<Set<string>> {
+  if (!tags.length) return new Set()
+  // Fediverse posts keep their hashtags without the #, the others with it.
+  const asked = sql`ARRAY[${sql.join(tags.flatMap(tag => [sql`${tag}`, sql`${`#${tag}`}`]), sql`, `)}]::text[]`
+  const from = (table: string) => sql`SELECT unnest(hashtags) AS tag FROM ${sql.identifier(table)}
+    WHERE is_public = true AND created_at > now() - interval '7 days' AND hashtags && ${asked}`
+  const { rows } = await db.execute(sql`SELECT DISTINCT ltrim(tag, '#') AS tag
+    FROM (${from('at_posts')} UNION ALL ${from('ap_remote_posts')} UNION ALL ${from('posts')}) found`) as unknown as { rows: { tag: string }[] }
+  const found = new Set(rows.map(row => row.tag))
+  return new Set(tags.filter(tag => found.has(tag)))
 }
 
 /** What clearly rises above its usual level now. */
-export const trending = (limit: number, category?: Category, languages: string[] = []) => trends('trending', limit, category, languages)
+export const trending = (limit: number, category?: Category, languages: string[] = [], withPosts?: typeof tagsWithPosts) =>
+  trends('trending', limit, category, languages, withPosts)
 
 /** The hashtags most people use now, rising or not. */
-export const popularTags = (limit: number, category?: Category, languages: string[] = []) => trends('popular-tags', limit, category, languages)
+export const popularTags = (limit: number, category?: Category, languages: string[] = [], withPosts?: typeof tagsWithPosts) =>
+  trends('popular-tags', limit, category, languages, withPosts)
 
 export interface PopularPost { uri: string, category: Category | null, networks: ('ap' | 'at')[] }
 
