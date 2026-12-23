@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { DiscoveryUnavailableError } from './Discovery'
-import { maySearch, popularPosts, searchPeople, suggestedPeople, toTrend, trending } from './Explore'
+import { maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, toTrend, trending } from './Explore'
 
 const asked: { path: string, auth: string | null, body: any }[] = []
 let answer: (path: string, body: any) => Response = () => Response.json({})
@@ -68,13 +68,28 @@ test('trends keep their source and drop what has no name', () => {
   expect(toTrend({ name: '  ' })).toBeNull()
 })
 
+test('trending and popular hashtags are asked for apart, with languages and nothing else about the reader', async () => {
+  answer = path => Response.json({ trends: [{ name: path.endsWith('trending') ? '#rising' : '#busy', source: 'relays' }] })
+  expect((await trending(5, undefined, ['de'])).map(trend => trend.name)).toEqual(['#rising'])
+  expect((await popularTags(5, 'arts', ['de'])).map(trend => trend.name)).toEqual(['#busy'])
+  expect(asked.map(({ path, body }) => [path, body])).toEqual([
+    ['/internal/discovery/trending', { limit: 5, languages: ['de'] }],
+    ['/internal/discovery/popular-tags', { limit: 5, category: 'arts', languages: ['de'] }],
+  ])
+})
+
+test('languages come from what the browser asks for', () => {
+  expect(readerLanguages('de;q=0.5, en-GB,en;q=0.9, *;q=0.1, fr;q=0, nonsense!!')).toEqual(['en', 'de'])
+  expect(readerLanguages(undefined)).toEqual([])
+})
+
 test('popular posts are kept only with an address, once, and the category is passed on', async () => {
   const uri = 'at://did:plc:a/app.bsky.feed.post/1'
   answer = () => Response.json({ posts: [
     { uri, category: 'music', networks: ['at'] }, { uri, category: 'music', networks: ['at'] }, { uri: 'javascript:alert(1)' }, { category: 'music' }, null,
   ] })
-  expect(await popularPosts('music')).toEqual([{ uri, category: 'music', networks: ['at'] }])
-  expect(asked.at(-1)).toMatchObject({ path: '/internal/discovery/popular-posts', body: { limit: 50, category: 'music' } })
+  expect(await popularPosts('music', ['en'])).toEqual([{ uri, category: 'music', networks: ['at'] }])
+  expect(asked.at(-1)).toMatchObject({ path: '/internal/discovery/popular-posts', body: { limit: 50, category: 'music', languages: ['en'] } })
 })
 
 test('one account may search 40 times a minute', () => {

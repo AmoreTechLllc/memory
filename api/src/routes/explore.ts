@@ -5,7 +5,7 @@ import { onboardingPreferences } from '../db/schema'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { tagsForInterests } from '../interests'
-import { CATEGORIES, MAX_POPULAR, MAX_TRENDS, maySearch, popularPosts, searchPeople, suggestedPeople, trending, type Viewer } from '../services/Explore'
+import { CATEGORIES, MAX_POPULAR, MAX_TRENDS, maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, trending, type Viewer } from '../services/Explore'
 import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -66,7 +66,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
   })
   .get('/explore/trending', async ({ query, headers, set }: any) => {
     try {
-      return { data: await trending(query.limit ?? 10, query.category) }
+      return { data: await trending(query.limit ?? 10, query.category, readerLanguages(headers['accept-language'])) }
     } catch (error) {
       return unavailable(set, headers, error, 'trending')
     }
@@ -74,15 +74,30 @@ const explorePlugin = new Elysia({ name: 'explore' })
     ...signedIn,
     query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_TRENDS })), category: categoryQuery }),
     detail: {
-      description: 'What is trending, best first: { data: [{ name, tag, people, posts, networks, source, category }] }, of one '
+      description: 'What clearly rises above its usual level, best first: { data: [{ name, tag, people, posts, networks, source, category }] }, of one '
         + `category when asked (${CATEGORIES.join(', ')}). The fediverse and ATProto are ranked apart and then put together by place, so `
         + 'neither buries the other. source relays: hashtags counted across the networks Paper reads, by different people in the last day. source bluesky: Bluesky\'s own '
-        + 'trends, added after them. Open a tag with GET /at/feed?hashtag=. Errors: 503 TRY_AGAIN.',
+        + 'trends, added after them. What is in the languages of Accept-Language, or in none known, '
+        + 'comes before the rest. Open a tag with GET /at/feed?hashtag=. Errors: 503 TRY_AGAIN.',
+    },
+  })
+  .get('/explore/popular-tags', async ({ query, headers, set }: any) => {
+    try {
+      return { data: await popularTags(query.limit ?? 10, query.category, readerLanguages(headers['accept-language'])) }
+    } catch (error) {
+      return unavailable(set, headers, error, 'popular hashtags')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_TRENDS })), category: categoryQuery }),
+    detail: {
+      description: 'The hashtags most people use now, rising or not: the same entries and order of languages as GET /explore/trending, '
+        + 'which may hold some of them too. Errors: 503 TRY_AGAIN.',
     },
   })
   .get('/explore/popular', async ({ user, query, headers, set }: any) => {
     try {
-      const popular = new Map((await popularPosts(query.category)).map(post => [post.uri, post]))
+      const popular = new Map((await popularPosts(query.category, readerLanguages(headers['accept-language']))).map(post => [post.uri, post]))
       const items = (await feedPostsByUri([...popular.keys()], user)).slice(0, query.limit ?? 20)
       return {
         data: items.map((item) => {
@@ -97,7 +112,8 @@ const explorePlugin = new Elysia({ name: 'explore' })
     ...signedIn,
     query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_POPULAR })), category: categoryQuery }),
     detail: {
-      description: 'Posts popular now on the fediverse and ATProto, best first, one per author: { data: [{ item, category, networks }] }. '
+      description: 'Posts popular now on the fediverse and ATProto, by likes, reposts, replies and quotes against age, best first, one per '
+        + 'author, those in the languages of Accept-Language before others: { data: [{ item, category, networks }] }. '
         + 'item is a post as in GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied. networks has both '
         + 'when the post is bridged. Errors: 503 TRY_AGAIN.',
     },
