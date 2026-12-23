@@ -16,6 +16,7 @@ import { BlueskyAppViewClient } from './BlueskyAppViewClient'
 import { createAtRecord, deleteAtRecord, newTid, parseAtRecordUri } from './atprotoRecords'
 import { forgetPodFollowing } from './podFollowing'
 import { alertFor } from './PodAlerts'
+import { podSentFollowRequest } from './ProviderAccount'
 import { secureFetch } from '../utils/secureFetch'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { isPublicHttpUrl } from '../utils/urlGuards'
@@ -39,6 +40,8 @@ export interface AccountProfile {
   locked: boolean
   isSelf: boolean
   following: boolean
+  /** A follow request to them is waiting for their approval. */
+  requested: boolean
   /** Who the person lets turn on the bell; 'none' hides it. */
   alertsAllow: AlertAllow
   alerts: { posts: boolean, replies: boolean }
@@ -203,7 +206,7 @@ function allowOf(view: Json | null): AlertAllow {
   return allow === 'mutuals' || allow === 'none' ? allow : 'followers'
 }
 
-type PublicProfile = Omit<AccountProfile, 'isSelf' | 'following' | 'alerts'>
+type PublicProfile = Omit<AccountProfile, 'isSelf' | 'following' | 'requested' | 'alerts'>
 const cache = new Map<string, { at: number, profile: PublicProfile }>()
 
 function remember(key: string, profile: PublicProfile) {
@@ -259,6 +262,16 @@ export async function publicProfile(rawId: string, sources: ProfileSources = SOU
 
 export interface Relationships {
   followed(user: User): Promise<Set<string>>
+  /** Whether a follow request to the actor is waiting; false when it can't be read. */
+  requested?(user: User, actorUri: string): Promise<boolean>
+}
+
+export async function sentFollowRequest(user: User, actorUri: string): Promise<boolean> {
+  try {
+    return (await podSentFollowRequest(user, actorUri))?.pending === true
+  } catch {
+    return false
+  }
 }
 
 /** This account's AT follow records of `did`, by record key. */
@@ -298,7 +311,11 @@ export async function accountProfile(
     self ? Promise.resolve({ posts: false, replies: false }) : alertFor(user, { uri: profile.uri, did: profile.did }).catch(() => ({ posts: false, replies: false })),
   ])
   const following = !self && ((!!profile.uri && followed.has(profile.uri)) || (!!profile.did && followed.has(profile.did)))
-  return { ...profile, isSelf: self, following, alerts }
+  // Only an ActivityPub follow can wait for approval; Bluesky follows take effect at once.
+  const requested = !self && !following && !!profile.uri && profile.locked
+    ? await (relationships.requested ?? sentFollowRequest)(user, profile.uri)
+    : false
+  return { ...profile, isSelf: self, following, requested, alerts }
 }
 
 export class FollowSelf extends Error {}

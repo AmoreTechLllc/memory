@@ -112,7 +112,9 @@ describe('profiles read from where the account lives', () => {
   it('adds this account\'s follow and bell, and knows its own profile', async () => {
     const src = sources({ [BOB]: bobActor() })
     const followed = { followed: async () => new Set([BOB]) }
-    expect(await accountProfile(account(), BOB, followed, src)).toMatchObject({ following: true, isSelf: false, alerts: { posts: true, replies: false } })
+    expect(await accountProfile(account(), BOB, followed, src)).toMatchObject({ following: true, requested: false, isSelf: false, alerts: { posts: true, replies: false } })
+    const waiting = { followed: async () => new Set<string>(), requested: async (_u: unknown, uri: string) => uri === BOB }
+    expect(await accountProfile(account(), BOB, waiting, src)).toMatchObject({ following: false, requested: true })
     const self = await accountProfile(account(), 'did:plc:aliceaaaaaaaaaaaaaaaaaaa', followed, sources({}, {
       'did:plc:aliceaaaaaaaaaaaaaaaaaaa': { did: 'did:plc:aliceaaaaaaaaaaaaaaaaaaa', handle: 'alice.example' },
     }))

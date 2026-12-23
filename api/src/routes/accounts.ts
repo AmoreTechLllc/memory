@@ -2,14 +2,14 @@ import Elysia, { t } from 'elysia'
 import { HTTPError } from 'ky'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
-import { AccountNotFound, accountProfile, follow, FollowSelf, unfollow } from '../services/AccountProfiles'
+import { AccountNotFound, accountProfile, follow, FollowSelf, sentFollowRequest, unfollow } from '../services/AccountProfiles'
 import { resolveFollowedAuthorIds } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
 // An actor URI, @user@host, a DID or a Bluesky handle.
 const ACCOUNT_ID = t.String({ minLength: 3, maxLength: 2048 })
-const RELATIONSHIPS = { followed: (user: any) => resolveFollowedAuthorIds(user) }
+const RELATIONSHIPS = { followed: (user: any) => resolveFollowedAuthorIds(user), requested: sentFollowRequest }
 
 function failWith(set: any, headers: any, error: unknown, label: string) {
   const locale = localeFromHeaders(headers)
@@ -40,7 +40,7 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
     query: t.Object({ id: ACCOUNT_ID }),
     detail: {
       description: 'Another account\'s profile by actor URI, @user@host, DID or Bluesky handle: name, handle, pictures, bio, '
-        + 'counts, protocol (activitypub, atproto or both, both sides of the link checked), locked, following, the bell '
+        + 'counts, protocol (activitypub, atproto or both, both sides of the link checked), locked, following, requested, the bell '
         + '(alerts) and who may turn it on (alertsAllow). 404 ACCOUNT_NOT_FOUND.',
     },
   })

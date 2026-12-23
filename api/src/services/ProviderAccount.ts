@@ -312,6 +312,10 @@ export function podAlertFor(user: User, subject: { uri?: string | null, did?: st
   return call<PodAlert>(user, 'get', `${NOTIFICATIONS}/alerts/subject?${params}`)
 }
 
+/** Whether the account has a follow request to the actor that is not answered yet: { pending, since }. */
+export const podSentFollowRequest = (user: User, target: string) =>
+  call<{ pending?: unknown, since?: unknown }>(user, 'get', `${NOTIFICATIONS}/follow-requests/sent?${new URLSearchParams({ target })}`)
+
 /** Turns the account's alerts for one person on or off; 403 ALERTS_NOT_ALLOWED when it may not. */
 export const podSetAlert = (
   user: User,
