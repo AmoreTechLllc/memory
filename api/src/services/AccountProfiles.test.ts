@@ -1,0 +1,158 @@
+import { afterAll, beforeEach, describe, expect, it } from 'bun:test'
+import User from '../decorater/User'
+import { AccountNotFound, accountProfile, follow, FollowSelf, forgetProfiles, plainText, publicProfile, unfollow, type ProfileSources } from './AccountProfiles'
+
+const BOB = 'https://remote.example/users/bob'
+const DID = 'did:plc:abcdefghijklmnopqrstuvwx'
+const SOLO = 'did:plc:zzzzzzzzzzzzzzzzzzzzzzzz'
+const calls: Array<{ method: string, path: string, body: any }> = []
+
+const pod = Bun.serve({
+  hostname: '127.0.0.1', port: 0,
+  async fetch(request) {
+    const url = new URL(request.url)
+    const body = request.method === 'GET' ? null : await request.json().catch(() => null)
+    calls.push({ method: request.method, path: url.pathname, body })
+    if (url.pathname === '/api/notifications/alerts/subject') return Response.json({ posts: true, replies: false })
+    if (url.pathname === '/api/atproto/records') return Response.json({ uri: `at://did:plc:aliceaaaaaaaaaaaaaaaaaaa/app.bsky.graph.follow/${body.rkey}`, cid: 'bafy' })
+    return Response.json({})
+  },
+})
+afterAll(() => pod.stop(true))
+
+function account() {
+  const user = new User()
+  user.userId = 1
+  user.endpoint = pod.url.origin
+  user.userName = 'alice'
+  user.token = 'pod-token'
+  user.atprotoDid = 'did:plc:aliceaaaaaaaaaaaaaaaaaaa'
+  return user
+}
+
+function bobActor(extra: Record<string, unknown> = {}) {
+  return {
+    id: BOB,
+    type: 'Person',
+    preferredUsername: 'bob',
+    name: 'Bob',
+    summary: '<p>Tide &amp; weather</p><p>Line two<br>three</p>',
+    icon: { type: 'Image', url: 'https://remote.example/a.png' },
+    image: { type: 'Image', url: 'http://127.0.0.1/banner.png' },
+    manuallyApprovesFollowers: true,
+    followers: `${BOB}/followers`,
+    following: { totalItems: 7 },
+    outbox: `${BOB}/outbox`,
+    ...extra,
+  }
+}
+
+function sources(docs: Record<string, any>, bsky: Record<string, any> = {}): ProfileSources {
+  return {
+    fetchJson: async url => docs[url] ?? null,
+    blueskyProfile: async actor => bsky[actor] ?? null,
+  }
+}
+
+beforeEach(() => {
+  calls.length = 0
+  forgetProfiles()
+})
+
+describe('profiles read from where the account lives', () => {
+  it('reads a fediverse actor, its counts and its bio as text, and drops a private picture', async () => {
+    const p = await publicProfile(BOB, sources({
+      [BOB]: bobActor(),
+      [`${BOB}/followers`]: { totalItems: 42 },
+      [`${BOB}/outbox`]: { totalItems: 9 },
+    }))
+    expect(p).toMatchObject({
+      id: BOB, protocol: 'activitypub', uri: BOB, did: null, handle: '@bob@remote.example', name: 'Bob',
+      avatarUrl: 'https://remote.example/a.png', bannerUrl: null, bio: 'Tide & weather\n\nLine two\nthree',
+      counts: { posts: 9, followers: 42, following: 7 }, locked: true, alertsAllow: 'followers',
+    })
+  })
+
+  it('finds @user@host through WebFinger', async () => {
+    const p = await publicProfile('@bob@remote.example', sources({
+      'https://remote.example/.well-known/webfinger?resource=acct%3Abob%40remote.example': { links: [{ rel: 'self', type: 'application/activity+json', href: BOB }] },
+      [BOB]: bobActor(),
+    }))
+    expect(p.id).toBe(BOB)
+  })
+
+  it('refuses an actor whose id is not the address it was read at', async () => {
+    await expect(publicProfile(BOB, sources({ [BOB]: bobActor({ id: 'https://elsewhere.example/bob' }) }))).rejects.toBeInstanceOf(AccountNotFound)
+  })
+
+  it('treats an account as one on both networks only when both sides point at each other', async () => {
+    const linked = sources(
+      { [BOB]: bobActor({ alsoKnownAs: [`at://${DID}`] }), [`https://plc.directory/${DID}`]: { id: DID, alsoKnownAs: ['at://bob.example', BOB] } },
+      { [DID]: { did: DID, handle: 'bob.example', associated: { activitySubscription: { allowSubscriptions: 'mutuals' } } } },
+    )
+    expect(await publicProfile(BOB, linked)).toMatchObject({ protocol: 'both', uri: BOB, did: DID, alertsAllow: 'mutuals' })
+    forgetProfiles()
+    expect(await publicProfile(DID, linked)).toMatchObject({ protocol: 'both', id: BOB, did: DID })
+
+    forgetProfiles()
+    const oneSided = sources(
+      { [BOB]: bobActor({ alsoKnownAs: [`at://${DID}`] }), [`https://plc.directory/${DID}`]: { id: DID, alsoKnownAs: ['at://bob.example'] } },
+    )
+    expect(await publicProfile(BOB, oneSided)).toMatchObject({ protocol: 'activitypub', did: null })
+  })
+
+  it('reads a Bluesky-only account from the AppView', async () => {
+    const p = await publicProfile('solo.bsky.social', sources({}, {
+      'solo.bsky.social': { did: SOLO, handle: 'solo.bsky.social', displayName: 'Solo', description: 'a < b', postsCount: 3, followersCount: 4, followsCount: 5,
+        associated: { activitySubscription: { allowSubscriptions: 'none' } } },
+    }))
+    expect(p).toMatchObject({ id: SOLO, protocol: 'atproto', handle: '@solo.bsky.social', bio: 'a < b', counts: { posts: 3, followers: 4, following: 5 }, alertsAllow: 'none' })
+  })
+
+  it('adds this account\'s follow and bell, and knows its own profile', async () => {
+    const src = sources({ [BOB]: bobActor() })
+    const followed = { followed: async () => new Set([BOB]) }
+    expect(await accountProfile(account(), BOB, followed, src)).toMatchObject({ following: true, requested: false, isSelf: false, alerts: { posts: true, replies: false } })
+    const waiting = { followed: async () => new Set<string>(), requested: async (_u: unknown, uri: string) => uri === BOB }
+    expect(await accountProfile(account(), BOB, waiting, src)).toMatchObject({ following: false, requested: true })
+    const self = await accountProfile(account(), 'did:plc:aliceaaaaaaaaaaaaaaaaaaa', followed, sources({}, {
+      'did:plc:aliceaaaaaaaaaaaaaaaaaaa': { did: 'did:plc:aliceaaaaaaaaaaaaaaaaaaa', handle: 'alice.example' },
+    }))
+    expect(self).toMatchObject({ isSelf: true, following: false })
+  })
+
+  it('keeps tags out of a bio and caps it', () => {
+    expect(plainText('<script>x</script><b>hi</b> &#x1F30A; &lt;3')).toBe('xhi 🌊 <3')
+    expect(plainText('a'.repeat(3000)).length).toBe(2000)
+  })
+})
+
+describe('follow and unfollow by one path', () => {
+  it('follows a fediverse account through the Pod and says a locked one is a request', async () => {
+    expect(await follow(account(), BOB, sources({ [BOB]: bobActor() }))).toEqual({ following: false, requested: true })
+    expect(calls).toContainEqual(expect.objectContaining({ path: '/api/followable/follow', body: expect.objectContaining({ objectUri: BOB }) }))
+    expect(calls.some(c => c.path === '/api/atproto/records')).toBe(false)
+  })
+
+  it('follows a Bluesky-only account with a follow record', async () => {
+    const src = sources({}, { [SOLO]: { did: SOLO, handle: 'solo.bsky.social' } })
+    expect(await follow(account(), SOLO, src)).toEqual({ following: true, requested: false })
+    const write = calls.find(c => c.path === '/api/atproto/records')!
+    expect(write.body).toMatchObject({ collection: 'app.bsky.graph.follow', record: { $type: 'app.bsky.graph.follow', subject: SOLO } })
+  })
+
+  it('unfollows on both networks and refuses the account itself', async () => {
+    const src = sources(
+      { [BOB]: bobActor({ alsoKnownAs: [`at://${DID}`] }), [`https://plc.directory/${DID}`]: { id: DID, alsoKnownAs: [BOB] } },
+      { [DID]: { did: DID, handle: 'bob.example' } },
+    )
+    await unfollow(account(), BOB, src, async () => ['3laaaaaaaaaaa'])
+    const undo = calls.find(c => c.path === '/alice/outbox')!
+    expect(undo.body).toMatchObject({ type: 'Undo', object: { type: 'Follow', object: BOB } })
+    expect(calls).toContainEqual(expect.objectContaining({ path: '/api/atproto/records/delete', body: { collection: 'app.bsky.graph.follow', rkey: '3laaaaaaaaaaa' } }))
+
+    await expect(follow(account(), 'did:plc:aliceaaaaaaaaaaaaaaaaaaa', sources({}, {
+      'did:plc:aliceaaaaaaaaaaaaaaaaaaa': { did: 'did:plc:aliceaaaaaaaaaaaaaaaaaaa', handle: 'alice.example' },
+    }))).rejects.toBeInstanceOf(FollowSelf)
+  })
+})

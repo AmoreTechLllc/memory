@@ -507,6 +507,27 @@ export default abstract class ActivityPod {
     return this.followObject(user, objectUri)
   }
 
+  // Unfollows an actor: an Undo of a Follow, sent from the user's outbox to that actor. The Pod removes the actor
+  // from the user's following collection, and the actor's server ends the follow (Mastodon and the others match
+  // the Follow by its actor and object).
+  static async undoFollow(user: User, actorUri: string) {
+    const actor = user.getWebId()
+    const outbox = `${user.endpoint}/${user.userName}/outbox`
+    await ky.post(outbox, {
+      headers: { Authorization: `Bearer ${user.token}` },
+      json: {
+        '@context': 'https://www.w3.org/ns/activitystreams',
+        type: 'Undo',
+        actor,
+        to: [actorUri],
+        object: { type: 'Follow', actor, object: actorUri },
+      },
+      timeout: DEFAULT_TIMEOUT,
+      retry: 0,
+      redirect: 'error',
+    })
+  }
+
   static async resolveFollowTarget(user: User, objectUri: string) {
     return ky
       .post(`${user.endpoint}/api/followable/resolve`, {
