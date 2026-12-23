@@ -156,6 +156,8 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'chat.versionConflict': 'This changed on another of your devices. Load it again and retry',
     'chat.vaultFull': 'Your chat history storage is full',
     'chat.tryAgain': 'Chat is not available right now. Try again in a moment',
+    'chat.blueskyRefused': 'Bluesky chat didn’t accept that',
+    'chat.noBlueskyAccount': 'Your account has no Bluesky identity here, so Bluesky chat isn’t available',
   },
   es: {
     'common.mustBeSignedIn': 'Debes iniciar sesión para hacer eso',
@@ -307,6 +309,8 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'chat.versionConflict': 'Esto cambió en otro de tus dispositivos. Vuelve a cargarlo e inténtalo de nuevo',
     'chat.vaultFull': 'El almacenamiento de tu historial de chat está lleno',
     'chat.tryAgain': 'El chat no está disponible ahora. Inténtalo en un momento',
+    'chat.blueskyRefused': 'El chat de Bluesky no lo aceptó',
+    'chat.noBlueskyAccount': 'Tu cuenta no tiene identidad de Bluesky aquí, así que el chat de Bluesky no está disponible',
   },
 }
 

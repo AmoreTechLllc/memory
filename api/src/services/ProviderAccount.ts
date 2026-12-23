@@ -408,3 +408,56 @@ export async function vaultDelete(user: User, itemKey: string, ifVersion?: numbe
   const result = await call<{ deleted?: unknown }>(user, 'delete', `${CHAT}/vault${query({ itemKey, ifVersion })}`)
   return { deleted: result?.deleted === true }
 }
+
+// Bluesky chat (chat.bsky.*) for people on Bluesky only, through the Pod (/api/chat/bsky): not encrypted, kept by
+// Bluesky's chat service as for any Bluesky account. The Pod checks the Chat permission and allows only conversation,
+// message, reaction and read-state methods.
+
+/** The chat service's own refusal, such as a person who doesn't take messages: its error name and message. */
+export class BlueskyChatRefusal extends Error {
+  constructor(public readonly error: string, message: string) {
+    super(message)
+    this.name = 'BlueskyChatRefusal'
+  }
+}
+
+const BSKY_NSID = /^chat\.bsky\.convo\.[a-zA-Z]{1,40}$/
+
+export async function blueskyChat(
+  user: User,
+  method: 'GET' | 'POST',
+  nsid: string,
+  params: Record<string, string | string[]> | Record<string, unknown>,
+): Promise<unknown> {
+  if (!BSKY_NSID.test(nsid)) throw new ProviderAccountError(400, 'CHAT_INVALID')
+  let path = `${CHAT}/bsky/${nsid}`
+  if (method === 'GET') {
+    const search = new URLSearchParams()
+    for (const [key, value] of Object.entries(params)) {
+      for (const item of Array.isArray(value) ? value : [value]) if (typeof item === 'string') search.append(key, item)
+    }
+    const text = search.toString()
+    if (text) path += `?${text}`
+  }
+  try {
+    return await ky(`${providerOrigin(user.endpoint)}${path}`, {
+      method: method === 'GET' ? 'get' : 'post',
+      headers: headers(user),
+      json: method === 'POST' ? params : undefined,
+      timeout: TIMEOUT_MS,
+      // A repeated send would send the message twice.
+      retry: method === 'GET' ? 1 : 0,
+      redirect: 'error',
+    }).json()
+  } catch (error) {
+    if (error instanceof HTTPError) {
+      const body = await error.response.clone().json().catch(() => null) as { type?: unknown, message?: unknown, data?: { error?: unknown } } | null
+      if (body?.type === 'BSKY_CHAT_ERROR') {
+        const name = typeof body.data?.error === 'string' ? body.data.error.slice(0, 60) : 'InvalidRequest'
+        throw new BlueskyChatRefusal(name, typeof body.message === 'string' ? body.message.slice(0, 300) : '')
+      }
+      if (error.response.status === 404 && body?.type === 'NO_BLUESKY_ACCOUNT') throw new ProviderAccountError(404, 'NO_BLUESKY_ACCOUNT')
+    }
+    return asProviderError(error)
+  }
+}
