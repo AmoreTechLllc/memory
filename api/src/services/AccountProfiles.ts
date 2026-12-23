@@ -330,15 +330,26 @@ export async function unfollow(
 ): Promise<{ following: false }> {
   const profile = await publicProfile(id, sources)
   if (isSelf(user, profile)) throw new FollowSelf()
+  // Each side is tried even when the other fails (someone followed only from a Bluesky app has no ActivityPub follow
+  // to undo); the unfollow fails only when a side that had a follow could not end it.
+  let failure: unknown = null
   if (profile.uri) {
-    await ActivityPod.undoFollow(user, profile.uri)
+    try {
+      await ActivityPod.undoFollow(user, profile.uri)
+    } catch (error) {
+      failure = error
+    }
     forgetPodFollowing(user.getWebId())
   }
+  let atFollows = 0
   if (profile.did && user.atprotoDid) {
-    for (const rkey of await followKeys(user, profile.did)) {
+    const keys = await followKeys(user, profile.did)
+    atFollows = keys.length
+    for (const rkey of keys) {
       await deleteAtRecord(user, { did: user.atprotoDid, collection: 'app.bsky.graph.follow', rkey })
     }
   }
+  if (failure && atFollows === 0) throw failure
   return { following: false }
 }
 
