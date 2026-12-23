@@ -1,0 +1,347 @@
+/**
+ * Another account's profile for Paper, read from where the account lives: an ActivityPub actor from its own
+ * server, a Bluesky account from the AppView, and for an account on both networks (the actor lists at://<did> in
+ * alsoKnownAs and the DID document lists the actor back, both sides checked) one profile with both ids.
+ *
+ * Follow and unfollow go through the account's Pod by one path only, so a person on both networks is followed
+ * once: ActivityPub when they have an actor (the sidecar projects the follow to Bluesky), a Bluesky follow record
+ * otherwise. The bell is the Pod's alert list; it shows unless the person has turned off alerts about them.
+ */
+import { and, eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { atRecords } from '../db/atBridgeSchema'
+import type User from '../decorater/User'
+import ActivityPod from './ActivityPod'
+import { BlueskyAppViewClient } from './BlueskyAppViewClient'
+import { createAtRecord, deleteAtRecord, newTid, parseAtRecordUri } from './atprotoRecords'
+import { forgetPodFollowing } from './podFollowing'
+import { alertFor } from './PodAlerts'
+import { secureFetch } from '../utils/secureFetch'
+import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
+import { isPublicHttpUrl } from '../utils/urlGuards'
+
+export type AccountProtocol = 'activitypub' | 'atproto' | 'both'
+export type AlertAllow = 'followers' | 'mutuals' | 'none'
+
+export interface AccountProfile {
+  /** The id to pass back: the actor URI, or the DID for a Bluesky-only account. */
+  id: string
+  protocol: AccountProtocol
+  uri: string | null
+  did: string | null
+  handle: string
+  name: string
+  avatarUrl: string | null
+  bannerUrl: string | null
+  bio: string
+  counts: { posts: number | null, followers: number | null, following: number | null }
+  /** Follows must be approved (ActivityPub manuallyApprovesFollowers). */
+  locked: boolean
+  isSelf: boolean
+  following: boolean
+  /** Who the person lets turn on the bell; 'none' hides it. */
+  alertsAllow: AlertAllow
+  alerts: { posts: boolean, replies: boolean }
+}
+
+export class AccountNotFound extends Error {}
+
+const ACTOR_ACCEPT = 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"'
+const MAX_DOC_BYTES = 256 * 1024
+const FETCH_TIMEOUT_MS = 5_000
+const CACHE_TTL_MS = 10 * 60_000
+const MAX_CACHE = 2_000
+const DID = /^did:(plc:[a-z2-7]{24}|web:[a-zA-Z0-9.-]{1,253})$/
+const HANDLE = /^(?=.{3,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/
+const FEDI_HANDLE = /^@?([a-zA-Z0-9_.~-]{1,64})@([a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63})$/
+
+type Json = Record<string, unknown>
+
+export interface ProfileSources {
+  fetchJson(url: string, accept: string): Promise<Json | null>
+  blueskyProfile(actor: string): Promise<Json | null>
+}
+
+const appView = BlueskyAppViewClient.fromEnv()
+
+async function fetchJsonCapped(url: string, accept: string): Promise<Json | null> {
+  try {
+    // Redirects are allowed (a WebFinger on example.com often answers from social.example.com): each caller checks
+    // the document is the one it asked for, by its id (an actor, a DID document) or by reading it again (WebFinger).
+    const { response } = await secureFetch(url, { headers: { Accept: accept }, timeoutMs: FETCH_TIMEOUT_MS })
+    if (!response.ok) return null
+    return await readJsonBodyCapped(response, MAX_DOC_BYTES)
+  } catch {
+    return null
+  }
+}
+
+export const SOURCES: ProfileSources = {
+  fetchJson: fetchJsonCapped,
+  blueskyProfile: async actor => {
+    try {
+      return await appView.getProfile(actor) as unknown as Json | null
+    } catch {
+      return null
+    }
+  },
+}
+
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
+const count = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : null)
+const list = (v: unknown): string[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]).filter((x): x is string => typeof x === 'string')
+const idOf = (v: unknown): string | null => typeof v === 'string' ? v : v && typeof v === 'object' ? str((v as Json).id) ?? str((v as Json)['@id']) : null
+const mediaUrl = (v: unknown): string | null => {
+  const url = typeof v === 'string' ? v : v && typeof v === 'object' && !Array.isArray(v) ? (v as Json).url : null
+  const first = Array.isArray(url) ? url[0] : url
+  const href = typeof first === 'string' ? first : first && typeof first === 'object' ? (first as Json).href : null
+  return isPublicHttpUrl(href) ? href : null
+}
+
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
+/** A bio as plain text: tags out, paragraphs and line breaks kept, entities decoded. */
+export function plainText(html: string | null, max = 2_000): string {
+  if (!html) return ''
+  const text = html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>\s*<p[^>]*>/gi, '\n\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (m, e: string) => {
+      if (e[0] === '#') {
+        const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)
+        return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ''
+      }
+      return ENTITIES[e.toLowerCase()] ?? m
+    })
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
+
+export function isDid(value: string): boolean {
+  return DID.test(value)
+}
+
+function didDocumentUrl(did: string): string {
+  if (did.startsWith('did:plc:')) return `${(process.env.PLC_DIRECTORY_URL || 'https://plc.directory').replace(/\/$/, '')}/${did}`
+  return `https://${did.slice('did:web:'.length)}/.well-known/did.json`
+}
+
+/** The account's AT DID, when its actor and DID document both point at each other. */
+async function linkedDid(actor: Json, actorUri: string, sources: ProfileSources): Promise<string | null> {
+  const dids = list(actor.alsoKnownAs).filter(v => v.startsWith('at://')).map(v => v.slice('at://'.length)).filter(isDid)
+  for (const did of dids.slice(0, 2)) {
+    const doc = await sources.fetchJson(didDocumentUrl(did), 'application/json, application/did+ld+json')
+    if (doc && str(doc.id) === did && list(doc.alsoKnownAs).includes(actorUri)) return did
+  }
+  return null
+}
+
+/** The account's actor URI, when its DID document and actor both point at each other. */
+async function linkedActor(did: string, sources: ProfileSources): Promise<{ uri: string, actor: Json } | null> {
+  const doc = await sources.fetchJson(didDocumentUrl(did), 'application/json, application/did+ld+json')
+  if (!doc || str(doc.id) !== did) return null
+  for (const uri of list(doc.alsoKnownAs).filter(v => v.startsWith('https://')).slice(0, 2)) {
+    const actor = await sources.fetchJson(uri, ACTOR_ACCEPT)
+    if (actor && str(actor.id) === uri && list(actor.alsoKnownAs).includes(`at://${did}`)) return { uri, actor }
+  }
+  return null
+}
+
+async function webfinger(user: string, host: string, sources: ProfileSources): Promise<string | null> {
+  const doc = await sources.fetchJson(
+    `https://${host}/.well-known/webfinger?resource=${encodeURIComponent(`acct:${user}@${host}`)}`,
+    'application/jrd+json, application/json',
+  )
+  const links = Array.isArray(doc?.links) ? doc!.links as Json[] : []
+  const self = links.find(l => l.rel === 'self' && /activity\+json|ld\+json/.test(String(l.type ?? '')))
+  const href = str(self?.href)
+  return href && href.startsWith('https://') ? href : null
+}
+
+async function collectionCount(value: unknown, actorHost: string, sources: ProfileSources): Promise<number | null> {
+  if (value && typeof value === 'object') {
+    const inline = count((value as Json).totalItems)
+    if (inline !== null) return inline
+  }
+  const uri = idOf(value)
+  if (!uri || !uri.startsWith('https://') || new URL(uri).host !== actorHost) return null
+  const doc = await sources.fetchJson(uri, ACTOR_ACCEPT)
+  return count(doc?.totalItems)
+}
+
+function fediHandle(actor: Json, uri: string): string {
+  const user = str(actor.preferredUsername)
+  return user ? `@${user}@${new URL(uri).hostname}` : uri
+}
+
+async function fromActor(uri: string, actor: Json, did: string | null, sources: ProfileSources) {
+  const host = new URL(uri).host
+  const [posts, followers, following] = await Promise.all([
+    collectionCount(actor.outbox, host, sources),
+    collectionCount(actor.followers, host, sources),
+    collectionCount(actor.following, host, sources),
+  ])
+  return {
+    id: uri,
+    protocol: (did ? 'both' : 'activitypub') as AccountProtocol,
+    uri,
+    did,
+    handle: fediHandle(actor, uri),
+    name: (str(actor.name) ?? str(actor.preferredUsername) ?? new URL(uri).hostname).slice(0, 200),
+    avatarUrl: mediaUrl(actor.icon),
+    bannerUrl: mediaUrl(actor.image),
+    bio: plainText(str(actor.summary)),
+    counts: { posts, followers, following },
+    locked: actor.manuallyApprovesFollowers === true,
+  }
+}
+
+function allowOf(view: Json | null): AlertAllow {
+  const associated = view?.associated as Json | undefined
+  const allow = (associated?.activitySubscription as Json | undefined)?.allowSubscriptions
+  return allow === 'mutuals' || allow === 'none' ? allow : 'followers'
+}
+
+type PublicProfile = Omit<AccountProfile, 'isSelf' | 'following' | 'alerts'>
+const cache = new Map<string, { at: number, profile: PublicProfile }>()
+
+function remember(key: string, profile: PublicProfile) {
+  if (cache.size >= MAX_CACHE) cache.delete(cache.keys().next().value as string)
+  cache.set(key, { at: Date.now(), profile })
+}
+
+/** The public part of a profile, for any of: an actor URI, @user@host, a DID or a Bluesky handle. */
+export async function publicProfile(rawId: string, sources: ProfileSources = SOURCES): Promise<PublicProfile> {
+  const id = rawId.trim()
+  const hit = cache.get(id)
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.profile
+
+  let profile: PublicProfile | null = null
+  const fedi = FEDI_HANDLE.exec(id)
+  const actorUri = id.startsWith('https://') ? id : fedi ? await webfinger(fedi[1], fedi[2], sources) : null
+  if (actorUri) {
+    if (!isPublicHttpUrl(actorUri)) throw new AccountNotFound()
+    const actor = await sources.fetchJson(actorUri, ACTOR_ACCEPT)
+    const uri = str(actor?.id)
+    if (!actor || !uri || uri !== actorUri) throw new AccountNotFound()
+    const did = await linkedDid(actor, uri, sources)
+    const view = did ? await sources.blueskyProfile(did) : null
+    profile = { ...await fromActor(uri, actor, did, sources), alertsAllow: allowOf(view) }
+  } else if (isDid(id) || HANDLE.test(id.replace(/^@/, ''))) {
+    const view = await sources.blueskyProfile(id.replace(/^@/, ''))
+    const did = str(view?.did)
+    if (!view || !did || !isDid(did)) throw new AccountNotFound()
+    const linked = await linkedActor(did, sources)
+    const handle = `@${str(view.handle) ?? did}`
+    profile = linked
+      ? { ...await fromActor(linked.uri, linked.actor, did, sources), alertsAllow: allowOf(view) }
+      : {
+          id: did,
+          protocol: 'atproto',
+          uri: null,
+          did,
+          handle,
+          name: (str(view.displayName) ?? str(view.handle) ?? did).slice(0, 200),
+          avatarUrl: isPublicHttpUrl(view.avatar) ? view.avatar : null,
+          bannerUrl: isPublicHttpUrl(view.banner) ? view.banner : null,
+          bio: (str(view.description) ?? '').slice(0, 2_000),
+          counts: { posts: count(view.postsCount), followers: count(view.followersCount), following: count(view.followsCount) },
+          locked: false,
+          alertsAllow: allowOf(view),
+        }
+  }
+  if (!profile) throw new AccountNotFound()
+  remember(id, profile)
+  if (profile.id !== id) remember(profile.id, profile)
+  return profile
+}
+
+export interface Relationships {
+  followed(user: User): Promise<Set<string>>
+}
+
+/** This account's AT follow records of `did`, by record key. */
+async function atFollowKeys(user: User, did: string): Promise<string[]> {
+  if (!user.atprotoDid) return []
+  const rows = await db
+    .select({ atUri: atRecords.atUri, record: atRecords.record })
+    .from(atRecords)
+    .where(and(
+      eq(atRecords.isActive, true),
+      eq(atRecords.authorDid, user.atprotoDid),
+      eq(atRecords.collection, 'app.bsky.graph.follow'),
+    ))
+    .limit(5_000)
+  return rows
+    .filter(row => (row.record as Json | null)?.subject === did)
+    .map(row => parseAtRecordUri(row.atUri)?.rkey)
+    .filter((rkey): rkey is string => !!rkey)
+}
+
+function isSelf(user: User, profile: PublicProfile): boolean {
+  const webId = typeof user.getWebId === 'function' ? user.getWebId() : null
+  return (!!profile.uri && !!webId && profile.uri.replace(/\/$/, '') === webId.replace(/\/$/, ''))
+    || (!!profile.did && profile.did === user.atprotoDid)
+}
+
+export async function accountProfile(
+  user: User,
+  id: string,
+  relationships: Relationships,
+  sources: ProfileSources = SOURCES,
+): Promise<AccountProfile> {
+  const profile = await publicProfile(id, sources)
+  const self = isSelf(user, profile)
+  const [followed, alerts] = await Promise.all([
+    self ? Promise.resolve(new Set<string>()) : relationships.followed(user),
+    self ? Promise.resolve({ posts: false, replies: false }) : alertFor(user, { uri: profile.uri, did: profile.did }).catch(() => ({ posts: false, replies: false })),
+  ])
+  const following = !self && ((!!profile.uri && followed.has(profile.uri)) || (!!profile.did && followed.has(profile.did)))
+  return { ...profile, isSelf: self, following, alerts }
+}
+
+export class FollowSelf extends Error {}
+
+/** Follows by one path: ActivityPub when the person has an actor, otherwise a Bluesky follow record. */
+export async function follow(user: User, id: string, sources: ProfileSources = SOURCES): Promise<{ following: boolean, requested: boolean }> {
+  const profile = await publicProfile(id, sources)
+  if (isSelf(user, profile)) throw new FollowSelf()
+  if (profile.uri) {
+    await ActivityPod.followObject(user, profile.uri)
+    forgetPodFollowing(user.getWebId())
+    return { following: !profile.locked, requested: profile.locked }
+  }
+  if (!user.atprotoDid) throw new Error('This account has no Bluesky identity to follow from')
+  await createAtRecord(
+    user,
+    { did: user.atprotoDid, collection: 'app.bsky.graph.follow', rkey: newTid() },
+    { subject: profile.did, createdAt: new Date().toISOString() },
+  )
+  return { following: true, requested: false }
+}
+
+/** Unfollows on both networks: an Undo of the ActivityPub follow, and any Bluesky follow records of the DID. */
+export async function unfollow(
+  user: User,
+  id: string,
+  sources: ProfileSources = SOURCES,
+  followKeys: (user: User, did: string) => Promise<string[]> = atFollowKeys,
+): Promise<{ following: false }> {
+  const profile = await publicProfile(id, sources)
+  if (isSelf(user, profile)) throw new FollowSelf()
+  if (profile.uri) {
+    await ActivityPod.undoFollow(user, profile.uri)
+    forgetPodFollowing(user.getWebId())
+  }
+  if (profile.did && user.atprotoDid) {
+    for (const rkey of await followKeys(user, profile.did)) {
+      await deleteAtRecord(user, { did: user.atprotoDid, collection: 'app.bsky.graph.follow', rkey })
+    }
+  }
+  return { following: false }
+}
+
+export function forgetProfiles() {
+  cache.clear()
+}

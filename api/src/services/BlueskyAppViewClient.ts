@@ -133,6 +133,17 @@ export class BlueskyAppViewClient {
     return profiles
   }
 
+  /** One account's detailed profile (description, counts, associated), by DID or handle; null when unknown. */
+  async getProfile(actor: string): Promise<(BlueskyProfileView & Record<string, unknown>) | null> {
+    if (!/^(did:(plc|web):[a-zA-Z0-9._:%-]{1,256}|[a-zA-Z0-9.-]{3,253})$/.test(actor)) return null
+    try {
+      const data = await this.getJson<BlueskyProfileView & Record<string, unknown>>(`/app.bsky.actor.getProfile?actor=${encodeURIComponent(actor)}`)
+      return data?.did && data.handle ? data : null
+    } catch {
+      return null
+    }
+  }
+
   private async getJson<T>(pathAndQuery: string): Promise<T> {
     const url = `${this.publicXrpcBase}${pathAndQuery}`
     let lastError: unknown = null

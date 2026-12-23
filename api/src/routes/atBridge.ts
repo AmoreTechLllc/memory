@@ -2402,7 +2402,7 @@ function extractCurrentUserIds(user: { atprotoDid?: string | null; getWebId?: ((
   return ids
 }
 
-async function resolveFollowedAuthorIds(user: { atprotoDid?: string | null; token?: string | null; getWebId?: (() => string) | undefined }): Promise<Set<string>> {
+export async function resolveFollowedAuthorIds(user: { atprotoDid?: string | null; token?: string | null; getWebId?: (() => string) | undefined }): Promise<Set<string>> {
   const currentUserIds = extractCurrentUserIds(user)
   if (currentUserIds.size === 0) return new Set<string>()
   const currentUserIdList = [...currentUserIds]
