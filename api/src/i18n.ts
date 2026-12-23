@@ -150,6 +150,12 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'savedFeeds.noAtprotoAccount': 'Pinned feeds need the Bluesky side of your account, which is not set up yet',
     'savedFeeds.tryAgain': 'Your pinned feeds cannot be changed right now. Try again in a moment',
     'savedFeeds.accessRequired': 'Memory needs the Pin feeds permission on your Pod (Settings, App permissions) for this',
+    'chat.invalid': 'That can’t be sent as an encrypted chat',
+    'chat.accessRequired': 'Memory needs the Chat permission on your Pod (Settings, App permissions) for this',
+    'chat.notFound': 'That chat item isn’t there',
+    'chat.versionConflict': 'This changed on another of your devices. Load it again and retry',
+    'chat.vaultFull': 'Your chat history storage is full',
+    'chat.tryAgain': 'Chat is not available right now. Try again in a moment',
   },
   es: {
     'common.mustBeSignedIn': 'Debes iniciar sesión para hacer eso',
@@ -295,6 +301,12 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'savedFeeds.noAtprotoAccount': 'Los feeds fijados necesitan la parte de Bluesky de tu cuenta, que aún no está lista',
     'savedFeeds.tryAgain': 'Tus feeds fijados no se pueden cambiar ahora. Inténtalo en un momento',
     'savedFeeds.accessRequired': 'Memory necesita el permiso Fijar feeds en tu Pod (Ajustes, Permisos de apps) para esto',
+    'chat.invalid': 'Eso no se puede enviar como chat cifrado',
+    'chat.accessRequired': 'Memory necesita el permiso Chat en tu Pod (Ajustes, Permisos de apps) para esto',
+    'chat.notFound': 'Ese elemento del chat no está',
+    'chat.versionConflict': 'Esto cambió en otro de tus dispositivos. Vuelve a cargarlo e inténtalo de nuevo',
+    'chat.vaultFull': 'El almacenamiento de tu historial de chat está lleno',
+    'chat.tryAgain': 'El chat no está disponible ahora. Inténtalo en un momento',
   },
 }
 

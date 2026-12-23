@@ -53,7 +53,7 @@ export class ModerationAccessRequiredError extends ProviderAccountError {
 }
 
 // Statuses whose meaning the app can show the person; anything else is the provider being unavailable.
-const PASSED_ON = new Set([400, 404, 409, 410, 422, 429, 503])
+const PASSED_ON = new Set([400, 404, 409, 410, 413, 422, 429, 503])
 
 export function providerOrigin(endpoint: string): string {
   const url = new URL(endpoint)
@@ -341,3 +341,70 @@ export interface PodPushSubscription { id?: unknown, endpoint?: unknown, alerts?
 
 /** The account's keyword filters, as the Pod keeps them (the AT bridge reads the same ones for feeds). */
 export const keywordFilters = (user: User) => listSettings(user, 'filters')
+
+// Encrypted Chat on the Pod (/api/chat): the account's MLS messages and KeyPackages, sending one MLS activity, the
+// conversations the Pod orders, and the chat vault. All of it is ciphertext the devices made; Memory passes it on
+// and never holds a key. The Pod asks for the account's Chat permission (read:chat, write:chat).
+const CHAT = '/api/chat'
+
+export interface ChatPage<T = Record<string, unknown>> { items: T[], next: string | number | null }
+export interface VaultItemMeta { itemKey: string, kind: string, keyId: string, version: number, modified: string, ciphertext?: string }
+export interface VaultItemInput { itemKey: string, kind: string, ciphertext: string, keyId: string, ifVersion?: number }
+
+const query = (params: Record<string, string | number | boolean | undefined | null>) => {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') search.set(key, String(value))
+  }
+  const text = search.toString()
+  return text ? `?${text}` : ''
+}
+
+function pageOf<T>(result: unknown): ChatPage<T> {
+  const page = result as { items?: unknown, next?: unknown } | null
+  const next = typeof page?.next === 'string' || typeof page?.next === 'number' ? page.next : null
+  return { items: Array.isArray(page?.items) ? page.items as T[] : [], next }
+}
+
+export async function chatMessages(user: User, opts: { cursor?: string, limit?: number } = {}): Promise<ChatPage> {
+  return pageOf(await call(user, 'get', `${CHAT}/messages${query(opts)}`))
+}
+
+export async function chatOwnKeyPackages(user: User, opts: { cursor?: string, limit?: number } = {}): Promise<ChatPage> {
+  return pageOf(await call(user, 'get', `${CHAT}/key-packages${query(opts)}`))
+}
+
+export async function chatSend(user: User, activity: Record<string, unknown>): Promise<{ id: string | null }> {
+  const result = await call<{ id?: unknown }>(user, 'post', `${CHAT}/outbox`, { activity })
+  return { id: typeof result?.id === 'string' ? result.id : null }
+}
+
+export async function chatStartConversation(user: User, members: string[]): Promise<{ conversation: string, members: string[] }> {
+  const result = await call<{ conversation?: unknown, members?: unknown }>(user, 'post', `${CHAT}/conversations`, { members })
+  if (typeof result?.conversation !== 'string') throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
+  return {
+    conversation: result.conversation,
+    members: Array.isArray(result.members) ? result.members.filter((m): m is string => typeof m === 'string') : [],
+  }
+}
+
+export async function chatConversationItems(user: User, conversation: string, opts: { after?: number, limit?: number } = {}): Promise<ChatPage<{ id: string, sequence: number }>> {
+  return pageOf(await call(user, 'get', `${CHAT}/conversations/items${query({ conversation, ...opts })}`))
+}
+
+export async function vaultList(user: User, opts: { kind?: string, cursor?: string, limit?: number, withCiphertext?: boolean } = {}): Promise<ChatPage<VaultItemMeta>> {
+  return pageOf(await call(user, 'get', `${CHAT}/vault${query({ ...opts, withCiphertext: opts.withCiphertext ? 'true' : undefined })}`))
+}
+
+export async function vaultGet(user: User, itemKey: string): Promise<VaultItemMeta> {
+  return call<VaultItemMeta>(user, 'get', `${CHAT}/vault/item${query({ itemKey })}`)
+}
+
+export async function vaultPut(user: User, item: VaultItemInput): Promise<VaultItemMeta> {
+  return call<VaultItemMeta>(user, 'put', `${CHAT}/vault`, { item })
+}
+
+export async function vaultDelete(user: User, itemKey: string, ifVersion?: number): Promise<{ deleted: boolean }> {
+  const result = await call<{ deleted?: unknown }>(user, 'delete', `${CHAT}/vault${query({ itemKey, ifVersion })}`)
+  return { deleted: result?.deleted === true }
+}
