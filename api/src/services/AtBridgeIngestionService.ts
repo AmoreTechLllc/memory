@@ -23,10 +23,11 @@
  *   - Content is stored as received; no sanitisation is performed here.
  *   - AT URIs are validated before storage to prevent injection.
  *   - DID values are validated against the did: prefix.
- *   - The FIREHOSE_BRIDGE_SECRET env var must be set to authenticate
+ *   - FIREHOSE_BRIDGE_SECRET (or AP_BRIDGE_SECRET) must be set to authenticate
  *     incoming webhook calls from the ingress pipeline.
  */
 
+import { extractHashtagsFromFacets, normalizeHashtag } from '../utils/hashtags'
 import { contentSafetyFromCanonical, hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { db } from '../db/client'
 import { atPosts, atIdentities, atFirehoseCursors, atRecords } from '../db/atBridgeSchema'
@@ -197,6 +198,17 @@ function parseAtUri(uri: string): { did: string; collection: string; rkey: strin
     collection: match[2],
     rkey: match[3],
   }
+}
+
+/** A relay's sequence number for an integer column; null past what it holds (large relays are beyond it). */
+export function storedSeq(seq: number): number | null {
+  return Number.isInteger(seq) && seq >= 0 && seq <= 2_147_483_647 ? seq : null
+}
+
+/** A post's hashtags, those outside its text (the record's `tags`) included. */
+export function hashtagsOfRecord(record: any): string[] {
+  const outside = Array.isArray(record?.tags) ? record.tags.slice(0, 20).map(normalizeHashtag) : []
+  return [...new Set([...extractHashtagsFromFacets(record?.facets), ...outside.filter((tag: string | null): tag is string => tag !== null)])]
 }
 
 function isSupportedLexiconCollection(collection: string): boolean {
@@ -506,7 +518,7 @@ export class AtBridgeIngestionService {
         .set({
           isActive: false,
           operation: 'delete',
-          firehoseSeq: seq,
+          firehoseSeq: storedSeq(seq),
           ingestedAt: new Date(),
         })
         .where(eq(atRecords.atUri, atUri))
@@ -532,7 +544,7 @@ export class AtBridgeIngestionService {
         createdAt,
         ingestedAt: new Date(),
         sourceRelay: source,
-        firehoseSeq: seq,
+        firehoseSeq: storedSeq(seq),
       })
       .onConflictDoUpdate({
         target: atRecords.atUri,
@@ -544,7 +556,7 @@ export class AtBridgeIngestionService {
           createdAt,
           ingestedAt: new Date(),
           sourceRelay: source,
-          firehoseSeq: seq,
+          firehoseSeq: storedSeq(seq),
         },
       })
 
@@ -576,13 +588,14 @@ export class AtBridgeIngestionService {
         canonicalUrl,
         isPublic: true,
         facets: record?.facets ?? null,
+        hashtags: hashtagsOfRecord(record),
         embeds: record?.embed ?? null,
         replyParentUri: record?.reply?.parent?.uri ?? null,
         replyRootUri: record?.reply?.root?.uri ?? null,
         createdAt,
         ingestedAt: new Date(),
         sourceRelay: source,
-        firehoseSeq: seq,
+        firehoseSeq: storedSeq(seq),
         selfLabels,
         sensitive: hasSensitiveSelfLabel(selfLabels),
       })
@@ -596,9 +609,10 @@ export class AtBridgeIngestionService {
           summary,
           canonicalUrl,
           facets: record?.facets ?? null,
+          hashtags: hashtagsOfRecord(record),
           embeds: record?.embed ?? null,
           isPublic: true,
-          firehoseSeq: seq,
+          firehoseSeq: storedSeq(seq),
           selfLabels,
           sensitive: hasSensitiveSelfLabel(selfLabels),
         },
@@ -968,7 +982,7 @@ export class AtBridgeIngestionService {
         .values({
           sourceId,
           isConnected: true,
-          hotSeq: seq,
+          hotSeq: storedSeq(seq),
           lastEventAt: new Date(),
           updatedAt: new Date(),
         })
@@ -976,7 +990,7 @@ export class AtBridgeIngestionService {
           target: atFirehoseCursors.sourceId,
           set: {
             isConnected: true,
-            hotSeq: seq,
+            hotSeq: storedSeq(seq),
             lastEventAt: new Date(),
             updatedAt: new Date(),
           },

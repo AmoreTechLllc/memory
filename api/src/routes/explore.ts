@@ -78,7 +78,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
         + `category when asked (${CATEGORIES.join(', ')}). The fediverse and ATProto are ranked apart and then put together by place, so `
         + 'neither buries the other. source relays: hashtags counted across the networks Paper reads, by different people in the last day. source bluesky: Bluesky\'s own '
         + 'trends, added after them. What is in the languages of Accept-Language, or in none known, '
-        + 'comes before the rest. Open a tag with GET /at/feed?hashtag=. Errors: 503 TRY_AGAIN.',
+        + 'comes before the rest. Only what Memory has posts with is listed: open tag with GET /at/feed?hashtag=. Errors: 503 TRY_AGAIN.',
     },
   })
   .get('/explore/popular-tags', async ({ query, headers, set }: any) => {
