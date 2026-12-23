@@ -23,7 +23,7 @@ import {
  * Direct messages are left to Messages.
  */
 
-export type ActivityKind = 'react' | 'reply' | 'follow' | 'accepted' | 'quote' | 'repost' | 'mention'
+export type ActivityKind = 'react' | 'reply' | 'follow' | 'accepted' | 'quote' | 'repost' | 'mention' | 'post'
 
 export interface ActivityPerson {
   /** The actor URI, or the DID for an ATProto account. */
@@ -65,9 +65,11 @@ const KIND: Record<string, ActivityKind> = {
   reply: 'reply',
   quote: 'quote',
   mention: 'mention',
+  // A new post from someone the account gets alerts from (the bell).
+  status: 'post',
 }
 // Kinds that carry the sender's own words, which keyword filters read.
-const WORDED = new Set<ActivityKind>(['reply', 'quote', 'mention'])
+const WORDED = new Set<ActivityKind>(['reply', 'quote', 'mention', 'post'])
 const PAGE = 30
 const UNREAD_SCAN = 80
 

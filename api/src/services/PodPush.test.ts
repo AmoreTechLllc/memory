@@ -45,8 +45,11 @@ describe('push through the Pod', () => {
       reply: true, mention: true, quote: true, direct: true,
       follow: false, follow_accepted: false,
       favourite: false, reaction: false, reblog: false,
+      status: true,
     })
-    expect(Object.values(alertsFor({ replies: false, followers: false, requests: false, likes: false })).some(Boolean)).toBe(false)
+    // Posts from accounts with the bell on are pushed whatever the choices: the bell is the ask.
+    const none = alertsFor({ replies: false, followers: false, requests: false, likes: false })
+    expect(Object.entries(none).filter(([, on]) => on).map(([kind]) => kind)).toEqual(['status'])
   })
 
   it('subscribes this device with the choices saved, with the Pod token', async () => {

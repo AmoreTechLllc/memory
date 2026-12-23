@@ -74,6 +74,8 @@ async function asProviderError(error: unknown): Promise<never> {
     // The session is fine, but the account has not approved this app's access to that part of the Pod (the
     // permission is asked for on the Pod's app approval screen): not an ended session, so not a 401.
     if (status === 403 && type === APP_CONSENT_REQUIRED) throw new ProviderAccountError(403, APP_CONSENT_REQUIRED)
+    // The bell can't be turned on: the account doesn't follow that person, or they don't allow alerts.
+    if (status === 403 && type === 'ALERTS_NOT_ALLOWED') throw new ProviderAccountError(403, 'ALERTS_NOT_ALLOWED')
     if (status === 401 || status === 403) throw new ProviderAccountError(401, 'POD_SESSION_EXPIRED')
     if (PASSED_ON.has(status)) {
       const retry = typeof body?.data?.retryAfterSec === 'number' ? body.data.retryAfterSec : undefined
@@ -296,6 +298,40 @@ export const podPushSubscribe = (
 
 export const podPushUnsubscribe = (user: User, endpoint: string) =>
   call<Record<string, never>>(user, 'delete', `${NOTIFICATIONS}/push`, { endpoint })
+
+/** The people the account gets alerts from (the bell), newest first. */
+export function podAlerts(user: User, cursor?: string | null) {
+  const search = cursor ? `?${new URLSearchParams({ cursor, limit: '100' })}` : '?limit=100'
+  return call<{ items?: unknown, next?: unknown }>(user, 'get', `${NOTIFICATIONS}/alerts${search}`)
+}
+
+export function podAlertFor(user: User, subject: { uri?: string | null, did?: string | null }) {
+  const params = new URLSearchParams()
+  if (subject.uri) params.set('uri', subject.uri)
+  if (subject.did) params.set('did', subject.did)
+  return call<PodAlert>(user, 'get', `${NOTIFICATIONS}/alerts/subject?${params}`)
+}
+
+/** Turns the account's alerts for one person on or off; 403 ALERTS_NOT_ALLOWED when it may not. */
+export const podSetAlert = (
+  user: User,
+  subject: { uri?: string | null, did?: string | null },
+  alerts: { posts: boolean, replies: boolean },
+) => call<PodAlert>(user, 'put', `${NOTIFICATIONS}/alerts`, { uri: subject.uri ?? null, did: subject.did ?? null, ...alerts })
+
+export const podAlertSettings = (user: User) =>
+  call<{ delivery?: unknown, allow?: unknown }>(user, 'get', `${NOTIFICATIONS}/alerts/settings`)
+
+export const podSetAlertSettings = (user: User, change: { delivery?: string, allow?: string }) =>
+  call<{ delivery?: unknown, allow?: unknown }>(user, 'put', `${NOTIFICATIONS}/alerts/settings`, change)
+
+/** New posts from the people the account gets alerts from, for Stories. */
+export const podAlertStories = (user: User) => call<{ people?: unknown }>(user, 'get', `${NOTIFICATIONS}/alerts/stories?limit=30`)
+
+export const podMarkStorySeen = (user: User, subject: string, id: string) =>
+  call<Record<string, never>>(user, 'post', `${NOTIFICATIONS}/alerts/stories/seen`, { subject, id })
+
+export interface PodAlert { uri?: unknown, did?: unknown, posts?: unknown, replies?: unknown, created_at?: unknown }
 
 export interface PodPushSubscription { id?: unknown, endpoint?: unknown, alerts?: Record<string, unknown>, policy?: unknown }
 

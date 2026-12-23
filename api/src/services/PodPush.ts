@@ -23,7 +23,10 @@ const KINDS_OF: Record<keyof NotificationChoices, string[]> = {
   requests: [],
   likes: ['favourite', 'reaction', 'reblog'],
 }
-const ALL_KINDS = Object.values(KINDS_OF).flat()
+// New posts from people the account turned the bell on for: the bell is the ask, so every device gets them
+// (the Pod keeps them out of push when the account wants them in Stories only).
+const ALWAYS = ['status']
+const ALL_KINDS = [...Object.values(KINDS_OF).flat(), ...ALWAYS]
 
 export class PushUnavailable extends Error {}
 export class InvalidPushSubscription extends Error {}
@@ -31,7 +34,7 @@ export class InvalidPushSubscription extends Error {}
 export interface PushSubscriptionInput { endpoint: string, keys: { p256dh: string, auth: string } }
 
 export function alertsFor(choices: NotificationChoices): Record<string, boolean> {
-  const alerts: Record<string, boolean> = Object.fromEntries(ALL_KINDS.map(kind => [kind, false]))
+  const alerts: Record<string, boolean> = Object.fromEntries(ALL_KINDS.map(kind => [kind, ALWAYS.includes(kind)]))
   for (const [choice, kinds] of Object.entries(KINDS_OF) as [keyof NotificationChoices, string[]][]) {
     if (choices[choice]) for (const kind of kinds) alerts[kind] = true
   }
