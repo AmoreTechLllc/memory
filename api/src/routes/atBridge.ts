@@ -514,6 +514,12 @@ function getUserDashboardBaseUrl(user: { endpoint?: string | null }): string | n
   return endpoint.replace(/\/$/, '')
 }
 
+class ViewerModerationLookupError extends Error {
+  constructor(container: string, readonly status: number) {
+    super(`Viewer moderation lookup failed (${container}): ${status}`)
+  }
+}
+
 async function fetchViewerDashboardList(
   user: { endpoint?: string | null; token?: string | null },
   container: 'blocks' | 'mutes' | 'filters' | 'preferences' | 'trust-sources',
@@ -533,7 +539,7 @@ async function fetchViewerDashboardList(
   })
 
   if (!response.ok) {
-    throw new Error(`Viewer moderation lookup failed (${container}): ${response.status}`)
+    throw new ViewerModerationLookupError(container, response.status)
   }
 
   const payload = (await response.json()) as DashboardListResponse
@@ -622,6 +628,42 @@ function getStringPreference(
   return null
 }
 
+/** The accounts these blocks and mutes hide, by actor URI or DID in lower case. */
+async function hiddenSubjectsOf(entries: Array<Record<string, unknown>>, baseUrl: string, accessToken: string): Promise<Set<string>> {
+  const hiddenSubjectKeys = new Set<string>()
+  for (const item of entries) {
+    if (LIST_PROTOCOLS.has(normalizeString(item.subjectProtocol) ?? '')) continue
+    const key = normalizeModerationSubjectKey(item.subjectCanonicalId)
+    if (key) hiddenSubjectKeys.add(key)
+  }
+  // Lists the account mutes or blocks: their members are hidden as single mutes and blocks are.
+  await addSubscribedListMembers(
+    hiddenSubjectKeys,
+    listSubscriptionsOf(entries),
+    baseUrl,
+    subscription => fetchViewerListMembers(baseUrl, accessToken, subscription.list),
+    listMemberCache,
+  )
+  return hiddenSubjectKeys
+}
+
+/**
+ * The accounts the viewer blocks or mutes, for screens that list people. Null when the account has not given Memory
+ * moderation access on its Pod (the feeds then show everyone too); throws when the Pod did not answer.
+ */
+export async function resolveHiddenSubjects(user: { endpoint?: string | null; token?: string | null }): Promise<Set<string> | null> {
+  const baseUrl = getUserDashboardBaseUrl(user)
+  const accessToken = normalizeString(user.token)
+  if (!baseUrl || !accessToken) return null
+  try {
+    const [blocks, mutes] = await Promise.all([fetchViewerDashboardList(user, 'blocks'), fetchViewerDashboardList(user, 'mutes')])
+    return await hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken)
+  } catch (error) {
+    if (error instanceof ViewerModerationLookupError && error.status === 403) return null
+    throw error
+  }
+}
+
 async function resolveViewerModerationState(
   user: { endpoint?: string | null; token?: string | null; webId?: string | null; atprotoDid?: string | null },
 ): Promise<ViewerModerationState | null> {
@@ -641,20 +683,7 @@ async function resolveViewerModerationState(
     viewerLabelSettings(user).catch(() => null),
   ])
 
-  const hiddenSubjectKeys = new Set<string>()
-  for (const item of [...blocks, ...mutes]) {
-    if (LIST_PROTOCOLS.has(normalizeString(item.subjectProtocol) ?? '')) continue
-    const key = normalizeModerationSubjectKey(item.subjectCanonicalId)
-    if (key) hiddenSubjectKeys.add(key)
-  }
-  // Lists the account mutes or blocks: their members are hidden as single mutes and blocks are.
-  await addSubscribedListMembers(
-    hiddenSubjectKeys,
-    listSubscriptionsOf([...blocks, ...mutes]),
-    baseUrl,
-    subscription => fetchViewerListMembers(baseUrl, accessToken, subscription.list),
-    listMemberCache,
-  )
+  const hiddenSubjectKeys = await hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken)
 
   // A Pod without the labels route (or one that didn't answer in time): the older sensitive-media preference.
   const sensitiveMediaAction = labelSettings

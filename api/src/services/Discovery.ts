@@ -21,7 +21,7 @@ export type SuggestionReason = 'featured_tag' | 'posts_tag' | 'popular' | 'direc
 
 export interface FollowSuggestion {
   protocol: 'ap' | 'at'
-  /** The ActivityPub actor to follow with POST /follows; null when Memory can't follow this account yet. */
+  /** The ActivityPub actor; null for an account only on Bluesky's network. Follow either id with POST /accounts/follow. */
   actorUri: string | null
   did: string | null
   handle: string | null
@@ -41,6 +41,23 @@ export class DiscoveryUnavailableError extends Error {
 }
 
 export const discoveryConfigured = () => Boolean(sidecarBaseUrl() && sidecarToken())
+
+/** One question to the sidecar's discovery index: POST /internal/discovery/{path}. */
+export async function discoveryRequest<T>(path: string, json: Record<string, unknown>, timeout = TIMEOUT_MS): Promise<T> {
+  if (!discoveryConfigured()) throw new DiscoveryUnavailableError('The sidecar address or token is not set')
+  try {
+    return await ky.post(`${sidecarBaseUrl()}/internal/discovery/${path}`, {
+      headers: { Authorization: `Bearer ${sidecarToken()}` },
+      json,
+      timeout,
+      // A read: safe to try once more.
+      retry: { limit: 1, methods: ['post'] },
+      redirect: 'error',
+    }).json<T>()
+  } catch (error) {
+    throw new DiscoveryUnavailableError('The sidecar did not answer', error)
+  }
+}
 
 function httpsUrl(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 2048) return null
@@ -92,20 +109,7 @@ export function toSuggestion(raw: unknown): FollowSuggestion | null {
 /** Accounts to suggest for these interest hashtags, best first, one entry per account. */
 export async function suggestAccounts(tags: string[], limit: number): Promise<FollowSuggestion[]> {
   if (!tags.length) return []
-  if (!discoveryConfigured()) throw new DiscoveryUnavailableError('The sidecar address or token is not set')
-  let body: { accounts?: unknown }
-  try {
-    body = await ky.post(`${sidecarBaseUrl()}/internal/discovery/suggestions`, {
-      headers: { Authorization: `Bearer ${sidecarToken()}` },
-      json: { tags: tags.slice(0, MAX_TAGS), limit },
-      timeout: TIMEOUT_MS,
-      // A read: safe to try once more.
-      retry: { limit: 1, methods: ['post'] },
-      redirect: 'error',
-    }).json()
-  } catch (error) {
-    throw new DiscoveryUnavailableError('The sidecar did not answer', error)
-  }
+  const body = await discoveryRequest<{ accounts?: unknown }>('suggestions', { tags: tags.slice(0, MAX_TAGS), limit })
   const seen = new Set<string>()
   const accounts: FollowSuggestion[] = []
   for (const raw of Array.isArray(body?.accounts) ? body.accounts : []) {
@@ -181,20 +185,7 @@ export function toPackSuggestion(raw: unknown): PackSuggestion | null {
 /** Public starter packs and collections about these interest hashtags, best first, from curators who asked to be found. */
 export async function suggestPacks(tags: string[], limit: number): Promise<PackSuggestion[]> {
   if (!tags.length) return []
-  if (!discoveryConfigured()) throw new DiscoveryUnavailableError('The sidecar address or token is not set')
-  let body: { packs?: unknown }
-  try {
-    body = await ky.post(`${sidecarBaseUrl()}/internal/discovery/pack-suggestions`, {
-      headers: { Authorization: `Bearer ${sidecarToken()}` },
-      json: { tags: tags.slice(0, MAX_TAGS), limit },
-      timeout: TIMEOUT_MS,
-      // A read: safe to try once more.
-      retry: { limit: 1, methods: ['post'] },
-      redirect: 'error',
-    }).json()
-  } catch (error) {
-    throw new DiscoveryUnavailableError('The sidecar did not answer', error)
-  }
+  const body = await discoveryRequest<{ packs?: unknown }>('pack-suggestions', { tags: tags.slice(0, MAX_TAGS), limit })
   const seen = new Set<string>()
   const packs: PackSuggestion[] = []
   for (const raw of Array.isArray(body?.packs) ? body.packs : []) {

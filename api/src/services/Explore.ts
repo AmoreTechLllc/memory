@@ -1,0 +1,108 @@
+/**
+ * The Explore page's data, from the fedify-sidecar: people search and trending across ActivityPub and ATProto, and
+ * accounts to suggest. The sidecar is sent the words or hashtags only, never who is asking.
+ *
+ * What only Memory knows is applied here: accounts the viewer blocks or mutes (theirs or by a subscribed list) and
+ * the viewer are left out, and each account says whether the viewer follows it.
+ */
+import { discoveryRequest, toSuggestion, type FollowSuggestion } from './Discovery'
+
+export const MAX_PEOPLE = 25
+export const MAX_TRENDS = 25
+const PER_MINUTE = 40
+
+export interface ExplorePerson extends Omit<FollowSuggestion, 'reason' | 'tags'> {
+  /** What to send to POST /accounts/follow and GET /accounts/profile: the actor URI, or the DID. */
+  id: string
+  following: boolean
+}
+
+export interface ExploreTrend {
+  name: string
+  /** The hashtag, lower case without #; null for a topic that is not one. */
+  tag: string | null
+  /** Different people in the last day, as Paper's relays see it; null when the source doesn't say. */
+  people: number | null
+  posts: number | null
+  networks: ('ap' | 'at')[]
+  source: 'relays' | 'bluesky'
+}
+
+export interface Viewer {
+  /** The viewer's own ids and those they block or mute, lower case. */
+  hidden: ReadonlySet<string>
+  followed: ReadonlySet<string>
+}
+
+const idsOf = (account: { actorUri: string | null, did: string | null }) =>
+  [account.actorUri, account.did].filter((id): id is string => id !== null)
+
+/** Accounts as the viewer may see them, one entry each. Exported for tests. */
+export function forViewer(accounts: FollowSuggestion[], viewer: Viewer): ExplorePerson[] {
+  const seen = new Set<string>()
+  const people: ExplorePerson[] = []
+  for (const { reason: _reason, tags: _tags, ...account } of accounts) {
+    const ids = idsOf(account)
+    if (!ids.length || ids.some(id => seen.has(id) || viewer.hidden.has(id.toLowerCase()))) continue
+    ids.forEach(id => seen.add(id))
+    people.push({ ...account, id: ids[0]!, following: ids.some(id => viewer.followed.has(id)) })
+  }
+  return people
+}
+
+/** One trend from the sidecar, kept only when it has a name. Exported for tests. */
+export function toTrend(raw: unknown): ExploreTrend | null {
+  if (!raw || typeof raw !== 'object') return null
+  const entry = raw as Record<string, unknown>
+  const name = typeof entry.name === 'string' ? entry.name.replace(/\s+/g, ' ').trim().slice(0, 120) : ''
+  if (!name) return null
+  const number = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null)
+  return {
+    name,
+    tag: typeof entry.tag === 'string' && /^[\p{L}\p{M}\p{N}_]{1,100}$/u.test(entry.tag) ? entry.tag : null,
+    people: number(entry.people),
+    posts: number(entry.posts),
+    networks: (['ap', 'at'] as const).filter(network => Array.isArray(entry.networks) && entry.networks.includes(network)),
+    source: entry.source === 'bluesky' ? 'bluesky' : 'relays',
+  }
+}
+
+const accountsOf = (body: { accounts?: unknown }) =>
+  (Array.isArray(body.accounts) ? body.accounts : []).map(toSuggestion).filter((account): account is FollowSuggestion => account !== null)
+
+/** People matching a name, handle or address on both networks. `partial` is true when a source did not answer in time. */
+export async function searchPeople(q: string, viewer: Viewer): Promise<{ people: ExplorePerson[], partial: boolean }> {
+  const body = await discoveryRequest<{ accounts?: unknown, partial?: unknown }>('search-people', { q, limit: MAX_PEOPLE }, 10_000)
+  return { people: forViewer(accountsOf(body), viewer), partial: body.partial === true }
+}
+
+export async function trending(limit: number): Promise<ExploreTrend[]> {
+  const body = await discoveryRequest<{ trends?: unknown }>('trending', { limit: Math.min(limit, MAX_TRENDS) }, 8000)
+  return (Array.isArray(body.trends) ? body.trends : []).map(toTrend).filter((trend): trend is ExploreTrend => trend !== null)
+}
+
+/** Accounts for these interest hashtags that the viewer doesn't follow yet; popular ones when there are no hashtags. */
+export async function suggestedPeople(tags: string[], limit: number, viewer: Viewer): Promise<ExplorePerson[]> {
+  const ask = (asked: string[]) => discoveryRequest<{ accounts?: unknown }>(
+    'suggestions', { tags: asked.slice(0, 200), limit: 30, ...(asked.length ? {} : { popularOnly: true }) }, 8000,
+  )
+  const pick = (body: { accounts?: unknown }) => forViewer(accountsOf(body), viewer).filter(person => !person.following)
+  const people = pick(await ask(tags))
+  return (people.length || !tags.length ? people : pick(await ask([]))).slice(0, limit)
+}
+
+const searches = new Map<number, { since: number, count: number }>()
+
+/** Whether this account may search again now. Outside indexes limit the whole server, so one account can't use it all. */
+export function maySearch(userId: number, now = Date.now()): boolean {
+  if (searches.size > 10_000) {
+    for (const [id, entry] of searches) if (now - entry.since >= 60_000) searches.delete(id)
+  }
+  const entry = searches.get(userId)
+  if (!entry || now - entry.since >= 60_000) {
+    searches.set(userId, { since: now, count: 1 })
+    return true
+  }
+  entry.count += 1
+  return entry.count <= PER_MINUTE
+}

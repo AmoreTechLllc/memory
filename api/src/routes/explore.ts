@@ -1,0 +1,100 @@
+import Elysia, { t } from 'elysia'
+import { eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { onboardingPreferences } from '../db/schema'
+import { apiError } from '../errors'
+import { localeFromHeaders, translate } from '../i18n'
+import { tagsForInterests } from '../interests'
+import { MAX_TRENDS, maySearch, searchPeople, suggestedPeople, trending, type Viewer } from '../services/Explore'
+import { resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
+import setupPlugin from './setup'
+import { signedIn } from './elysiaCompat'
+
+const MAX_SUGGESTED = 20
+
+/** Blocks must be known before people are listed; without the follows, everyone shows as not followed. */
+async function viewerOf(user: any): Promise<Viewer> {
+  const [hidden, followed] = await Promise.all([
+    resolveHiddenSubjects(user),
+    resolveFollowedAuthorIds(user).catch((error) => {
+      console.warn('[explore] follows unavailable:', error)
+      return new Set<string>()
+    }),
+  ])
+  const own = [typeof user.getWebId === 'function' ? user.getWebId() : null, user.atprotoDid]
+    .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    .map(id => id.toLowerCase())
+  return { hidden: new Set([...(hidden ?? []), ...own]), followed }
+}
+
+function unavailable(set: any, headers: any, error: unknown, label: string) {
+  console.error(`[explore] ${label} failed:`, error instanceof Error ? error.message : error)
+  set.status = 503
+  return apiError('TRY_AGAIN', translate(localeFromHeaders(headers), 'explore.unavailable'))
+}
+
+/** The Explore page: people search, trending and suggested people, across every network the relays reach. */
+const explorePlugin = new Elysia({ name: 'explore' })
+  .use(setupPlugin)
+  .get('/explore/people', async ({ user, query, headers, set }: any) => {
+    const q = query.q.trim()
+    if ([...q].length < 2) {
+      set.status = 400
+      return apiError('QUERY_TOO_SHORT', translate(localeFromHeaders(headers), 'explore.queryTooShort'))
+    }
+    if (!maySearch(user.userId)) {
+      set.status = 429
+      set.headers['retry-after'] = '60'
+      return apiError('RATE_LIMITED', translate(localeFromHeaders(headers), 'explore.rateLimited'))
+    }
+    try {
+      const { people, partial } = await searchPeople(q, await viewerOf(user))
+      return { data: people, partial }
+    } catch (error) {
+      return unavailable(set, headers, error, 'people search')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ q: t.String({ minLength: 1, maxLength: 100 }) }),
+    detail: {
+      description: 'People by name, handle or full address on the fediverse and Bluesky\'s network, without those the account '
+        + 'blocks or mutes: { data: [{ id, protocol, actorUri, did, handle, name, avatarUrl, note, following }], partial }. '
+        + 'Follow one with POST /accounts/follow { id }. partial is true when a source did not answer in time. '
+        + 'Errors: 400 QUERY_TOO_SHORT, 429 RATE_LIMITED, 503 TRY_AGAIN.',
+    },
+  })
+  .get('/explore/trending', async ({ query, headers, set }: any) => {
+    try {
+      return { data: await trending(query.limit ?? 10) }
+    } catch (error) {
+      return unavailable(set, headers, error, 'trending')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_TRENDS })) }),
+    detail: {
+      description: 'What is trending, best first: { data: [{ name, tag, people, posts, networks, source }] }. source relays: '
+        + 'hashtags counted from every relay Paper reads, by different people in the last day. source bluesky: Bluesky\'s own '
+        + 'trends, added after them. Open a tag with GET /at/feed?hashtag=. Errors: 503 TRY_AGAIN.',
+    },
+  })
+  .get('/explore/suggested', async ({ user, headers, set }: any) => {
+    try {
+      const [[saved], viewer] = await Promise.all([
+        db.select({ interests: onboardingPreferences.interests }).from(onboardingPreferences)
+          .where(eq(onboardingPreferences.userId, user.userId)).limit(1),
+        viewerOf(user),
+      ])
+      return { data: await suggestedPeople(tagsForInterests(saved?.interests ?? []), MAX_SUGGESTED, viewer) }
+    } catch (error) {
+      return unavailable(set, headers, error, 'suggested people')
+    }
+  }, {
+    ...signedIn,
+    detail: {
+      description: 'People to follow, from the account\'s saved interests, or popular accounts when it has none: the same '
+        + 'entries as GET /explore/people, without those it follows, blocks or mutes. Errors: 503 TRY_AGAIN.',
+    },
+  })
+
+export default explorePlugin
