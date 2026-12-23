@@ -4,6 +4,7 @@ import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { AccountNotFound, accountProfile, follow, FollowSelf, sentFollowRequest, unfollow } from '../services/AccountProfiles'
 import { resolveFollowedAuthorIds } from './atBridge'
+import { COLLECTION_KINDS, CollectionsUnavailable, profileCollections } from '../services/ProfileCollections'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
@@ -16,6 +17,10 @@ function failWith(set: any, headers: any, error: unknown, label: string) {
   if (error instanceof AccountNotFound) {
     set.status = 404
     return apiError('ACCOUNT_NOT_FOUND', translate(locale, 'accounts.notFound'))
+  }
+  if (error instanceof CollectionsUnavailable) {
+    set.status = 503
+    return apiError('TRY_AGAIN', translate(locale, 'accounts.collectionsUnavailable'))
   }
   if (error instanceof FollowSelf) {
     set.status = 400
@@ -42,6 +47,26 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
       description: 'Another account\'s profile by actor URI, @user@host, DID or Bluesky handle: name, handle, pictures, bio, '
         + 'counts, protocol (activitypub, atproto or both, both sides of the link checked), locked, following, requested, the bell '
         + '(alerts) and who may turn it on (alertsAllow). 404 ACCOUNT_NOT_FOUND.',
+    },
+  })
+  .get('/accounts/collections', async ({ set, headers, query }: any) => {
+    try {
+      return { data: await profileCollections(query.id, query.kind, query.cursor || undefined) }
+    } catch (error) {
+      return failWith(set, headers, error, 'collections')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({
+      id: ACCOUNT_ID,
+      kind: t.Union(COLLECTION_KINDS.map(kind => t.Literal(kind))),
+      cursor: t.Optional(t.String({ maxLength: 512 })),
+    }),
+    detail: {
+      description: 'The Feeds, Starter Packs or Lists tab of an account\'s profile, read from where it lives: Bluesky feeds, '
+        + 'starter packs and curation and moderation lists from the AppView, and ActivityPub starter packs (FEP-7aa9 '
+        + 'featuredCollections). An account on both networks is listed once. { items, cursor }. 404 ACCOUNT_NOT_FOUND, '
+        + '503 TRY_AGAIN when nothing could be read.',
     },
   })
   .post('/accounts/follow', async ({ user, set, headers, body }: any) => {
