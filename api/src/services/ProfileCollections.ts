@@ -12,7 +12,7 @@
  * the account's blocks.
  */
 import { BlueskyAppViewClient } from './BlueskyAppViewClient'
-import { publicProfile, SOURCES, type ProfileSources } from './AccountProfiles'
+import { plainText, publicProfile, SOURCES, type ProfileSources } from './AccountProfiles'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 
 export type CollectionKind = 'feeds' | 'starter-packs' | 'lists'
@@ -67,6 +67,16 @@ const pic = (v: unknown): string | null => (typeof v === 'string' && isPublicHtt
 const idOf = (v: unknown): string | null => typeof v === 'string' ? v
   : v && typeof v === 'object' && !Array.isArray(v) ? (typeof (v as Json).id === 'string' ? (v as Json).id as string : null) : null
 
+/** An https URL on the given host; false for anything else, a malformed one included. */
+function onHost(uri: string | null, host: string): uri is string {
+  if (!uri || !uri.startsWith('https://')) return false
+  try {
+    return new URL(uri).host === host
+  } catch {
+    return false
+  }
+}
+
 function item(fields: Partial<ProfileCollectionItem> & { uri: string, name: string }): ProfileCollectionItem {
   return { description: '', avatarUrl: null, likes: null, members: null, feeds: null, purpose: null, ...fields }
 }
@@ -96,13 +106,13 @@ export function fromBluesky(kind: CollectionKind, raw: Json, did: string): Profi
 /** One FEP-7aa9 FeaturedCollection as a tab row; only one on the actor's own host counts. */
 export function fromFeaturedCollection(raw: Json, actorHost: string): ProfileCollectionItem | null {
   const uri = idOf(raw)
-  if (!uri || !uri.startsWith('https://') || !isPublicHttpUrl(uri) || new URL(uri).host !== actorHost) return null
+  if (!onHost(uri, actorHost) || !isPublicHttpUrl(uri)) return null
   const types = Array.isArray(raw.type) ? raw.type : [raw.type]
   if (!types.includes('FeaturedCollection')) return null
   const name = str(raw.name, 200)
   if (!name) return null
   const icon = raw.icon && typeof raw.icon === 'object' ? (raw.icon as Json).url : raw.icon
-  const description = str(typeof raw.summary === 'string' ? raw.summary.replace(/<[^>]*>/g, ' ') : '', 600)
+  const description = str(typeof raw.summary === 'string' ? plainText(raw.summary, 600) : '', 600)
   return item({ uri, name, description, avatarUrl: pic(icon), members: num(raw.totalItems) })
 }
 
@@ -111,21 +121,21 @@ async function activityPubPacks(actorUri: string, sources: CollectionSources): P
   if (!actor || actor.id !== actorUri) return []
   const host = new URL(actorUri).host
   const collectionUri = idOf(actor.featuredCollections)
-  if (!collectionUri || !collectionUri.startsWith('https://') || new URL(collectionUri).host !== host) return []
+  if (!onHost(collectionUri, host)) return []
   let page: Json | null = actor.featuredCollections && typeof actor.featuredCollections === 'object'
     && (actor.featuredCollections as Json).orderedItems ? actor.featuredCollections as Json : await sources.fetchJson(collectionUri, ACTOR_ACCEPT)
   if (page && !page.orderedItems && !page.items && page.first) {
     const first = page.first
     const firstUri = idOf(first)
     page = first && typeof first === 'object' && ((first as Json).orderedItems || (first as Json).items) ? first as Json
-      : firstUri && firstUri.startsWith('https://') && new URL(firstUri).host === host ? await sources.fetchJson(firstUri, ACTOR_ACCEPT) : null
+      : onHost(firstUri, host) ? await sources.fetchJson(firstUri, ACTOR_ACCEPT) : null
   }
   const entries = page ? (Array.isArray(page.orderedItems) ? page.orderedItems : Array.isArray(page.items) ? page.items : []) : []
   const rows = await Promise.all(entries.slice(0, MAX_AP_PACKS).map(async (entry: unknown) => {
     const embedded = entry && typeof entry === 'object' && !Array.isArray(entry) && (entry as Json).name ? entry as Json : null
     const uri = idOf(entry)
     if (embedded) return fromFeaturedCollection(embedded, host)
-    if (!uri || !uri.startsWith('https://') || new URL(uri).host !== host) return null
+    if (!onHost(uri, host)) return null
     const doc = await sources.fetchJson(uri, ACTOR_ACCEPT)
     return doc && doc.id === uri ? fromFeaturedCollection(doc, host) : null
   }))

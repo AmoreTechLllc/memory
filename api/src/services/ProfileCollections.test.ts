@@ -62,7 +62,7 @@ describe('fromBluesky', () => {
 describe('fromFeaturedCollection', () => {
   it('takes only a FeaturedCollection on the actor\'s host, with plain text', () => {
     expect(fromFeaturedCollection(pack(`${BOB}/packs/1`, 'Coast'), 'remote.example'))
-      .toMatchObject({ uri: `${BOB}/packs/1`, name: 'Coast', description: 'Shingle &amp; tide', members: 12 })
+      .toMatchObject({ uri: `${BOB}/packs/1`, name: 'Coast', description: 'Shingle & tide', members: 12 })
     expect(fromFeaturedCollection(pack('https://other.example/packs/1', 'Coast'), 'remote.example')).toBeNull()
     expect(fromFeaturedCollection({ ...pack(`${BOB}/packs/2`, 'Note'), type: 'Note' }, 'remote.example')).toBeNull()
   })
@@ -81,7 +81,7 @@ describe('profileCollections', () => {
   it('reads an ActivityPub account\'s starter packs from featuredCollections, and no feeds or lists', async () => {
     const src = sources({
       [BOB]: actor({ featuredCollections: PACKS }),
-      [PACKS]: { id: PACKS, type: 'OrderedCollection', orderedItems: [`${BOB}/packs/1`, pack(`${BOB}/packs/2`, 'Film'), 'https://other.example/p'] },
+      [PACKS]: { id: PACKS, type: 'OrderedCollection', orderedItems: [`${BOB}/packs/1`, pack(`${BOB}/packs/2`, 'Film'), 'https://other.example/p', 'https://'] },
       [`${BOB}/packs/1`]: pack(`${BOB}/packs/1`, 'Coast'),
     })
     const packs = await profileCollections(BOB, 'starter-packs', undefined, src)
