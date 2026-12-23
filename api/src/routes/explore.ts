@@ -117,7 +117,8 @@ const explorePlugin = new Elysia({ name: 'explore' })
     ...signedIn,
     detail: {
       description: 'People to follow, from the account\'s saved interests, or popular accounts when it has none: the same '
-        + 'entries as GET /explore/people, without those it follows, blocks or mutes. Errors: 503 TRY_AGAIN.',
+        + 'entries as GET /explore/people, without those it follows, blocks or mutes. Where friend suggestions are on, it also has accounts that at least two people it follows '
+        + 'follow, with their number in followedByCount. Errors: 503 TRY_AGAIN.',
     },
   })
 

@@ -1,0 +1,6 @@
+/** What Paper uses of Open Interest Clusters. build.sh bundles it into index.js and index.d.ts. */
+export { createRecommendationCandidateId, type RecommendationCandidate } from "OIC/src/recommendation/candidate-domain.js";
+export type { RecommendationCandidateSourceAdapter } from "OIC/src/recommendation/candidate-source-adapter.js";
+export type { RecommendationColdStartCandidateSignals } from "OIC/src/recommendation/cold-start-candidate-generation.js";
+export { createRecommendationFirstSessionOrchestrator } from "OIC/src/recommendation/first-session-orchestrator.js";
+export type { RecommendationProfileEntry, RecommendationProfileSnapshot } from "OIC/src/recommendation/profile-store.js";
