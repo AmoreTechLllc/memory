@@ -144,6 +144,34 @@ export class BlueskyAppViewClient {
     }
   }
 
+  /**
+   * One page of what an account made, for its profile tabs: feed generators (getActorFeeds), starter packs
+   * (getActorStarterPacks) or lists (getLists, curation and moderation lists). Throws when the AppView fails, so a
+   * caller can tell "none" from "could not read".
+   */
+  async getActorCollection(
+    kind: 'feeds' | 'starter-packs' | 'lists',
+    actor: string,
+    options: { limit?: number, cursor?: string } = {},
+  ): Promise<{ items: Record<string, unknown>[], cursor: string | null }> {
+    const method = kind === 'feeds' ? 'app.bsky.feed.getActorFeeds'
+      : kind === 'starter-packs' ? 'app.bsky.graph.getActorStarterPacks'
+        : 'app.bsky.graph.getLists'
+    const key = kind === 'feeds' ? 'feeds' : kind === 'starter-packs' ? 'starterPacks' : 'lists'
+    const limit = Math.min(100, Math.max(1, Math.trunc(options.limit ?? 50)))
+    const params = new URLSearchParams({ actor, limit: String(limit) })
+    if (options.cursor) params.set('cursor', options.cursor)
+    if (kind === 'lists') {
+      params.append('purposes', 'curatelist')
+      params.append('purposes', 'modlist')
+    }
+    const data = await this.getJson<Record<string, unknown>>(`/${method}?${params.toString()}`)
+    const raw = data?.[key]
+    const items = Array.isArray(raw) ? raw.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)) : []
+    const cursor = typeof data?.cursor === 'string' && data.cursor.length <= 512 ? data.cursor : null
+    return { items, cursor }
+  }
+
   private async getJson<T>(pathAndQuery: string): Promise<T> {
     const url = `${this.publicXrpcBase}${pathAndQuery}`
     let lastError: unknown = null
