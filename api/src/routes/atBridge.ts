@@ -2633,6 +2633,10 @@ const feedQuery = t.Object({
   since: t.Optional(t.String({ minLength: 10, maxLength: 64 })),
   /** The view this feed is shown in, for filters limited to some views. Default home (public for a hashtag). */
   context: t.Optional(t.Union([t.Literal('home'), t.Literal('public'), t.Literal('feeds'), t.Literal('account'), t.Literal('search')])),
+  /** Only this account's posts: its fediverse actor URI (with authorDid for an account on both networks). */
+  authorUri: t.Optional(t.String({ minLength: 9, maxLength: 2048, pattern: '^https://' })),
+  /** Only this account's posts: its Bluesky DID. */
+  authorDid: t.Optional(t.String({ minLength: 8, maxLength: 512, pattern: '^did:(plc|web):[A-Za-z0-9.%:-]+$' })),
 })
 
 /**
@@ -2790,8 +2794,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/feed',
-    async ({ query: { limit, offset, cursor, source, hashtag, mode, apWeight, atWeight, excludeViewed, since, context: filterContext }, user, status }) => {
+    async ({ query: { limit, offset, cursor, source, hashtag, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid }, user, status }) => {
       const feedStartTime = Date.now()
+      // One account's posts (its profile): its fediverse address and/or its Bluesky DID, newest first.
+      const authorIds = [authorUri, authorDid].filter((id): id is string => typeof id === 'string' && id.length > 0)
       // cursor=start begins cursor paging from the newest item; any other cursor must be one this route issued.
       const startsCursorPaging = cursor === FEED_CURSOR_START
       const keysetCursor = startsCursorPaging ? null : decodeFeedCursor(cursor)
@@ -2808,7 +2814,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
         // The view the feed is for, as Paper says (home, public, feeds, account, search); a hashtag feed is public.
         const moderationState = await safeResolveViewerModerationState(user, 'feed', filterContext ?? (hashtag?.trim() ? 'public' : 'home'))
-        const timelineMode: TimelineMode = mode ?? 'balanced'
+        const timelineMode: TimelineMode = authorIds.length ? 'chronological' : mode ?? 'balanced'
         const normalizedApWeight = apWeight ?? 50
         const normalizedAtWeight = atWeight ?? 50
         // Keep the initial candidate window modest for local dev responsiveness.
@@ -2822,9 +2828,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           ? (() => { const d = new Date(since); return isNaN(d.getTime()) ? null : d })()
           : null
 
-        const followedIds = timelineMode === 'following'
-          ? await resolveFollowedAuthorIds(user)
-          : null
+        const followedIds = authorIds.length
+          ? new Set(authorIds)
+          : timelineMode === 'following'
+            ? await resolveFollowedAuthorIds(user)
+            : null
         if (timelineMode === 'following' && (!followedIds || followedIds.size === 0)) {
           return useCursorPaging
             ? ({ items: [], nextCursor: null, hasMore: false } as FeedPageResponse)
@@ -2967,7 +2975,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'Returns a unified feed of ActivityPods and AT Protocol posts. Two ways to page: ' +
           'with `limit` and `offset`, the response is a plain array; with `cursor=start` for the first page, ' +
           'the response is `{ items, nextCursor, hasMore }` and each next page passes `nextCursor` back as `cursor`. ' +
-          'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400.'
+          'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
+          'With `authorUri` and/or `authorDid` it is one account\'s posts that Memory has, newest first (a profile).'
       },
       ...signedIn,
     },
