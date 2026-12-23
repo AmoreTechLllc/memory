@@ -2,8 +2,6 @@
  * The Explore page's data, from the fedify-sidecar: people search and trending across ActivityPub and ATProto, and
  * accounts to suggest. The sidecar is sent the words or hashtags only, never who is asking.
  *
- * With FRIEND_SUGGESTIONS_ENABLED it is also asked whom single accounts follow (FriendSuggestions).
- *
  * What only Memory knows is applied here: accounts the viewer blocks or mutes (theirs or by a subscribed list) and
  * the viewer are left out, and each account says whether the viewer follows it.
  */
