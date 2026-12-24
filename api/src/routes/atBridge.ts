@@ -64,6 +64,7 @@ import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from 
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listSubscriptionsOf, memberKeysOf } from '../services/moderationListMembers'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { takeInTagPosts } from '../services/Discovery'
+import { FIRST_SCREEN } from '../services/Explore'
 import { attachOriginCounts } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
 import { podFollowedActorIds } from '../services/podFollowing'
@@ -1309,12 +1310,16 @@ async function loadRepostCandidateRows(params: {
   return repostRows
 }
 
+/** Stored with this hashtag (`#tag`, as normalizeHashtag writes it): fediverse posts keep their tags without the #, the others with it. */
+const taggedWith = (hashtags: SQL, tag: string): SQL => sql`${hashtags} && ${sqlTextArray([tag, tag.slice(1)])}`
+
 /**
- * Posts with this hashtag (`#tag`, as normalizeHashtag writes it). Memory's own posts store their tags with the #,
- * fediverse ones without. In the text the tag must end there, so #art doesn't bring in #artist.
+ * Posts with this hashtag, also when only their text has it: the candidates view reads tags from a Bluesky post's
+ * facets only. In the text the tag must end there, so #art doesn't bring in #artist. No index serves this, so only
+ * for a few posts already picked by address.
  */
 function hasHashtag(hashtags: SQL, content: SQL, tag: string): SQL {
-  return sql`(${hashtags} && ${sqlTextArray([tag, tag.slice(1)])} OR ${content} ~* ${`${tag}(?![[:alnum:]_])`})`
+  return sql`(${taggedWith(hashtags, tag)} OR ${content} ~* ${`${tag}(?![[:alnum:]_])`})`
 }
 
 /**
@@ -1379,9 +1384,10 @@ export async function queryFeedCandidates(params: {
   const apRemoteFilters: SQL[] = [sql`apr.is_public = true`]
 
   if (normalizedTag) {
-    atFilters.push(hasHashtag(sql`ap.hashtags`, sql`ap.content`, normalizedTag))
-    apFilters.push(hasHashtag(sql`p.hashtags`, sql`p.content`, normalizedTag))
-    apRemoteFilters.push(hasHashtag(sql`apr.hashtags`, sql`apr.content`, normalizedTag))
+    // By the stored hashtags alone, which are indexed: a search through the text would read every post.
+    atFilters.push(taggedWith(sql`ap.hashtags`, normalizedTag))
+    apFilters.push(taggedWith(sql`p.hashtags`, normalizedTag))
+    apRemoteFilters.push(taggedWith(sql`apr.hashtags`, normalizedTag))
   }
   if (sinceDate) {
     atFilters.push(sql`ap.created_at > ${sinceDate}`)
@@ -1590,18 +1596,13 @@ export async function queryFeedCandidates(params: {
     LIMIT ${fetchLimit}
   `
 
-  const result = await db.execute(fullQuery)
+  const [result, repostRows] = await Promise.all([
+    db.execute(fullQuery),
+    uris ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds }),
+  ])
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows
   const postRows = rows.map(mapDbRowToFeedRow)
   if (uris) return postRows
-  const repostRows = await loadRepostCandidateRows({
-    fetchLimit,
-    source,
-    hashtag,
-    sinceDate,
-    viewerIds,
-    followedAuthorIds,
-  })
 
   return mergeRepostRows(postRows, repostRows, fetchLimit)
 }
@@ -2612,14 +2613,12 @@ async function loadThreadAnchorRows(items: UnifiedFeedRow[], metaById: ReadonlyM
   return anchors
 }
 
-async function applyReplyThreadBumps(items: UnifiedFeedRow[], user: { atprotoDid?: string | null; token?: string | null; getWebId?: (() => string) | undefined }): Promise<UnifiedFeedRow[]> {
-  if (items.length === 0) return items
-
-  const followedAuthors = await resolveFollowedAuthorIds(user)
-  if (followedAuthors.size === 0) return items
-
+async function applyReplyThreadBumps(items: UnifiedFeedRow[], followed: Promise<Set<string>>): Promise<UnifiedFeedRow[]> {
   const metaById = loadReplyThreadMeta(items)
   if (metaById.size === 0) return items
+
+  const followedAuthors = await followed
+  if (followedAuthors.size === 0) return items
 
   const anchorByUri = await loadThreadAnchorRows(items, metaById)
   return applyFollowedReplyThreadBumps(items, followedAuthors, metaById, anchorByUri)
@@ -2936,7 +2935,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         if (viewer?.userId && viewer.token) void maintainInboxSubscription(viewer.userId, viewer.token)
 
         // The view the feed is for, as Paper says (home, public, feeds, account, search); a hashtag feed is public.
-        const moderationState = await safeResolveViewerModerationState(user, 'feed', filterContext ?? (hashtag?.trim() ? 'public' : 'home'))
+        // This and whom the viewer follows come from their Pod: both are read while the posts are looked up.
+        const moderationRead = safeResolveViewerModerationState(user, 'feed', filterContext ?? (hashtag?.trim() ? 'public' : 'home'))
+        const followsRead = resolveFollowedAuthorIds(user)
+        // Awaited only when a post is a reply; a failure is thrown there.
+        followsRead.catch(() => undefined)
         const timelineMode: TimelineMode = authorIds.length ? 'chronological' : mode ?? 'balanced'
         const normalizedApWeight = apWeight ?? 50
         const normalizedAtWeight = atWeight ?? 50
@@ -2954,7 +2957,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const followedIds = authorIds.length
           ? new Set(authorIds)
           : timelineMode === 'following'
-            ? await resolveFollowedAuthorIds(user)
+            ? await followsRead
             : null
         if (timelineMode === 'following' && (!followedIds || followedIds.size === 0)) {
           return useCursorPaging
@@ -2976,11 +2979,18 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const openedTag = filterContext === 'search' && startsCursorPaging && !authorIds.length && hashtag ? normalizeHashtag(hashtag)?.slice(1) : null
         if (openedTag && candidateRows.length < limit) {
           const taking = takeInTagPosts(openedTag)
-          if (!candidateRows.length && (await taking)) {
-            // They arrive within a second or two; the first to come are shown.
-            for (let wait = 0; wait < 5 && !candidateRows.length; wait++) {
-              await Bun.sleep(600)
+          if (!candidateRows.length) {
+            // They are stored one by one within a second or two. The page waits for a first screen of them, or for
+            // what came of it once a few seconds went by or the sidecar is done, so posts don't trickle in under the reader.
+            let taken: number | null = null
+            void taking.then((count) => { taken = count })
+            const started = Date.now()
+            for (let after = 0; Date.now() - started < 8000 && candidateRows.length < FIRST_SCREEN && taken !== 0;) {
+              await Bun.sleep(400)
               candidateRows = await readCandidates()
+              // The last of them are still on their way when the sidecar answers.
+              if (taken !== null && ++after > 5) break
+              if (candidateRows.length && (Date.now() - started > 3000 || (taken !== null && candidateRows.length >= taken))) break
             }
           }
         }
@@ -3008,12 +3018,13 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
 
         const bumpStartTime = Date.now()
-        const bumpedResults = await applyReplyThreadBumps(candidateRows, user)
+        const bumpedResults = await applyReplyThreadBumps(candidateRows, followsRead)
         console.log('[AT Bridge /feed] Thread bumps applied', { duration: Date.now() - bumpStartTime, results: bumpedResults.length })
 
         // Every row, however it came in (a post, a repost from the candidates view, a followed reply's thread anchor),
         // has its author's flags, its media (Memory's own posts and Bluesky embeds) and its labels read before
         // anything is decided, so a labelled or sensitive image post is blurred or left out whichever way it arrived.
+        const moderationState = await moderationRead
         const { visible: moderatedResults, flagged, media: localMedia } = await moderateFeedRows(bumpedResults, moderationState)
         console.log('[AT Bridge /feed] Moderation filtered', { visible: moderatedResults.length, hidden: flagged - moderatedResults.length })
 

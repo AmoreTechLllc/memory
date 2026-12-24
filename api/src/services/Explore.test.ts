@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { DiscoveryUnavailableError } from './Discovery'
-import { maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, toTrend, trending } from './Explore'
+import { maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, toTrend, trending, tagsToList } from './Explore'
 
 const asked: { path: string, auth: string | null, body: any }[] = []
 let answer: (path: string, body: any) => Response = () => Response.json({})
@@ -70,7 +70,7 @@ test('trends keep their source and drop what has no name', () => {
 
 test('trending and popular hashtags are asked for apart, with languages and nothing else about the reader', async () => {
   answer = path => Response.json({ trends: [{ name: path.endsWith('trending') ? '#rising' : '#busy', source: 'relays' }] })
-  const all = async (tags: string[]) => new Set(tags)
+  const all = async (tags: string[]) => new Map(tags.map(tag => [tag, 9]))
   expect((await trending(5, undefined, ['de'], all)).map(trend => trend.name)).toEqual(['#rising'])
   expect((await popularTags(5, 'arts', ['de'], all)).map(trend => trend.name)).toEqual(['#busy'])
   expect(asked.map(({ path, body }) => [path, body])).toEqual([
@@ -83,10 +83,17 @@ test('only trends that open to posts are listed, each once, and posts are asked 
   answer = () => Response.json({ trends: [
     { name: '#empty', tag: 'empty' }, { name: 'Meteor shower', tag: null }, { name: '#meteorshower', tag: 'meteorshower' }, { name: '#tides', tag: 'tides' }, { name: '#late', tag: 'late' },
   ] })
-  const listed = await trending(2, undefined, [], async () => new Set(['meteorshower', 'tides', 'late']))
+  const listed = await trending(2, undefined, [], async () => new Map([['meteorshower', 9], ['tides', 5], ['late', 5]]))
   expect(listed.map(({ name, tag }) => [name, tag])).toEqual([['Meteor shower', 'meteorshower'], ['#tides', 'tides']])
   for (let wait = 0; wait < 50 && asked.length < 2; wait++) await Bun.sleep(10)
   expect(asked[1]).toMatchObject({ path: '/internal/discovery/tag-posts', body: { tags: ['empty'] } })
+})
+
+test('hashtags that fill a screen are listed, and the nearest to it only when there are few of those', () => {
+  const full = ['a', 'b', 'c', 'd', 'e'].map(tag => [tag, 5] as const)
+  expect([...tagsToList(['thin', 'a', 'b', 'c', 'd', 'e'], new Map([['thin', 4], ...full]))]).toEqual(['a', 'b', 'c', 'd', 'e'])
+  expect([...tagsToList(['one', 'none', 'two', 'a', 'b', 'c', 'four'], new Map([['one', 1], ['two', 2], ['four', 4], ...full.slice(0, 3)]))].sort())
+    .toEqual(['a', 'b', 'c', 'four', 'two'])
 })
 
 test('languages come from what the browser asks for', () => {

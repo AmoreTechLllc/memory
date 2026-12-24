@@ -108,4 +108,21 @@ describe('ingesting what authors said about safety', () => {
     const post = mock.writes.find(write => write.table === atPosts)
     expect(post?.values).toMatchObject({ sensitive: true, contentWarning: 'Spoilers', selfLabels: [] })
   })
+  it('keeps a canonical post\'s hashtags, from its text and its facets, on insert and on update', async () => {
+    const mock = mockDb(); restore = mock.restore
+    await new AtBridgeIngestionService().processCanonicalIntent({
+      canonicalIntentId: 'intent-2', kind: 'PostCreate', sourceProtocol: 'activitypub', sourceEventId: '8',
+      sourceAccountRef: { did: 'did:plc:bob', canonicalAccountId: 'did:plc:bob' },
+      createdAt: '2026-12-01T00:00:00Z', observedAt: '2026-12-01T00:00:00Z', visibility: 'public',
+      provenance: { originProtocol: 'activitypub', originEventId: 'e', projectionMode: 'native' }, warnings: [],
+      object: { canonicalObjectId: 'o', atUri: 'at://did:plc:bob/app.bsky.feed.post/3m', cid: 'bafyreidef' },
+      content: {
+        kind: 'note', plaintext: 'Tip-off! #NBA', blocks: [], attachments: [],
+        facets: [{ features: [{ $type: 'app.bsky.richtext.facet#tag', tag: 'Hoops' }] }],
+      },
+    } as any)
+    const post = mock.writes.find(write => write.table === atPosts)
+    expect(post?.values.hashtags).toEqual(['#nba', '#hoops'])
+    expect(post?.set?.hashtags).toEqual(['#nba', '#hoops'])
+  })
 })

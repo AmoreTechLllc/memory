@@ -110,17 +110,31 @@ export function openingTag(trend: Pick<ExploreTrend, 'tag' | 'name'>): string | 
   return trend.tag ?? normalizeHashtag(trend.name.replace(/^#/, '').replace(/[^\p{L}\p{M}\p{N}_]+/gu, ''))?.slice(1) ?? null
 }
 
+/** Posts that fill the first screen of a hashtag's page. */
+export const FIRST_SCREEN = 5
+/** With fewer hashtags than this that fill it, those with the most posts are listed too. */
+const FEWEST_LISTED = 5
+
+/** The hashtags to list, from how many recent posts Memory has with each: those that open to a full screen, or the nearest to it. Exported for tests. */
+export function tagsToList(tags: string[], posts: ReadonlyMap<string, number>): Set<string> {
+  const count = (tag: string) => posts.get(tag) ?? 0
+  const full = tags.filter(tag => count(tag) >= FIRST_SCREEN)
+  const others = tags.filter(tag => count(tag) > 0 && count(tag) < FIRST_SCREEN).sort((a, b) => count(b) - count(a))
+  return new Set([...full, ...others.slice(0, Math.max(0, FEWEST_LISTED - full.length))])
+}
+
 /**
- * Trends that open to posts: hashtags are counted across whole networks, of which Memory has a part. One Memory has
- * no post with is left out, and the sidecar is asked to take some in, so it can be listed soon after.
+ * Trends that open to posts at once: hashtags are counted across whole networks, of which Memory has a part. The
+ * sidecar is asked to take in posts for one that doesn't fill a screen yet, so it can be listed soon after.
  */
-async function trends(path: string, limit: number, category: Category | undefined, languages: string[], withPosts = tagsWithPosts): Promise<ExploreTrend[]> {
+async function trends(path: string, limit: number, category: Category | undefined, languages: string[], postsByTag = recentPostsByTag): Promise<ExploreTrend[]> {
   const body = await discoveryRequest<{ trends?: unknown }>(path, { limit: MAX_TRENDS, languages, ...(category ? { category } : {}) }, 8000)
   const all = (Array.isArray(body.trends) ? body.trends : []).map(toTrend)
     .flatMap(trend => (trend ? [{ ...trend, tag: openingTag(trend) }] : []))
   const tags = [...new Set(all.flatMap(({ tag }) => (tag ? [tag] : [])))]
-  const here = await withPosts(tags)
-  const missing = tags.filter(tag => !here.has(tag))
+  const posts = await postsByTag(tags)
+  const here = tagsToList(tags, posts)
+  const missing = tags.filter(tag => (posts.get(tag) ?? 0) < FIRST_SCREEN)
   if (missing.length) {
     void discoveryRequest('tag-posts', { tags: missing }).catch((error) => {
       console.warn('[explore] posts for hashtags could not be asked for:', error instanceof Error ? error.message : error)
@@ -130,26 +144,26 @@ async function trends(path: string, limit: number, category: Category | undefine
   return all.filter(({ tag }) => tag !== null && here.has(tag) && !listed.has(tag) && Boolean(listed.add(tag))).slice(0, Math.min(limit, MAX_TRENDS))
 }
 
-/** Which of these hashtags (without #) Memory has a public post with from the last week. */
-async function tagsWithPosts(tags: string[]): Promise<Set<string>> {
-  if (!tags.length) return new Set()
+/** How many public posts from the last week Memory has with each of these hashtags (without #); none is left out. */
+async function recentPostsByTag(tags: string[]): Promise<Map<string, number>> {
+  if (!tags.length) return new Map()
   // Fediverse posts keep their hashtags without the #, the others with it.
   const asked = sql`ARRAY[${sql.join(tags.flatMap(tag => [sql`${tag}`, sql`${`#${tag}`}`]), sql`, `)}]::text[]`
-  const from = (table: string) => sql`SELECT unnest(hashtags) AS tag FROM ${sql.identifier(table)}
+  const from = (table: string) => sql`SELECT ${table} AS place, id, ltrim(unnest(hashtags), '#') AS tag FROM ${sql.identifier(table)}
     WHERE is_public = true AND created_at > now() - interval '7 days' AND hashtags && ${asked}`
-  const { rows } = await db.execute(sql`SELECT DISTINCT ltrim(tag, '#') AS tag
-    FROM (${from('at_posts')} UNION ALL ${from('ap_remote_posts')} UNION ALL ${from('posts')}) found`) as unknown as { rows: { tag: string }[] }
-  const found = new Set(rows.map(row => row.tag))
-  return new Set(tags.filter(tag => found.has(tag)))
+  const { rows } = await db.execute(sql`SELECT tag, count(DISTINCT (place, id))::int AS posts
+    FROM (${from('at_posts')} UNION ALL ${from('ap_remote_posts')} UNION ALL ${from('posts')}) found
+    WHERE tag = ANY(ARRAY[${sql.join(tags.map(tag => sql`${tag}`), sql`, `)}]::text[]) GROUP BY tag`) as unknown as { rows: { tag: string, posts: number }[] }
+  return new Map(rows.map(row => [row.tag, Number(row.posts)]))
 }
 
 /** What clearly rises above its usual level now. */
-export const trending = (limit: number, category?: Category, languages: string[] = [], withPosts?: typeof tagsWithPosts) =>
-  trends('trending', limit, category, languages, withPosts)
+export const trending = (limit: number, category?: Category, languages: string[] = [], postsByTag?: typeof recentPostsByTag) =>
+  trends('trending', limit, category, languages, postsByTag)
 
 /** The hashtags most people use now, rising or not. */
-export const popularTags = (limit: number, category?: Category, languages: string[] = [], withPosts?: typeof tagsWithPosts) =>
-  trends('popular-tags', limit, category, languages, withPosts)
+export const popularTags = (limit: number, category?: Category, languages: string[] = [], postsByTag?: typeof recentPostsByTag) =>
+  trends('popular-tags', limit, category, languages, postsByTag)
 
 export interface PopularPost { uri: string, category: Category | null, networks: ('ap' | 'at')[] }
 

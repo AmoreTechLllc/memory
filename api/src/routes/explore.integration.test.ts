@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
-import { eq, inArray } from 'drizzle-orm'
+import { eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { onboardingPreferences, users } from '../db/schema'
 import { apRemotePosts, atPosts } from '../db/atBridgeSchema'
@@ -166,4 +166,13 @@ integration('Explore lists people without those the account blocks or mutes, and
   moderation = 404
   expect((await get('/explore/people?q=sh')).body.error.code).toBe('TRY_AGAIN')
   expect((await get('/explore/popular')).body.error.code).toBe('TRY_AGAIN')
+})
+
+integration('a filter on the candidates view reaches the tables behind it, where their indexes can serve it', async () => {
+  const { rows } = await db.execute(sql`EXPLAIN SELECT id FROM unified_feed_candidates_view
+    WHERE reply_root_uri IN ('https://a.example/1', 'https://a.example/2') OR reply_parent_uri IN ('https://a.example/1', 'https://a.example/2')`)
+  const filters = (rows as Record<string, string>[]).map(row => row['QUERY PLAN']!).filter(line => /(Filter|Cond): .*reply_root_uri/.test(line))
+  expect(filters.length).toBeGreaterThanOrEqual(3)
+  // A filter on the view itself runs only after every post was read.
+  expect(filters.filter(line => line.includes('ufv.'))).toEqual([])
 })
