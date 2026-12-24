@@ -22,7 +22,7 @@ import Elysia, { t } from 'elysia'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { db } from '../db/client'
-import { posts } from '../db/schema'
+import { posts, users } from '../db/schema'
 import { atPosts, atIdentities, atFirehoseCursors, unifiedFeedView, atRecords, unifiedFeedCandidatesView, apRemotePosts, apActorCache } from '../db/atBridgeSchema'
 import { desc, eq, and, sql, ilike, or, gt, inArray, type SQL } from 'drizzle-orm'
 import { isPublicHttpUrl } from '../utils/urlGuards'
@@ -64,11 +64,12 @@ import { atprotoFeedMedia } from '../services/AtprotoMedia'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listSubscriptionsOf, memberKeysOf } from '../services/moderationListMembers'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
-import { takeInTagPosts } from '../services/Discovery'
+import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
 import { FIRST_SCREEN } from '../services/Explore'
 import { attachOriginCounts } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
 import { podFollowedActorIds } from '../services/podFollowing'
+import { repoFollows } from '../services/repoFollowing'
 import { contentSafetyOf, type ContentSafety } from '../services/contentSafety'
 import { labelerDefinitionsCache, queryLabels, type LabelSubject } from '../services/labelLookup'
 import {
@@ -159,6 +160,8 @@ type FeedPageResponse = {
   items: UnifiedFeedResponseItem[]
   nextCursor: string | null
   hasMore: boolean
+  /** On a profile without posts to show: the account's own server didn't say what it posted. */
+  originUnread?: true
 }
 
 type TimelineMode = 'chronological' | 'balanced' | 'following'
@@ -2568,6 +2571,8 @@ export async function resolveFollowedAuthorIds(user: { atprotoDid?: string | nul
   const currentUserIdList = [...currentUserIds]
   // ActivityPub follows live in the account's Pod `following` collection, whichever app made them.
   const podFollowed = podFollowedActorIds(user)
+  // Bluesky follows live in the account's own repository, whichever app made them.
+  const repoFollowed = user.atprotoDid ? repoFollows(user.atprotoDid) : new Map<string, string[]>()
 
   const followRecords = await db
     .select({
@@ -2580,15 +2585,12 @@ export async function resolveFollowedAuthorIds(user: { atprotoDid?: string | nul
       and(
         eq(atRecords.isActive, true),
         inArray(atRecords.authorDid, currentUserIdList),
-        or(
-          eq(atRecords.collection, 'app.bsky.graph.follow'),
-          eq(atRecords.collection, 'canonical.follow'),
-        ),
+        eq(atRecords.collection, 'canonical.follow'),
       ),
     )
     .limit(5000)
 
-  const followed = new Set<string>(await podFollowed)
+  const followed = new Set<string>([...await podFollowed, ...(await repoFollowed).keys()])
   for (const row of followRecords) {
     const authorIds = new Set<string>([row.authorDid, ...extractFollowAuthorIds(row.record)])
     const isCurrentUsersFollow = [...authorIds].some(id => currentUserIds.has(id))
@@ -2678,6 +2680,46 @@ function preferDifferentAuthor(
 function takeDifferentAuthor(items: UnifiedFeedRow[], lastAuthor: string): UnifiedFeedRow | undefined {
   const index = items.findIndex(item => item.authorWebId !== lastAuthor)
   return index === -1 ? undefined : items.splice(index, 1)[0]
+}
+
+/**
+ * A page of one account's posts. Memory only has those somebody here had a use for, so the sidecar lists them where
+ * the account lives and takes in what is missing; the page waits for those for a few seconds. While the account has
+ * more, nothing older than the listed stretch is shown: a post stored earlier would hide the gap above it for good.
+ */
+async function readAuthorRows(options: {
+  uri?: string
+  did?: string
+  cursor: FeedCursorPayload | null
+  read: () => Promise<UnifiedFeedRow[]>
+}): Promise<{ rows: UnifiedFeedRow[], more: boolean, unread: boolean }> {
+  const { uri, did, cursor, read } = options
+  // Posts made here are all here.
+  const [local] = uri ? await db.select({ id: users.id }).from(users).where(eq(users.webId, uri)).limit(1) : []
+  if (local) return { rows: await read(), more: false, unread: false }
+  let before = cursor?.createdAt
+  // An account on both networks has the same posts on each: its fediverse side, or the other when that can't be read.
+  const list = async () => (uri ? await takeInAuthorPosts({ actorUri: uri }, before) : null)
+    ?? (did ? await takeInAuthorPosts({ did }, before) : null)
+  for (let asked = 1; ; asked++) {
+    const listing = await list()
+    if (!listing) return { rows: await read(), more: false, unread: true }
+    const started = Date.now()
+    let rows = await read()
+    for (;;) {
+      const here = new Set(rows.flatMap(row => [row.atUri, row.objectUri]))
+      const missing = listing.uris.filter(post => !here.has(post)).length
+      const waited = Date.now() - started
+      if (!missing || waited > (rows.length < FIRST_SCREEN ? 6000 : 1500)) break
+      await Bun.sleep(250)
+      rows = await read()
+    }
+    const { more, through } = listing
+    if (more && through) rows = rows.filter(row => row.createdAt instanceof Date && row.createdAt >= through)
+    if (cursor ? rows.some(row => isBeforeFeedCursor(row, cursor)) : rows.length) return { rows, more, unread: false }
+    if (!more || !through || asked === 3) return { rows, more: false, unread: false }
+    before = through.toISOString()
+  }
 }
 
 // Newest first, ties by id: the order a feed cursor compares with (isBeforeFeedCursor).
@@ -3010,7 +3052,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           followedAuthorIds: followedIds ? [...followedIds] : undefined,
           keysetCursor,
         }))
-        let candidateRows = await readCandidates()
+        const profile = authorIds.length && useCursorPaging
+          ? await readAuthorRows({ uri: authorUri, did: authorDid, cursor: keysetCursor, read: readCandidates })
+          : null
+        let candidateRows = profile?.rows ?? await readCandidates()
         // Someone opened a hashtag Memory has little or nothing of: the sidecar takes recent posts in from both networks.
         const openedTag = filterContext === 'search' && startsCursorPaging && !authorIds.length && hashtag ? normalizeHashtag(hashtag)?.slice(1) : null
         if (openedTag && candidateRows.length < limit) {
@@ -3096,7 +3141,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             ? cursorScopedResults.slice(offset, offset + limit)
             : buildBalancedFeed(cursorScopedResults, limit, offset, normalizedApWeight, normalizedAtWeight)
 
-        const hasMore = useCursorPaging ? rawPage.length > limit : false
+        const hasMore = useCursorPaging ? rawPage.length > limit || profile?.more === true : false
         const pageRows = useCursorPaging ? rawPage.slice(0, limit) : rawPage
         const output = useCursorPaging && !keepsOrder
           ? buildBalancedFeed(pageRows, pageRows.length, 0, normalizedApWeight, normalizedAtWeight)
@@ -3139,6 +3184,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             items: finalOutput,
             nextCursor,
             hasMore: hasMore && nextCursor !== null,
+            ...(profile?.unread && !finalOutput.length ? { originUnread: true as const } : {}),
           }
           return paged
         }
@@ -3159,7 +3205,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'with `limit` and `offset`, the response is a plain array; with `cursor=start` for the first page, ' +
           'the response is `{ items, nextCursor, hasMore }` and each next page passes `nextCursor` back as `cursor`. ' +
           'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
-          'With `authorUri` and/or `authorDid` it is one account\'s posts that Memory has, newest first (a profile).'
+          'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show.'
       },
       ...signedIn,
     },
