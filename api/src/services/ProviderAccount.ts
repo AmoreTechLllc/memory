@@ -409,6 +409,13 @@ export async function vaultDelete(user: User, itemKey: string, ifVersion?: numbe
   return { deleted: result?.deleted === true }
 }
 
+/** The account's own Bluesky DID and handle, from its identity binding on the Pod (read:chat), or null for none. */
+export async function chatIdentity(user: User): Promise<{ did: string, handle: string | null } | null> {
+  const result = await call<{ did?: unknown, handle?: unknown }>(user, 'get', `${CHAT}/identity`)
+  if (typeof result?.did !== 'string' || !result.did) return null
+  return { did: result.did, handle: typeof result.handle === 'string' && result.handle ? result.handle : null }
+}
+
 // Bluesky chat (chat.bsky.*) for people on Bluesky only, through the Pod (/api/chat/bsky): not encrypted, kept by
 // Bluesky's chat service as for any Bluesky account. The Pod checks the Chat permission and allows only conversation,
 // message, reaction and read-state methods.
