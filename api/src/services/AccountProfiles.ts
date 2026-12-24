@@ -7,14 +7,12 @@
  * once: ActivityPub when they have an actor (the sidecar projects the follow to Bluesky), a Bluesky follow record
  * otherwise. The bell is the Pod's alert list; it shows unless the person has turned off alerts about them.
  */
-import { and, eq } from 'drizzle-orm'
-import { db } from '../db/client'
-import { atRecords } from '../db/atBridgeSchema'
 import type User from '../decorater/User'
 import ActivityPod from './ActivityPod'
 import { BlueskyAppViewClient } from './BlueskyAppViewClient'
-import { createAtRecord, deleteAtRecord, newTid, parseAtRecordUri } from './atprotoRecords'
+import { createAtRecord, deleteAtRecord, newTid } from './atprotoRecords'
 import { forgetPodFollowing } from './podFollowing'
+import { noteFollow, noteUnfollow, repoFollows } from './repoFollowing'
 import { alertFor } from './PodAlerts'
 import { podSentFollowRequest } from './ProviderAccount'
 import { secureFetch } from '../utils/secureFetch'
@@ -318,22 +316,9 @@ export async function sentFollowRequest(user: User, actorUri: string): Promise<b
   }
 }
 
-/** This account's AT follow records of `did`, by record key. */
+/** This account's AT follow records of `did`, by record key, as its own repository has them now. */
 async function atFollowKeys(user: User, did: string): Promise<string[]> {
-  if (!user.atprotoDid) return []
-  const rows = await db
-    .select({ atUri: atRecords.atUri, record: atRecords.record })
-    .from(atRecords)
-    .where(and(
-      eq(atRecords.isActive, true),
-      eq(atRecords.authorDid, user.atprotoDid),
-      eq(atRecords.collection, 'app.bsky.graph.follow'),
-    ))
-    .limit(5_000)
-  return rows
-    .filter(row => (row.record as Json | null)?.subject === did)
-    .map(row => parseAtRecordUri(row.atUri)?.rkey)
-    .filter((rkey): rkey is string => !!rkey)
+  return user.atprotoDid ? (await repoFollows(user.atprotoDid, { fresh: true })).get(did) ?? [] : []
 }
 
 function isSelf(user: User, profile: PublicProfile): boolean {
@@ -383,11 +368,13 @@ export async function follow(
   if (!user.atprotoDid) throw new NoAtprotoIdentity()
   // Someone followed already, here or from a Bluesky app, gets no second record.
   if ((await followKeys(user, profile.did!)).length) return { following: true, requested: false }
+  const rkey = newTid()
   await createAtRecord(
     user,
-    { did: user.atprotoDid, collection: 'app.bsky.graph.follow', rkey: newTid() },
+    { did: user.atprotoDid, collection: 'app.bsky.graph.follow', rkey },
     { subject: profile.did, createdAt: new Date().toISOString() },
   )
+  noteFollow(user.atprotoDid, profile.did!, rkey)
   return { following: true, requested: false }
 }
 
@@ -418,6 +405,7 @@ export async function unfollow(
     for (const rkey of keys) {
       await deleteAtRecord(user, { did: user.atprotoDid, collection: 'app.bsky.graph.follow', rkey })
     }
+    noteUnfollow(user.atprotoDid, profile.did)
   }
   if (failure && atFollows === 0) throw failure
   return { following: false }
