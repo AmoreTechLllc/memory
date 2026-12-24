@@ -7,6 +7,7 @@
 import type User from '../decorater/User'
 import { notificationFilterMatch, type ViewerModerationFilter } from '../routes/atBridgeViewerProjection'
 import { normalizeViewerFilter } from '../routes/atBridge'
+import { blockedAmong } from './blockMarks'
 import { peopleFor, type ActivityPerson } from './PodNotifications'
 import {
   keywordFilters,
@@ -144,10 +145,12 @@ export async function listStories(user: User, people_: People = peopleFor): Prom
   const [answer, filters] = await Promise.all([onPod(() => podAlertStories(user)), notificationFilters(user)])
   const rows = (Array.isArray(answer?.people) ? answer.people : []) as Record<string, any>[]
   const people = await people_(rows.map(row => ({ uri: row.account?.uri, did: row.account?.did, handle: row.account?.handle })))
+  const blocked = await blockedAmong(user, rows.flatMap(row => [str(row.account?.uri), str(row.account?.did)]))
   const out: StoryPerson[] = []
   for (const row of rows) {
     const subject = str(row.subject)
     if (!subject) continue
+    if ([str(row.account?.uri), str(row.account?.did)].some(id => id && blocked.has(id))) continue
     const items: StoryPerson['items'] = []
     for (const item of Array.isArray(row.items) ? row.items : []) {
       const id = str(item?.id)

@@ -139,7 +139,7 @@ export class ListMemberCache {
 /**
  * Adds the members of every subscribed list to `into`. A list that can't be read, or isn't read within
  * FOREGROUND_WAIT_MS, is left out of this request (its read goes on and serves the next one) and logged; the
- * account's other lists and single mutes and blocks still apply.
+ * account's other lists and single mutes and blocks still apply. Answers whether every list was read.
  */
 export async function addSubscribedListMembers(
   into: Set<string>,
@@ -149,7 +149,7 @@ export async function addSubscribedListMembers(
   cache: ListMemberCache,
   log: Pick<Console, 'warn'> = console,
   waitMs = FOREGROUND_WAIT_MS,
-): Promise<void> {
+): Promise<boolean> {
   if (subscriptions.length > MAX_APPLIED_LISTS) {
     log.warn('[Moderation lists] Too many subscribed lists, applying the first', { lists: subscriptions.length, applied: MAX_APPLIED_LISTS })
   }
@@ -170,12 +170,14 @@ export async function addSubscribedListMembers(
   }
   let open = true
   let left = 0
+  let failed = 0
   const each = applied.map(async subscription => {
     try {
       const keys = await cache.members(scope, subscription.list, () => limited(subscription))
       if (!open) return
       for (const key of keys) into.add(key)
     } catch (error) {
+      failed += 1
       if (open) log.warn('[Moderation lists] Members unavailable', { protocol: subscription.protocol, error: String(error) })
     }
   })
@@ -189,4 +191,5 @@ export async function addSubscribedListMembers(
     for (const subscription of applied) if (!cache.has(scope, subscription.list)) left += 1
     log.warn('[Moderation lists] Some lists were still being read, left out of this request', { waiting: left })
   }
+  return allDone && failed === 0 && applied.length === subscriptions.length
 }

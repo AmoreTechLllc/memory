@@ -2,6 +2,7 @@ import { inArray } from 'drizzle-orm'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
 import { apActorCache, atIdentities, atPosts } from '../db/atBridgeSchema'
+import { blockedAmong } from './blockMarks'
 import type User from '../decorater/User'
 import { notificationFilterMatch, type ViewerModerationFilter } from '../routes/atBridgeViewerProjection'
 import { normalizeViewerFilter } from '../routes/atBridge'
@@ -212,6 +213,8 @@ function plainText(html: string): string {
 export interface ActivityLookups {
   people: (accounts: PodAccount[]) => Promise<Map<string, ActivityPerson>>
   postTexts: (uris: string[]) => Promise<Map<string, string>>
+  /** Those with a block between them and the account: the Pod only knows the account's own side. */
+  blocked?: (ids: Array<string | null>) => Promise<Set<string>>
 }
 const LOOKUPS: ActivityLookups = { people: peopleFor, postTexts: ownPostTexts }
 
@@ -230,7 +233,12 @@ export async function listActivity(
 
   const accounts = groups.flatMap(group => (Array.isArray(group.sample_accounts) ? group.sample_accounts as PodAccount[] : []))
   const subjects = groups.map(group => str(group.subject?.uri) ?? str(group.subject?.at_uri)).filter((v): v is string => !!v)
-  const [people, postTexts] = await Promise.all([lookups.people(accounts), lookups.postTexts([...new Set(subjects)])])
+  const [people, postTexts, blocked] = await Promise.all([
+    lookups.people(accounts),
+    lookups.postTexts([...new Set(subjects)]),
+    (lookups.blocked ?? (ids => blockedAmong(user, ids)))(accounts.flatMap(a => [str(a.uri), str(a.did)])),
+  ])
+  const isBlocked = (a: PodAccount) => [str(a.uri), str(a.did)].some(id => id !== null && blocked.has(id))
 
   const items: ActivityItem[] = []
   for (const group of groups) {
@@ -242,7 +250,9 @@ export async function listActivity(
     const match = WORDED.has(kind) && text ? notificationFilterMatch(text, filters) : null
     if (match?.action === 'hide') continue
     const subject = str(group.subject?.uri) ?? str(group.subject?.at_uri)
-    const sample = Array.isArray(group.sample_accounts) ? group.sample_accounts as PodAccount[] : []
+    const everyone = Array.isArray(group.sample_accounts) ? group.sample_accounts as PodAccount[] : []
+    const sample = everyone.filter(a => !isBlocked(a))
+    if (everyone.length && !sample.length) continue
     items.push({
       id,
       kind,

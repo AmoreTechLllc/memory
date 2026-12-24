@@ -24,6 +24,7 @@ import {
   sendEmailVerificationCode,
 } from '../services/ProviderAccount'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
+import { blockedAmong } from '../services/blockMarks'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
@@ -267,7 +268,9 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
     }
     if (!interests.length) return { accounts: [] }
     try {
-      return { accounts: await suggestAccounts(tagsForInterests(interests), MAX_SUGGESTIONS) }
+      const accounts = await suggestAccounts(tagsForInterests(interests), MAX_SUGGESTIONS)
+      const blocked = await blockedAmong(user, accounts.flatMap(account => [account.actorUri, account.did]))
+      return { accounts: accounts.filter(account => ![account.actorUri, account.did].some(id => id && blocked.has(id))) }
     } catch (error) {
       if (!(error instanceof DiscoveryUnavailableError)) throw error
       console.error('[onboarding] suggestions unavailable:', error.message)
@@ -290,7 +293,9 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
     }
     if (!interests.length) return { packs: [] }
     try {
-      return { packs: await suggestPacks(tagsForInterests(interests), MAX_PACK_SUGGESTIONS) }
+      const packs = await suggestPacks(tagsForInterests(interests), MAX_PACK_SUGGESTIONS)
+      const blocked = await blockedAmong(user, packs.map(pack => pack.curator))
+      return { packs: packs.filter(pack => !blocked.has(pack.curator)) }
     } catch (error) {
       if (!(error instanceof DiscoveryUnavailableError)) throw error
       console.error('[onboarding] pack suggestions unavailable:', error.message)

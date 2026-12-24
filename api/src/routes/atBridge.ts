@@ -19,7 +19,7 @@
  */
 
 import Elysia, { t } from 'elysia'
-import { blockersOf, markBlocks, type BlockOwner } from '../services/blockMarks'
+import { blockersOf, blockOwnerOf, markBlocks, markedBy, type BlockedListMembers, type BlockOwner } from '../services/blockMarks'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { db } from '../db/client'
@@ -478,6 +478,23 @@ function filterViewerModeratedRows<T extends UnifiedFeedRow>(
   return filterViewerModeratedRowsUnprepared(rows, state)
 }
 
+/** Takes the people the viewer hides (or who block them) off each post's list of reposters. */
+export function withoutHiddenReposters(rows: UnifiedFeedRow[], state: ViewerModerationState | null): UnifiedFeedRow[] {
+  if (!state) return rows
+  return rows.map((row) => {
+    const group = row.repostGroup
+    if (!group) return row
+    const actors = group.actors.filter(actor => !state.hiddenSubjectKeys.has(actor.actorId.trim().toLowerCase()))
+    const removed = group.actors.length - actors.length
+    if (!removed) return row
+    const count = Math.max(0, group.count - removed)
+    if (!actors.length) return { ...row, repostGroup: null, repostCount: count, feedSortAt: row.createdAt }
+    const boostedAt = actors.reduce((latest, actor) => (actor.boostedAt > latest ? actor.boostedAt : latest), actors[0].boostedAt)
+    const createdAt = row.createdAt ?? new Date(0)
+    return { ...row, repostGroup: { ...group, actors, count, boostedAt }, repostCount: count, feedSortAt: boostedAt > createdAt ? boostedAt : createdAt }
+  })
+}
+
 /**
  * The feed's moderation, whatever brought a row in (the candidate query, a repost, a followed reply's thread
  * anchor): the safety and media reads, then the labels (read by each post's CID, which the safety read fills in),
@@ -487,7 +504,7 @@ export async function moderateFeedRows(
   rows: UnifiedFeedRow[],
   state: ViewerModerationState | null,
 ): Promise<{ visible: ModerationReadyRow[]; flagged: number; media: Map<number, FeedMediaItem[]> | null }> {
-  const { rows: prepared, media } = await prepareRowsForModeration(rows)
+  const { rows: prepared, media } = await prepareRowsForModeration(withoutHiddenReposters(rows, state))
   await attachPageLabels(prepared, state)
   const flagged = flagRowsForViewer(prepared, state)
   const { visible } = filterViewerModeratedRows(flagged, state)
@@ -671,82 +688,149 @@ function getStringPreference(
   return null
 }
 
-/** The accounts these blocks and mutes hide, by actor URI or DID in lower case. */
-async function hiddenSubjectsOf(entries: Array<Record<string, unknown>>, baseUrl: string, accessToken: string): Promise<Set<string>> {
-  const hiddenSubjectKeys = new Set<string>()
-  for (const item of entries) {
+/** Whom an account hides: its blocks and mutes, one by one and through lists, by actor URI or DID in lower case. */
+async function hiddenSubjectsOf(
+  blocks: Array<Record<string, unknown>>,
+  mutes: Array<Record<string, unknown>>,
+  baseUrl: string,
+  accessToken: string,
+): Promise<{ hidden: Set<string>; blockedLists: BlockedListMembers }> {
+  const hidden = new Set<string>()
+  for (const item of [...blocks, ...mutes]) {
     if (LIST_PROTOCOLS.has(normalizeString(item.subjectProtocol) ?? '')) continue
-    const key = normalizeModerationSubjectKey(item.subjectCanonicalId)
-    if (key) hiddenSubjectKeys.add(key)
+    // A person entered as @name@server is known by the actor the Pod found for them.
+    for (const id of [item.subjectCanonicalId, item.subjectActorUri, item.subjectDid]) {
+      const key = normalizeModerationSubjectKey(id)
+      if (key) hidden.add(key)
+    }
   }
   // Lists the account mutes or blocks: their members are hidden as single mutes and blocks are.
-  await addSubscribedListMembers(
-    hiddenSubjectKeys,
-    listSubscriptionsOf(entries),
-    baseUrl,
-    subscription => fetchViewerListMembers(baseUrl, accessToken, subscription.list),
-    listMemberCache,
-  )
-  return hiddenSubjectKeys
-}
-
-function viewerIdentity(user: { webId?: string | null; atprotoDid?: string | null }): BlockOwner {
-  const webId = typeof (user as { getWebId?: () => string }).getWebId === 'function'
-    ? (user as { getWebId: () => string }).getWebId()
-    : user.webId
-  return { webId: normalizeString(webId), did: normalizeString(user.atprotoDid) }
-}
-
-/**
- * The people who block the viewer, after noting whom the viewer blocks: a block hides both from each other. Without
- * an answer from the database only the viewer's own blocks apply.
- */
-async function applyBlocksBothWays(viewer: BlockOwner, blocks: Array<Record<string, unknown>> | null): Promise<Set<string>> {
-  const [blockers] = await Promise.all([
-    blockersOf(viewer).catch((error) => {
-      console.warn('[AT Bridge] could not read who blocks the viewer:', error instanceof Error ? error.message : error)
-      return new Set<string>()
-    }),
-    blocks && markBlocks(viewer, blocks).catch((error) => {
-      console.warn('[AT Bridge] could not note the viewer\'s blocks:', error instanceof Error ? error.message : error)
-    }),
+  const membersOf = async (entries: Array<Record<string, unknown>>) => {
+    const keys = new Set<string>()
+    const complete = await addSubscribedListMembers(
+      keys,
+      listSubscriptionsOf(entries),
+      baseUrl,
+      subscription => fetchViewerListMembers(baseUrl, accessToken, subscription.list),
+      listMemberCache,
+    )
+    return { keys, complete }
+  }
+  const enforced = blocks.filter(item => normalizeString(item.enforcement) !== 'settings-only')
+  const [blockedLists, otherLists] = await Promise.all([
+    membersOf(enforced),
+    membersOf([...mutes, ...blocks.filter(item => !enforced.includes(item))]),
   ])
-  return blockers
+  for (const { keys } of [blockedLists, otherLists]) for (const key of keys) hidden.add(key)
+  return { hidden, blockedLists }
+}
+
+/** The people who block the viewer. Without an answer from the database only the viewer's own blocks apply. */
+async function readBlockers(viewer: BlockOwner): Promise<Set<string>> {
+  try {
+    return await blockersOf(viewer)
+  } catch (error) {
+    console.warn('[AT Bridge] could not read who blocks the viewer:', error instanceof Error ? error.message : error)
+    return new Set()
+  }
+}
+
+/** Whom the viewer hides, and who blocks them, after noting whom the viewer blocks: a block hides both from each other. */
+async function hiddenBothWays(
+  viewer: BlockOwner,
+  blocks: Array<Record<string, unknown>>,
+  mutes: Array<Record<string, unknown>>,
+  baseUrl: string,
+  accessToken: string,
+): Promise<Set<string>> {
+  const [{ hidden }, blockers] = await Promise.all([
+    hiddenSubjectsOf(blocks, mutes, baseUrl, accessToken).then(async (answer) => {
+      await markBlocks(viewer, blocks, answer.blockedLists).catch((error) => {
+        console.warn('[AT Bridge] could not note the viewer\'s blocks:', error instanceof Error ? error.message : error)
+      })
+      return answer
+    }),
+    readBlockers(viewer),
+  ])
+  return new Set([...hidden, ...blockers])
 }
 
 /**
- * The accounts the viewer blocks or mutes, and those that block the viewer, for screens that list people. Null when the account has not given Memory
- * moderation access on its Pod (the feeds then show everyone too); throws when the Pod did not answer.
+ * Notes whom the account blocks now, so people it blocked in its Pod or another app stop seeing it here without it
+ * having to open Memory first. Throws when the Pod did not answer.
  */
-export async function resolveHiddenSubjects(
-  user: { endpoint?: string | null; token?: string | null; webId?: string | null; atprotoDid?: string | null },
-): Promise<Set<string> | null> {
+export async function refreshBlockMarks(user: ModerationUser, known?: Array<Record<string, unknown>>): Promise<void> {
   const baseUrl = getUserDashboardBaseUrl(user)
   const accessToken = normalizeString(user.token)
-  if (!baseUrl || !accessToken) return null
+  if (!baseUrl || !accessToken) return
+  const blocks = known ?? await fetchViewerDashboardList(user, 'blocks')
+  const { blockedLists } = await hiddenSubjectsOf(blocks, [], baseUrl, accessToken)
+  await markBlocks(blockOwnerOf(user), blocks, blockedLists)
+}
+
+/** refreshBlockMarks after a change made here: a failure is logged, and the next read of the blocks repeats it. */
+async function noteBlocks(user: ModerationUser, known?: Array<Record<string, unknown>>): Promise<void> {
+  await refreshBlockMarks(user, known).catch((error) => {
+    console.warn('[AT Bridge] could not note the viewer\'s blocks:', error instanceof Error ? error.message : error)
+  })
+}
+
+type ModerationUser = { endpoint?: string | null; token?: string | null; webId?: string | null; atprotoDid?: string | null }
+
+/**
+ * The accounts the viewer blocks or mutes, and those that block the viewer, for screens that list people. Null when
+ * the account has not given Memory moderation access on its Pod and nobody blocks it; throws when the Pod did not
+ * answer.
+ */
+export async function resolveHiddenSubjects(user: ModerationUser): Promise<Set<string> | null> {
+  const baseUrl = getUserDashboardBaseUrl(user)
+  const accessToken = normalizeString(user.token)
+  const viewer = blockOwnerOf(user)
   try {
-    const [blocks, mutes] = await Promise.all([fetchViewerDashboardList(user, 'blocks'), fetchViewerDashboardList(user, 'mutes')])
-    const [hidden, blockers] = await Promise.all([
-      hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken),
-      applyBlocksBothWays(viewerIdentity(user), blocks),
-    ])
-    return new Set([...hidden, ...blockers])
-  } catch (error) {
-    if (error instanceof ViewerModerationLookupError && error.status === 403) {
-      const blockers = await applyBlocksBothWays(viewerIdentity(user), null)
-      return blockers.size ? blockers : null
+    if (baseUrl && accessToken) {
+      const [blocks, mutes] = await Promise.all([fetchViewerDashboardList(user, 'blocks'), fetchViewerDashboardList(user, 'mutes')])
+      return await hiddenBothWays(viewer, blocks, mutes, baseUrl, accessToken)
     }
-    throw error
+  } catch (error) {
+    if (!(error instanceof ViewerModerationLookupError && error.status === 403)) throw error
+  }
+  const blockers = await readBlockers(viewer)
+  return blockers.size ? blockers : null
+}
+
+// What each viewer hid when their Pod last answered, kept for when it doesn't: a block must not lapse with the Pod.
+const LAST_KNOWN_MS = 24 * 60 * 60_000
+const MAX_LAST_KNOWN = 500
+const lastKnownModeration = new Map<string, { state: ViewerModerationState; at: number }>()
+
+/**
+ * The viewer's moderation without their Pod: what it last said (up to a day old), the blocks Memory has noted, and
+ * who blocks the viewer. Null when nothing is known.
+ */
+async function moderationWithoutPod(user: ModerationUser): Promise<ViewerModerationState | null> {
+  const viewer = blockOwnerOf(user)
+  const viewerKeys = new Set([viewer.webId, viewer.did].map(normalizeModerationSubjectKey).filter((key): key is string => !!key))
+  if (!viewerKeys.size) return null
+  const kept = lastKnownModeration.get(normalizeModerationSubjectKey(viewer.webId) ?? '')
+  const last = kept && Date.now() - kept.at < LAST_KNOWN_MS ? kept.state : null
+  try {
+    const [blockers, marked] = await Promise.all([blockersOf(viewer), markedBy(viewer)])
+    const hiddenSubjectKeys = marked.with([...(last?.hiddenSubjectKeys ?? []), ...blockers])
+    if (last) return { ...last, hiddenSubjectKeys }
+    return { hiddenSubjectKeys, filters: [], sensitiveMediaAction: 'warn', expandContentWarnings: false, labelSettings: null, viewerKeys }
+  } catch (error) {
+    console.warn('[AT Bridge] noted blocks unavailable:', error instanceof Error ? error.message : error)
+    return last
   }
 }
 
 async function resolveViewerModerationState(
-  user: { endpoint?: string | null; token?: string | null; webId?: string | null; atprotoDid?: string | null },
+  user: ModerationUser,
 ): Promise<ViewerModerationState | null> {
   const baseUrl = getUserDashboardBaseUrl(user)
   const accessToken = normalizeString(user.token)
   if (!baseUrl || !accessToken) {
-    return null
+    return moderationWithoutPod(user)
   }
 
   // The label settings (labelers, Off / Warn / Hide, adult content, sensitive media, content warnings) come from
@@ -759,12 +843,8 @@ async function resolveViewerModerationState(
     viewerLabelSettings(user).catch(() => null),
   ])
 
-  const viewer = viewerIdentity(user)
-  const [hidden, blockers] = await Promise.all([
-    hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken),
-    applyBlocksBothWays(viewer, blocks),
-  ])
-  const hiddenSubjectKeys = new Set([...hidden, ...blockers])
+  const viewer = blockOwnerOf(user)
+  const hiddenSubjectKeys = await hiddenBothWays(viewer, blocks, mutes, baseUrl, accessToken)
 
   // A Pod without the labels route (or one that didn't answer in time): the older sensitive-media preference.
   const sensitiveMediaAction = labelSettings
@@ -780,7 +860,7 @@ async function resolveViewerModerationState(
     if (key) viewerKeys.add(key)
   }
 
-  return {
+  const state: ViewerModerationState = {
     hiddenSubjectKeys,
     filters: filters
       .map(filter => normalizeViewerFilter(filter))
@@ -790,6 +870,13 @@ async function resolveViewerModerationState(
     labelSettings,
     viewerKeys,
   }
+  const viewerKey = normalizeModerationSubjectKey(viewer.webId)
+  if (viewerKey) {
+    lastKnownModeration.delete(viewerKey)
+    lastKnownModeration.set(viewerKey, { state, at: Date.now() })
+    if (lastKnownModeration.size > MAX_LAST_KNOWN) lastKnownModeration.delete(lastKnownModeration.keys().next().value!)
+  }
+  return state
 }
 
 /**
@@ -1401,13 +1488,13 @@ function hasHashtag(hashtags: SQL, content: SQL, tag: string): SQL {
 /**
  * These posts as the viewer sees them in a feed (their blocks, mutes, filters, labels and settings applied), in the
  * order given. Posts Memory doesn't have are left out. Throws when the Pod can't say what the viewer hides; without
- * moderation access on the Pod nothing is hidden, as in the feeds.
+ * moderation access on the Pod only the blocks Memory knows of apply, as in the feeds.
  */
 export async function feedPostsByUri(uris: readonly string[], user: any): Promise<UnifiedFeedResponseItem[]> {
   if (!uris.length) return []
   const [moderationState, found] = await Promise.all([
     resolveViewerModerationState(user).catch((error) => {
-      if (error instanceof ViewerModerationLookupError && error.status === 403) return null
+      if (error instanceof ViewerModerationLookupError && error.status === 403) return moderationWithoutPod(user)
       throw error
     }),
     queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds: extractCurrentUserIds(user) }),
@@ -1740,17 +1827,15 @@ async function loadViewerThreadMetricsByRootUri(
 }
 
 async function safeResolveViewerModerationState(
-  user: { endpoint?: string | null; token?: string | null },
+  user: ModerationUser,
   contextLabel: 'feed' | 'thread',
   filterContext?: FilterContext,
 ): Promise<ViewerModerationState | null> {
-  try {
-    const state = await resolveViewerModerationState(user)
-    return state && filterContext ? { ...state, filterContext } : state
-  } catch (error) {
-    console.warn(`[AT Bridge] ${contextLabel} moderation projection unavailable:`, error)
-    return null
-  }
+  const state = await resolveViewerModerationState(user).catch((error) => {
+    console.warn(`[AT Bridge] ${contextLabel} moderation unavailable from the Pod, using what is known:`, error)
+    return moderationWithoutPod(user)
+  })
+  return state && filterContext ? { ...state, filterContext } : state
 }
 
 function deriveModerationSubject(body: {
@@ -1855,7 +1940,7 @@ async function listViewerModeratedAccounts(
     fetchViewerDashboardList(user, 'mutes'),
   ])
   // Read again after a block or unblock here, so the other person's feeds follow at once.
-  await applyBlocksBothWays(viewerIdentity(user), blockEntries)
+  await noteBlocks(user, blockEntries)
   // A muted or blocked list is shown with the lists, not as an account.
   const accountsOnly = (entries: Array<Record<string, unknown>>) =>
     entries.filter(entry => !LIST_PROTOCOLS.has(normalizeString(entry.subjectProtocol) ?? ''))
@@ -3605,6 +3690,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
       try {
         await createViewerModerationDecision(user, body.action, subject, body.private === true)
+        if (body.action === 'block') await noteBlocks(user)
         return {
           ok: true,
           action: body.action,
@@ -3991,6 +4077,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           set.status = outcome.status
           return outcome.message
         }
+        // The Pod drops the owner's own block of the list with it.
+        await noteBlocks(user)
         return { ok: true }
       } catch (err) {
         console.error('[AT Bridge] Failed to delete moderation list:', err)
@@ -4026,6 +4114,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           ? normalizeString((outcome.data as Record<string, unknown>).uri)
           : null
         if (baseUrl && listUri) listMemberCache.forget(baseUrl, listUri)
+        await noteBlocks(user)
         return { data: outcome.data }
       } catch (err) {
         console.error('[AT Bridge] Failed to change list members:', err)
@@ -4082,6 +4171,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           set.status = outcome.status
           return outcome.message
         }
+        if (body.as === 'block') await noteBlocks(user)
         return { data: outcome.data ?? null }
       } catch (err) {
         console.error('[AT Bridge] Failed to change list subscription:', err)
@@ -4137,6 +4227,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           set.status = 403
           return 'Your Pod has not let Memory remove blocks and mutes yet'
         }
+        if (query.action === 'block') await noteBlocks(user)
         return { ok: true, action: query.action, id: query.id }
       } catch (err) {
         console.error('[AT Bridge] Failed to remove viewer moderation decision:', err)

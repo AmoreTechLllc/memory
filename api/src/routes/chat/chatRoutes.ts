@@ -15,11 +15,12 @@
 import Elysia, { t } from 'elysia'
 import { signedInGuard } from '../elysiaCompat'
 import { createHash, randomUUID } from 'node:crypto'
-import { eq, and, desc, lt, sql, ilike } from 'drizzle-orm'
+import { eq, and, desc, inArray, lt, sql, ilike } from 'drizzle-orm'
 import { db } from '../../db/client'
 import { chatConvos, chatMembers, chatMessages } from '../../db/chatSchema'
 import type { NoteCreateRequest } from '../../types'
 import ActivityPod from '../../services/ActivityPod'
+import { blockedAmong, blockedBetween, blockOwnerOf } from '../../services/blockMarks'
 import setupPlugin from '../setup'
 
 // ---------------------------------------------------------------------------
@@ -41,6 +42,8 @@ const AS_CONTEXT = 'https://www.w3.org/ns/activitystreams'
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+const BLOCKED = 'You can\'t message this account'
 
 function deriveConvoId(dids: string[]): string {
   const sorted = [...dids].sort()
@@ -361,7 +364,14 @@ export const chatRoutes = new Elysia()
 
     const hasMore = convoRows.length > effectiveLimit
     const page = hasMore ? convoRows.slice(0, effectiveLimit) : convoRows
-    const convos = page.map(row => ({ ...row, rev: String(row.rev) }))
+    // A chat with one person across a block is left out, whoever blocked whom.
+    const direct = page.filter(row => row.convoType === 'direct').map(row => row.id)
+    const others = direct.length
+      ? await db.select({ convoId: chatMembers.convoId, userDid: chatMembers.userDid }).from(chatMembers).where(inArray(chatMembers.convoId, direct))
+      : []
+    const blocked = await blockedAmong(user, others.map(row => row.userDid))
+    const closed = new Set(others.filter(row => blocked.has(row.userDid)).map(row => row.convoId))
+    const convos = page.filter(row => !closed.has(row.id)).map(row => ({ ...row, rev: String(row.rev) }))
 
     return {
       convos,
@@ -504,7 +514,8 @@ export const chatRoutes = new Elysia()
     const hasMore = rows.length > effectiveLimit
     const page = hasMore ? rows.slice(0, effectiveLimit) : rows
 
-    const messages = page.map(msg => ({
+    const blocked = await blockedAmong(user, page.map(msg => msg.senderDid))
+    const messages = page.filter(msg => !blocked.has(msg.senderDid)).map(msg => ({
       id: msg.id,
       convoId: msg.convoId,
       senderDid: msg.senderDid,
@@ -522,7 +533,7 @@ export const chatRoutes = new Elysia()
 
     return {
       messages,
-      ...(hasMore ? { cursor: messages[messages.length - 1].sentAt } : {}),
+      ...(hasMore ? { cursor: new Date(page[page.length - 1].sentAt).toISOString() } : {}),
     }
   }, {
     query: t.Object({
@@ -596,6 +607,12 @@ export const chatRoutes = new Elysia()
       .select({ userDid: chatMembers.userDid })
       .from(chatMembers)
       .where(eq(chatMembers.convoId, convoId))
+
+    // In a group everyone else still gets the message; the blocked person's Pod or theirs leaves it out.
+    if (memberRows.length <= 2 && (await blockedBetween(blockOwnerOf(user), memberRows.map(row => row.userDid))).size) {
+      set.status = 403
+      return { error: BLOCKED }
+    }
 
     // Mention scoping: all mentions must be members of this conversation.
     if (mentions.length > 0) {
@@ -731,6 +748,11 @@ export const chatRoutes = new Elysia()
       return { error: 'Caller must be one of the members' }
     }
 
+    if ((await blockedBetween(blockOwnerOf(user), members)).size) {
+      set.status = 403
+      return { error: BLOCKED }
+    }
+
     const convoId = deriveConvoId(members)
 
     // Upsert conversation and memberships atomically
@@ -783,6 +805,11 @@ export const chatRoutes = new Elysia()
     }
 
     const callerDid = user.atprotoDid ?? user.getWebId()
+
+    if ((await blockedBetween(blockOwnerOf(user), uniqueMembers)).size) {
+      set.status = 403
+      return { error: BLOCKED }
+    }
 
     // Ensure caller is in the members list
     const allDids = uniqueMembers.includes(callerDid) ? uniqueMembers : [callerDid, ...uniqueMembers]
@@ -853,6 +880,11 @@ export const chatRoutes = new Elysia()
     if (!callerMembership || callerMembership.role !== 'admin') {
       set.status = 403
       return { error: 'Only admins can add members' }
+    }
+
+    if ((await blockedBetween(blockOwnerOf(user), [memberDid])).size) {
+      set.status = 403
+      return { error: BLOCKED }
     }
 
     await db.insert(chatMembers).values({

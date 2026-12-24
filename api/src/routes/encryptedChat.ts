@@ -1,3 +1,4 @@
+import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
 import Elysia, { t } from 'elysia'
 import { apiError } from '../errors'
 import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
@@ -97,8 +98,13 @@ const encryptedChatPlugin = new Elysia({ name: 'encryptedChat' })
     body: t.Object({ activity: t.Record(t.String(), t.Unknown()) }),
     detail: { description: 'Send one MLS activity as the account: a Create of an MLS message, Welcome or GroupInfo, or adding, removing or deleting one of its KeyPackages. Anything else is refused by the Pod. { id }' },
   })
-  .post('/chat/e2ee/conversations', ({ user, body, set, headers }: any) =>
-    relay(set, headers, 'start conversation', () => chatStartConversation(user, body.members)), {
+  .post('/chat/e2ee/conversations', async ({ user, body, set, headers }: any) => {
+    if ((await blockedBetween(blockOwnerOf(user), body.members)).size) {
+      set.status = 403
+      return 'You can\'t message this account'
+    }
+    return relay(set, headers, 'start conversation', () => chatStartConversation(user, body.members))
+  }, {
     ...signedIn,
     body: t.Object({ members: t.Array(ACTOR, { minItems: 1, maxItems: 256 }) }),
     detail: { description: 'Start a conversation\'s order on the account\'s Pod (the spec\'s conversation collection), readable by its members. Name the returned URI in every message\'s conversation. { conversation, members }' },

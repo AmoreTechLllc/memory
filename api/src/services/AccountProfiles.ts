@@ -348,6 +348,8 @@ export async function accountProfile(
 }
 
 export class FollowSelf extends Error {}
+/** There is a block between the two accounts, whoever made it. */
+export class FollowBlocked extends Error {}
 /** The account to follow is only on Bluesky's network, and this one has no identity there. */
 export class NoAtprotoIdentity extends Error {}
 
@@ -355,11 +357,13 @@ export class NoAtprotoIdentity extends Error {}
 export async function follow(
   user: User,
   id: string,
+  blockedAmongIds: (ids: string[]) => Promise<Set<string>>,
   sources: ProfileSources = SOURCES,
   followKeys: (user: User, did: string) => Promise<string[]> = atFollowKeys,
 ): Promise<{ following: boolean, requested: boolean }> {
   const profile = await publicProfile(id, sources)
   if (isSelf(user, profile)) throw new FollowSelf()
+  if ((await blockedAmongIds([profile.uri, profile.did].filter((id): id is string => !!id))).size) throw new FollowBlocked()
   if (profile.uri) {
     await ActivityPod.followObject(user, profile.uri)
     forgetPodFollowing(user.getWebId())
