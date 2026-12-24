@@ -48,6 +48,7 @@ The API exposes ActivityPods interoperability resources and notification webhook
 
 - `API_URL`: public URL of the Memory API (used in app metadata and webhook callback URLs).
 - `FRONTEND_URL`: public URL of the Memory frontend (used for authorization callback endpoint metadata).
+- `APP_NAME`, `APP_DESCRIPTION`, `APP_LOGO_URL`, `APP_LAUNCH_URL`: how the app introduces itself on the Pod's Apps page, all optional (default name: Memory). `APP_LAUNCH_URL` is the frontend page that starts a sign-in when the app is opened from the Pod (`/auth/launch` in Paper).
 - `DURABLE_STREAMS_URL` and `DURABLE_STREAMS_TOKEN`: the [Durable Streams](https://github.com/durable-streams/durable-streams) server in `../streams`, such as `http://durable-streams:4437/v1/stream`, and its token (at least 32 characters). Memory writes a note there for each new public post, and serves the protocol's read side at `GET /v1/streams/new-posts`, so that an open timeline shows a post within seconds. Without them that route answers 503 and apps go by their own timer.
 - `JWT_SECRET`: used to sign local Memory JWTs and, by default, webhook callback signatures. Required when `NODE_ENV=production`: the API refuses to start if it is missing, shorter than 32 characters, or a placeholder from this repo. Generate one with `openssl rand -base64 48`.
 - `SESSION_TTL_DAYS`: how long a session token from sign-in or sign-up stays valid (default 30). The response's `expiresAt` says when it ends; after that the frontend signs in again. `POST /v1/logout` ends a session at once.
