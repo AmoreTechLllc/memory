@@ -1,0 +1,26 @@
+# Paper's Durable Streams server (https://github.com/durable-streams/durable-streams, MIT).
+# Only the Memory API talks to it, over the private network, with the shared token.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:{$PORT:4437} {
+	@health path /health
+	respond @health 200
+
+	@allowed {
+		path /v1/stream/*
+		header Authorization "Bearer {$DURABLE_STREAMS_TOKEN}"
+	}
+	route @allowed {
+		durable_streams {
+			data_dir {$DATA_DIR:/data}
+			# Under the Memory API's own 30 s limit on a silent connection.
+			long_poll_timeout 20s
+		}
+	}
+
+	respond 401
+}

@@ -30,6 +30,7 @@
 import { extractHashtagsFromFacets, mergeHashtags, normalizeHashtag } from '../utils/hashtags'
 import { contentSafetyFromCanonical, hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { db } from '../db/client'
+import { noteNewPost } from './newPostsStream'
 import { atPosts, atIdentities, atFirehoseCursors, atRecords } from '../db/atBridgeSchema'
 import { posts, users } from '../db/schema'
 import { and, eq, isNotNull } from 'drizzle-orm'
@@ -296,6 +297,11 @@ function canonicalActorIdentity(ref: CanonicalActorRef): string {
     || ref.webId
     || 'unknown-actor'
   )
+}
+
+/** Every address an account is known by, for matching it with the accounts someone follows. */
+function canonicalActorIds(ref: CanonicalActorRef) {
+  return [canonicalActorIdentity(ref), ref.did, ref.activityPubActorUri, ref.webId]
 }
 
 function canonicalOperation(kind: CanonicalIntentEvent['kind']): 'create' | 'update' | 'delete' {
@@ -617,6 +623,15 @@ export class AtBridgeIngestionService {
           sensitive: hasSensitiveSelfLabel(selfLabels),
         },
       })
+    if (commit.operation === 'create') {
+      noteNewPost({
+        network: 'atproto',
+        authors: [did],
+        hashtags: hashtagsOfRecord(record),
+        uris: [atUri, record?.reply?.parent?.uri, record?.reply?.root?.uri],
+        createdAt,
+      })
+    }
   }
 
   private async handleIdentity(event: AtIngressIdentityEvent): Promise<void> {
@@ -785,7 +800,13 @@ export class AtBridgeIngestionService {
               selfLabels: safety.selfLabels,
             },
           })
+        if (operation === 'create') {
+          noteNewPost({ network: 'atproto', authors: canonicalActorIds(intent.sourceAccountRef), hashtags, uris: [uri, parentUri], createdAt })
+        }
       }
+    } else if (intent.kind === 'ShareAdd') {
+      // A repost puts its post in the feeds of the reposter's followers.
+      noteNewPost({ network: intent.sourceProtocol === 'activitypub' ? 'activitypods' : 'atproto', authors: canonicalActorIds(intent.sourceAccountRef), createdAt })
     }
 
     if (intent.kind === 'ProfileUpdate' || intent.kind === 'AccountState') {

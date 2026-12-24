@@ -4,13 +4,14 @@ installConsoleRedaction()
 import { Elysia } from 'elysia'
 import { swagger } from '@elysiajs/swagger'
 import { _createPost, _selectUsers } from './types'
-import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin, adminPlugin, myDataPlugin, onboardingPlugin, starterPacksPlugin, savedFeedsPlugin, encryptedChatPlugin, activityPlugin, accountsPlugin, explorePlugin } from './routes'
+import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin, adminPlugin, myDataPlugin, onboardingPlugin, starterPacksPlugin, savedFeedsPlugin, encryptedChatPlugin, activityPlugin, accountsPlugin, explorePlugin, streamsPlugin } from './routes'
 import atBridgeWebhookPlugin from './routes/atBridgeWebhook'
 import { xrpcFeedPlugin } from './routes/atBridge'
 import apBridgeWebhookPlugin from './routes/apBridgeWebhook'
 import { db } from './db/client'
 import { startAtBridgeRetentionService } from './services/AtBridgeRetentionService'
 import { startApRemoteReconciliationService, startSubjectResolution } from './services/ApRemoteIngestionService'
+import { startNewPostsStream } from './services/newPostsStream'
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
 import { assertJwtSecretReadyForProduction } from './services/jwtSecret'
 import { signInFromHeaders } from './services/session'
@@ -63,6 +64,7 @@ const protectedRoutes = new Elysia({ aot: false })
   .use(activityPlugin)
   .use(accountsPlugin)
   .use(explorePlugin)
+  .use(streamsPlugin)
 
 const apiRoutes = new Elysia({ aot: false, prefix: API_PREFIX })
   .use(publicRoutes)
@@ -148,5 +150,6 @@ console.info(`Listening on port ${port}`)
 startAtBridgeRetentionService()
 startApRemoteReconciliationService()
 startSubjectResolution()
+startNewPostsStream()
 
 export type App = typeof app

@@ -18,6 +18,7 @@
   },
   "type": "module",
   "devDependencies": {
+    "@durable-streams/client": "0.2.7",
     "@types/bun": "^1.2.0",
     "@types/luxon": "^3.4.2",
     "@types/pg": "^8.11.11",

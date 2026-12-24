@@ -21,6 +21,7 @@
 import { apObjectHasMedia, contentSafetyFromApObject } from './contentSafety'
 import { queueReference, resolveBatch } from './apObjectResolution'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
+import { noteNewPost } from './newPostsStream'
 import { db } from '../db/client'
 import { apRemotePosts, atRecords, apActorCache } from '../db/atBridgeSchema'
 import { eq, and, sql, isNull, isNotNull } from 'drizzle-orm'
@@ -458,6 +459,7 @@ async function ingestSingleActivity(
     }
     if (!known.visible) return false
     await recordAnnounceActivity(activity, object, sourceRelayUri)
+    noteNewPost({ network: 'activitypods', authors: [extractActorUri(activity)], createdAt: parsePublished(activity['published']) })
     return true
   }
   const noteObject = asObject(object)
@@ -538,6 +540,7 @@ async function ingestSingleActivity(
   const insert = db.insert(apRemotePosts).values({
     ...fields, objectUri: objectId, authorWebId, authorName, authorDomain, createdAt: publishedAt,
   })
+  let isNew = false
   if (editing) {
     const changed = await insert.onConflictDoUpdate({
       target: apRemotePosts.objectUri,
@@ -551,6 +554,7 @@ async function ingestSingleActivity(
   } else {
     const added = await insert.onConflictDoNothing({ target: apRemotePosts.objectUri })
       .returning({ id: apRemotePosts.id })
+    isNew = added.length > 0
     if (!added.length) {
       const [prior] = await db.select({ visible: apRemotePosts.isPublic, author: apRemotePosts.authorWebId })
         .from(apRemotePosts).where(eq(apRemotePosts.objectUri, objectId)).limit(1)
@@ -558,6 +562,11 @@ async function ingestSingleActivity(
     }
   }
   await recordAnnounceActivity(activity, objectId, sourceRelayUri)
+  // An edit, or a post seen before, is news only when someone reposts it.
+  if (isNew) noteNewPost({ network: 'activitypods', authors: [authorWebId], hashtags, uris: [objectId, replyParentUri], createdAt: publishedAt })
+  if (activity['type'] === 'Announce') {
+    noteNewPost({ network: 'activitypods', authors: [extractActorUri(activity)], createdAt: parsePublished(activity['published']) })
+  }
   // The counts the post's own server states, read with the post (relay or conversation backfill).
   if (originCounts) await recordOriginCounts(objectId, authorWebId, originCounts).catch(() => undefined)
   // Fire-and-forget: refresh actor profile cache in the background.

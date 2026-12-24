@@ -20,6 +20,7 @@ import {
   resolveAttachableMediaAttachments,
   toActivityPubMediaAttachment,
 } from '../services/MediaAttachments'
+import { noteNewPost } from '../services/newPostsStream'
 import { assertEditable, buildPostEditUpdate, PostEditError } from '../services/postEdit'
 
 const postsRoutes = new Elysia({ name: 'posts' })
@@ -138,6 +139,10 @@ const postsRoutes = new Elysia({ name: 'posts' })
           .returning()
         if (normalizedAttachmentIds.length > 0) {
           await markMediaAttachmentsAttached(user.userId, normalizedAttachmentIds, newPosts[0].id)
+        }
+        // Private posts are left to the app's own check: nothing about them goes on the stream.
+        if (isPublic) {
+          noteNewPost({ network: 'activitypods', authors: [user.getWebId(), user.atprotoDid], hashtags: newPosts[0].hashtags, uris: [objectUri], createdAt: newPosts[0].createdAt })
         }
         newPost = {
           id: newPosts[0].id,
