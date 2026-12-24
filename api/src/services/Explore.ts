@@ -111,7 +111,7 @@ export function openingTag(trend: Pick<ExploreTrend, 'tag' | 'name'>): string | 
 }
 
 /** Posts that fill the first screen of a hashtag's page. */
-const FIRST_SCREEN = 5
+export const FIRST_SCREEN = 5
 /** With fewer hashtags than this that fill it, those with the most posts are listed too. */
 const FEWEST_LISTED = 5
 

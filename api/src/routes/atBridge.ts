@@ -64,6 +64,7 @@ import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from 
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listSubscriptionsOf, memberKeysOf } from '../services/moderationListMembers'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { takeInTagPosts } from '../services/Discovery'
+import { FIRST_SCREEN } from '../services/Explore'
 import { attachOriginCounts } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
 import { podFollowedActorIds } from '../services/podFollowing'
@@ -2978,11 +2979,18 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const openedTag = filterContext === 'search' && startsCursorPaging && !authorIds.length && hashtag ? normalizeHashtag(hashtag)?.slice(1) : null
         if (openedTag && candidateRows.length < limit) {
           const taking = takeInTagPosts(openedTag)
-          if (!candidateRows.length && (await taking)) {
-            // They arrive within a second or two; the first to come are shown.
-            for (let wait = 0; wait < 5 && !candidateRows.length; wait++) {
-              await Bun.sleep(600)
+          if (!candidateRows.length) {
+            // They are stored one by one within a second or two. The page waits for a first screen of them, or for
+            // what came of it once a few seconds went by or the sidecar is done, so posts don't trickle in under the reader.
+            let taken: number | null = null
+            void taking.then((count) => { taken = count })
+            const started = Date.now()
+            for (let after = 0; Date.now() - started < 8000 && candidateRows.length < FIRST_SCREEN && taken !== 0;) {
+              await Bun.sleep(400)
               candidateRows = await readCandidates()
+              // The last of them are still on their way when the sidecar answers.
+              if (taken !== null && ++after > 5) break
+              if (candidateRows.length && (Date.now() - started > 3000 || (taken !== null && candidateRows.length >= taken))) break
             }
           }
         }
