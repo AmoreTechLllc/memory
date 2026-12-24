@@ -27,7 +27,7 @@
  *     incoming webhook calls from the ingress pipeline.
  */
 
-import { extractHashtagsFromFacets, normalizeHashtag } from '../utils/hashtags'
+import { extractHashtagsFromFacets, mergeHashtags, normalizeHashtag } from '../utils/hashtags'
 import { contentSafetyFromCanonical, hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { db } from '../db/client'
 import { atPosts, atIdentities, atFirehoseCursors, atRecords } from '../db/atBridgeSchema'
@@ -733,6 +733,8 @@ export class AtBridgeIngestionService {
       if (content) {
         const parentUri = intent.inReplyTo?.atUri ?? intent.inReplyTo?.activityPubObjectId ?? null
         const postType = inferFeedPostType(collection, intent)
+        // Kept with the post: a hashtag's posts are found by these alone.
+        const hashtags = mergeHashtags(content, hashtagsOfRecord({ facets: intent.content?.facets }))
         const title = titleFromCanonical(intent)
         const summary = summaryFromCanonical(intent)
         const canonicalUrl = canonicalUrlFromIntent(intent)
@@ -746,6 +748,7 @@ export class AtBridgeIngestionService {
             atUri: uri,
             cid,
             content,
+            hashtags,
             postType,
             title,
             summary,
@@ -768,6 +771,7 @@ export class AtBridgeIngestionService {
             set: {
               content,
               cid,
+              hashtags,
               postType,
               title,
               summary,
@@ -886,7 +890,7 @@ export class AtBridgeIngestionService {
     await db.insert(posts).values({
       authorId: authorUser.id,
       content: safeContent,
-      hashtags: [],
+      hashtags: mergeHashtags(safeContent),
       isPublic: true,
       postType: 'note',
       objectUri: objectUri ?? null,

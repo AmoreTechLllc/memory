@@ -103,6 +103,7 @@ One feed mixes posts from both networks. Each item says where it came from, and 
 
 - **Paging:** use `limit` and `offset`; the response is a plain array of items. For infinite scroll, send `cursor=start` instead: the response becomes `{ items, nextCursor, hasMore }`, and each next page passes `nextCursor` back as `cursor` until it is `null`. Cursor pages never repeat or skip a post when new ones arrive; a cursor the API didn't issue gets a 400.
 - **Filters:** `source` = `all`, `activitypods` or `atproto`; `mode` = `chronological`, `balanced` or `following`; `hashtag`; `excludeViewed`, with `POST /v1/at/feed/viewed` to mark items seen.
+- **Hashtags:** `hashtag` finds posts by the hashtags stored with them, not by searching their text. For a hashtag nothing is stored for yet, posts are fetched from both networks first, and the first page can take up to about 8 seconds; allow for that before showing a timeout.
 - **Threads:** `GET /v1/at/thread?rootUri=…` returns `{ root, items, nextCursor, hasMore, replyCount, participantCount }`; pass `nextCursor` back as `cursor`.
 
 **The fields a post card needs**

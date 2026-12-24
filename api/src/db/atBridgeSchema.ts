@@ -154,7 +154,14 @@ export const atPosts = table('at_posts', {
   selfLabels: text('self_labels').array().notNull().default(sql`ARRAY[]::text[]`),
   contentWarning: text('content_warning'),
   sensitive: boolean('sensitive').notNull().default(false),
-})
+}, t => [
+  // A hashtag's posts.
+  index('at_posts_hashtags_idx').using('gin', t.hashtags),
+  // A post's replies and quotes, for its counts. Hash: only looked up by equality, and an address can be longer than a btree entry.
+  index('at_posts_reply_root_uri_idx').using('hash', t.replyRootUri),
+  index('at_posts_reply_parent_uri_idx').using('hash', t.replyParentUri),
+  index('at_posts_quoted_uri_idx').using('hash', sql`(COALESCE(embeds #>> '{record,uri}', embeds #>> '{record,record,uri}', embeds #>> '{embed,record,uri}', embeds #>> '{embed,record,record,uri}'))`),
+])
 
 // ---------------------------------------------------------------------------
 // AT Records (all supported lexicons)
@@ -203,7 +210,14 @@ export const atRecords = table('at_records', {
 
   /** ATProto firehose sequence number for ordering and deduplication. */
   firehoseSeq: integer('firehose_seq'),
-})
+}, t => [
+  // The likes and reposts of a post.
+  index('at_records_subject_uri_idx').using('hash', sql`(record #>> '{subject,uri}')`),
+  // The newest records of a kind, such as reposts.
+  index('at_records_collection_created_at_idx').on(t.collection, t.createdAt),
+  // One account's records, such as whom it follows.
+  index('at_records_author_did_idx').using('hash', t.authorDid),
+])
 
 // ---------------------------------------------------------------------------
 // AP Remote Posts (federated content from ActivityPub relays)
@@ -294,6 +308,10 @@ export const apRemotePosts = table('ap_remote_posts', {
 }, t => [
   // A fediverse account's latest post: the name Memory shows for a reposter it has no cached profile for.
   index('ap_remote_posts_author_created_at_idx').on(t.authorWebId, t.createdAt),
+  index('ap_remote_posts_hashtags_idx').using('gin', t.hashtags),
+  index('ap_remote_posts_reply_root_uri_idx').using('hash', t.replyRootUri),
+  index('ap_remote_posts_reply_parent_uri_idx').using('hash', t.replyParentUri),
+  index('ap_remote_posts_quoted_post_uri_idx').using('hash', t.quotedPostUri),
 ])
 
 // ---------------------------------------------------------------------------
@@ -452,6 +470,8 @@ export const threadStats = table('thread_stats', {
 
 // Drizzle may create the candidates view first on an empty database.
 // Share the projection without requiring either view to exist beforehand.
+// The addresses are text in every part: where a column's type differs between them, Postgres can't use the tables'
+// indexes for a filter on it and reads every post.
 const unifiedFeedSql = sql`
   SELECT
     posts.id,
@@ -469,10 +489,10 @@ const unifiedFeedSql = sql`
     users.provider_endpoint as author_provider_endpoint,
     NULL::varchar as author_avatar,
     'activitypods' as source,
-    NULL::varchar as at_uri,
-    posts.object_uri,
-    posts.reply_parent_uri,
-    posts.reply_root_uri
+    NULL::text as at_uri,
+    posts.object_uri::text AS object_uri,
+    posts.reply_parent_uri::text AS reply_parent_uri,
+    posts.reply_root_uri::text AS reply_root_uri
   FROM posts
   INNER JOIN users ON posts.author_id = users.id
   WHERE posts.is_public = true
@@ -503,10 +523,10 @@ const unifiedFeedSql = sql`
     '' as author_provider_endpoint,
     at_identities.avatar_url as author_avatar,
     'atproto' as source,
-    at_posts.at_uri,
+    at_posts.at_uri::text AS at_uri,
     NULL::text as object_uri,
-    at_posts.reply_parent_uri,
-    at_posts.reply_root_uri
+    at_posts.reply_parent_uri::text AS reply_parent_uri,
+    at_posts.reply_root_uri::text AS reply_root_uri
   FROM at_posts
   LEFT JOIN at_identities ON at_posts.author_did = at_identities.did
   WHERE at_posts.is_public = true
@@ -529,10 +549,10 @@ const unifiedFeedSql = sql`
     COALESCE(ap_remote_posts.author_domain, '') as author_provider_endpoint,
     ap_actor_cache.avatar_url as author_avatar,
     'activitypods' as source,
-    NULL::varchar as at_uri,
-    ap_remote_posts.object_uri,
-    ap_remote_posts.reply_parent_uri,
-    ap_remote_posts.reply_root_uri
+    NULL::text as at_uri,
+    ap_remote_posts.object_uri::text AS object_uri,
+    ap_remote_posts.reply_parent_uri::text AS reply_parent_uri,
+    ap_remote_posts.reply_root_uri::text AS reply_root_uri
   FROM ap_remote_posts
   LEFT JOIN ap_actor_cache ON ap_remote_posts.author_web_id = ap_actor_cache.actor_uri
   WHERE ap_remote_posts.is_public = true
