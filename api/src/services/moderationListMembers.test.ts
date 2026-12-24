@@ -63,7 +63,7 @@ describe('subscribed moderation lists', () => {
     await Promise.resolve(); await Promise.resolve()
     expect(await cache.members('s', 'l', read)).toEqual(['did:plc:2'])
     // A failure with no usable copy throws, and isn't retried for a minute.
-    now = 5 * 60 * 60_000
+    now = 25 * 60 * 60_000
     let failures = 0
     const failing = async () => { failures += 1; throw new Error('down') }
     await expect(cache.members('s', 'l', failing)).rejects.toThrow('down')

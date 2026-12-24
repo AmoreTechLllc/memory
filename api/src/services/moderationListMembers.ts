@@ -17,7 +17,7 @@ export const LIST_PROTOCOLS: ReadonlySet<string> = new Set(['atproto-list', 'act
 /** At most this many lists are applied per account, the rest are left out (and logged). */
 export const MAX_APPLIED_LISTS = 50
 const FRESH_MS = 5 * 60_000
-const STALE_MS = 60 * 60_000
+const STALE_MS = 24 * 60 * 60_000
 const MAX_CACHED_LISTS = 1000
 const CONCURRENCY = 4
 
@@ -85,7 +85,7 @@ export class ListMemberCache {
   }
 
   /**
-   * The list's member keys. A fresh copy is answered at once; an older copy (under an hour) is answered at once
+   * The list's member keys. A fresh copy is answered at once; an older copy (under a day) is answered at once
    * while a new read runs behind it; with no copy, the caller waits for the read. A read that failed is not
    * repeated for a minute.
    */
