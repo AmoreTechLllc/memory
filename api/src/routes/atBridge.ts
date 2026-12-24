@@ -60,6 +60,7 @@ import type User from '../decorater/User'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import { createAtRecord, deleteAtRecord, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
+import { atprotoFeedMedia } from '../services/AtprotoMedia'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listSubscriptionsOf, memberKeysOf } from '../services/moderationListMembers'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
@@ -130,7 +131,10 @@ type FeedItemType = 'post' | 'thread_summary'
 
 type UnifiedFeedResponseItem = Omit<UnifiedFeedRow, 'feedSortAt'> & {
   type: FeedItemType
-  /** Media of a post made in Memory: the processed copy once the Pod has it, else the uploaded file. */
+  /**
+   * The post's media. Made in Memory: the processed copy once the Pod has it, else the uploaded file. From Bluesky:
+   * its CDN's copy. Fediverse posts carry only hasMedia: their attachments are not kept.
+   */
   media?: FeedMediaItem[]
 }
 
@@ -322,7 +326,7 @@ function mapFeedItemType(row: UnifiedFeedRow): FeedItemType {
  * Adds the media of posts made in Memory (rows from the posts table, which carry an author id), and starts
  * reading back from their authors' Pods any media not marked processed yet, without waiting for it.
  */
-export async function attachLocalPostMedia(
+async function attachMemoryPostMedia(
   items: UnifiedFeedResponseItem[],
   preloaded?: Map<number, FeedMediaItem[]> | null,
 ): Promise<UnifiedFeedResponseItem[]> {
@@ -347,10 +351,42 @@ export async function attachLocalPostMedia(
   })
 }
 
+/** Adds the pictures and videos of Bluesky posts, from the embeds kept with them. A failed read leaves them out. */
+export async function attachAtprotoPostMedia(
+  items: UnifiedFeedResponseItem[],
+  read: (uris: string[]) => Promise<Array<{ atUri: string, authorDid: string, embeds: unknown }>> = readAtprotoEmbeds,
+): Promise<UnifiedFeedResponseItem[]> {
+  const uris = [...new Set(items.flatMap(item => item.source === 'atproto' && item.hasMedia === true && item.atUri ? [item.atUri] : []))]
+  if (uris.length === 0) return items
+  try {
+    const mediaByUri = new Map((await read(uris)).map(row => [row.atUri, atprotoFeedMedia(row.authorDid, row.embeds)]))
+    return items.map(item => {
+      const media = item.source === 'atproto' && item.atUri ? mediaByUri.get(item.atUri) : undefined
+      return media && media.length > 0 ? { ...item, media } : item
+    })
+  } catch (error) {
+    console.warn('[AT Bridge] Bluesky post media unavailable:', error)
+    return items
+  }
+}
+
+const readAtprotoEmbeds = (uris: string[]) => db
+  .select({ atUri: atPosts.atUri, authorDid: atPosts.authorDid, embeds: atPosts.embeds })
+  .from(atPosts)
+  .where(inArray(atPosts.atUri, uris))
+
+/** The media of a page of posts that were let through: Memory's own (see attachMemoryPostMedia) and Bluesky's. */
+export async function attachPostMedia(
+  items: UnifiedFeedResponseItem[],
+  preloaded?: Map<number, FeedMediaItem[]> | null,
+): Promise<UnifiedFeedResponseItem[]> {
+  return attachAtprotoPostMedia(await attachMemoryPostMedia(items, preloaded))
+}
+
 /**
  * Reads the media of posts made in Memory before warnings are worked out, and marks those rows as having
  * media: their rows come from the posts table with no media flag, so a blur filter would otherwise miss them.
- * The media read is handed on to attachLocalPostMedia; null means it failed and is tried again there.
+ * The media read is handed on to attachPostMedia; null means it failed and is tried again there.
  */
 export async function markLocalRowsWithMedia<T extends UnifiedFeedRow>(
   rows: T[],
@@ -387,7 +423,7 @@ export type ModerationReadyRow<T extends UnifiedFeedRow = UnifiedFeedRow> = T & 
  * (sensitive, content warning, self-labels) and whether it has media. Rows from the candidates view carry no
  * media flag for Memory's own posts or for Bluesky posts, so a "hide sensitive media" setting would otherwise
  * miss them. One batched read per table for the whole set, run side by side; the local media read is handed
- * on (null when it failed) for attachLocalPostMedia.
+ * on (null when it failed) for attachPostMedia.
  */
 export async function prepareRowsForModeration<T extends UnifiedFeedRow>(
   rows: T[],
@@ -441,7 +477,7 @@ function filterViewerModeratedRows<T extends UnifiedFeedRow>(
 /**
  * The feed's moderation, whatever brought a row in (the candidate query, a repost, a followed reply's thread
  * anchor): the safety and media reads, then the labels (read by each post's CID, which the safety read fills in),
- * then the decisions. The local media read is handed on for attachLocalPostMedia.
+ * then the decisions. The local media read is handed on for attachPostMedia.
  */
 export async function moderateFeedRows(
   rows: UnifiedFeedRow[],
@@ -1352,7 +1388,7 @@ export async function feedPostsByUri(uris: readonly string[], user: any): Promis
     console.warn('[AT Bridge] Thread metrics unavailable for popular posts:', error)
     return new Map<string, ViewerThreadMetrics>()
   })
-  return withOriginCounts(await attachLocalPostMedia(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse), media))
+  return withOriginCounts(await attachPostMedia(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse), media))
 }
 
 /**
@@ -3080,7 +3116,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           console.warn('[AT Bridge] Thread metrics unavailable for feed response:', error)
         }
 
-        const finalOutput = await withOriginCounts(await attachLocalPostMedia(
+        const finalOutput = await withOriginCounts(await attachPostMedia(
           applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse),
           localMedia,
         ))
@@ -3165,7 +3201,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // The root's own safety and media; its labels are read with the first replies.
         const rootPrepared = rootRow ? await prepareRowsForModeration([rootRow as UnifiedFeedRow]) : null
         const preparedRoot: ModerationReadyRow | null = rootPrepared?.rows[0] ?? null
-        // Media of Memory's own replies, read with each batch, handed on to attachLocalPostMedia (null: read again there).
+        // Media of Memory's own replies, read with each batch, handed on to attachPostMedia (null: read again there).
         let replyMedia: Map<number, FeedMediaItem[]> | null = new Map()
 
         const visibleRows: ModerationReadyRow[] = []
@@ -3247,7 +3283,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // Opened directly, the root is never left out for a label: it stays reachable, behind a cover.
         if (preparedRoot && !moderationState?.labelIndex) await attachPageLabels([preparedRoot], moderationState)
         const visibleRoot = preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
-          ? (await withOriginCounts(await attachLocalPostMedia([
+          ? (await withOriginCounts(await attachPostMedia([
               mapFeedItemForResponse(flagRowsForViewer([preparedRoot], moderationState, 'view')[0]),
             ], rootPrepared.media)))[0]
           : null
@@ -3259,7 +3295,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const response: ThreadContextResponse = {
           rootUri: normalizedRootUri,
           root: visibleRoot,
-          items: await withOriginCounts(await attachLocalPostMedia(
+          items: await withOriginCounts(await attachPostMedia(
             flagRowsForViewer(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse),
             markedReplies.media,
           )),

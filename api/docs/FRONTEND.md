@@ -118,6 +118,7 @@ One feed mixes posts from both networks. Each item says where it came from, and 
 | `likeCount`, `repostCount`, `quoteCount` | Engagement counts |
 | `viewerHasLiked`, `viewerHasReposted` | Whether the signed-in user already did; use them for the button state |
 | `replyParentUri`, `replyRootUri` | Set when the post is a reply |
+| `hasMedia`, `media` | Whether the post has media, and what to show: `[{ type, url, poster?, alt?, width?, height?, blurhash? }]`, with `type` `image`, `gif`, `video` or `audio`. Bluesky videos (and GIFs kept as videos) are HLS playlists (`.m3u8`). Fediverse posts set `hasMedia` only: their attachments are not stored |
 | `contentSafety` | What the author said: `sensitive`, `contentWarning`, `selfLabels` (either network) |
 | `labels`, `authorLabels` | Labels from the viewer's labelers on the post and on its author: `{ src, val, labelerName?, name? }` |
 | `moderation` | What to do with the post: `action` `none` / `inform` (badge) / `blur-media` / `cover` (behind a warning) / `hide` (a post opened directly is covered instead), with `reasons` (`kind`, `label`, `labeler`, `severity`, `title`...), `adultLocked` / `noOverride` (the cover can't be opened; adult content is turned on on the Pod's website), `blurMedia` (media stays blurred under an opened cover) and `labelsUnavailable` (some labelers couldn't be read: show a quiet note) |
