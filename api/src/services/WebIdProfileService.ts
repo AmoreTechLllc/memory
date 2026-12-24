@@ -136,7 +136,9 @@ export async function resolveAtprotoIdentityFromWebId(
 export async function syncAtprotoIdentity(
   existingUser: SelectUsers,
   webIdUrl: string,
-  accessToken: string
+  accessToken: string,
+  // Asked only when the WebID profile names no DID: the account's own Pod, which keeps the identity binding.
+  fallback?: () => Promise<AtprotoIdentity | null>
 ): Promise<SelectUsers | null> {
   try {
     // Fast path: already linked.
@@ -144,7 +146,8 @@ export async function syncAtprotoIdentity(
       return existingUser
     }
 
-    const identity = await resolveAtprotoIdentityFromWebId(webIdUrl, accessToken)
+    const identity = (await resolveAtprotoIdentityFromWebId(webIdUrl, accessToken))
+      ?? (fallback ? checkedIdentity(await fallback().catch(() => null)) : null)
     if (!identity) return null
 
     // Write identity into users table.
@@ -188,6 +191,17 @@ export async function syncAtprotoIdentity(
     // DB errors, unexpected issues — non-fatal.
     console.error('[WebIdProfileService] syncAtprotoIdentity failed:', String(err))
     return null
+  }
+}
+
+/** An identity from elsewhere, kept only when its DID and handle are well formed. */
+export function checkedIdentity(value: { did?: unknown, handle?: unknown } | null | undefined): AtprotoIdentity | null {
+  const did = value?.did
+  if (typeof did !== 'string' || did.length > DID_MAX_LEN || !DID_RE.test(did)) return null
+  const handle = value?.handle
+  return {
+    did,
+    handle: typeof handle === 'string' && handle.length <= HANDLE_MAX_LEN && HANDLE_RE.test(handle) ? handle : null
   }
 }
 
@@ -331,6 +345,7 @@ const lastLinkAttempt = new Map<string, number>()
 export function linkAtprotoIdentityInBackground(
   user: { userId?: number | null, atprotoDid?: string | null, webId?: string | null, token?: string | null },
   now = Date.now(),
+  fallback?: () => Promise<AtprotoIdentity | null>,
 ): boolean {
   const userId = user.userId
   if (!userId || user.atprotoDid || !user.webId || !user.token) return false
@@ -344,7 +359,7 @@ export function linkAtprotoIdentityInBackground(
   void (async () => {
     const [dbUser] = await db.select().from(users).where(eq(users.id, userId)).limit(1)
     if (!dbUser || dbUser.atprotoDid) return
-    await syncAtprotoIdentity(dbUser, webId, token)
+    await syncAtprotoIdentity(dbUser, webId, token, fallback)
   })().catch(error => {
     console.warn('[WebIdProfileService] Background ATProto link failed:', String(error))
   })

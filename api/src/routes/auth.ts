@@ -19,6 +19,7 @@ import User from "../decorater/User"
 import { syncAtprotoIdentity } from '../services/WebIdProfileService'
 import { type ApiLocale, localeFromHeaders, translate } from "../i18n"
 import { toPublicUser } from "../services/PodTokenService"
+import { chatIdentity } from "../services/ProviderAccount"
 import { encryptToken } from "../services/TokenVault"
 import { apiError } from "../errors"
 
@@ -198,10 +199,14 @@ export async function currentSession({ headers, jwt, set }: any) {
   const session = await sessionFromHeaders(headers, jwt)
   const user = new User()
   if (session) await loadSessionUser(session, user)
-  const [dbUser] = user.userId ? await db.select().from(users).where(eq(users.id, user.userId)).limit(1) : []
+  let [dbUser] = user.userId ? await db.select().from(users).where(eq(users.id, user.userId)).limit(1) : []
   if (!dbUser) {
     set.status = 401
     return apiError('UNAUTHORIZED', translate(localeFromHeaders(headers), 'common.mustBeSignedIn'))
+  }
+  // A DID linked after sign-in: the WebID profile, or else the account's own Pod, says which it is.
+  if (!dbUser.atprotoDid && user.webId && user.token) {
+    dbUser = await syncAtprotoIdentity(dbUser, user.webId, user.token, () => chatIdentity(user)) ?? dbUser
   }
   set.headers['cache-control'] = 'no-store'
   return { user: toPublicUser(dbUser) }
