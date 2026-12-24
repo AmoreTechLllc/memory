@@ -14,7 +14,7 @@ import { HTTPError } from "ky"
 import { db } from "../db/client"
 import setupPlugin from "./setup"
 import { expiresAtOf, getTokenObject } from "../services/jwt"
-import { revokeSession, sessionFromHeaders } from "../services/session"
+import { loadSessionUser, revokeSession, sessionFromHeaders } from "../services/session"
 import User from "../decorater/User"
 import { syncAtprotoIdentity } from '../services/WebIdProfileService'
 import { type ApiLocale, localeFromHeaders, translate } from "../i18n"
@@ -192,11 +192,32 @@ async function logout({ headers, jwt, set }: any) {
 
 const logoutResponse = { 200: t.Object({ ok: t.Literal(true) }), ...sessionErrors }
 
+// The signed-in account as it stands now. A client keeps the user it got at sign-in, but the ATProto DID and
+// handle are often linked only after sign-up, so it reads this to pick them up without signing in again.
+export async function currentSession({ headers, jwt, set }: any) {
+  const session = await sessionFromHeaders(headers, jwt)
+  const user = new User()
+  if (session) await loadSessionUser(session, user)
+  const [dbUser] = user.userId ? await db.select().from(users).where(eq(users.id, user.userId)).limit(1) : []
+  if (!dbUser) {
+    set.status = 401
+    return apiError('UNAUTHORIZED', translate(localeFromHeaders(headers), 'common.mustBeSignedIn'))
+  }
+  set.headers['cache-control'] = 'no-store'
+  return { user: toPublicUser(dbUser) }
+}
+
+const sessionResponse = { 200: t.Object({ user: signinResponse.properties.user }), ...sessionErrors }
+
 export const logoutPlugin = new Elysia({ name: 'auth-logout' })
   .use(setupPlugin)
   .post('/logout', logout, {
     response: logoutResponse,
     detail: { description: 'Ends the current session: the token sent with the request stops working at once.' },
+  })
+  .get('/session', currentSession, {
+    response: sessionResponse,
+    detail: { description: 'The signed-in account as it stands now, so a client can pick up a DID linked after sign-in.' },
   })
   .get('/logout', logout, {
     response: logoutResponse,

@@ -151,6 +151,45 @@ async function linkedActor(did: string, sources: ProfileSources): Promise<{ uri:
   return null
 }
 
+const BRIDGY_AP_SUFFIX = '.ap.brid.gy'
+
+/**
+ * The fediverse account a Bridgy Fed copy on Bluesky stands for. Its handle is the bridge's
+ * (`<user>.<host>.ap.brid.gy`), its DID document names a PDS on the bridge's own hosts and links (alsoKnownAs) the
+ * original actor on that host, and the actor read from its own server has that id. Anything less finds nothing,
+ * so a copy is never mistaken for someone else.
+ */
+async function bridgedOriginal(did: string, handle: string, sources: ProfileSources): Promise<{ uri: string, actor: Json } | null> {
+  const lower = handle.replace(/^@/, '').toLowerCase()
+  if (!lower.endsWith(BRIDGY_AP_SUFFIX)) return null
+  const rest = lower.slice(0, -BRIDGY_AP_SUFFIX.length)
+  const dot = rest.indexOf('.')
+  if (dot < 1) return null
+  const host = rest.slice(dot + 1)
+  const doc = await sources.fetchJson(didDocumentUrl(did), 'application/json, application/did+ld+json')
+  if (!doc || str(doc.id) !== did) return null
+  const services = Array.isArray(doc.service) ? doc.service as Json[] : []
+  const onBridge = services.some((service) => {
+    const endpoint = str(service?.serviceEndpoint)
+    if (str(service?.id)?.endsWith('#atproto_pds') !== true || !endpoint) return false
+    try {
+      const pds = new URL(endpoint)
+      return pds.protocol === 'https:' && (pds.hostname === 'brid.gy' || pds.hostname.endsWith('.brid.gy'))
+    } catch {
+      return false
+    }
+  })
+  if (!onBridge) return null
+  for (const uri of list(doc.alsoKnownAs).filter(v => v.startsWith('https://')).slice(0, 3)) {
+    let sameHost = false
+    try { sameHost = new URL(uri).hostname.toLowerCase() === host } catch { /* not a URL */ }
+    if (!sameHost || !isPublicHttpUrl(uri)) continue
+    const actor = await sources.fetchJson(uri, ACTOR_ACCEPT)
+    if (actor && str(actor.id) === uri) return { uri, actor }
+  }
+  return null
+}
+
 async function webfinger(user: string, host: string, sources: ProfileSources): Promise<string | null> {
   const doc = await sources.fetchJson(
     `https://${host}/.well-known/webfinger?resource=${encodeURIComponent(`acct:${user}@${host}`)}`,
@@ -237,8 +276,13 @@ export async function publicProfile(rawId: string, sources: ProfileSources = SOU
     if (!view || !did || !isDid(did)) throw new AccountNotFound()
     const linked = await linkedActor(did, sources)
     const handle = `@${str(view.handle) ?? did}`
+    // A Bridgy Fed copy of a fediverse account: the profile is the original's, read from its own server, as one
+    // fediverse account (the copy isn't the person's own Bluesky identity), so following and Chat go to the original.
+    const original = linked ? null : await bridgedOriginal(did, str(view.handle) ?? '', sources)
     profile = linked
       ? { ...await fromActor(linked.uri, linked.actor, did, sources), alertsAllow: allowOf(view) }
+      : original
+      ? { ...await fromActor(original.uri, original.actor, null, sources), alertsAllow: 'followers' }
       : {
           id: did,
           protocol: 'atproto',
