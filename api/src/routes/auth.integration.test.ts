@@ -94,6 +94,42 @@ test.skipIf(!enabled)('sessions expire, logout ends only its own session, and th
   expect(revoked.every(row => row.expiresAt.getTime() > Date.now())).toBe(true)
 })
 
+test.skipIf(!enabled)('GET /session links the DID from the account\'s own Pod when the WebID profile names none', async () => {
+  const podDid = `did:plc:pod${run}`
+  let asked = 0
+  // A Pod whose WebID lists no DID, and whose Chat API says which identity the account has. Sign-in only takes
+  // the providers Memory knows, so it stands in for the local one.
+  const provider = Bun.serve({
+    port: 3000,
+    fetch: request => {
+      const url = new URL(request.url)
+      if (url.pathname === '/api/chat/identity') {
+        asked += 1
+        if (request.headers.get('authorization') !== 'Bearer pod-token') return new Response(null, { status: 401 })
+        return Response.json({ did: podDid, handle: `pod-${run}.example.com` })
+      }
+      return Response.json({ id: request.url, type: 'Person' })
+    },
+  })
+  const name = `podid-${run}`
+  try {
+    ActivityPod.signIn = async () => ({ token: 'pod-token', webId: `http://127.0.0.1:${provider.port}/${name}`, newUser: false })
+    const signin = await post('/signin', { username: name, password: 'secret-password', providerEndpoint: 'http://localhost:3000' })
+    expect(signin.status).toBe(200)
+    const { token } = await signin.json() as { token: string }
+    const current = await app.handle(new Request('http://localhost/session', { headers: { authorization: `Bearer ${token}` } }))
+    expect(current.status).toBe(200)
+    const body = await current.json() as { user: { atprotoDid: string | null, atprotoHandle: string | null } }
+    expect(body.user.atprotoDid).toBe(podDid)
+    expect(body.user.atprotoHandle).toBe(`pod-${run}.example.com`)
+    expect(asked).toBeGreaterThan(0)
+  } finally {
+    provider.stop(true)
+    await db.delete(atIdentities).where(eq(atIdentities.did, podDid))
+    await db.delete(users).where(eq(users.name, name))
+  }
+})
+
 test.skipIf(!enabled)('pod provider failures come back as clear client errors', async () => {
   const providerError = (status: number, message: string) => new HTTPError(
     Response.json({ message }, { status }),

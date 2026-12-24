@@ -4,6 +4,7 @@ import { db } from '../db/client'
 import { revokedSessions } from '../db/schema'
 import { hydrateUserPodToken } from './PodTokenService'
 import { linkAtprotoIdentityInBackground } from './WebIdProfileService'
+import { chatIdentity } from './ProviderAccount'
 import { isCurrentSessionToken, sessionTokenFromHeaders, type TokenObject } from './jwt'
 
 type JwtVerifier = { verify: (token?: string) => Promise<unknown> }
@@ -40,7 +41,7 @@ export async function loadSessionUser(session: TokenObject, user: User): Promise
   user.loadUser(JSON.parse(session.user))
   await hydrateUserPodToken(user)
   // The DID usually appears after sign-up; keep trying in the background until it is linked.
-  linkAtprotoIdentityInBackground(user)
+  linkAtprotoIdentityInBackground(user, undefined, () => chatIdentity(user))
 }
 
 // Signs the request's user in from its headers when it carries a valid session token.
