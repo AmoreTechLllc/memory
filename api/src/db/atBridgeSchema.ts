@@ -157,6 +157,8 @@ export const atPosts = table('at_posts', {
 }, t => [
   // A hashtag's posts.
   index('at_posts_hashtags_idx').using('gin', t.hashtags),
+  // The oldest first, for AtBridgeRetentionService.
+  index('at_posts_ingested_at_idx').on(t.ingestedAt),
   // A post's replies and quotes, for its counts. Hash: only looked up by equality, and an address can be longer than a btree entry.
   index('at_posts_reply_root_uri_idx').using('hash', t.replyRootUri),
   index('at_posts_reply_parent_uri_idx').using('hash', t.replyParentUri),
@@ -217,6 +219,7 @@ export const atRecords = table('at_records', {
   index('at_records_collection_created_at_idx').on(t.collection, t.createdAt),
   // One account's records, such as whom it follows.
   index('at_records_author_did_idx').using('hash', t.authorDid),
+  index('at_records_ingested_at_idx').on(t.ingestedAt),
 ])
 
 // ---------------------------------------------------------------------------
@@ -309,6 +312,7 @@ export const apRemotePosts = table('ap_remote_posts', {
   // A fediverse account's latest post: the name Memory shows for a reposter it has no cached profile for.
   index('ap_remote_posts_author_created_at_idx').on(t.authorWebId, t.createdAt),
   index('ap_remote_posts_hashtags_idx').using('gin', t.hashtags),
+  index('ap_remote_posts_ingested_at_idx').on(t.ingestedAt),
   index('ap_remote_posts_reply_root_uri_idx').using('hash', t.replyRootUri),
   index('ap_remote_posts_reply_parent_uri_idx').using('hash', t.replyParentUri),
   index('ap_remote_posts_quoted_post_uri_idx').using('hash', t.quotedPostUri),

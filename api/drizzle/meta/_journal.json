@@ -78,6 +78,13 @@
       "when": 1798143915974,
       "tag": "0010_block_marks",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798146183067,
+      "tag": "0011_remote_post_retention_indexes",
+      "breakpoints": true
     }
   ]
 }
