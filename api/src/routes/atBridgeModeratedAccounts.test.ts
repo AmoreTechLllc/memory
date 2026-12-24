@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { moderatedAccountOf, removeViewerModerationDecision } from './atBridge'
+import { createViewerModerationDecision, moderatedAccountOf, removeViewerModerationDecision } from './atBridge'
 
 describe('moderatedAccountOf', () => {
   test('reads a Pod block or mute entry', () => {
@@ -16,6 +16,7 @@ describe('moderatedAccountOf', () => {
       handle: null,
       avatar: null,
       settingsOnly: true,
+      private: false,
       createdAt: '2026-12-22T00:00:00Z',
     })
   })
@@ -61,5 +62,29 @@ describe('removeViewerModerationDecision', () => {
     expect(await removeViewerModerationDecision(user, 'block', `${endpoint}/data/blocks/1`)).toBe('forbidden')
     status = 404
     expect(await removeViewerModerationDecision(user, 'block', `${endpoint}/data/blocks/1`)).toBe('not-found')
+  })
+})
+
+describe('createViewerModerationDecision', () => {
+  const seen: Array<{ path: string; body: unknown }> = []
+  // A Pod from before private blocks: it doesn't know their path.
+  const pod = Bun.serve({
+    port: 0,
+    async fetch(request: Request) {
+      const path = new URL(request.url).pathname
+      seen.push({ path, body: await request.json() })
+      return new Response('{}', { status: path.endsWith('/blocks/private') ? 404 : 200 })
+    },
+  })
+  afterAll(() => pod.stop(true))
+  const user = { endpoint: `http://127.0.0.1:${pod.port}`, token: 'pod-token' }
+  const subject = { subjectCanonicalId: 'did:plc:abc', subjectProtocol: 'atproto' }
+
+  test('a private block is never sent where an older Pod would publish it', async () => {
+    seen.length = 0
+    await expect(createViewerModerationDecision(user, 'block', subject, true)).rejects.toMatchObject({ status: 404 })
+    expect(seen.map(call => call.path)).toEqual(['/api/dashboard/apps/moderation/blocks/private'])
+    await createViewerModerationDecision(user, 'block', subject)
+    expect(seen[1]).toEqual({ path: '/api/dashboard/apps/moderation/blocks', body: { data: subject } })
   })
 })
