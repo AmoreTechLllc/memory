@@ -58,7 +58,7 @@ import {
 } from '../utils/repostGroups'
 import type User from '../decorater/User'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
-import { createAtRecord, deleteAtRecord, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
+import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
 import { atprotoFeedMedia } from '../services/AtprotoMedia'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
@@ -2227,7 +2227,7 @@ type EngagementOutcome =
 // Adds or removes the user's repost or like. The claim is serialized in the database; the
 // Pod request runs outside any transaction, and its outcome is kept only if no newer attempt replaced it.
 async function changeEngagement(
-  kind: EngagementKind, user: User, target: string, desired: boolean,
+  kind: EngagementKind, user: User, target: string, desired: boolean, findOwnRecords?: FindOwnRecords,
 ): Promise<EngagementOutcome> {
   const config = ENGAGEMENT[kind]
   const actor = normalizeString(user.atprotoDid) ?? user.getWebId()
@@ -2241,7 +2241,7 @@ async function changeEngagement(
   const result = (active: boolean, state: Delivery['state']): EngagementOutcome => ({ result: { uri, active, state } })
 
   type Claim = EngagementOutcome | {
-    claimed: true, undoId: string | undefined, plannedId: string | undefined, now: Date
+    claimed: true, undoId: string | undefined, native: string[], plannedId: string | undefined, now: Date
   }
 
   // Serialize only the claim. No network request holds a database connection.
@@ -2259,15 +2259,22 @@ async function changeEngagement(
     const now = new Date()
     const plan = planRepost(row?.active ?? false, desired, previous, now.getTime())
     if (plan === 'busy') return { error: `${config.label} operation in progress` }
-    if (plan === 'unchanged' && (!row || owned)) {
+    // The user's own records of this post from another app, as far as the network has shown them here.
+    const native = atTarget && did && !desired
+      ? (await tx.select({ uri: atRecords.atUri }).from(atRecords).where(and(
+          eq(atRecords.authorDid, did), eq(atRecords.collection, atCollection), eq(atRecords.isActive, true),
+          sql`${atRecords.record} #>> '{subject,uri}' = ${target}`,
+        ))).flatMap(({ uri: own }) => ownRecordUri(own, did, atCollection) ?? [])
+      : []
+    if (plan === 'unchanged' && (!row || owned) && !native.length) {
       const state = previous?.state === 'pending' ? 'unknown' : previous?.state
       return result(desired, state ?? (atTarget || !row ? 'local_only' : 'unknown'))
     }
 
     const ownsRow = existing?.sourceAccountRef?.webId === user.getWebId()
-    const undoId = plan !== 'undo' || !ownsRow ? undefined
+    const undoId = (plan !== 'undo' || !ownsRow ? undefined
       : atTarget ? (did ? ownRecordUri(previous?.announceId, did, atCollection) : undefined)
-      : activityId(previous?.announceId, `${user.endpoint}/${user.userName}/outbox`, target)
+      : activityId(previous?.announceId, `${user.endpoint}/${user.userName}/outbox`, target)) ?? native[0]
     // The record key is chosen and saved before the request, so it can be deleted even if the reply is lost.
     const plannedId = plan === 'announce' && subject && did ? `at://${did}/${atCollection}/${newTid()}` : undefined
     const publish = plan === 'announce' ? !atTarget || !!plannedId : !!undoId
@@ -2286,7 +2293,7 @@ async function changeEngagement(
       atUri: uri, ...fields,
     }).onConflictDoUpdate({ target: atRecords.atUri, set: fields })
     if (!publish) return result(active, delivery.state)
-    return { claimed: true, undoId, plannedId, now }
+    return { claimed: true, undoId, native, plannedId, now }
   })
   if (!('claimed' in claim)) return claim
 
@@ -2295,7 +2302,10 @@ async function changeEngagement(
     // Bluesky: create or delete the user's own like/repost record through ActivityPods.
     try {
       if (claim.undoId) {
-        await deleteAtRecord(user, parseAtRecordUri(claim.undoId)!)
+        await deleteRecordsOfSubject(user, did!, atCollection, target, [claim.undoId, ...claim.native], findOwnRecords)
+        if (claim.native.length) {
+          await db.update(atRecords).set({ isActive: false, operation: 'delete' }).where(inArray(atRecords.atUri, claim.native))
+        }
         delivery = { state: 'undone', announceId: claim.undoId }
       } else {
         await createAtRecord(user, parseAtRecordUri(claim.plannedId)!, {
@@ -2332,8 +2342,8 @@ async function changeEngagement(
   return result(active, delivery.state)
 }
 
-export async function changeRepost(user: User, target: string, desired: boolean) {
-  const outcome = await changeEngagement('repost', user, target, desired)
+export async function changeRepost(user: User, target: string, desired: boolean, findOwnRecords?: FindOwnRecords) {
+  const outcome = await changeEngagement('repost', user, target, desired, findOwnRecords)
   if (!('result' in outcome)) return outcome
   const { uri, active, state } = outcome.result
   return {
@@ -2344,8 +2354,8 @@ export async function changeRepost(user: User, target: string, desired: boolean)
   }
 }
 
-export async function changeLike(user: User, target: string, desired: boolean) {
-  const outcome = await changeEngagement('like', user, target, desired)
+export async function changeLike(user: User, target: string, desired: boolean, findOwnRecords?: FindOwnRecords) {
+  const outcome = await changeEngagement('like', user, target, desired, findOwnRecords)
   if (!('result' in outcome)) return outcome
   const { uri, active, state } = outcome.result
   return {

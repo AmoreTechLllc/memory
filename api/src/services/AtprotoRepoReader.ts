@@ -109,3 +109,30 @@ export async function listOwnRecords(did: string, options: { collection?: string
   const cursor = typeof listed?.cursor === 'string' && listed.cursor && items.length ? listed.cursor : null
   return { pds, collections, collection, items, cursor }
 }
+
+const SUBJECT_SCAN_PAGES = 20
+
+/**
+ * The account's own like or repost records of one post, whichever app made them, as its repository has them now.
+ * Reads the newest 2,000 records of the collection.
+ */
+export async function ownRecordsOfSubject(did: string, collection: string, subjectUri: string,
+  fetchJson: JsonFetch = publicJson, cached?: (did: string) => Promise<unknown>): Promise<string[]> {
+  const pds = await resolvePds(did, fetchJson, cached)
+  const prefix = `at://${did}/${collection}/`
+  const uris: string[] = []
+  let cursor: string | null = null
+  for (let page = 0; page < SUBJECT_SCAN_PAGES; page += 1) {
+    const params: URLSearchParams = new URLSearchParams({ repo: did, collection, limit: '100' })
+    if (cursor) params.set('cursor', cursor)
+    const listed = await fetchJson(`${pds}/xrpc/com.atproto.repo.listRecords?${params}`) as { records?: unknown, cursor?: unknown }
+    if (!Array.isArray(listed?.records)) throw new AtprotoRepoError('UPSTREAM', 'The PDS did not list the records')
+    for (const record of listed.records) {
+      if (typeof record?.uri === 'string' && record.uri.startsWith(prefix) && record.value?.subject?.uri === subjectUri) uris.push(record.uri)
+    }
+    const next = typeof listed.cursor === 'string' && listed.records.length ? listed.cursor : null
+    if (!next || next === cursor) break
+    cursor = next
+  }
+  return uris
+}

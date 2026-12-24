@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { atPosts } from '../db/atBridgeSchema'
 import type User from '../decorater/User'
+import { ownRecordsOfSubject } from './AtprotoRepoReader'
 
 const TIMEOUT_MS = 10_000
 const TID_ALPHABET = '234567abcdefghijklmnopqrstuvwxyz'
@@ -80,9 +81,9 @@ export async function createAtRecord(user: User, target: AtRecordUri, record: Re
 }
 
 // Deletes the record. A record already gone (the repo's 404 RecordNotFound, passed on by the Pod)
-// counts as deleted; any other refusal, such as the Pod's 404 for an account with no ATProto
-// identity, is an error.
-export async function deleteAtRecord(user: User, target: AtRecordUri): Promise<void> {
+// counts as deleted, and answers false; any other refusal, such as the Pod's 404 for an account with
+// no ATProto identity, is an error.
+export async function deleteAtRecord(user: User, target: AtRecordUri): Promise<boolean> {
   try {
     await ky.post(recordsUrl(user, 'delete'), {
       headers: { Authorization: `Bearer ${user.token}` },
@@ -91,12 +92,50 @@ export async function deleteAtRecord(user: User, target: AtRecordUri): Promise<v
       retry: 0,
       redirect: 'error',
     })
+    return true
   } catch (error) {
-    if (error instanceof HTTPError && error.response.status === 404) {
-      const body = await error.response.clone().json().catch(() => null) as { error?: unknown } | null
-      if (body?.error === 'RecordNotFound') return
-    }
+    if (error instanceof HTTPError && error.response.status === 404 && await errorName(error) === 'RecordNotFound') return false
     throw error
+  }
+}
+
+async function errorName(error: HTTPError): Promise<unknown> {
+  return (await error.response.clone().json().catch(() => null) as { error?: unknown } | null)?.error
+}
+
+export type FindOwnRecords = (did: string, collection: string, subjectUri: string) => Promise<string[]>
+
+/**
+ * Ends the account's like or repost of a post by deleting its records: those known here (`uris`), or, when none of
+ * them is there any more, whatever the account's repository has. The PDS keeps one such record per post, so a like
+ * made since from another app has taken the place of the one made here.
+ */
+export async function deleteRecordsOfSubject(
+  user: User, did: string, collection: string, subjectUri: string, uris: string[], find: FindOwnRecords = ownRecordsOfSubject,
+): Promise<void> {
+  let found = false
+  let refused: unknown = null
+  for (const uri of new Set(uris)) {
+    try {
+      found = await deleteAtRecord(user, parseAtRecordUri(uri)!) || found
+    } catch (error) {
+      // The sidecar also answers 403 WriteNotAllowed for a like or repost that is no longer in the repository.
+      if (!(error instanceof HTTPError) || error.response.status !== 403 || await errorName(error) !== 'WriteNotAllowed') throw error
+      refused = error
+    }
+  }
+  if (found) return
+  let left: string[]
+  try {
+    left = await find(did, collection, subjectUri)
+  } catch (error) {
+    if (refused) throw refused
+    console.warn('[atprotoRecords] Could not look for other records of the post:', error instanceof Error ? error.message : error)
+    return
+  }
+  for (const uri of left) {
+    const target = parseAtRecordUri(uri)
+    if (target?.did === did && target.collection === collection) await deleteAtRecord(user, target)
   }
 }
 
