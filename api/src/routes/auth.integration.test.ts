@@ -73,11 +73,21 @@ test.skipIf(!enabled)('sessions expire, logout ends only its own session, and th
   }
   expect(linked).toBe(did)
   expect(await (await me(session.token)).json()).toEqual({ id: session.user.id, did })
+  // The client's copy of the user from sign-in still has no DID; GET /session gives the account as it is now.
+  const current = await app.handle(new Request('http://localhost/session', { headers: { authorization: `Bearer ${session.token}` } }))
+  expect(current.status).toBe(200)
+  expect(current.headers.get('cache-control')).toBe('no-store')
+  const body = await current.json() as { user: { id: number, atprotoDid: string | null } & Record<string, unknown> }
+  expect(body.user.id).toBe(session.user.id)
+  expect(body.user.atprotoDid).toBe(did)
+  expect(body.user).not.toHaveProperty('podToken')
+  expect((await app.handle(new Request('http://localhost/session'))).status).toBe(401)
 
   // A second session, then logging out the first: only the first stops working.
   const second = (await (await signIn()).json() as { token: string }).token
   expect((await post('/logout', {}, session.token)).status).toBe(200)
   expect((await me(session.token)).status).toBe(401)
+  expect((await app.handle(new Request('http://localhost/session', { headers: { authorization: `Bearer ${session.token}` } }))).status).toBe(401)
   expect((await post('/logout', {}, session.token)).status).toBe(401)
   expect((await me(second)).status).toBe(200)
   const revoked = await db.select().from(revokedSessions)
