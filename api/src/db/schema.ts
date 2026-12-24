@@ -77,6 +77,9 @@ export const posts = table('posts', {
   index('posts_wall_target_user_id_idx').on(t.wallTargetUserId),
   // An account's own posts by time: profile timelines and the admin overview's active-account count.
   index('posts_author_created_at_idx').on(t.authorId, t.createdAt),
+  index('posts_hashtags_idx').using('gin', t.hashtags),
+  index('posts_reply_root_uri_idx').using('hash', t.replyRootUri),
+  index('posts_reply_parent_uri_idx').using('hash', t.replyParentUri),
 ])
 
 export const mediaAttachments = table('media_attachments', {

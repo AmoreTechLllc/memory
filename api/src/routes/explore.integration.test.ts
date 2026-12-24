@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
-import { eq, inArray } from 'drizzle-orm'
+import { eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { onboardingPreferences, users } from '../db/schema'
 import { apRemotePosts, atPosts } from '../db/atBridgeSchema'
@@ -166,4 +166,18 @@ integration('Explore lists people without those the account blocks or mutes, and
   moderation = 404
   expect((await get('/explore/people?q=sh')).body.error.code).toBe('TRY_AGAIN')
   expect((await get('/explore/popular')).body.error.code).toBe('TRY_AGAIN')
+})
+
+integration('a filter on the candidates view uses the indexes of the tables behind it', async () => {
+  // With a table read in full made costly, a plan that still has one has no index it could use.
+  const plan = await db.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL enable_seqscan = off`)
+    const { rows } = await tx.execute(sql`EXPLAIN SELECT id FROM unified_feed_candidates_view
+      WHERE reply_root_uri IN ('https://a.example/1', 'https://a.example/2') OR reply_parent_uri IN ('https://a.example/1', 'https://a.example/2')`)
+    return (rows as Record<string, string>[]).map(row => row['QUERY PLAN']).join('\n')
+  })
+  for (const table of ['at_posts', 'ap_remote_posts', 'posts']) {
+    expect(plan).toContain(`${table}_reply_root_uri_idx`)
+    expect(plan).toContain(`${table}_reply_parent_uri_idx`)
+  }
 })
