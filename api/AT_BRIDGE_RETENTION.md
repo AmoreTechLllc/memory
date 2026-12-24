@@ -1,104 +1,46 @@
-# AT Bridge Retention
+# Retention of posts from other servers
 
-Memory's AT bridge stores two large local datasets:
+Memory keeps copies of what other servers send it, and by default never removes them:
 
-- `at_posts`: feed-friendly projected post rows used by the unified feed and thread hydration.
-- `at_records`: raw supported lexicon records used for record inspection and some live derivations such as followed-author resolution.
+- `ap_remote_posts`: fediverse posts, mostly from the relays.
+- `at_posts`: Bluesky posts as the feeds show them.
+- `at_records`: raw records: Bluesky posts, likes and follows, and boosts from the fediverse.
 
-## Retention policy
+`AtBridgeRetentionService` removes those older than a window, counted from when Memory received them. It is off unless
+`AT_BRIDGE_RETENTION_ENABLED=true`. Removing a copy never touches the post on its own server, but Memory can't bring it
+back unless that server sends it again.
 
-The cleanup policy is intentionally collection-aware.
+## What is always kept
 
-- Keep active follow records indefinitely:
-  - `app.bsky.graph.follow`
-  - `canonical.follow`
-- Delete inactive `at_records` after a shorter window.
-- Delete active non-follow `at_records` after a bounded window.
-- Delete old `at_posts` after a bounded window.
+- Posts and records of accounts here, by their WebID or linked DID.
+- Posts an account here bookmarked, liked, reposted, replied to or quoted, and the start of a thread they replied in.
+- Replies to and quotes of their posts, and the likes and reposts of them.
+- Active follow records (`app.bsky.graph.follow`, `canonical.follow`).
+- The empty row of a deleted fediverse post, which stops a late copy from bringing it back.
 
-Recommended starting values:
+Posts by accounts someone here **follows** are not kept past the window: ActivityPub follows live in each account's Pod,
+not in this database. A Following feed therefore reaches back only as far as the window.
 
-- `AT_BRIDGE_RETENTION_INACTIVE_RECORDS_DAYS=3`
-- `AT_BRIDGE_RETENTION_AT_RECORDS_DAYS=14`
-- `AT_BRIDGE_RETENTION_AT_POSTS_DAYS=30`
-- `AT_BRIDGE_RETENTION_BATCH_SIZE=5000`
-- `AT_BRIDGE_RETENTION_MAX_BATCHES_PER_RUN=8`
-- `AT_BRIDGE_RETENTION_INTERVAL_MINUTES=60`
+## Choosing the windows
+
+Set `AT_BRIDGE_RETENTION_ENABLED=true` and `AT_BRIDGE_RETENTION_DRY_RUN=true`. Nothing is removed. Every run logs what the
+configured windows would remove, and a report for each table: its rows and size, how many rows arrived in the last day,
+and how many a window of 1, 3, 7, 14 or 30 days would remove.
 
 ## Environment variables
 
-- `AT_BRIDGE_RETENTION_ENABLED`: enable the cleanup service. Default `false`.
-- `AT_BRIDGE_RETENTION_INTERVAL_MINUTES`: run interval in minutes. Default `60`.
-- `AT_BRIDGE_RETENTION_BATCH_SIZE`: max rows deleted per batch. Default `5000`.
-- `AT_BRIDGE_RETENTION_MAX_BATCHES_PER_RUN`: max batches per table per run. Default `8`.
-- `AT_BRIDGE_RETENTION_AT_POSTS_DAYS`: retention window for `at_posts`. Default `30`.
-- `AT_BRIDGE_RETENTION_AT_RECORDS_DAYS`: retention window for active non-follow `at_records`. Default `14`.
-- `AT_BRIDGE_RETENTION_INACTIVE_RECORDS_DAYS`: retention window for inactive `at_records`. Default `3`.
-- `AT_BRIDGE_RETENTION_DRY_RUN`: log what would be deleted without deleting. Default `false`.
+- `AT_BRIDGE_RETENTION_ENABLED`: run the service. Default `false`.
+- `AT_BRIDGE_RETENTION_DRY_RUN`: count and report, remove nothing. Default `false`.
+- `AT_BRIDGE_RETENTION_AP_POSTS_DAYS`: window for `ap_remote_posts`. Default `30`.
+- `AT_BRIDGE_RETENTION_AT_POSTS_DAYS`: window for `at_posts`. Default `30`.
+- `AT_BRIDGE_RETENTION_AT_RECORDS_DAYS`: window for active `at_records`, other than follows. Default `14`.
+- `AT_BRIDGE_RETENTION_INACTIVE_RECORDS_DAYS`: window for deleted `at_records`. Default `3`.
+- `AT_BRIDGE_RETENTION_STORY_RECORDS_HOURS`: window for stories. Default `48`.
+- `AT_BRIDGE_RETENTION_INTERVAL_MINUTES`: time between runs. Default `60`.
+- `AT_BRIDGE_RETENTION_BATCH_SIZE`: most rows removed by one statement. Default `5000`.
+- `AT_BRIDGE_RETENTION_MAX_BATCHES_PER_RUN`: most batches for each kind of row in a run. Default `8`.
 
-## Safe recovery SQL
+## Disk space
 
-For an already bloated local database, reclaim space in this order.
-
-1. Remove inactive raw records in batches:
-
-```sql
-WITH doomed AS (
-  SELECT ctid
-  FROM at_records
-  WHERE is_active = false
-    AND ingested_at < now() - interval '3 days'
-  LIMIT 5000
-)
-DELETE FROM at_records
-WHERE ctid IN (SELECT ctid FROM doomed);
-```
-
-2. Remove old active non-follow raw records in batches:
-
-```sql
-WITH doomed AS (
-  SELECT ctid
-  FROM at_records
-  WHERE is_active = true
-    AND ingested_at < now() - interval '14 days'
-    AND collection NOT IN ('app.bsky.graph.follow', 'canonical.follow')
-  LIMIT 5000
-)
-DELETE FROM at_records
-WHERE ctid IN (SELECT ctid FROM doomed);
-```
-
-3. Remove old projected AT posts in batches:
-
-```sql
-WITH doomed AS (
-  SELECT ctid
-  FROM at_posts
-  WHERE ingested_at < now() - interval '30 days'
-  LIMIT 5000
-)
-DELETE FROM at_posts
-WHERE ctid IN (SELECT ctid FROM doomed);
-```
-
-4. Refresh planner stats after batched deletes:
-
-```sql
-ANALYZE at_records;
-ANALYZE at_posts;
-```
-
-5. During a maintenance window, reclaim table file space:
-
-```sql
-VACUUM (VERBOSE, ANALYZE) at_records;
-VACUUM (VERBOSE, ANALYZE) at_posts;
-```
-
-6. Only after the database has headroom again, rerun thread graph migrations.
-
-## Notes
-
-- Do not blindly delete old follow records. Memory currently derives followed-author thread bumping from active follow records.
-- `VACUUM FULL` is intentionally not the default recommendation because it requires additional free space and stronger locking.
+Postgres reuses the space of removed rows, so the files stop growing but don't shrink. `VACUUM FULL` gives space back to
+the disk, but it locks the table and needs room for a second copy, so use it only in a maintenance window.
