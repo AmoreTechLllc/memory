@@ -69,6 +69,34 @@ export async function takeInTagPosts(tag: string): Promise<number> {
   }
 }
 
+export interface AuthorPostsListing {
+  /** Posts on their way to Memory, newest first. */
+  uris: string[]
+  /** How far back the listed stretch goes, without gaps. */
+  through: Date | null
+  /** The account has older posts than that. */
+  more: boolean
+}
+
+/**
+ * Has the sidecar list an account's newest posts where the account lives, or with `before` older ones to reach past
+ * that time, and take them in. Null when it can't. Nothing about who opened the profile is sent.
+ */
+export async function takeInAuthorPosts(account: { actorUri: string } | { did: string }, before?: string): Promise<AuthorPostsListing | null> {
+  try {
+    const answer = await discoveryRequest<Record<string, unknown>>('author-posts', { ...account, ...(before ? { before } : {}) }, 9000)
+    if (answer?.read !== true) return null
+    const through = typeof answer.through === 'string' ? new Date(answer.through) : null
+    return {
+      uris: Array.isArray(answer.uris) ? answer.uris.filter((uri): uri is string => typeof uri === 'string') : [],
+      through: through && !Number.isNaN(through.getTime()) ? through : null,
+      more: answer.more === true,
+    }
+  } catch {
+    return null
+  }
+}
+
 function httpsUrl(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 2048) return null
   try {

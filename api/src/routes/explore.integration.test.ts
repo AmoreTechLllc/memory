@@ -27,11 +27,25 @@ const remote = (id: string, tag: string, author: string) => ({
   hashtags: [tag], createdAt: new Date(),
 })
 
+const author = `https://a.example/users/${name}`
+const now = Date.now()
+const hoursAgo = (hours: number) => new Date(now - hours * 3_600_000)
+/** A post by the author whose profile is opened, as many hours old as its number. */
+const authored = (id: string) => ({ ...remote(id, 'none', name), authorWebId: author, createdAt: hoursAgo(Number(id.slice(1))) })
+
 const sidecar = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   async fetch(request) {
     const path = new URL(request.url).pathname
     sidecarCalls.push({ path, body: await request.json() })
+    if (path.endsWith('/author-posts')) {
+      const { actorUri, before } = sidecarCalls.at(-1)!.body
+      if (actorUri !== author) return Response.json({ uris: [], through: null, more: false, read: false })
+      const older = before && Date.parse(before) <= hoursAgo(2).getTime()
+      const ids = older ? ['a3'] : before ? [] : ['a1', 'a2']
+      setTimeout(async () => { if (ids.length) await db.insert(apRemotePosts).values(ids.map(authored)) }, 200)
+      return Response.json({ uris: ids.map(apPost), through: hoursAgo(older ? 3 : 2).toISOString(), more: !older, read: true })
+    }
     if (path.endsWith('/tag-posts')) {
       const { tag } = sidecarCalls.at(-1)!.body
       if (tag !== openedTag) return Response.json({ taken: 0 })
@@ -89,7 +103,7 @@ afterAll(async () => {
     else process.env[key] = value
   }
   if (!userId) return
-  await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [blockedPost, apPost('tides'), apPost('tidesong'), apPost('opened')]))
+  await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [blockedPost, apPost('tides'), apPost('tidesong'), apPost('opened'), ...['a1', 'a2', 'a3', 'a9'].map(apPost)]))
   await db.delete(atPosts).where(eq(atPosts.atUri, atPost))
   await db.delete(onboardingPreferences).where(eq(onboardingPreferences.userId, userId))
   await db.delete(users).where(eq(users.id, userId))
@@ -152,6 +166,20 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(opened.status).toBe(200)
   expect(opened.body.items.map((item: any) => item.objectUri)).toEqual([apPost('opened')])
   expect(sidecarCalls.at(-1)).toEqual({ path: '/internal/discovery/tag-posts', body: { tag: openedTag } })
+
+  // Opening a profile takes in the account's posts. One stored earlier isn't shown above a gap, only once the
+  // listing has reached it.
+  await db.insert(apRemotePosts).values(authored('a9'))
+  const page = (cursor: string, uri = author) => get(`/at/feed?${new URLSearchParams({ authorUri: uri, context: 'account', cursor, limit: '10' })}`)
+  const ids = (answer: any) => answer.body.items.map((item: any) => item.objectUri)
+  const newest = await page('start')
+  expect(ids(newest)).toEqual([apPost('a1'), apPost('a2')])
+  expect(newest.body.hasMore).toBe(true)
+  const older = await page(newest.body.nextCursor)
+  expect(ids(older)).toEqual([apPost('a3'), apPost('a9')])
+  expect(older.body).toMatchObject({ hasMore: false, nextCursor: null })
+  expect(sidecarCalls.at(-1)).toEqual({ path: '/internal/discovery/author-posts', body: { actorUri: author, before: hoursAgo(2).toISOString() } })
+  expect((await page('start', 'https://a.example/users/unreadable')).body).toEqual({ items: [], nextCursor: null, hasMore: false, originUnread: true })
 
   // A hashtag feed has the posts with that tag, on both networks, and not those with a longer one.
   const tagged = (await queryFeedCandidates({ fetchLimit: 200, hashtag: 'tides' })).map(row => row.atUri ?? row.objectUri)

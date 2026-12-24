@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { didDocumentUrl, isNsid, listOwnRecords, pdsFromDidDocument, resolvePds } from './AtprotoRepoReader'
+import { didDocumentUrl, isNsid, listOwnRecords, ownRecordsOfSubject, pdsFromDidDocument, resolvePds } from './AtprotoRepoReader'
 
 const did = 'did:plc:abcdefghijklmnopqrstuvwx'
 const doc = (endpoint: string, id = '#atproto_pds') => ({ service: [{ id, type: 'AtprotoPersonalDataServer', serviceEndpoint: endpoint }] })
@@ -73,5 +73,20 @@ describe('AtprotoRepoReader', () => {
     expect(isNsid('app.bsky.feed.post')).toBe(true)
     expect(isNsid('app.bsky')).toBe(false)
     expect(isNsid('app.bsky.feed.post/../x')).toBe(false)
+  })
+
+  test('finds every record of one post across pages, and only in the account\'s own collection', async () => {
+    const like = 'app.bsky.feed.like'
+    const post = 'at://did:plc:other/app.bsky.feed.post/3k1'
+    const record = (uri: string, subject: string) => ({ uri, cid: 'c', value: { subject: { uri: subject } } })
+    const fetchJson = async (url: string) => {
+      if (url.includes('plc.directory')) return doc('https://pds.example')
+      return url.includes('cursor=p2')
+        ? { records: [record(`at://${did}/${like}/b`, post)] }
+        : { records: [record(`at://${did}/${like}/a`, post), record(`at://${did}/${like}/x`, `${post}0`), record(`at://did:plc:evil/${like}/y`, post)], cursor: 'p2' }
+    }
+    expect(await ownRecordsOfSubject(did, like, post, fetchJson, noCache)).toEqual([`at://${did}/${like}/a`, `at://${did}/${like}/b`])
+    await expect(ownRecordsOfSubject(did, like, post, async url => url.includes('plc.directory') ? doc('https://pds.example') : {}, noCache))
+      .rejects.toMatchObject({ code: 'UPSTREAM' })
   })
 })

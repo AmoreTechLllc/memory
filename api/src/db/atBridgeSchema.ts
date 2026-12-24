@@ -19,7 +19,7 @@
  *   - No user credentials are stored in this schema.
  */
 
-import { index, text, serial, pgTable as table, timestamp, boolean, integer, varchar, jsonb, pgView } from 'drizzle-orm/pg-core'
+import { index, primaryKey, text, serial, pgTable as table, timestamp, boolean, integer, varchar, jsonb, pgView } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import { users } from './schema'
 
@@ -645,3 +645,16 @@ export const apObjectResolution = table('ap_object_resolution', {
   dueAt: timestamp('due_at', { withTimezone: true }).notNull().defaultNow(),
   lease: varchar('lease', { length: 36 }),
 }, row => [index('ap_object_resolution_due').on(row.dueAt)])
+
+/**
+ * Who a Memory account blocks, so that a blocked person who uses Memory too doesn't see the blocker either. The Pod
+ * keeps the block itself; the blocked account is stored only as a keyed hash (services/blockMarks.ts).
+ */
+export const blockMarks = table('block_marks', {
+  ownerWebId: varchar('owner_web_id', { length: 2048 }).notNull(),
+  ownerDid: varchar('owner_did', { length: 2048 }),
+  subjectHash: varchar('subject_hash', { length: 64 }).notNull(),
+}, row => [
+  primaryKey({ columns: [row.ownerWebId, row.subjectHash] }),
+  index('block_marks_subject').on(row.subjectHash),
+])

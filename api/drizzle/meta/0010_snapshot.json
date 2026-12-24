@@ -1,5 +1,5 @@
 {
-  "id": "17bdc525-b6b7-4ce2-b4e1-7a83a197aa16",
+  "id": "9fa2f647-1157-4f85-98d5-3e4434d66994",
   "prevId": "d5fe2033-54e2-40e8-8473-7585e8428158",
   "version": "7",
   "dialect": "postgresql",
@@ -1743,21 +1743,6 @@
           "method": "gin",
           "with": {}
         },
-        "ap_remote_posts_ingested_at_idx": {
-          "name": "ap_remote_posts_ingested_at_idx",
-          "columns": [
-            {
-              "expression": "ingested_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "ap_remote_posts_reply_root_uri_idx": {
           "name": "ap_remote_posts_reply_root_uri_idx",
           "columns": [
@@ -2184,21 +2169,6 @@
           "method": "gin",
           "with": {}
         },
-        "at_posts_ingested_at_idx": {
-          "name": "at_posts_ingested_at_idx",
-          "columns": [
-            {
-              "expression": "ingested_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "at_posts_reply_root_uri_idx": {
           "name": "at_posts_reply_root_uri_idx",
           "columns": [
@@ -2397,21 +2367,6 @@
           "concurrently": false,
           "method": "hash",
           "with": {}
-        },
-        "at_records_ingested_at_idx": {
-          "name": "at_records_ingested_at_idx",
-          "columns": [
-            {
-              "expression": "ingested_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {},
@@ -2425,6 +2380,61 @@
           ]
         }
       },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.block_marks": {
+      "name": "block_marks",
+      "schema": "",
+      "columns": {
+        "owner_web_id": {
+          "name": "owner_web_id",
+          "type": "varchar(2048)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_did": {
+          "name": "owner_did",
+          "type": "varchar(2048)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "subject_hash": {
+          "name": "subject_hash",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "block_marks_subject": {
+          "name": "block_marks_subject",
+          "columns": [
+            {
+              "expression": "subject_hash",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "block_marks_owner_web_id_subject_hash_pk": {
+          "name": "block_marks_owner_web_id_subject_hash_pk",
+          "columns": [
+            "owner_web_id",
+            "subject_hash"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false

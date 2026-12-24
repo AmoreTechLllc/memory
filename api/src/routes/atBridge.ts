@@ -19,10 +19,11 @@
  */
 
 import Elysia, { t } from 'elysia'
+import { blockersOf, markBlocks, type BlockOwner } from '../services/blockMarks'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { db } from '../db/client'
-import { posts } from '../db/schema'
+import { posts, users } from '../db/schema'
 import { atPosts, atIdentities, atFirehoseCursors, unifiedFeedView, atRecords, unifiedFeedCandidatesView, apRemotePosts, apActorCache } from '../db/atBridgeSchema'
 import { desc, eq, and, sql, ilike, or, gt, inArray, type SQL } from 'drizzle-orm'
 import { isPublicHttpUrl } from '../utils/urlGuards'
@@ -58,17 +59,18 @@ import {
 } from '../utils/repostGroups'
 import type User from '../decorater/User'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
-import { createAtRecord, deleteAtRecord, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
+import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
 import { atprotoFeedMedia } from '../services/AtprotoMedia'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listSubscriptionsOf, memberKeysOf } from '../services/moderationListMembers'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
-import { takeInTagPosts } from '../services/Discovery'
+import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
 import { FIRST_SCREEN } from '../services/Explore'
 import { attachOriginCounts } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
 import { podFollowedActorIds } from '../services/podFollowing'
+import { repoFollows } from '../services/repoFollowing'
 import { contentSafetyOf, type ContentSafety } from '../services/contentSafety'
 import { labelerDefinitionsCache, queryLabels, type LabelSubject } from '../services/labelLookup'
 import {
@@ -159,6 +161,8 @@ type FeedPageResponse = {
   items: UnifiedFeedResponseItem[]
   nextCursor: string | null
   hasMore: boolean
+  /** On a profile without posts to show: the account's own server didn't say what it posted. */
+  originUnread?: true
 }
 
 type TimelineMode = 'chronological' | 'balanced' | 'following'
@@ -524,6 +528,7 @@ const moderatedAccountResponse = t.Object({
   handle: t.Union([t.String(), t.Null()]),
   avatar: t.Union([t.String(), t.Null()]),
   settingsOnly: t.Boolean(),
+  private: t.Boolean(),
   createdAt: t.Union([t.String(), t.Null()]),
 })
 
@@ -685,19 +690,52 @@ async function hiddenSubjectsOf(entries: Array<Record<string, unknown>>, baseUrl
   return hiddenSubjectKeys
 }
 
+function viewerIdentity(user: { webId?: string | null; atprotoDid?: string | null }): BlockOwner {
+  const webId = typeof (user as { getWebId?: () => string }).getWebId === 'function'
+    ? (user as { getWebId: () => string }).getWebId()
+    : user.webId
+  return { webId: normalizeString(webId), did: normalizeString(user.atprotoDid) }
+}
+
 /**
- * The accounts the viewer blocks or mutes, for screens that list people. Null when the account has not given Memory
+ * The people who block the viewer, after noting whom the viewer blocks: a block hides both from each other. Without
+ * an answer from the database only the viewer's own blocks apply.
+ */
+async function applyBlocksBothWays(viewer: BlockOwner, blocks: Array<Record<string, unknown>> | null): Promise<Set<string>> {
+  const [blockers] = await Promise.all([
+    blockersOf(viewer).catch((error) => {
+      console.warn('[AT Bridge] could not read who blocks the viewer:', error instanceof Error ? error.message : error)
+      return new Set<string>()
+    }),
+    blocks && markBlocks(viewer, blocks).catch((error) => {
+      console.warn('[AT Bridge] could not note the viewer\'s blocks:', error instanceof Error ? error.message : error)
+    }),
+  ])
+  return blockers
+}
+
+/**
+ * The accounts the viewer blocks or mutes, and those that block the viewer, for screens that list people. Null when the account has not given Memory
  * moderation access on its Pod (the feeds then show everyone too); throws when the Pod did not answer.
  */
-export async function resolveHiddenSubjects(user: { endpoint?: string | null; token?: string | null }): Promise<Set<string> | null> {
+export async function resolveHiddenSubjects(
+  user: { endpoint?: string | null; token?: string | null; webId?: string | null; atprotoDid?: string | null },
+): Promise<Set<string> | null> {
   const baseUrl = getUserDashboardBaseUrl(user)
   const accessToken = normalizeString(user.token)
   if (!baseUrl || !accessToken) return null
   try {
     const [blocks, mutes] = await Promise.all([fetchViewerDashboardList(user, 'blocks'), fetchViewerDashboardList(user, 'mutes')])
-    return await hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken)
+    const [hidden, blockers] = await Promise.all([
+      hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken),
+      applyBlocksBothWays(viewerIdentity(user), blocks),
+    ])
+    return new Set([...hidden, ...blockers])
   } catch (error) {
-    if (error instanceof ViewerModerationLookupError && error.status === 403) return null
+    if (error instanceof ViewerModerationLookupError && error.status === 403) {
+      const blockers = await applyBlocksBothWays(viewerIdentity(user), null)
+      return blockers.size ? blockers : null
+    }
     throw error
   }
 }
@@ -721,7 +759,12 @@ async function resolveViewerModerationState(
     viewerLabelSettings(user).catch(() => null),
   ])
 
-  const hiddenSubjectKeys = await hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken)
+  const viewer = viewerIdentity(user)
+  const [hidden, blockers] = await Promise.all([
+    hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken),
+    applyBlocksBothWays(viewer, blocks),
+  ])
+  const hiddenSubjectKeys = new Set([...hidden, ...blockers])
 
   // A Pod without the labels route (or one that didn't answer in time): the older sensitive-media preference.
   const sensitiveMediaAction = labelSettings
@@ -732,10 +775,7 @@ async function resolveViewerModerationState(
       )
 
   const viewerKeys = new Set<string>()
-  const webId = typeof (user as { getWebId?: () => string }).getWebId === 'function'
-    ? (user as { getWebId: () => string }).getWebId()
-    : user.webId
-  for (const id of [webId, user.atprotoDid]) {
+  for (const id of [viewer.webId, viewer.did]) {
     const key = normalizeModerationSubjectKey(id)
     if (key) viewerKeys.add(key)
   }
@@ -1736,10 +1776,17 @@ function deriveModerationSubject(body: {
   }
 }
 
-async function createViewerModerationDecision(
+class ViewerModerationCreateError extends Error {
+  constructor(action: ViewerModerationAction, readonly status: number) {
+    super(`Viewer moderation create failed (${action}): ${status}`)
+  }
+}
+
+export async function createViewerModerationDecision(
   user: { endpoint?: string | null; token?: string | null },
   action: ViewerModerationAction,
   subject: { subjectCanonicalId: string; subjectProtocol: string },
+  isPrivate = false,
 ): Promise<void> {
   const baseUrl = getUserDashboardBaseUrl(user)
   const accessToken = normalizeString(user.token)
@@ -1748,7 +1795,10 @@ async function createViewerModerationDecision(
   }
 
   const container = action === 'block' ? 'blocks' : 'mutes'
-  const response = await fetchWithBackoff(`${baseUrl}/api/dashboard/apps/moderation/${container}`, {
+  // A private block has a path of its own, which a Pod without private blocks answers with 404: it must never end up
+  // published because the Pod didn't know the difference.
+  const path = isPrivate && action === 'block' ? `${container}/private` : container
+  const response = await fetchWithBackoff(`${baseUrl}/api/dashboard/apps/moderation/${path}`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -1759,7 +1809,7 @@ async function createViewerModerationDecision(
   })
 
   if (!response.ok) {
-    throw new Error(`Viewer moderation create failed (${action}): ${response.status}`)
+    throw new ViewerModerationCreateError(action, response.status)
   }
 }
 
@@ -1772,6 +1822,7 @@ type ModeratedAccount = {
   avatar: string | null
   /** Made by an app without the block right: recorded in Settings, not federated. */
   settingsOnly: boolean
+  private: boolean
   createdAt: string | null
 }
 
@@ -1787,6 +1838,7 @@ export function moderatedAccountOf(entry: Record<string, unknown>): ModeratedAcc
     handle: null,
     avatar: null,
     settingsOnly: normalizeString(entry.enforcement) === 'settings-only',
+    private: normalizeString(entry.enforcement) === 'private',
     createdAt: normalizeString(entry.createdAt),
   }
 }
@@ -1796,12 +1848,14 @@ export function moderatedAccountOf(entry: Record<string, unknown>): ModeratedAcc
  * Settings shows here, named from what Memory already has.
  */
 async function listViewerModeratedAccounts(
-  user: { endpoint?: string | null; token?: string | null },
+  user: { endpoint?: string | null; token?: string | null; webId?: string | null; atprotoDid?: string | null },
 ): Promise<{ blocks: ModeratedAccount[]; mutes: ModeratedAccount[] }> {
   const [blockEntries, muteEntries] = await Promise.all([
     fetchViewerDashboardList(user, 'blocks'),
     fetchViewerDashboardList(user, 'mutes'),
   ])
+  // Read again after a block or unblock here, so the other person's feeds follow at once.
+  await applyBlocksBothWays(viewerIdentity(user), blockEntries)
   // A muted or blocked list is shown with the lists, not as an account.
   const accountsOnly = (entries: Array<Record<string, unknown>>) =>
     entries.filter(entry => !LIST_PROTOCOLS.has(normalizeString(entry.subjectProtocol) ?? ''))
@@ -1823,6 +1877,8 @@ async function listViewerModeratedAccounts(
   return { blocks, mutes }
 }
 
+const PRIVATE_BLOCKS_UNSUPPORTED = 'Your Pod can\'t keep a block private yet. Nothing was blocked.'
+
 // Moderation lists: the viewer's own named lists and the lists they mute or block, kept on their Pod
 // (services/moderation-lists in the Pod provider). Memory passes the calls on, as the app the owner approved.
 const LIST_ID = /^[A-Za-z0-9._~-]{1,128}$/
@@ -1832,7 +1888,7 @@ type PodListCall = { ok: true; data: unknown } | { ok: false; status: number; me
 export async function callViewerModerationLists(
   user: { endpoint?: string | null; token?: string | null },
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
-  path: '' | '/members' | '/subscriptions' | `/${string}` | `/${string}/members`,
+  path: '' | '/members' | '/subscriptions' | '/subscriptions/private' | `/${string}` | `/${string}/members`,
   options: { query?: Record<string, string>; body?: Record<string, unknown> } = {},
 ): Promise<PodListCall> {
   const baseUrl = getUserDashboardBaseUrl(user)
@@ -2224,7 +2280,7 @@ type EngagementOutcome =
 // Adds or removes the user's repost or like. The claim is serialized in the database; the
 // Pod request runs outside any transaction, and its outcome is kept only if no newer attempt replaced it.
 async function changeEngagement(
-  kind: EngagementKind, user: User, target: string, desired: boolean,
+  kind: EngagementKind, user: User, target: string, desired: boolean, findOwnRecords?: FindOwnRecords,
 ): Promise<EngagementOutcome> {
   const config = ENGAGEMENT[kind]
   const actor = normalizeString(user.atprotoDid) ?? user.getWebId()
@@ -2238,7 +2294,7 @@ async function changeEngagement(
   const result = (active: boolean, state: Delivery['state']): EngagementOutcome => ({ result: { uri, active, state } })
 
   type Claim = EngagementOutcome | {
-    claimed: true, undoId: string | undefined, plannedId: string | undefined, now: Date
+    claimed: true, undoId: string | undefined, native: string[], plannedId: string | undefined, now: Date
   }
 
   // Serialize only the claim. No network request holds a database connection.
@@ -2256,15 +2312,22 @@ async function changeEngagement(
     const now = new Date()
     const plan = planRepost(row?.active ?? false, desired, previous, now.getTime())
     if (plan === 'busy') return { error: `${config.label} operation in progress` }
-    if (plan === 'unchanged' && (!row || owned)) {
+    // The user's own records of this post from another app, as far as the network has shown them here.
+    const native = atTarget && did && !desired
+      ? (await tx.select({ uri: atRecords.atUri }).from(atRecords).where(and(
+          eq(atRecords.authorDid, did), eq(atRecords.collection, atCollection), eq(atRecords.isActive, true),
+          sql`${atRecords.record} #>> '{subject,uri}' = ${target}`,
+        ))).flatMap(({ uri: own }) => ownRecordUri(own, did, atCollection) ?? [])
+      : []
+    if (plan === 'unchanged' && (!row || owned) && !native.length) {
       const state = previous?.state === 'pending' ? 'unknown' : previous?.state
       return result(desired, state ?? (atTarget || !row ? 'local_only' : 'unknown'))
     }
 
     const ownsRow = existing?.sourceAccountRef?.webId === user.getWebId()
-    const undoId = plan !== 'undo' || !ownsRow ? undefined
+    const undoId = (plan !== 'undo' || !ownsRow ? undefined
       : atTarget ? (did ? ownRecordUri(previous?.announceId, did, atCollection) : undefined)
-      : activityId(previous?.announceId, `${user.endpoint}/${user.userName}/outbox`, target)
+      : activityId(previous?.announceId, `${user.endpoint}/${user.userName}/outbox`, target)) ?? native[0]
     // The record key is chosen and saved before the request, so it can be deleted even if the reply is lost.
     const plannedId = plan === 'announce' && subject && did ? `at://${did}/${atCollection}/${newTid()}` : undefined
     const publish = plan === 'announce' ? !atTarget || !!plannedId : !!undoId
@@ -2283,7 +2346,7 @@ async function changeEngagement(
       atUri: uri, ...fields,
     }).onConflictDoUpdate({ target: atRecords.atUri, set: fields })
     if (!publish) return result(active, delivery.state)
-    return { claimed: true, undoId, plannedId, now }
+    return { claimed: true, undoId, native, plannedId, now }
   })
   if (!('claimed' in claim)) return claim
 
@@ -2292,7 +2355,10 @@ async function changeEngagement(
     // Bluesky: create or delete the user's own like/repost record through ActivityPods.
     try {
       if (claim.undoId) {
-        await deleteAtRecord(user, parseAtRecordUri(claim.undoId)!)
+        await deleteRecordsOfSubject(user, did!, atCollection, target, [claim.undoId, ...claim.native], findOwnRecords)
+        if (claim.native.length) {
+          await db.update(atRecords).set({ isActive: false, operation: 'delete' }).where(inArray(atRecords.atUri, claim.native))
+        }
         delivery = { state: 'undone', announceId: claim.undoId }
       } else {
         await createAtRecord(user, parseAtRecordUri(claim.plannedId)!, {
@@ -2329,8 +2395,8 @@ async function changeEngagement(
   return result(active, delivery.state)
 }
 
-export async function changeRepost(user: User, target: string, desired: boolean) {
-  const outcome = await changeEngagement('repost', user, target, desired)
+export async function changeRepost(user: User, target: string, desired: boolean, findOwnRecords?: FindOwnRecords) {
+  const outcome = await changeEngagement('repost', user, target, desired, findOwnRecords)
   if (!('result' in outcome)) return outcome
   const { uri, active, state } = outcome.result
   return {
@@ -2341,8 +2407,8 @@ export async function changeRepost(user: User, target: string, desired: boolean)
   }
 }
 
-export async function changeLike(user: User, target: string, desired: boolean) {
-  const outcome = await changeEngagement('like', user, target, desired)
+export async function changeLike(user: User, target: string, desired: boolean, findOwnRecords?: FindOwnRecords) {
+  const outcome = await changeEngagement('like', user, target, desired, findOwnRecords)
   if (!('result' in outcome)) return outcome
   const { uri, active, state } = outcome.result
   return {
@@ -2568,6 +2634,8 @@ export async function resolveFollowedAuthorIds(user: { atprotoDid?: string | nul
   const currentUserIdList = [...currentUserIds]
   // ActivityPub follows live in the account's Pod `following` collection, whichever app made them.
   const podFollowed = podFollowedActorIds(user)
+  // Bluesky follows live in the account's own repository, whichever app made them.
+  const repoFollowed = user.atprotoDid ? repoFollows(user.atprotoDid) : new Map<string, string[]>()
 
   const followRecords = await db
     .select({
@@ -2580,15 +2648,12 @@ export async function resolveFollowedAuthorIds(user: { atprotoDid?: string | nul
       and(
         eq(atRecords.isActive, true),
         inArray(atRecords.authorDid, currentUserIdList),
-        or(
-          eq(atRecords.collection, 'app.bsky.graph.follow'),
-          eq(atRecords.collection, 'canonical.follow'),
-        ),
+        eq(atRecords.collection, 'canonical.follow'),
       ),
     )
     .limit(5000)
 
-  const followed = new Set<string>(await podFollowed)
+  const followed = new Set<string>([...await podFollowed, ...(await repoFollowed).keys()])
   for (const row of followRecords) {
     const authorIds = new Set<string>([row.authorDid, ...extractFollowAuthorIds(row.record)])
     const isCurrentUsersFollow = [...authorIds].some(id => currentUserIds.has(id))
@@ -2678,6 +2743,46 @@ function preferDifferentAuthor(
 function takeDifferentAuthor(items: UnifiedFeedRow[], lastAuthor: string): UnifiedFeedRow | undefined {
   const index = items.findIndex(item => item.authorWebId !== lastAuthor)
   return index === -1 ? undefined : items.splice(index, 1)[0]
+}
+
+/**
+ * A page of one account's posts. Memory only has those somebody here had a use for, so the sidecar lists them where
+ * the account lives and takes in what is missing; the page waits for those for a few seconds. While the account has
+ * more, nothing older than the listed stretch is shown: a post stored earlier would hide the gap above it for good.
+ */
+async function readAuthorRows(options: {
+  uri?: string
+  did?: string
+  cursor: FeedCursorPayload | null
+  read: () => Promise<UnifiedFeedRow[]>
+}): Promise<{ rows: UnifiedFeedRow[], more: boolean, unread: boolean }> {
+  const { uri, did, cursor, read } = options
+  // Posts made here are all here.
+  const [local] = uri ? await db.select({ id: users.id }).from(users).where(eq(users.webId, uri)).limit(1) : []
+  if (local) return { rows: await read(), more: false, unread: false }
+  let before = cursor?.createdAt
+  // An account on both networks has the same posts on each: its fediverse side, or the other when that can't be read.
+  const list = async () => (uri ? await takeInAuthorPosts({ actorUri: uri }, before) : null)
+    ?? (did ? await takeInAuthorPosts({ did }, before) : null)
+  for (let asked = 1; ; asked++) {
+    const listing = await list()
+    if (!listing) return { rows: await read(), more: false, unread: true }
+    const started = Date.now()
+    let rows = await read()
+    for (;;) {
+      const here = new Set(rows.flatMap(row => [row.atUri, row.objectUri]))
+      const missing = listing.uris.filter(post => !here.has(post)).length
+      const waited = Date.now() - started
+      if (!missing || waited > (rows.length < FIRST_SCREEN ? 6000 : 1500)) break
+      await Bun.sleep(250)
+      rows = await read()
+    }
+    const { more, through } = listing
+    if (more && through) rows = rows.filter(row => row.createdAt instanceof Date && row.createdAt >= through)
+    if (cursor ? rows.some(row => isBeforeFeedCursor(row, cursor)) : rows.length) return { rows, more, unread: false }
+    if (!more || !through || asked === 3) return { rows, more: false, unread: false }
+    before = through.toISOString()
+  }
 }
 
 // Newest first, ties by id: the order a feed cursor compares with (isBeforeFeedCursor).
@@ -3010,7 +3115,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           followedAuthorIds: followedIds ? [...followedIds] : undefined,
           keysetCursor,
         }))
-        let candidateRows = await readCandidates()
+        const profile = authorIds.length && useCursorPaging
+          ? await readAuthorRows({ uri: authorUri, did: authorDid, cursor: keysetCursor, read: readCandidates })
+          : null
+        let candidateRows = profile?.rows ?? await readCandidates()
         // Someone opened a hashtag Memory has little or nothing of: the sidecar takes recent posts in from both networks.
         const openedTag = filterContext === 'search' && startsCursorPaging && !authorIds.length && hashtag ? normalizeHashtag(hashtag)?.slice(1) : null
         if (openedTag && candidateRows.length < limit) {
@@ -3096,7 +3204,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             ? cursorScopedResults.slice(offset, offset + limit)
             : buildBalancedFeed(cursorScopedResults, limit, offset, normalizedApWeight, normalizedAtWeight)
 
-        const hasMore = useCursorPaging ? rawPage.length > limit : false
+        const hasMore = useCursorPaging ? rawPage.length > limit || profile?.more === true : false
         const pageRows = useCursorPaging ? rawPage.slice(0, limit) : rawPage
         const output = useCursorPaging && !keepsOrder
           ? buildBalancedFeed(pageRows, pageRows.length, 0, normalizedApWeight, normalizedAtWeight)
@@ -3139,6 +3247,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             items: finalOutput,
             nextCursor,
             hasMore: hasMore && nextCursor !== null,
+            ...(profile?.unread && !finalOutput.length ? { originUnread: true as const } : {}),
           }
           return paged
         }
@@ -3159,7 +3268,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'with `limit` and `offset`, the response is a plain array; with `cursor=start` for the first page, ' +
           'the response is `{ items, nextCursor, hasMore }` and each next page passes `nextCursor` back as `cursor`. ' +
           'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
-          'With `authorUri` and/or `authorDid` it is one account\'s posts that Memory has, newest first (a profile).'
+          'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show.'
       },
       ...signedIn,
     },
@@ -3495,7 +3604,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       }
 
       try {
-        await createViewerModerationDecision(user, body.action, subject)
+        await createViewerModerationDecision(user, body.action, subject, body.private === true)
         return {
           ok: true,
           action: body.action,
@@ -3503,6 +3612,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           subjectProtocol: subject.subjectProtocol,
         }
       } catch (err) {
+        if (body.private && err instanceof ViewerModerationCreateError) {
+          if (err.status === 404) return status(409, PRIVATE_BLOCKS_UNSUPPORTED)
+          if (err.status === 403) return status(403, 'Your Pod has not let Memory manage blocks yet')
+        }
         console.error('[AT Bridge] Failed to create viewer moderation decision:', err)
         return status(502, 'Failed to create viewer moderation decision')
       }
@@ -3513,8 +3626,13 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         source: t.Union([t.Literal('activitypods'), t.Literal('atproto')]),
         authorWebId: t.String({ minLength: 1, maxLength: 2048 }),
         atUri: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 3072 }), t.Null()])),
+        private: t.Optional(t.Boolean()),
       }),
-      detail: { description: 'Create a viewer-specific block or mute for a feed author' },
+      detail: {
+        description:
+          'Create a viewer-specific block or mute for a feed author. With `private`, a block is kept on the viewer\'s Pod and ' +
+          'enforced there and in Memory, and published on neither network: 409 when the Pod can\'t do that yet.',
+      },
       ...signedIn,
       response: {
         200: t.Object({
@@ -3524,6 +3642,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           subjectProtocol: t.String(),
         }),
         400: t.String(),
+        403: t.String(),
+        409: t.String(),
         502: t.String(),
       },
     },
@@ -3950,9 +4070,14 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
     '/moderation/lists/subscriptions',
     async ({ body, user, set }) => {
       try {
-        const outcome = await callViewerModerationLists(user, body.remove ? 'DELETE' : 'POST', '/subscriptions', {
+        const isPrivate = body.private === true && body.as === 'block' && !body.remove
+        const outcome = await callViewerModerationLists(user, body.remove ? 'DELETE' : 'POST', isPrivate ? '/subscriptions/private' : '/subscriptions', {
           body: { list: body.list, as: body.as },
         })
+        if (!outcome.ok && isPrivate && outcome.status === 404) {
+          set.status = 409
+          return PRIVATE_BLOCKS_UNSUPPORTED
+        }
         if (!outcome.ok) {
           set.status = outcome.status
           return outcome.message
@@ -3969,8 +4094,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         list: t.String({ minLength: 1, maxLength: 3072 }),
         as: t.Union([t.Literal('mute'), t.Literal('block')]),
         remove: t.Optional(t.Boolean()),
+        private: t.Optional(t.Boolean()),
       }),
-      detail: { description: 'Mute or block a moderation list (Bluesky or fediverse), or with remove, stop' },
+      detail: {
+        description: 'Mute or block a moderation list (Bluesky or fediverse), or with remove, stop. With private, a block is not published',
+      },
       ...signedIn,
     },
   )
