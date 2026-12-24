@@ -52,6 +52,7 @@ export const APP_CONTEXT = [
     // context) with the live one, and an untyped date never compacts to the same value, so every status
     // check reported an upgrade.
     'dc:modified': { '@type': 'xsd:dateTime' },
+    'interop:applicationThumbnail': { '@type': '@id' },
     'interop:hasAccessNeedGroup': { '@type': '@id' },
     'interop:hasAccessNeed': { '@type': '@id' },
     'interop:registeredShapeTree': { '@type': '@id' },
@@ -62,7 +63,7 @@ export const APP_CONTEXT = [
     'apods:hasSpecialRights': { '@type': '@id' },
   },
 ]
-// Bump whenever the application document changes, so Pods offer the upgrade.
+// Not for a new name, picture or address: those need no approval, and the Pod's Apps page reads them live.
 // The Pod compares this date with its stored copy of the app to know when the person must approve new access.
 // Change it whenever the access needs or special rights change: APP_MODIFIED_FOR_ACCESS_NEEDS records the
 // ACCESS_NEEDS_VERSION it was set for, and a test fails when the two drift apart.
@@ -486,25 +487,39 @@ export async function ensureMemoryInboxWebhook(user: SelectUsers, token: string)
   }
 }
 
+/** How the app introduces itself on the Pod's Apps and approval pages. Memory unless the deployment names it. */
+function getAppProfile(env: NodeJS.ProcessEnv = process.env) {
+  const setting = (name: string) => env[name]?.trim() || null
+  return {
+    name: setting('APP_NAME') ?? 'Memory',
+    description: setting('APP_DESCRIPTION') ?? 'Memory watches your ActivityPods inbox and surfaces notifications in the app.',
+    logoUrl: setting('APP_LOGO_URL'),
+    launchUrl: setting('APP_LAUNCH_URL'),
+  }
+}
+
 export function getMemoryApplicationDocument() {
+  const app = getAppProfile()
   const appUri = getMemoryAppUri()
-  // The application URI is also Memory's Solid-OIDC client_id (see oidcClientDocument.ts).
-  const clientId = appUri
 
   return {
     '@context': APP_CONTEXT,
     id: appUri,
     type: ['as:Application', 'interop:Application'],
-    name: 'Memory',
-    summary: 'Memory watches your ActivityPods inbox and surfaces notifications in the app.',
+    name: app.name,
+    summary: app.description,
     'dc:modified': APP_MODIFIED_AT,
-    'interop:applicationName': 'Memory',
-    'interop:applicationDescription': 'Memory watches your ActivityPods inbox and surfaces notifications in the app.',
+    'interop:applicationName': app.name,
+    'interop:applicationDescription': app.description,
     'interop:applicationAuthor': 'Memory',
+    ...(app.logoUrl ? { 'interop:applicationThumbnail': app.logoUrl } : {}),
     'interop:hasAuthorizationCallbackEndpoint': getAuthorizationCallbackEndpoint(),
     'interop:hasAccessNeedGroup': getRequiredAccessNeedGroupUri(),
-    'oidc:client_name': 'Memory',
-    'oidc:client_uri': clientId,
+    'oidc:client_name': app.name,
+    // The app's home page, which the Pod's Apps page opens. Not the client_id: that is the application URI itself.
+    'oidc:client_uri': getFrontendUrl(),
+    // Where the Pod sends someone who opens the app from there, to start a sign-in (OpenID Connect Core, section 4).
+    ...(app.launchUrl ? { 'oidc:initiate_login_uri': app.launchUrl } : {}),
     // Every Memory frontend (FRONTEND_URL plus FRONTEND_URLS), matching the Solid-OIDC client document.
     'oidc:redirect_uris': getFrontendOrigins().map(origin => `${origin}/auth/callback`),
     'oidc:post_logout_redirect_uris': getFrontendOrigins(),

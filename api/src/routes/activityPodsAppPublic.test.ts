@@ -37,8 +37,33 @@ describe('ActivityPods application routes', () => {
     const callback = String(body['interop:hasAuthorizationCallbackEndpoint'])
 
     expect(body.id).toBe(`${API_URL}/activitypods/app`)
-    expect(body['oidc:client_uri']).toBe(`${API_URL}/activitypods/app`)
+    // The Pod's Apps page opens client_uri, so it is the frontend and never this JSON document.
+    expect(body['oidc:client_uri']).toBe(FRONTEND_URL)
+    expect(body['interop:applicationName']).toBe('Memory')
+    expect(body['interop:applicationThumbnail']).toBeUndefined()
+    expect(body['oidc:initiate_login_uri']).toBeUndefined()
     expect(new URL(callback).origin).toBe(new URL(API_URL).origin)
+  })
+
+  it('introduces itself as the deployment names it', async () => {
+    const settings = {
+      APP_NAME: 'Paper',
+      APP_DESCRIPTION: 'Bluesky and the fediverse in one timeline.',
+      APP_LOGO_URL: `${PAPER_URL}/favicon.svg`,
+      APP_LAUNCH_URL: `${PAPER_URL}/auth/launch`,
+    }
+    Object.assign(process.env, settings)
+    try {
+      const body = await (await plugin.handle(new Request(`${API_URL}/activitypods/app`))).json() as Record<string, unknown>
+      expect(body['interop:applicationName']).toBe(settings.APP_NAME)
+      expect(body['interop:applicationDescription']).toBe(settings.APP_DESCRIPTION)
+      expect(body['interop:applicationThumbnail']).toBe(settings.APP_LOGO_URL)
+      expect(body['oidc:initiate_login_uri']).toBe(settings.APP_LAUNCH_URL)
+      // The Pod keys registrations on the id, so a new name never changes it.
+      expect(body.id).toBe(`${API_URL}/activitypods/app`)
+    } finally {
+      for (const key of Object.keys(settings)) delete process.env[key]
+    }
   })
 
   it('sends the registration callback on to the frontend', async () => {
