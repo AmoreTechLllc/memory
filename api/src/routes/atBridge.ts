@@ -19,6 +19,7 @@
  */
 
 import Elysia, { t } from 'elysia'
+import { blockersOf, markBlocks, type BlockOwner } from '../services/blockMarks'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { db } from '../db/client'
@@ -527,6 +528,7 @@ const moderatedAccountResponse = t.Object({
   handle: t.Union([t.String(), t.Null()]),
   avatar: t.Union([t.String(), t.Null()]),
   settingsOnly: t.Boolean(),
+  private: t.Boolean(),
   createdAt: t.Union([t.String(), t.Null()]),
 })
 
@@ -688,19 +690,52 @@ async function hiddenSubjectsOf(entries: Array<Record<string, unknown>>, baseUrl
   return hiddenSubjectKeys
 }
 
+function viewerIdentity(user: { webId?: string | null; atprotoDid?: string | null }): BlockOwner {
+  const webId = typeof (user as { getWebId?: () => string }).getWebId === 'function'
+    ? (user as { getWebId: () => string }).getWebId()
+    : user.webId
+  return { webId: normalizeString(webId), did: normalizeString(user.atprotoDid) }
+}
+
 /**
- * The accounts the viewer blocks or mutes, for screens that list people. Null when the account has not given Memory
+ * The people who block the viewer, after noting whom the viewer blocks: a block hides both from each other. Without
+ * an answer from the database only the viewer's own blocks apply.
+ */
+async function applyBlocksBothWays(viewer: BlockOwner, blocks: Array<Record<string, unknown>> | null): Promise<Set<string>> {
+  const [blockers] = await Promise.all([
+    blockersOf(viewer).catch((error) => {
+      console.warn('[AT Bridge] could not read who blocks the viewer:', error instanceof Error ? error.message : error)
+      return new Set<string>()
+    }),
+    blocks && markBlocks(viewer, blocks).catch((error) => {
+      console.warn('[AT Bridge] could not note the viewer\'s blocks:', error instanceof Error ? error.message : error)
+    }),
+  ])
+  return blockers
+}
+
+/**
+ * The accounts the viewer blocks or mutes, and those that block the viewer, for screens that list people. Null when the account has not given Memory
  * moderation access on its Pod (the feeds then show everyone too); throws when the Pod did not answer.
  */
-export async function resolveHiddenSubjects(user: { endpoint?: string | null; token?: string | null }): Promise<Set<string> | null> {
+export async function resolveHiddenSubjects(
+  user: { endpoint?: string | null; token?: string | null; webId?: string | null; atprotoDid?: string | null },
+): Promise<Set<string> | null> {
   const baseUrl = getUserDashboardBaseUrl(user)
   const accessToken = normalizeString(user.token)
   if (!baseUrl || !accessToken) return null
   try {
     const [blocks, mutes] = await Promise.all([fetchViewerDashboardList(user, 'blocks'), fetchViewerDashboardList(user, 'mutes')])
-    return await hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken)
+    const [hidden, blockers] = await Promise.all([
+      hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken),
+      applyBlocksBothWays(viewerIdentity(user), blocks),
+    ])
+    return new Set([...hidden, ...blockers])
   } catch (error) {
-    if (error instanceof ViewerModerationLookupError && error.status === 403) return null
+    if (error instanceof ViewerModerationLookupError && error.status === 403) {
+      const blockers = await applyBlocksBothWays(viewerIdentity(user), null)
+      return blockers.size ? blockers : null
+    }
     throw error
   }
 }
@@ -724,7 +759,12 @@ async function resolveViewerModerationState(
     viewerLabelSettings(user).catch(() => null),
   ])
 
-  const hiddenSubjectKeys = await hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken)
+  const viewer = viewerIdentity(user)
+  const [hidden, blockers] = await Promise.all([
+    hiddenSubjectsOf([...blocks, ...mutes], baseUrl, accessToken),
+    applyBlocksBothWays(viewer, blocks),
+  ])
+  const hiddenSubjectKeys = new Set([...hidden, ...blockers])
 
   // A Pod without the labels route (or one that didn't answer in time): the older sensitive-media preference.
   const sensitiveMediaAction = labelSettings
@@ -735,10 +775,7 @@ async function resolveViewerModerationState(
       )
 
   const viewerKeys = new Set<string>()
-  const webId = typeof (user as { getWebId?: () => string }).getWebId === 'function'
-    ? (user as { getWebId: () => string }).getWebId()
-    : user.webId
-  for (const id of [webId, user.atprotoDid]) {
+  for (const id of [viewer.webId, viewer.did]) {
     const key = normalizeModerationSubjectKey(id)
     if (key) viewerKeys.add(key)
   }
@@ -1739,10 +1776,17 @@ function deriveModerationSubject(body: {
   }
 }
 
-async function createViewerModerationDecision(
+class ViewerModerationCreateError extends Error {
+  constructor(action: ViewerModerationAction, readonly status: number) {
+    super(`Viewer moderation create failed (${action}): ${status}`)
+  }
+}
+
+export async function createViewerModerationDecision(
   user: { endpoint?: string | null; token?: string | null },
   action: ViewerModerationAction,
   subject: { subjectCanonicalId: string; subjectProtocol: string },
+  isPrivate = false,
 ): Promise<void> {
   const baseUrl = getUserDashboardBaseUrl(user)
   const accessToken = normalizeString(user.token)
@@ -1751,7 +1795,10 @@ async function createViewerModerationDecision(
   }
 
   const container = action === 'block' ? 'blocks' : 'mutes'
-  const response = await fetchWithBackoff(`${baseUrl}/api/dashboard/apps/moderation/${container}`, {
+  // A private block has a path of its own, which a Pod without private blocks answers with 404: it must never end up
+  // published because the Pod didn't know the difference.
+  const path = isPrivate && action === 'block' ? `${container}/private` : container
+  const response = await fetchWithBackoff(`${baseUrl}/api/dashboard/apps/moderation/${path}`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -1762,7 +1809,7 @@ async function createViewerModerationDecision(
   })
 
   if (!response.ok) {
-    throw new Error(`Viewer moderation create failed (${action}): ${response.status}`)
+    throw new ViewerModerationCreateError(action, response.status)
   }
 }
 
@@ -1775,6 +1822,7 @@ type ModeratedAccount = {
   avatar: string | null
   /** Made by an app without the block right: recorded in Settings, not federated. */
   settingsOnly: boolean
+  private: boolean
   createdAt: string | null
 }
 
@@ -1790,6 +1838,7 @@ export function moderatedAccountOf(entry: Record<string, unknown>): ModeratedAcc
     handle: null,
     avatar: null,
     settingsOnly: normalizeString(entry.enforcement) === 'settings-only',
+    private: normalizeString(entry.enforcement) === 'private',
     createdAt: normalizeString(entry.createdAt),
   }
 }
@@ -1799,12 +1848,14 @@ export function moderatedAccountOf(entry: Record<string, unknown>): ModeratedAcc
  * Settings shows here, named from what Memory already has.
  */
 async function listViewerModeratedAccounts(
-  user: { endpoint?: string | null; token?: string | null },
+  user: { endpoint?: string | null; token?: string | null; webId?: string | null; atprotoDid?: string | null },
 ): Promise<{ blocks: ModeratedAccount[]; mutes: ModeratedAccount[] }> {
   const [blockEntries, muteEntries] = await Promise.all([
     fetchViewerDashboardList(user, 'blocks'),
     fetchViewerDashboardList(user, 'mutes'),
   ])
+  // Read again after a block or unblock here, so the other person's feeds follow at once.
+  await applyBlocksBothWays(viewerIdentity(user), blockEntries)
   // A muted or blocked list is shown with the lists, not as an account.
   const accountsOnly = (entries: Array<Record<string, unknown>>) =>
     entries.filter(entry => !LIST_PROTOCOLS.has(normalizeString(entry.subjectProtocol) ?? ''))
@@ -1826,6 +1877,8 @@ async function listViewerModeratedAccounts(
   return { blocks, mutes }
 }
 
+const PRIVATE_BLOCKS_UNSUPPORTED = 'Your Pod can\'t keep a block private yet. Nothing was blocked.'
+
 // Moderation lists: the viewer's own named lists and the lists they mute or block, kept on their Pod
 // (services/moderation-lists in the Pod provider). Memory passes the calls on, as the app the owner approved.
 const LIST_ID = /^[A-Za-z0-9._~-]{1,128}$/
@@ -1835,7 +1888,7 @@ type PodListCall = { ok: true; data: unknown } | { ok: false; status: number; me
 export async function callViewerModerationLists(
   user: { endpoint?: string | null; token?: string | null },
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
-  path: '' | '/members' | '/subscriptions' | `/${string}` | `/${string}/members`,
+  path: '' | '/members' | '/subscriptions' | '/subscriptions/private' | `/${string}` | `/${string}/members`,
   options: { query?: Record<string, string>; body?: Record<string, unknown> } = {},
 ): Promise<PodListCall> {
   const baseUrl = getUserDashboardBaseUrl(user)
@@ -3551,7 +3604,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       }
 
       try {
-        await createViewerModerationDecision(user, body.action, subject)
+        await createViewerModerationDecision(user, body.action, subject, body.private === true)
         return {
           ok: true,
           action: body.action,
@@ -3559,6 +3612,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           subjectProtocol: subject.subjectProtocol,
         }
       } catch (err) {
+        if (body.private && err instanceof ViewerModerationCreateError) {
+          if (err.status === 404) return status(409, PRIVATE_BLOCKS_UNSUPPORTED)
+          if (err.status === 403) return status(403, 'Your Pod has not let Memory manage blocks yet')
+        }
         console.error('[AT Bridge] Failed to create viewer moderation decision:', err)
         return status(502, 'Failed to create viewer moderation decision')
       }
@@ -3569,8 +3626,13 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         source: t.Union([t.Literal('activitypods'), t.Literal('atproto')]),
         authorWebId: t.String({ minLength: 1, maxLength: 2048 }),
         atUri: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 3072 }), t.Null()])),
+        private: t.Optional(t.Boolean()),
       }),
-      detail: { description: 'Create a viewer-specific block or mute for a feed author' },
+      detail: {
+        description:
+          'Create a viewer-specific block or mute for a feed author. With `private`, a block is kept on the viewer\'s Pod and ' +
+          'enforced there and in Memory, and published on neither network: 409 when the Pod can\'t do that yet.',
+      },
       ...signedIn,
       response: {
         200: t.Object({
@@ -3580,6 +3642,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           subjectProtocol: t.String(),
         }),
         400: t.String(),
+        403: t.String(),
+        409: t.String(),
         502: t.String(),
       },
     },
@@ -4006,9 +4070,14 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
     '/moderation/lists/subscriptions',
     async ({ body, user, set }) => {
       try {
-        const outcome = await callViewerModerationLists(user, body.remove ? 'DELETE' : 'POST', '/subscriptions', {
+        const isPrivate = body.private === true && body.as === 'block' && !body.remove
+        const outcome = await callViewerModerationLists(user, body.remove ? 'DELETE' : 'POST', isPrivate ? '/subscriptions/private' : '/subscriptions', {
           body: { list: body.list, as: body.as },
         })
+        if (!outcome.ok && isPrivate && outcome.status === 404) {
+          set.status = 409
+          return PRIVATE_BLOCKS_UNSUPPORTED
+        }
         if (!outcome.ok) {
           set.status = outcome.status
           return outcome.message
@@ -4025,8 +4094,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         list: t.String({ minLength: 1, maxLength: 3072 }),
         as: t.Union([t.Literal('mute'), t.Literal('block')]),
         remove: t.Optional(t.Boolean()),
+        private: t.Optional(t.Boolean()),
       }),
-      detail: { description: 'Mute or block a moderation list (Bluesky or fediverse), or with remove, stop' },
+      detail: {
+        description: 'Mute or block a moderation list (Bluesky or fediverse), or with remove, stop. With private, a block is not published',
+      },
       ...signedIn,
     },
   )
