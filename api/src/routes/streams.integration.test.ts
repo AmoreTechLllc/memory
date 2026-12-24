@@ -18,7 +18,7 @@ const name = `streams-${crypto.randomUUID().slice(0, 8)}`
 const did = `did:plc:${name.slice(8)}viewer`
 const ada = `https://a.example/${name}/ada`
 const uri = (id: string) => `https://a.example/${name}/${id}`
-const follow = `at://${did}/app.bsky.graph.follow/1`
+const follow = `at://${did}/canonical.follow/1`
 
 const app = new Elysia({ aot: false })
   .use(setupPlugin)
@@ -60,8 +60,9 @@ integration('a stored post reaches the timelines it belongs to, and says nothing
     podToken: encryptToken('pod-token'), role: 'user', atprotoDid: did,
   }).returning()
   userId = row!.id
+  // A Bluesky follow record can only name a DID; a follow of a fediverse account is stored as canonical.follow.
   await db.insert(atRecords).values({
-    authorDid: did, collection: 'app.bsky.graph.follow', rkey: '1', atUri: follow, operation: 'create', isActive: true,
+    authorDid: did, collection: 'canonical.follow', rkey: '1', atUri: follow, operation: 'create', isActive: true,
     record: { subject: ada }, createdAt: new Date(), ingestedAt: new Date(), sourceRelay: 'test',
   })
   server = Bun.serve({ port: 0, idleTimeout: 30, fetch: request => app.handle(request) })

@@ -18,6 +18,7 @@ function fakeActivityPods() {
   const calls: Call[] = []
   const repo = new Set<string>()
   const fail = { create: false, createAfterWrite: false, delete: false }
+  const goneStatus: { value: 404 | 403 } = { value: 404 }
   const holder: { did?: string } = {}
   const server = Bun.serve({
     hostname: '127.0.0.1', port: 0,
@@ -36,7 +37,10 @@ function fakeActivityPods() {
       }
       if (path === '/api/atproto/records/delete') {
         if (fail.delete) return new Response(null, { status: 500 })
-        if (!repo.delete(uri)) return Response.json({ error: 'RecordNotFound', message: 'gone' }, { status: 404 })
+        if (!repo.delete(uri)) {
+          const error = goneStatus.value === 404 ? 'RecordNotFound' : 'WriteNotAllowed'
+          return Response.json({ error, message: 'gone' }, { status: goneStatus.value })
+        }
         return Response.json({})
       }
       return new Response(null, { status: 404 })
@@ -48,7 +52,7 @@ function fakeActivityPods() {
   user.token = 'fixture'
   user.atprotoDid = `did:plc:alice${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
   holder.did = user.atprotoDid
-  return { calls, repo, fail, server, user }
+  return { calls, repo, fail, goneStatus, server, user }
 }
 
 const recordCalls = (calls: Call[]) => calls.filter(call => call.path.startsWith('/atproto/record/'))
@@ -152,8 +156,61 @@ integration('a failed delete keeps the like; a record already gone counts as rem
 
     ap.fail.delete = false
     ap.repo.clear()
+    const unliked = await changeLike(ap.user, post, false, async () => [])
+    assert.ok('result' in unliked && unliked.result.delivery === 'undone' && !unliked.result.liked)
+  } finally {
+    ap.server.stop(true)
+    await cleanup(ap.user, [post])
+  }
+})
+
+integration('unlike removes the like another app has made since in place of this one', async () => {
+  const ap = fakeActivityPods()
+  const post = await blueskyPost()
+  try {
+    await changeLike(ap.user, post, true)
+    const other = `at://${ap.user.atprotoDid}/app.bsky.feed.like/3kother`
+    // Once replaced, the record made here is gone; the sidecar answers so in one of two ways.
+    for (const status of [404, 403] as const) {
+      await changeLike(ap.user, post, true)
+      ap.repo.clear()
+      ap.repo.add(other)
+      ap.goneStatus.value = status
+      const looked: string[][] = []
+      const unliked = await changeLike(ap.user, post, false, async (...asked) => { looked.push(asked); return [other] })
+      assert.ok('result' in unliked && unliked.result.delivery === 'undone' && !unliked.result.liked)
+      assert.deepEqual(looked, [[ap.user.atprotoDid!, 'app.bsky.feed.like', post]])
+      assert.equal(ap.repo.size, 0)
+    }
+
+    // Refused, and the repository can't be read: the like may still be there, so it stays shown.
+    await changeLike(ap.user, post, true)
+    ap.repo.clear()
+    assert.ok('failed' in await changeLike(ap.user, post, false, async () => { throw new Error('offline') }))
+  } finally {
+    ap.server.stop(true)
+    await cleanup(ap.user, [post])
+  }
+})
+
+integration('a like made only in another app can be removed here', async () => {
+  const ap = fakeActivityPods()
+  const post = await blueskyPost()
+  try {
+    const native = `at://${ap.user.atprotoDid}/app.bsky.feed.like/3knative`
+    ap.repo.add(native)
+    await db.insert(atRecords).values({
+      authorDid: ap.user.atprotoDid!, collection: 'app.bsky.feed.like', rkey: '3knative',
+      atUri: native, operation: 'create', isActive: true, createdAt: new Date(),
+      record: { $type: 'app.bsky.feed.like', subject: { uri: post, cid: 'x' } },
+    })
     const unliked = await changeLike(ap.user, post, false)
     assert.ok('result' in unliked && unliked.result.delivery === 'undone' && !unliked.result.liked)
+    assert.equal(ap.repo.size, 0)
+    const rows = await queryFeedCandidates({ fetchLimit: 500, source: 'atproto', viewerIds: new Set([ap.user.atprotoDid!]) })
+    const row = rows.find(candidate => candidate.atUri === post)
+    assert.equal(row?.viewerHasLiked, false)
+    assert.equal(row?.likeCount, 0)
   } finally {
     ap.server.stop(true)
     await cleanup(ap.user, [post])

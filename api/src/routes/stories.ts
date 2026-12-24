@@ -15,6 +15,7 @@ import {
   normalizeIdempotencyKey,
   type MediaAttachmentRow,
 } from '../services/MediaAttachments'
+import { repoFollows } from '../services/repoFollowing'
 
 const STORY_COLLECTION = 'org.activitypods.story.slide'
 const STORY_DEFAULT_TTL_MS = 24 * 60 * 60 * 1000
@@ -728,7 +729,7 @@ async function resolveFollowedStoryAuthors(user: any): Promise<Set<string>> {
     .where(and(
       eq(atRecords.isActive, true),
       inArray(atRecords.authorDid, viewerIds),
-      inArray(atRecords.collection, ['app.bsky.graph.follow', 'canonical.follow']),
+      eq(atRecords.collection, 'canonical.follow'),
       isNotNull(atRecords.record),
     ))
     .limit(1000)
@@ -737,6 +738,8 @@ async function resolveFollowedStoryAuthors(user: any): Promise<Set<string>> {
     const did = extractFollowSubjectDid(row.record)
     if (did) authors.add(did)
   }
+  // Bluesky follows live in the account's own repository.
+  if (user.atprotoDid) for (const did of (await repoFollows(user.atprotoDid)).keys()) authors.add(did)
 
   return authors
 }
