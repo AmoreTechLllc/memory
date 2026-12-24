@@ -109,6 +109,32 @@ describe('profiles read from where the account lives', () => {
     expect(p).toMatchObject({ id: SOLO, protocol: 'atproto', handle: '@solo.bsky.social', bio: 'a < b', counts: { posts: 3, followers: 4, following: 5 }, alertsAllow: 'none' })
   })
 
+  it('reads a Bridgy Fed copy as the fediverse account it stands for', async () => {
+    const COPY = 'did:plc:bridgedcopyaaaaaaaaaaaaa'.slice(0, 32)
+    const ORIGINAL = 'https://fedizen.example/pub/person/01ABC'
+    const view = { did: COPY, handle: 'damon.fedizen.example.ap.brid.gy', displayName: 'Damon' }
+    const doc = (extra: Record<string, unknown> = {}) => ({
+      id: COPY,
+      alsoKnownAs: ['at://damon.fedizen.example.ap.brid.gy', ORIGINAL],
+      service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: 'https://atproto.brid.gy' }],
+      ...extra,
+    })
+    const actor = { id: ORIGINAL, type: 'Person', preferredUsername: 'damon', name: 'Damon Outlaw' }
+    const p = await publicProfile(COPY, sources({ [`https://plc.directory/${COPY}`]: doc(), [ORIGINAL]: actor }, { [COPY]: view }))
+    expect(p).toMatchObject({ id: ORIGINAL, uri: ORIGINAL, did: null, protocol: 'activitypub', handle: '@damon@fedizen.example', name: 'Damon Outlaw' })
+
+    // Not the bridge's PDS, a link to another host, or an actor that isn't at its address: the copy stays a copy.
+    for (const [docs, why] of [
+      [{ [`https://plc.directory/${COPY}`]: doc({ service: [{ id: '#atproto_pds', serviceEndpoint: 'https://pds.example' }] }), [ORIGINAL]: actor }, 'pds'],
+      [{ [`https://plc.directory/${COPY}`]: doc({ alsoKnownAs: ['https://elsewhere.example/u/damon'] }), 'https://elsewhere.example/u/damon': { ...actor, id: 'https://elsewhere.example/u/damon' } }, 'host'],
+      [{ [`https://plc.directory/${COPY}`]: doc(), [ORIGINAL]: { ...actor, id: 'https://fedizen.example/other' } }, 'id'],
+    ] as const) {
+      forgetProfiles()
+      const kept = await publicProfile(COPY, sources(docs as Record<string, any>, { [COPY]: view }))
+      expect({ why, protocol: kept.protocol, did: kept.did }).toEqual({ why, protocol: 'atproto', did: COPY })
+    }
+  })
+
   it('adds this account\'s follow and bell, and knows its own profile', async () => {
     const src = sources({ [BOB]: bobActor() })
     const followed = { followed: async () => new Set([BOB]) }
