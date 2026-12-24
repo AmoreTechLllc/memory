@@ -10,6 +10,7 @@ on:
       - master
     paths:
       - "api/**"
+      - "streams/**"
       - ".github/workflows/canonical-unified-proof.yml"
 
 concurrency:
@@ -74,11 +75,29 @@ jobs:
           bun --cwd api drizzle:migrate
           psql "$DB_URL" -v ON_ERROR_STOP=1 -c 'SELECT * FROM unified_feed_view LIMIT 0; SELECT * FROM unified_feed_candidates_view LIMIT 0;'
 
-      # The whole suite, with the database tests switched on.
+      # The server that production runs: the protocol tests use it, and the image is known to build and start.
+      - name: Start Durable Streams server
+        run: |
+          docker build -t durable-streams streams
+          docker run -d --name durable-streams -p 4437:4437 \
+            -e DURABLE_STREAMS_TOKEN=ci-durable-streams-token-0123456789 durable-streams
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:4437/health >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Durable Streams server failed to become healthy"
+          docker logs durable-streams
+          exit 1
+
+      # The whole suite, with the database and protocol tests switched on.
       - name: Run API tests
         working-directory: api
         env:
           MEMORY_REPOST_DB_TEST: "true"
+          DURABLE_STREAMS_TEST_URL: http://localhost:4437/v1/stream
+          DURABLE_STREAMS_TEST_TOKEN: ci-durable-streams-token-0123456789
         run: bun test
 
       - name: Type-check Memory API

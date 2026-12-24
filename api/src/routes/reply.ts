@@ -7,6 +7,7 @@ import { posts } from '../db/schema'
 import { atPosts } from '../db/atBridgeSchema'
 import type User from '../decorater/User'
 import { createAtRecord, graphemeCount, newTid, postRef } from '../services/atprotoRecords'
+import { noteNewPost } from '../services/newPostsStream'
 import setupPlugin from './setup'
 import { localeFromHeaders, translate } from '../i18n'
 import { mergeHashtags } from '../utils/hashtags'
@@ -68,6 +69,7 @@ export async function replyToAtPost(user: User, parentUri: string, content: stri
     createdAt,
     sourceRelay: 'memory:ui',
   }).onConflictDoNothing({ target: atPosts.atUri })
+  noteNewPost({ network: 'atproto', authors: [did, user.getWebId()], hashtags: mergeHashtags(content), uris: [created.uri, parent.uri, root.uri], createdAt })
 
   return {
     result: {
@@ -157,6 +159,9 @@ const replyPlugin = new Elysia({ name: 'reply' })
             name: null,
             summary: null,
           })
+          if (body.isPublic ?? true) {
+            noteNewPost({ network: 'activitypods', authors: [user.getWebId(), user.atprotoDid], hashtags: mergeHashtags(content), uris: [replyObjectUri, body.objectUri, replyRootUri] })
+          }
         }
 
         return replyResult
