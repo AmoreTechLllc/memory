@@ -40,6 +40,8 @@ const pod = Bun.serve({
       case 'DELETE /api/chat/vault': return Response.json({ deleted: true })
       case 'GET /api/chat/bsky/chat.bsky.convo.listConvos': return Response.json({ convos: [{ id: 'c1' }] })
       case 'POST /api/chat/bsky/chat.bsky.convo.sendMessage': return Response.json({ id: 'm1' })
+      case 'POST /api/chat/bsky/chat.bsky.group.createGroup': return Response.json({ convo: { id: 'g1' } })
+      case 'GET /api/chat/bsky/chat.bsky.actor.getStatus': return Response.json({ canCreateGroups: true })
       default: return new Response('not found', { status: 404 })
     }
   },
@@ -154,7 +156,10 @@ test('Bluesky chat goes to the Pod with the query or the body, and only convo me
   expect(await blueskyChat(user(), 'POST', 'chat.bsky.convo.sendMessage', { convoId: 'c1', message: { text: 'hi' } })).toEqual({ id: 'm1' })
   expect(seen[1]!.body).toEqual({ convoId: 'c1', message: { text: 'hi' } })
   await expect(blueskyChat(user(), 'GET', 'app.bsky.feed.getTimeline', {})).rejects.toMatchObject({ status: 400 })
+  await expect(blueskyChat(user(), 'POST', 'chat.bsky.actor.deleteAccount', {})).rejects.toMatchObject({ status: 400 })
   expect(seen).toHaveLength(2)
+  expect(await blueskyChat(user(), 'POST', 'chat.bsky.group.createGroup', { name: 'Pottery', members: ['did:plc:b'] })).toEqual({ convo: { id: 'g1' } })
+  expect(await blueskyChat(user(), 'GET', 'chat.bsky.actor.getStatus', {})).toEqual({ canCreateGroups: true })
 })
 
 test('Bluesky chat passes on the chat service refusal and a missing Bluesky identity', async () => {

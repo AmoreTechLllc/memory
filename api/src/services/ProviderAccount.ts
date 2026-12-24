@@ -421,7 +421,8 @@ export class BlueskyChatRefusal extends Error {
   }
 }
 
-const BSKY_NSID = /^chat\.bsky\.convo\.[a-zA-Z]{1,40}$/
+// Conversations, group chats, and the account's chat status; the Pod keeps the exact list.
+const BSKY_NSID = /^chat\.bsky\.(convo\.[a-zA-Z]{1,40}|group\.[a-zA-Z]{1,40}|actor\.getStatus)$/
 
 export async function blueskyChat(
   user: User,
