@@ -78,6 +78,8 @@ export const posts = table('posts', {
   // An account's own posts by time: profile timelines and the admin overview's active-account count.
   index('posts_author_created_at_idx').on(t.authorId, t.createdAt),
   index('posts_hashtags_idx').using('gin', t.hashtags),
+  // A post by its address. Hash: only looked up by equality.
+  index('posts_object_uri_idx').using('hash', t.objectUri),
   index('posts_reply_root_uri_idx').using('hash', t.replyRootUri),
   index('posts_reply_parent_uri_idx').using('hash', t.replyParentUri),
 ])

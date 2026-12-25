@@ -141,12 +141,15 @@ export function groupRepostsBySubject(
   records: RepostRecordInput[],
   viewerIds: ReadonlySet<string> = new Set(),
   actorLimit = 3,
+  /** Posts that are copies of another post, which is then the one reposted. */
+  originals: ReadonlyMap<string, string> = new Map(),
 ): Map<string, RepostGroup> {
   const latestBySubjectAndActor = new Map<string, NormalizedRepostRecord>()
 
   for (const input of records) {
     const normalized = normalizeRepostRecord(input)
     if (!normalized) continue
+    normalized.subjectUri = originals.get(normalized.subjectUri) ?? normalized.subjectUri
 
     const key = `${normalized.subjectUri}\0${normalized.actorId}`
     const existing = latestBySubjectAndActor.get(key)
