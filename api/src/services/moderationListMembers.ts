@@ -54,7 +54,17 @@ export function memberKeysOf(payload: unknown): string[] {
   return keys
 }
 
-type Entry = { keys: string[]; readAt: number }
+/** Members as read; `complete` is false while the list is still being read further along. */
+export type ListRead = { keys: string[]; complete: boolean }
+type Entry = ListRead & { readAt: number }
+/** A list read only in part is read again this soon: the rest of a long one follows within seconds. */
+const PARTIAL_FRESH_MS = 5_000
+
+/** The members in an answer, and whether they are all of them. */
+export function listReadOf(payload: unknown): ListRead {
+  const data = payload && typeof payload === 'object' ? (payload as { data?: unknown }).data ?? payload : null
+  return { keys: memberKeysOf(payload), complete: (data as { complete?: unknown } | null)?.complete !== false }
+}
 
 /** How long a request waits for lists it has no copy of; later answers are kept for the next request. */
 export const FOREGROUND_WAIT_MS = 2500
@@ -63,7 +73,7 @@ const RETRY_AFTER_MS = 60_000
 
 export class ListMemberCache {
   private entries = new Map<string, Entry>()
-  private reading = new Map<string, Promise<string[]>>()
+  private reading = new Map<string, Promise<ListRead>>()
   private failedAt = new Map<string, number>()
   // Bumped when a list is changed here: a read started before that can't write its older answer back.
   private epochs = new Map<string, number>()
@@ -73,6 +83,13 @@ export class ListMemberCache {
   /** Whether a copy of the list is kept (fresh or not). */
   has(scope: string, list: string): boolean {
     return this.entries.has(`${scope}\n${list}`)
+  }
+
+  /** Has a list read again by the next request, its copy staying in force until then. */
+  expire(scope: string, list: string): void {
+    const kept = this.entries.get(`${scope}\n${list}`)
+    if (kept) kept.readAt = Math.min(kept.readAt, this.now() - FRESH_MS)
+    this.failedAt.delete(`${scope}\n${list}`)
   }
 
   /** Drops a list's copy and any read still running, after its members were changed here, so the change applies. */
@@ -87,14 +104,15 @@ export class ListMemberCache {
   /**
    * The list's member keys. A fresh copy is answered at once; an older copy (under a day) is answered at once
    * while a new read runs behind it; with no copy, the caller waits for the read. A read that failed is not
-   * repeated for a minute.
+   * repeated for a minute. A copy read only in part is read again after a few seconds, and takes nobody off who was
+   * on the list before.
    */
-  async members(scope: string, list: string, read: () => Promise<string[]>): Promise<string[]> {
+  async members(scope: string, list: string, read: () => Promise<ListRead>): Promise<ListRead> {
     const key = `${scope}\n${list}`
     const now = this.now()
     const cached = this.entries.get(key)
-    if (cached && now - cached.readAt < FRESH_MS) return cached.keys
-    const usable = cached && now - cached.readAt < STALE_MS ? cached.keys : null
+    if (cached && now - cached.readAt < (cached.complete ? FRESH_MS : PARTIAL_FRESH_MS)) return cached
+    const usable = cached && now - cached.readAt < STALE_MS ? cached : null
     const failed = this.failedAt.get(key)
     if (failed !== undefined && now - failed < RETRY_AFTER_MS) {
       if (usable) return usable
@@ -104,19 +122,21 @@ export class ListMemberCache {
     if (!running) {
       const epoch = this.epochs.get(key) ?? 0
       const current = () => (this.epochs.get(key) ?? 0) === epoch
-      const request: Promise<string[]> = read()
-        .then(keys => {
+      const request: Promise<ListRead> = read()
+        .then(answer => {
+          const keys = answer.complete || !usable ? answer.keys : [...new Set([...usable.keys, ...answer.keys])]
+          const value = { keys, complete: answer.complete }
           if (current()) {
             this.failedAt.delete(key)
             this.entries.delete(key)
-            this.entries.set(key, { keys, readAt: this.now() })
+            this.entries.set(key, { ...value, readAt: this.now() })
             while (this.entries.size > MAX_CACHED_LISTS) {
               const oldest = this.entries.keys().next().value
               if (oldest === undefined) break
               this.entries.delete(oldest)
             }
           }
-          return keys
+          return value
         })
         .catch(error => {
           if (current()) this.failedAt.set(key, this.now())
@@ -139,13 +159,13 @@ export class ListMemberCache {
 /**
  * Adds the members of every subscribed list to `into`. A list that can't be read, or isn't read within
  * FOREGROUND_WAIT_MS, is left out of this request (its read goes on and serves the next one) and logged; the
- * account's other lists and single mutes and blocks still apply. Answers whether every list was read.
+ * account's other lists and single mutes and blocks still apply. Answers whether every list was read in full.
  */
 export async function addSubscribedListMembers(
   into: Set<string>,
   subscriptions: ListSubscription[],
   scope: string,
-  readList: (subscription: ListSubscription) => Promise<string[]>,
+  readList: (subscription: ListSubscription) => Promise<ListRead>,
   cache: ListMemberCache,
   log: Pick<Console, 'warn'> = console,
   waitMs = FOREGROUND_WAIT_MS,
@@ -171,10 +191,12 @@ export async function addSubscribedListMembers(
   let open = true
   let left = 0
   let failed = 0
+  let partial = 0
   const each = applied.map(async subscription => {
     try {
-      const keys = await cache.members(scope, subscription.list, () => limited(subscription))
+      const { keys, complete } = await cache.members(scope, subscription.list, () => limited(subscription))
       if (!open) return
+      if (!complete) partial += 1
       for (const key of keys) into.add(key)
     } catch (error) {
       failed += 1
@@ -191,5 +213,5 @@ export async function addSubscribedListMembers(
     for (const subscription of applied) if (!cache.has(scope, subscription.list)) left += 1
     log.warn('[Moderation lists] Some lists were still being read, left out of this request', { waiting: left })
   }
-  return allDone && failed === 0 && applied.length === subscriptions.length
+  return allDone && failed === 0 && partial === 0 && applied.length === subscriptions.length
 }

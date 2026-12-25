@@ -65,7 +65,8 @@ import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ow
 import ActivityPod from '../services/ActivityPod'
 import { atprotoFeedMedia } from '../services/AtprotoMedia'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
-import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listSubscriptionsOf, memberKeysOf } from '../services/moderationListMembers'
+import { followBlocks } from '../services/blockSweep'
+import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, listSubscriptionsOf, type ListRead } from '../services/moderationListMembers'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
 import { FIRST_SCREEN } from '../services/Explore'
@@ -613,13 +614,13 @@ async function fetchViewerDashboardList(
 const listMemberCache = new ListMemberCache()
 
 /** A subscribed list's members, as the account's Pod reads them (its own lists, other Pods', or Bluesky's). */
-async function fetchViewerListMembers(baseUrl: string, accessToken: string, list: string): Promise<string[]> {
+async function fetchViewerListMembers(baseUrl: string, accessToken: string, list: string): Promise<ListRead> {
   const response = await fetchWithBackoff(
     `${baseUrl}/api/dashboard/apps/moderation/lists/members?list=${encodeURIComponent(list)}`,
     { method: 'GET', headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' } },
   )
   if (!response.ok) throw new Error(`List members lookup failed: ${response.status}`)
-  return memberKeysOf(await response.json())
+  return listReadOf(await response.json())
 }
 
 function normalizeModerationSubjectKey(value: unknown): string | null {
@@ -761,22 +762,32 @@ async function hiddenBothWays(
 
 /**
  * Notes whom the account blocks now, so people it blocked in its Pod or another app stop seeing it here without it
- * having to open Memory first. Throws when the Pod did not answer.
+ * having to open Memory first. With `relist`, the lists it blocks are asked for again too. Answers whether all its
+ * blocked lists were read in full; throws when the Pod did not answer.
  */
-export async function refreshBlockMarks(user: ModerationUser, known?: Array<Record<string, unknown>>): Promise<void> {
+export async function refreshBlockMarks(
+  user: ModerationUser,
+  known?: Array<Record<string, unknown>>,
+  { relist = false }: { relist?: boolean } = {},
+): Promise<boolean> {
   const baseUrl = getUserDashboardBaseUrl(user)
   const accessToken = normalizeString(user.token)
-  if (!baseUrl || !accessToken) return
+  if (!baseUrl || !accessToken) return true
   const blocks = known ?? await fetchViewerDashboardList(user, 'blocks')
+  if (relist) for (const { list } of listSubscriptionsOf(blocks)) listMemberCache.expire(baseUrl, list)
   const { blockedLists } = await hiddenSubjectsOf(blocks, [], baseUrl, accessToken)
   await markBlocks(blockOwnerOf(user), blocks, blockedLists)
+  return blockedLists.complete
 }
 
 /** refreshBlockMarks after a change made here: a failure is logged, and the next read of the blocks repeats it. */
 async function noteBlocks(user: ModerationUser, known?: Array<Record<string, unknown>>): Promise<void> {
-  await refreshBlockMarks(user, known).catch((error) => {
+  try {
+    // A long list newly blocked is still being read: its other members are noted as they come in.
+    if (!(await refreshBlockMarks(user, known)) && user.webId) followBlocks([user.webId])
+  } catch (error) {
     console.warn('[AT Bridge] could not note the viewer\'s blocks:', error instanceof Error ? error.message : error)
-  })
+  }
 }
 
 type ModerationUser = { endpoint?: string | null; token?: string | null; webId?: string | null; atprotoDid?: string | null }

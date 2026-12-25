@@ -27,6 +27,7 @@
 
 import Elysia, { t } from 'elysia'
 import { atBridgeIngestionService } from '../services/AtBridgeIngestionService'
+import { followBlocks } from '../services/blockSweep'
 import { isPostPair, savePostPairs } from '../services/bridgedCopies'
 import crypto from 'crypto'
 
@@ -201,6 +202,33 @@ const atBridgeWebhookPlugin = new Elysia({ name: 'at-bridge-webhook', prefix: '/
         401: t.String(),
         503: t.String(),
       },
+    },
+  )
+
+  // -------------------------------------------------------------------------
+  // POST /at/webhook/blocks-changed — Whose blocks changed on their Pod
+  // -------------------------------------------------------------------------
+  .post(
+    '/blocks-changed',
+    ({ body, headers, set }) => {
+      const bridgeSecret = bridgeSecretOf()
+      if (!bridgeSecret) {
+        set.status = 503
+        return 'Bridge not configured'
+      }
+      const providedSecret = headers['x-bridge-secret']
+      if (!providedSecret || !safeCompare(providedSecret, bridgeSecret)) {
+        set.status = 401
+        return 'Unauthorized'
+      }
+      // Read from the Pod behind the answer; whom they block is never in the notice.
+      void followBlocks(body.accounts)
+      return { accepted: true }
+    },
+    {
+      body: t.Object({ accounts: t.Array(t.String({ maxLength: 2048 }), { minItems: 1, maxItems: 100 }) }),
+      detail: { description: 'Read the blocks of these accounts from their Pods again now' },
+      response: { 200: t.Object({ accepted: t.Boolean() }), 401: t.String(), 503: t.String() },
     },
   )
 
