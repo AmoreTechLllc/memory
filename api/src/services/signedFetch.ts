@@ -11,11 +11,14 @@
  *
  * It takes and returns what `secureFetch` does. Without a sidecar, or when it can't be reached, the read goes
  * out directly and unsigned; what the sidecar itself answers, a refusal included, is final.
+ *
+ * Every outcome is counted per server (see `signedFetchOutcomes`).
  */
 import { passesSafeBrowsing } from '../utils/safeBrowsing'
 import { secureFetch, type SecureFetchOptions, type SecureFetchResult } from '../utils/secureFetch'
 import { sanitizeHttpUrl, UrlGuardError } from '../utils/urlGuards'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
+import { outcomeOf, outcomeOfStatus, recordRead } from './signedFetchOutcomes'
 
 const sidecarBaseUrl = () => (process.env.FEDIFY_SIDECAR_URL || process.env.ACTIVITYPODS_SIDECAR_URL || '').replace(/\/+$/, '')
 // Only the sidecar's own token: never another service's secret sent to the sidecar's address.
@@ -35,11 +38,12 @@ function logRefusal(url: string, status: number, reason: string) {
   if (now - (logged.get(host) ?? 0) < LOG_EVERY_MS) return
   if (logged.size >= MAX_LOGGED) logged.delete(logged.keys().next().value as string)
   logged.set(host, now)
-  console.warn('[signedFetch] a server refused a read', { host, status, reason })
+  // One line of JSON: the log keeps every line as an entry of its own, which would part the host from the message.
+  console.warn(`[signedFetch] a server refused a read ${JSON.stringify({ host, status, reason })}`)
 }
 
 /** The sidecar's answer as the response it stands for; null when the sidecar can't be asked. */
-async function throughSidecar(url: string, accept: string | null, signal: AbortSignal): Promise<SecureFetchResult | null> {
+async function throughSidecar(url: string, accept: string | null, signal: AbortSignal, timeout: AbortSignal): Promise<SecureFetchResult | null> {
   let answer: Response
   try {
     answer = await fetch(`${sidecarBaseUrl()}/internal/ap/fetch`, {
@@ -51,17 +55,26 @@ async function throughSidecar(url: string, accept: string | null, signal: AbortS
     })
   } catch (error) {
     // Out of time: a second, direct read would only take longer.
-    if (signal.aborted) throw error
+    if (signal.aborted) {
+      // A caller that no longer wants the answer says nothing about the server.
+      if (timeout.aborted) recordRead(url, 'timeout')
+      throw error
+    }
     return null
   }
   const body = await readJsonBodyCapped(answer, MAX_ANSWER_BYTES)
-  if (signal.aborted) throw signal.reason
+  if (signal.aborted) {
+    if (timeout.aborted) recordRead(url, 'timeout')
+    throw signal.reason
+  }
   if (answer.ok) {
     const finalUrl = body?.['finalUrl']
     const document = body?.['body']
     if (typeof finalUrl !== 'string' || document === undefined) {
+      recordRead(url, 'failed_here')
       return { response: new Response(null, { status: 502 }), finalUrl: url }
     }
+    recordRead(url, body?.['cached'] === true ? 'cached' : 'ok')
     const type = body?.['contentType']
     return {
       response: new Response(JSON.stringify(document), {
@@ -74,7 +87,10 @@ async function throughSidecar(url: string, accept: string | null, signal: AbortS
   const reason = body?.['error']
   // Not this route's own answer: another token, an older sidecar, or a gateway in front of one that is down.
   if (typeof reason !== 'string' || reason === 'unauthorized' || reason === 'Not Found') return null
-  if (answer.status === 401 || answer.status === 403) logRefusal(url, answer.status, reason)
+  const remoteStatus = body?.['remoteStatus']
+  const outcome = outcomeOf(answer.status, reason, typeof remoteStatus === 'number' ? remoteStatus : undefined)
+  recordRead(url, outcome)
+  if (outcome === 'refused') logRefusal(url, answer.status, reason)
   return { response: new Response(null, { status: answer.status }), finalUrl: url }
 }
 
@@ -87,13 +103,23 @@ export async function signedFetch(rawUrl: string, options: SecureFetchOptions = 
     }
     const timeout = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
-    const result = await throughSidecar(url, headers.get('accept'), signal)
+    const result = await throughSidecar(url, headers.get('accept'), signal, timeout)
     if (result) return result
   }
   if (!headers.has('user-agent')) headers.set('user-agent', USER_AGENT)
-  const direct = await secureFetch(rawUrl, { ...options, headers })
-  if (direct.response.status === 401 || direct.response.status === 403) {
-    logRefusal(rawUrl, direct.response.status, 'unsigned')
+  let direct: SecureFetchResult
+  try {
+    direct = await secureFetch(rawUrl, { ...options, headers })
+  } catch (error) {
+    // Neither an address our own checks turned down nor a caller that gave up says anything about the server.
+    if (!(error instanceof UrlGuardError) && !options.signal?.aborted) {
+      const timedOut = error instanceof Error && error.message === 'secureFetch timeout'
+      recordRead(rawUrl, timedOut ? 'timeout' : 'unreachable', false)
+    }
+    throw error
   }
+  const outcome = outcomeOfStatus(direct.response.status)
+  recordRead(rawUrl, outcome, false)
+  if (outcome === 'refused') logRefusal(rawUrl, direct.response.status, 'unsigned')
   return direct
 }
