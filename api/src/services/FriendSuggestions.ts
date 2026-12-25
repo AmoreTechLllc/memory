@@ -18,6 +18,7 @@ import {
   type RecommendationColdStartCandidateSignals,
   type RecommendationProfileEntry,
 } from '../../vendor/open-interest-clusters/index.js'
+import { originalAccountId } from './bridgedCopies'
 import { discoveryRequest, toSuggestion, type FollowSuggestion } from './Discovery'
 import type { Viewer } from './Explore'
 
@@ -40,24 +41,12 @@ export interface SharedFollow { account: FollowSuggestion, count: number }
 export interface RankedSuggestion { account: FollowSuggestion, followedByCount: number }
 
 const DID = /^did:(plc|web):[a-zA-Z0-9._:%-]{1,2000}$/
-const BRIDGED = 'https://bsky.brid.gy/ap/'
 const accountId = (account: FollowSuggestion) => account.actorUri ?? account.did!
 const askFor = (id: string) => (id.startsWith('did:') ? { did: id } : { actorUri: id })
 
-/** A Bluesky account's own id in place of its bridged copy's, which is how the sidecar names it in a follow list. */
-function ownId(id: string): string {
-  if (!id.startsWith(BRIDGED)) return id
-  try {
-    const did = decodeURIComponent(id.slice(BRIDGED.length))
-    return DID.test(did) ? did : id
-  } catch {
-    return id
-  }
-}
-
 /** Followed accounts to read today, by a hash of the day and the account, so the order says nothing about who follows them. */
 function listsToRead(viewer: Viewer, day: string): string[] {
-  return [...new Set([...viewer.followed].map(ownId))]
+  return [...new Set([...viewer.followed].map(originalAccountId))]
     .filter(id => (DID.test(id) || id.startsWith('https://')) && !viewer.hidden.has(id.toLowerCase()))
     .map(id => ({ id, order: createHash('sha256').update(`${day}\n${id}`).digest('hex') }))
     .sort((a, b) => (a.order < b.order ? -1 : 1))
@@ -68,8 +57,8 @@ function listsToRead(viewer: Viewer, day: string): string[] {
 /** How many of the people the viewer follows follow each account the viewer doesn't, most first. */
 async function sharedFollows(viewer: Viewer): Promise<[string, number][]> {
   const waiting = listsToRead(viewer, new Date().toISOString().slice(0, 10))
-  const known = new Set([...viewer.followed].flatMap(id => [id, ownId(id)]).map(id => id.toLowerCase()))
-  const hidden = new Set([...viewer.hidden].flatMap(id => [id, ownId(id)]).map(id => id.toLowerCase()))
+  const known = new Set([...viewer.followed].flatMap(id => [id, originalAccountId(id)]).map(id => id.toLowerCase()))
+  const hidden = new Set([...viewer.hidden].flatMap(id => [id, originalAccountId(id)]).map(id => id.toLowerCase()))
   const counts = new Map<string, number>()
   const deadline = Date.now() + LISTS_WAIT_MS
   const worker = async () => {

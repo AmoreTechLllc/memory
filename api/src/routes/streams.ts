@@ -8,6 +8,7 @@ import type User from '../decorater/User'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { headNewPosts, readNewPosts, StreamReadError, type TimelineOf } from '../services/newPostsStream'
+import { withOriginalAccounts } from '../services/bridgedCopies'
 import { resolveFollowedAuthorIds } from './atBridge'
 import { signedIn } from './elysiaCompat'
 import setupPlugin from './setup'
@@ -31,7 +32,7 @@ async function timelineOf(query: Record<string, string | undefined>, user: User)
   }
   // Read again at each reconnect, about every minute, so a new follow counts from then on. One's own posts are in
   // Following too.
-  const authorIds = new Set(await resolveFollowedAuthorIds(user))
+  const authorIds = withOriginalAccounts(await resolveFollowedAuthorIds(user))
   for (const own of [user.getWebId(), user.atprotoDid]) if (own) authorIds.add(own)
   return { feed, authorIds }
 }
