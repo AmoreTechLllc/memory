@@ -27,6 +27,7 @@
 
 import Elysia, { t } from 'elysia'
 import { atBridgeIngestionService } from '../services/AtBridgeIngestionService'
+import { noteAccountChanges } from '../services/accountStream'
 import { followBlocks } from '../services/blockSweep'
 import { isPostPair, savePostPairs } from '../services/bridgedCopies'
 import crypto from 'crypto'
@@ -229,6 +230,42 @@ const atBridgeWebhookPlugin = new Elysia({ name: 'at-bridge-webhook', prefix: '/
       body: t.Object({ accounts: t.Array(t.String({ maxLength: 2048 }), { minItems: 1, maxItems: 100 }) }),
       detail: { description: 'Read the blocks of these accounts from their Pods again now' },
       response: { 200: t.Object({ accepted: t.Boolean() }), 401: t.String(), 503: t.String() },
+    },
+  )
+
+  // -------------------------------------------------------------------------
+  // POST /at/webhook/account-events — Whose notifications or chat changed on their Pod
+  // -------------------------------------------------------------------------
+  .post(
+    '/account-events',
+    async ({ body, headers, set }) => {
+      const bridgeSecret = bridgeSecretOf()
+      if (!bridgeSecret) {
+        set.status = 503
+        return 'Bridge not configured'
+      }
+      const providedSecret = headers['x-bridge-secret']
+      if (!providedSecret || !safeCompare(providedSecret, bridgeSecret)) {
+        set.status = 401
+        return 'Unauthorized'
+      }
+      try {
+        return { stored: await noteAccountChanges(body.events) }
+      } catch (error) {
+        console.warn('[AtBridgeWebhook] Account events not stored:', error instanceof Error ? error.message : error)
+        set.status = 503
+        return 'Not stored, send again'
+      }
+    },
+    {
+      body: t.Object({
+        events: t.Array(t.Object({
+          account: t.String({ minLength: 8, maxLength: 4096 }),
+          what: t.Union([t.Literal('activity'), t.Literal('chat')]),
+        }), { minItems: 1, maxItems: 500 }),
+      }),
+      detail: { description: 'Tell these accounts\' open apps that their notifications or encrypted chat changed. 503: send again. stored is false when live updates are not set up here' },
+      response: { 200: t.Object({ stored: t.Boolean() }), 401: t.String(), 503: t.String() },
     },
   )
 
