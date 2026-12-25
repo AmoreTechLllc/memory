@@ -1,0 +1,132 @@
+/**
+ * Bridgy Fed copies a Bluesky account's posts to the fediverse, and a fediverse account's posts to Bluesky. Someone
+ * who follows both the account and its copy, or an app that shows everything, would see each post twice. When
+ * Memory has the original too, the original is shown and the copy is left out.
+ *
+ * A copy is only left out on the bridge's own word, so that nobody can pass off their post as someone else's:
+ *  - on the fediverse, a copy's address is on bsky.brid.gy and holds the original's at:// address, and its author is
+ *    the bridge's actor for that same account;
+ *  - on Bluesky, a copy's record names its original (`bridgyOriginalUrl`). Anyone can write that, so the author's
+ *    handle must also be the one the bridge gives that original's server (`<user>.<host>.ap.brid.gy`).
+ */
+import { sql, type SQL } from 'drizzle-orm'
+import { db } from '../db/client'
+
+const COPIED_POST = 'https://bsky.brid.gy/convert/ap/'
+const COPIED_ACCOUNT = 'https://bsky.brid.gy/ap/'
+const BRIDGED_HANDLE = '.ap.brid.gy'
+const DID = /^did:(plc|web):[a-zA-Z0-9._:%-]{1,2000}$/
+
+/** The Bluesky account that a fediverse address stands for, when the address is the bridge's copy of it; else the id as given. */
+export function originalAccountId(id: string): string {
+  if (!id.startsWith(COPIED_ACCOUNT)) return id
+  try {
+    const did = decodeURIComponent(id.slice(COPIED_ACCOUNT.length))
+    return DID.test(did) ? did : id
+  } catch {
+    return id
+  }
+}
+
+/** Followed accounts, and the originals of those followed through their copy, whose posts then show in the copies' place. */
+export const withOriginalAccounts = (ids: Iterable<string>): Set<string> =>
+  new Set([...ids].flatMap(id => [id, originalAccountId(id)]))
+
+/** Hidden accounts (lower case), each Bluesky account with its fediverse copy and the other way round: hiding one hides both. */
+export const withCopiesOf = (keys: Iterable<string>): Set<string> =>
+  new Set([...keys].flatMap(key => DID.test(key) ? [key, `${COPIED_ACCOUNT}${key}`] : [key, originalAccountId(key)]))
+
+const textArray = (values: readonly string[]) => sql`ARRAY[${sql.join(values.map(value => sql`${value}`), sql`, `)}]::text[]`
+
+/** The original's at:// address, from the address of its fediverse copy. */
+const copiedAtUri = (objectUri: SQL) => sql`substr(${objectUri}, ${sql.raw(String(COPIED_POST.length + 1))})`
+
+/** The author's handle is the one the bridge gives accounts of this server. */
+const handleFromServer = (handle: SQL, domain: SQL) =>
+  sql`right(lower(${handle}), length(${domain}) + ${sql.raw(String(BRIDGED_HANDLE.length + 1))}) = '.' || lower(${domain}) || ${sql.raw(`'${BRIDGED_HANDLE}'`)}`
+
+const isBridgedHandle = (handle: SQL) => sql`lower(${handle}) LIKE ${sql.raw(`'%${BRIDGED_HANDLE}'`)}`
+
+interface FeedReach {
+  /** The feed holds these accounts' posts only: a copy stays when its original's account isn't one of them. */
+  authorIds?: readonly string[]
+  /** The feed holds a hashtag's posts only: a copy stays when its original doesn't carry the tag. */
+  tagged?: (hashtags: SQL) => SQL
+}
+
+const inReach = (reach: FeedReach, author: SQL, hashtags: SQL): SQL => sql.join([
+  sql`true`,
+  ...(reach.authorIds?.length ? [sql`${author} = ANY(${textArray(reach.authorIds)})`] : []),
+  ...(reach.tagged ? [reach.tagged(hashtags)] : []),
+], sql` AND `)
+
+/**
+ * For feed rows `c` from `ap_remote_posts`: not the copy of a Bluesky post that the same feed holds. Meant for rows
+ * already picked and limited, since it looks up each one; the original is as recent, so the feed holds it instead.
+ */
+export const notCopyOfAtPost = (reach: FeedReach): SQL => sql`NOT (
+  c.object_uri LIKE ${sql.raw(`'${COPIED_POST}at://%'`)}
+  AND EXISTS (
+    SELECT 1 FROM at_posts o
+    WHERE o.at_uri = ${copiedAtUri(sql`c.object_uri`)}
+      AND o.is_public = true
+      AND c.author_web_id = ${sql.raw(`'${COPIED_ACCOUNT}'`)} || o.author_did
+      AND ${inReach(reach, sql`o.author_did`, sql`o.hashtags`)}
+  )
+)`
+
+/** The same for feed rows `c` from `at_posts`, whose `author_name` is the author's handle: not the copy of a fediverse post. */
+export const notCopyOfApPost = (reach: FeedReach): SQL => sql`NOT (
+  ${isBridgedHandle(sql`c.author_name`)}
+  AND EXISTS (
+    SELECT 1 FROM at_records r
+    WHERE r.at_uri = c.at_uri AND (
+      EXISTS (
+        SELECT 1 FROM ap_remote_posts o
+        WHERE (o.object_uri = r.record->>'bridgyOriginalUrl' OR o.canonical_url = r.record->>'bridgyOriginalUrl')
+          AND o.is_public = true
+          AND ${handleFromServer(sql`c.author_name`, sql`o.author_domain`)}
+          AND ${inReach(reach, sql`o.author_web_id`, sql`o.hashtags`)}
+      )
+      OR EXISTS (
+        SELECT 1 FROM posts o JOIN users ou ON ou.id = o.author_id
+        WHERE o.object_uri = r.record->>'bridgyOriginalUrl'
+          AND o.is_public = true
+          AND ${handleFromServer(sql`c.author_name`, sql`split_part(ou.web_id, '/', 3)`)}
+          AND ${inReach(reach, sql`ou.web_id`, sql`o.hashtags`)}
+      )
+    )
+  )
+)`
+
+/** The originals Memory has of the copies among these posts, by the copy's address. */
+export async function originalsOfCopies(uris: readonly string[]): Promise<Map<string, string>> {
+  const originals = new Map<string, string>()
+  const onFediverse = uris.filter(uri => uri.startsWith(`${COPIED_POST}at://`))
+  const onBluesky = uris.filter(uri => uri.startsWith('at://'))
+  const reads: SQL[] = []
+  if (onFediverse.length) {
+    reads.push(sql`
+      SELECT c.uri AS copy, o.at_uri AS original
+      FROM unnest(${textArray(onFediverse)}) AS c(uri)
+      JOIN at_posts o ON o.at_uri = ${copiedAtUri(sql`c.uri`)} AND o.is_public = true`)
+  }
+  if (onBluesky.length) {
+    const copies = sql`
+      SELECT r.at_uri AS copy, r.record->>'bridgyOriginalUrl' AS url, ai.handle
+      FROM at_records r JOIN at_identities ai ON ai.did = r.author_did
+      WHERE r.at_uri = ANY(${textArray(onBluesky)}) AND ${isBridgedHandle(sql`ai.handle`)}`
+    reads.push(sql`
+      SELECT c.copy, o.object_uri AS original
+      FROM (${copies}) c JOIN ap_remote_posts o ON o.object_uri = c.url OR o.canonical_url = c.url
+      WHERE o.is_public = true AND ${handleFromServer(sql`c.handle`, sql`o.author_domain`)}`)
+    reads.push(sql`
+      SELECT c.copy, o.object_uri AS original
+      FROM (${copies}) c JOIN posts o ON o.object_uri = c.url JOIN users ou ON ou.id = o.author_id
+      WHERE o.is_public = true AND ${handleFromServer(sql`c.handle`, sql`split_part(ou.web_id, '/', 3)`)}`)
+  }
+  for (const { rows } of await Promise.all(reads.map(read => db.execute(read)))) {
+    for (const row of rows as Array<{ copy: string, original: string }>) originals.set(row.copy, row.original)
+  }
+  return originals
+}

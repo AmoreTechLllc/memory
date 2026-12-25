@@ -316,6 +316,8 @@ export const apRemotePosts = table('ap_remote_posts', {
   index('ap_remote_posts_reply_root_uri_idx').using('hash', t.replyRootUri),
   index('ap_remote_posts_reply_parent_uri_idx').using('hash', t.replyParentUri),
   index('ap_remote_posts_quoted_post_uri_idx').using('hash', t.quotedPostUri),
+  // The original of a Bridgy Fed copy, which names it by its web address.
+  index('ap_remote_posts_canonical_url_idx').using('hash', t.canonicalUrl),
 ])
 
 // ---------------------------------------------------------------------------

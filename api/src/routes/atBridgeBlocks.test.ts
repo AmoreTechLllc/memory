@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { withCopiesOf } from '../services/bridgedCopies'
 import { withoutHiddenReposters } from './atBridge'
 
 const actor = (actorId: string, day: number) => ({ actorId, boostedAt: new Date(Date.UTC(2026, 11, day)) })
@@ -26,4 +27,10 @@ describe('reposts across a block', () => {
     const rows = [row([actor('did:plc:ok', 5)])]
     expect(withoutHiddenReposters(rows, hiding('did:plc:bad'))[0]).toBe(rows[0])
   })
+})
+
+test('hiding a Bluesky account or its Bridgy Fed copy hides both', () => {
+  const both = ['did:plc:bad', 'https://bsky.brid.gy/ap/did:plc:bad']
+  for (const id of both) expect([...withCopiesOf([id])].sort()).toEqual(both)
+  expect([...withCopiesOf(['https://a.example/users/x'])]).toEqual(['https://a.example/users/x'])
 })

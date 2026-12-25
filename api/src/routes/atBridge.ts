@@ -20,6 +20,7 @@
 
 import Elysia, { t } from 'elysia'
 import { blockersOf, blockOwnerOf, markBlocks, markedBy, type BlockedListMembers, type BlockOwner } from '../services/blockMarks'
+import { notCopyOfApPost, notCopyOfAtPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { db } from '../db/client'
@@ -52,6 +53,7 @@ import {
 } from './atBridgeViewerProjection'
 import type { ModerationDecision, ViewContext as ModerationViewContext } from '../services/moderationDecision'
 import {
+  extractRepostSubjectUri,
   groupRepostsBySubject,
   REPOST_RECORD_COLLECTIONS,
   type RepostGroup,
@@ -752,7 +754,7 @@ async function hiddenBothWays(
     }),
     readBlockers(viewer),
   ])
-  return new Set([...hidden, ...blockers])
+  return withCopiesOf([...hidden, ...blockers])
 }
 
 /**
@@ -815,7 +817,7 @@ async function moderationWithoutPod(user: ModerationUser): Promise<ViewerModerat
   const last = kept && Date.now() - kept.at < LAST_KNOWN_MS ? kept.state : null
   try {
     const [blockers, marked] = await Promise.all([blockersOf(viewer), markedBy(viewer)])
-    const hiddenSubjectKeys = marked.with([...(last?.hiddenSubjectKeys ?? []), ...blockers])
+    const hiddenSubjectKeys = marked.with(withCopiesOf([...(last?.hiddenSubjectKeys ?? []), ...blockers]))
     if (last) return { ...last, hiddenSubjectKeys }
     return { hiddenSubjectKeys, filters: [], sensitiveMediaAction: 'warn', expandContentWarnings: false, labelSettings: null, viewerKeys }
   } catch (error) {
@@ -1424,7 +1426,11 @@ async function loadRepostCandidateRows(params: {
     .orderBy(desc(atRecords.createdAt))
     .limit(Math.min(500, fetchLimit * 5))
 
-  const repostGroups = groupRepostsBySubject(boostRecords as RepostRecordInput[], viewerIds)
+  // Someone reposted a Bridgy Fed copy: the original is shown as reposted, where the feed can hold it.
+  const originals = !source || source === 'all'
+    ? await originalsOfCopies([...new Set(boostRecords.map(row => extractRepostSubjectUri(row.record)).filter((uri): uri is string => !!uri))])
+    : undefined
+  const repostGroups = groupRepostsBySubject(boostRecords as RepostRecordInput[], viewerIds, undefined, originals)
   if (repostGroups.size === 0) return []
   await nameRepostActors(repostGroups)
 
@@ -1593,6 +1599,10 @@ export async function queryFeedCandidates(params: {
 
   const cteFragments: SQL[] = []
   const unionArms: SQL[] = []
+  // A Bridgy Fed copy gives way to its original, except in a view of one network or when asked for by address.
+  const reach = includeAt && includeAp && !uris
+    ? { authorIds: normalizedFollowed, tagged: normalizedTag ? (hashtags: SQL) => taggedWith(hashtags, normalizedTag) : undefined }
+    : null
 
   if (includeAt) {
     cteFragments.push(sql`at_limited AS MATERIALIZED (
@@ -1619,7 +1629,7 @@ export async function queryFeedCandidates(params: {
       ORDER BY LEAST(ap.created_at, NOW()) DESC
       LIMIT ${fetchLimit}
     )`)
-    unionArms.push(sql`SELECT * FROM at_limited`)
+    unionArms.push(sql`SELECT * FROM at_limited c WHERE ${reach ? notCopyOfApPost(reach) : sql`true`}`)
   }
 
   if (includeAp) {
@@ -1664,7 +1674,7 @@ export async function queryFeedCandidates(params: {
       ORDER BY apr.created_at DESC
       LIMIT ${fetchLimit}
     )`)
-    unionArms.push(sql`SELECT * FROM ap_remote_limited`)
+    unionArms.push(sql`SELECT * FROM ap_remote_limited c WHERE ${reach ? notCopyOfAtPost(reach) : sql`true`}`)
   }
 
   cteFragments.push(sql`combined AS MATERIALIZED (
@@ -3183,7 +3193,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const followedIds = authorIds.length
           ? new Set(authorIds)
           : timelineMode === 'following'
-            ? await followsRead
+            ? withOriginalAccounts(await followsRead)
             : null
         if (timelineMode === 'following' && (!followedIds || followedIds.size === 0)) {
           return useCursorPaging

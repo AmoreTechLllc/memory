@@ -85,6 +85,13 @@
       "when": 1798146183067,
       "tag": "0011_remote_post_retention_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798160224169,
+      "tag": "0012_bridged_copy_indexes",
+      "breakpoints": true
     }
   ]
 }
