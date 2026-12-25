@@ -1,5 +1,6 @@
 import type User from '../decorater/User'
-import { buildOutboxPost, type MemoryPostType } from '../postPayload'
+import { buildOutboxPost, type MemoryPostType, type PostMention } from '../postPayload'
+import type { TextFormat } from '../utils/noteHtml'
 
 /**
  * Editing a post that Memory published on the user's Pod.
@@ -20,6 +21,9 @@ export interface PostEditInput {
   name?: string | null
   summary?: string | null
   sensitive?: boolean | null
+  /** The accounts the new text mentions: each is linked, told, and added to who the post reaches. */
+  mentions?: readonly PostMention[]
+  formats?: readonly TextFormat[]
 }
 
 export class PostEditError extends Error {
@@ -123,6 +127,8 @@ export function buildPostEditUpdate(user: User, stored: JsonRecord, edit: PostEd
     name: edit.name,
     summary: edit.summary,
     sensitive: edit.sensitive,
+    mentions: edit.mentions,
+    formats: edit.formats,
     attachments: null,
   }) as unknown as JsonRecord
 
@@ -132,10 +138,12 @@ export function buildPostEditUpdate(user: User, stored: JsonRecord, edit: PostEd
     if (rendered[field] !== undefined) object[field] = rendered[field]
   }
 
-  // Hashtags follow the new text; mentions and any other tags stay as stored.
+  // Hashtags follow the new text; mentions and any other tags stay as stored, and new mentions are added.
+  const hrefOf = (tag: unknown) => idOf((tag as JsonRecord | null)?.href)
   const keptTags = asArray(stored.tag).filter(tag => !isHashtag(tag))
-  const newHashtags = asArray(rendered.tag)
-  const tags = [...keptTags, ...newHashtags]
+  const kept = new Set(keptTags.map(hrefOf))
+  const newTags = asArray(rendered.tag).filter(tag => isHashtag(tag) || !kept.has(hrefOf(tag)))
+  const tags = [...keptTags, ...newTags]
   if (tags.length > 0) object.tag = tags
   else delete object.tag
 
@@ -143,12 +151,15 @@ export function buildPostEditUpdate(user: User, stored: JsonRecord, edit: PostEd
   object['@context'] = mergeContexts(object['@context'], rendered['@context'])
 
   const webId = user.getWebId()
+  const reached = new Set(audience.map(idOf))
+  const newPeople = (edit.mentions ?? []).flatMap(({ uri }) => uri && uri !== webId && !reached.has(uri) ? [uri] : [])
+  if (newPeople.length > 0) object.cc = [...asArray(stored.cc), ...new Set(newPeople)]
   return {
     '@context': object['@context'],
     type: 'Update',
     actor: webId,
     object,
-    ...(stored.to !== undefined ? { to: stored.to } : {}),
-    ...(stored.cc !== undefined ? { cc: stored.cc } : {}),
+    ...(object.to !== undefined ? { to: object.to } : {}),
+    ...(object.cc !== undefined ? { cc: object.cc } : {}),
   }
 }

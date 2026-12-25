@@ -63,6 +63,12 @@ export interface NoteCreateRequest {
   sensitive?: boolean
   url?: string | Record<string, unknown> | Array<string | Record<string, unknown>>
   to: string[]
+  cc?: string[]
+  /** The post this one quotes: FEP-044f's name, then the ones other servers read. */
+  quote?: string
+  quoteUrl?: string
+  quoteUri?: string
+  _misskey_quote?: string
   /** FEP-c16b: true when `content` is FEP-c16b-compliant MFM-rendered HTML */
   htmlMfm?: boolean
   /** FEP-c16b: raw source before MFM rendering */

@@ -1,5 +1,5 @@
 import { activityReceipt, engagementActivity, type EngagementKind } from './repostDelivery'
-import ky, { type Options as KyOptions } from 'ky'
+import ky, { HTTPError, type Options as KyOptions } from 'ky'
 import type { NoteCreateRequest, PodProviderSignInResponse } from '../types'
 import type User from '../decorater/User'
 import { readAsAccount } from './podRead'
@@ -375,6 +375,35 @@ export default abstract class ActivityPod {
     })
   }
 
+  /**
+   * Deletes one of the user's own posts: a Delete in their outbox, addressed to everyone the post was. The Pod
+   * removes the post and tells whoever has it. A post that is already gone is done.
+   */
+  static async publishDelete(user: User, objectUri: string) {
+    let stored: Record<string, unknown>
+    try {
+      stored = await ActivityPod.getOwnObject(user, objectUri)
+    } catch (error) {
+      if (error instanceof HTTPError && [404, 410].includes(error.response.status)) return
+      throw error
+    }
+    if (stored.type === 'Tombstone') return
+    await ky.post(`${user.endpoint}/${user.userName}/outbox`, {
+      headers: { Authorization: `Bearer ${user.token}` },
+      json: {
+        '@context': 'https://www.w3.org/ns/activitystreams',
+        type: 'Delete',
+        actor: user.getWebId(),
+        object: objectUri,
+        ...(stored.to !== undefined ? { to: stored.to } : {}),
+        ...(stored.cc !== undefined ? { cc: stored.cc } : {}),
+      },
+      timeout: DEFAULT_TIMEOUT,
+      retry: 0,
+      redirect: 'error',
+    })
+  }
+
   static async uploadMedia(user: User, file: File, slug: string): Promise<UploadedPodMedia> {
     const uploadContainerUrl = `${user.endpoint.replace(/\/$/, '')}/${encodeURIComponent(user.userName)}/data/semapps/file`
     const response = await ky.post(uploadContainerUrl, {
@@ -400,13 +429,13 @@ export default abstract class ActivityPod {
   }
 
   // Sends an Announce or Like (or its Undo) from the user's outbox; returns the activity id when the Pod confirms one.
-  static async publishEngagement(kind: EngagementKind, user: User, target: string, activityToUndo?: string) {
+  static async publishEngagement(kind: EngagementKind, user: User, target: string, activityToUndo?: string, author?: string | null) {
     const actor = user.getWebId()
     const base = `${user.endpoint}/${user.userName}`
     const outbox = `${base}/outbox`
     const response = await ky.post(outbox, {
       headers: { Authorization: `Bearer ${user.token}` },
-      json: engagementActivity(kind, actor, `${base}/followers`, target, activityToUndo),
+      json: engagementActivity(kind, actor, `${base}/followers`, target, activityToUndo, author),
       timeout: DEFAULT_TIMEOUT,
       retry: 0,
       redirect: 'error',
@@ -479,28 +508,6 @@ export default abstract class ActivityPod {
         timeout: DEFAULT_TIMEOUT
       })
       .json()
-  }
-
-  /**
-   * Submits a reply to an ActivityPub object.
-   * NOT retried automatically — submitting a reply is not idempotent and a
-   * duplicate send would create two copies in the replier's outbox.
-   * A single attempt with a reasonable timeout is the correct policy here.
-   */
-  static async replyToObject(user: User, objectUri: string, content: string, isPublic = true) {
-    const response = await ky
-      .post(`${user.endpoint}/api/reply-policies/reply`, {
-        headers: { Authorization: `Bearer ${user.token}` },
-        json: { objectUri, content, isPublic },
-        timeout: DEFAULT_TIMEOUT
-        // No retry: not idempotent.
-      })
-      .json<any>()
-
-    return {
-      ...response,
-      replyObjectUri: extractObjectUri(response?.posted ?? response)
-    }
   }
 
   static async followActor(user: User, objectUri: string) {

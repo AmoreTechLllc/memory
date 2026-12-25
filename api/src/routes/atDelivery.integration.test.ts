@@ -5,7 +5,7 @@ import User from '../decorater/User'
 import { db } from '../db/client'
 import { atPosts, atRecords } from '../db/atBridgeSchema'
 import { changeLike, changeRepost, queryFeedCandidates } from './atBridge'
-import { replyToAtPost } from './reply'
+import { publishPost, PublishError } from '../services/publishPost'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 
@@ -272,8 +272,8 @@ integration('a reply to a Bluesky post references its thread root and parent, an
   const root = await blueskyPost()
   const parent = await blueskyPost({ replyParentUri: root, replyRootUri: root })
   try {
-    const outcome = await replyToAtPost(ap.user, parent, 'Agreed!')
-    assert.ok('result' in outcome)
+    const outcome = await publishPost(ap.user, { content: 'Agreed!', audience: 'public', replyTo: parent })
+    assert.ok(outcome.network === 'atproto')
     const [create] = recordCalls(ap.calls)
     assert.match(create.path, /\/app\.bsky\.feed\.post\/[2-7a-z]{13}$/)
     assert.equal(create.body?.record?.text, 'Agreed!')
@@ -281,11 +281,11 @@ integration('a reply to a Bluesky post references its thread root and parent, an
       root: { uri: root, cid: 'bafy' + root.split('/').pop() },
       parent: { uri: parent, cid: 'bafy' + parent.split('/').pop() },
     })
-    const [stored] = await db.select().from(atPosts).where(eq(atPosts.atUri, outcome.result.atUri))
+    const [stored] = await db.select().from(atPosts).where(eq(atPosts.atUri, outcome.atUri))
     assert.equal(stored.replyParentUri, parent)
     assert.equal(stored.replyRootUri, root)
     assert.equal(stored.authorDid, ap.user.atprotoDid)
-    assert.equal(stored.cid, outcome.result.cid)
+    assert.equal(stored.cid, outcome.cid)
   } finally {
     ap.server.stop(true)
     await cleanup(ap.user, [root, parent])
@@ -298,8 +298,13 @@ integration('Bluesky replies are refused when they cannot be valid, and nothing 
   const orphan = await blueskyPost({ replyRootUri: 'at://did:plc:gone/app.bsky.feed.post/3kgone' })
   try {
     const status = async (user: User, uri: string, text: string) => {
-      const outcome = await replyToAtPost(user, uri, text)
-      return 'status' in outcome ? `${outcome.status} ${outcome.messageKey}` : 'ok'
+      try {
+        await publishPost(user, { content: text, audience: 'public', replyTo: uri })
+        return 'ok'
+      } catch (error) {
+        assert.ok(error instanceof PublishError)
+        return `${error.status} ${error.translationKey}`
+      }
     }
     assert.equal(await status(ap.user, 'at://did:plc:nobody/app.bsky.feed.post/3kx', 'hi'), '422 reply.atParentUnknown')
     assert.equal(await status(ap.user, orphan, 'hi'), '422 reply.atParentUnknown')

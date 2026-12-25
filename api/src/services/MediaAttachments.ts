@@ -3,13 +3,13 @@ import { and, eq, inArray, isNotNull, isNull, lt } from 'drizzle-orm'
 import { db } from '../db/client'
 import { mediaAttachments } from '../db/schema'
 import type { MediaAttachmentInput } from '../types'
+import { MAX_ALT_TEXT_LENGTH } from './altText'
 
 export const MAX_MEDIA_ATTACHMENTS = 8
 export const SUPPORTED_ATTACHMENT_MEDIA_TYPES = /^(image\/(avif|gif|jpeg|png|webp)|video\/(mp4|quicktime|webm))$/
 
 const DEFAULT_ATTACHMENT_TTL_MS = 24 * 60 * 60 * 1000
 const MAX_ORIGINAL_FILENAME_LENGTH = 240
-const MAX_ALT_TEXT_LENGTH = 160
 
 export type MediaAttachmentRow = typeof mediaAttachments.$inferSelect
 export type MediaAttachmentKind = MediaAttachmentRow['kind']

@@ -59,7 +59,7 @@ export function planRepost(
 
 // An Announce or Like of the target, or the Undo of an earlier one when its activity id is given.
 export function engagementActivity(
-  kind: EngagementKind, actor: string, followers: string, target: string, activityToUndo?: string,
+  kind: EngagementKind, actor: string, followers: string, target: string, activityToUndo?: string, author?: string | null,
 ) {
   return {
     '@context': 'https://www.w3.org/ns/activitystreams',
@@ -67,7 +67,8 @@ export function engagementActivity(
     actor,
     attributedTo: actor,
     object: activityToUndo ?? target,
-    to: [followers, 'https://www.w3.org/ns/activitystreams#Public'],
+    // The post's author is told too: their server only hears of it when it is addressed to them.
+    to: [...(author && author !== actor ? [author] : []), followers, 'https://www.w3.org/ns/activitystreams#Public'],
   }
 }
 

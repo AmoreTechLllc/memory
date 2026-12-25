@@ -69,7 +69,7 @@ describe('buildPostEditUpdate', () => {
 
   test('changes the text and keeps everything else as stored', () => {
     expect(object.id).toBe(NOTE_URI)
-    expect(object.content).toBe('New text #fresh')
+    expect(object.content).toMatch(/^<p>New text <a href="[^"]+\/tags\/fresh" class="mention hashtag" rel="tag">#fresh<\/a><\/p>$/)
     expect(object.published).toBe('2026-12-19T11:00:00.000Z')
     expect(object.attachment).toEqual(storedNote().attachment)
     expect(object.to).toEqual(storedNote().to)
@@ -79,6 +79,18 @@ describe('buildPostEditUpdate', () => {
     const tags = object.tag as Array<Record<string, unknown>>
     expect(tags.find(tag => tag.type === 'Mention')?.href).toBe('https://elsewhere.example/bob')
     expect(tags.filter(tag => tag.type === 'Hashtag').map(tag => tag.name)).toEqual(['#fresh'])
+  })
+
+  test('links and tells someone the edit mentions for the first time, once', () => {
+    const mentions = [
+      { name: '@bob@elsewhere.example', uri: 'https://elsewhere.example/bob', href: 'https://elsewhere.example/bob' },
+      { name: '@carol@remote.example', uri: 'https://remote.example/carol', href: 'https://remote.example/carol' },
+    ]
+    const update = buildPostEditUpdate(alice(), storedNote(), { content: 'Hi @bob@elsewhere.example and @carol@remote.example', mentions }, 'note')
+    const { tag, cc } = update.object as { tag: Array<Record<string, unknown>>, cc: string[] }
+    expect(tag.filter(entry => entry.type === 'Mention').map(entry => entry.href)).toEqual(['https://elsewhere.example/bob', 'https://remote.example/carol'])
+    expect(cc.filter(uri => uri === 'https://remote.example/carol')).toHaveLength(1)
+    expect(update.cc).toEqual(cc)
   })
 
   test('leaves updated and the edit history to the Pod', () => {

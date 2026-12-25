@@ -139,7 +139,7 @@ async function linkedDid(actor: Json, actorUri: string, sources: ProfileSources)
 }
 
 /** The account's actor URI, when its DID document and actor both point at each other. */
-async function linkedActor(did: string, sources: ProfileSources): Promise<{ uri: string, actor: Json } | null> {
+export async function linkedActor(did: string, sources: ProfileSources): Promise<{ uri: string, actor: Json } | null> {
   const doc = await sources.fetchJson(didDocumentUrl(did), 'application/json, application/did+ld+json')
   if (!doc || str(doc.id) !== did) return null
   for (const uri of list(doc.alsoKnownAs).filter(v => v.startsWith('https://')).slice(0, 2)) {
@@ -188,7 +188,7 @@ async function bridgedOriginal(did: string, handle: string, sources: ProfileSour
   return null
 }
 
-async function webfinger(user: string, host: string, sources: ProfileSources): Promise<string | null> {
+export async function webfinger(user: string, host: string, sources: ProfileSources): Promise<string | null> {
   const doc = await sources.fetchJson(
     `https://${host}/.well-known/webfinger?resource=${encodeURIComponent(`acct:${user}@${host}`)}`,
     'application/jrd+json, application/json',

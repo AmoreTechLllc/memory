@@ -31,8 +31,10 @@ import { extractHashtagsFromFacets, mergeHashtags, normalizeHashtag } from '../u
 import { contentSafetyFromCanonical, hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { db } from '../db/client'
 import { noteNewPost } from './newPostsStream'
-import { atPosts, atIdentities, atFirehoseCursors, atRecords } from '../db/atBridgeSchema'
-import { posts, users } from '../db/schema'
+import { atPosts, atIdentities, atFirehoseCursors, atRecords, postPairs } from '../db/atBridgeSchema'
+import { mediaAttachments, posts, users } from '../db/schema'
+import User from '../decorater/User'
+import { publishedNoteHtml } from '../postPayload'
 import { and, eq, isNotNull } from 'drizzle-orm'
 
 // ---------------------------------------------------------------------------
@@ -420,6 +422,33 @@ function shouldProjectCanonicalToWall(intent: CanonicalIntentEvent): boolean {
   return typeof contentFromCanonical(intent) === 'string'
 }
 
+/** The post written here that this Bluesky post is the same as, when its own account changed it in a Bluesky app. */
+async function ownPostOf(did: string, atUri: string) {
+  const [own] = await db
+    .select({ id: posts.id, user: users })
+    .from(postPairs)
+    .innerJoin(posts, eq(posts.objectUri, postPairs.firstUri))
+    .innerJoin(users, eq(users.id, posts.authorId))
+    .where(and(eq(postPairs.secondUri, atUri), eq(users.atprotoDid, did)))
+    .limit(1)
+  return own ?? null
+}
+
+async function removeOwnPostOf(did: string, atUri: string): Promise<void> {
+  const own = await ownPostOf(did, atUri)
+  if (!own) return
+  await db.transaction(async (tx) => {
+    await tx.update(mediaAttachments).set({ postId: null, state: 'deleted', updatedAt: new Date() }).where(eq(mediaAttachments.postId, own.id))
+    await tx.delete(posts).where(eq(posts.id, own.id))
+  })
+}
+
+async function updateOwnPostOf(did: string, atUri: string, content: string): Promise<void> {
+  const own = await ownPostOf(did, atUri)
+  if (!own) return
+  await db.update(posts).set({ content: publishedNoteHtml(new User(own.user), content), hashtags: mergeHashtags(content) }).where(eq(posts.id, own.id))
+}
+
 // ---------------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------------
@@ -533,6 +562,7 @@ export class AtBridgeIngestionService {
         .update(atPosts)
         .set({ isPublic: false })
         .where(eq(atPosts.atUri, atUri))
+      await removeOwnPostOf(did, atUri)
       return
     }
 
@@ -571,8 +601,10 @@ export class AtBridgeIngestionService {
       return
     }
 
-    const content = extractRecordContent(record)
-    if (!content) return
+    // A post may be a picture, a video or a quote alone.
+    const content = extractRecordContent(record) ?? (commit.collection === 'app.bsky.feed.post' && record?.embed ? '' : null)
+    if (content === null) return
+    if (commit.operation === 'update') await updateOwnPostOf(did, atUri, content)
     const postType = inferFeedPostType(commit.collection, record)
     const title = extractRecordTitle(record)
     const summary = extractRecordSummary(record)
