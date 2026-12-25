@@ -8,7 +8,7 @@ import type User from '../decorater/User'
 import { notificationFilterMatch, type ViewerModerationFilter } from '../routes/atBridgeViewerProjection'
 import { normalizeViewerFilter } from '../routes/atBridge'
 import { blockedAmong } from './blockMarks'
-import { peopleFor, type ActivityPerson } from './PodNotifications'
+import { peopleFor, UNNAMED_BLUESKY, type ActivityPerson } from './PodNotifications'
 import {
   keywordFilters,
   podAlertFor,
@@ -74,7 +74,7 @@ function personFor(people: Map<string, ActivityPerson>, uri: string | null, did:
   const id = uri ?? did ?? ''
   return people.get(id) ?? people.get(did ?? '') ?? {
     id,
-    name: id,
+    name: uri ?? UNNAMED_BLUESKY,
     handle: null,
     avatarUrl: null,
     protocol: uri ? 'activitypub' : 'atproto',

@@ -27,7 +27,7 @@ import { apRemotePosts, atRecords, apActorCache } from '../db/atBridgeSchema'
 import { eq, and, sql, isNull, isNotNull } from 'drizzle-orm'
 import crypto from 'crypto'
 import { secureFetch } from '../utils/secureFetch'
-import { isPublicHttpUrl } from '../utils/urlGuards'
+import { actorImageUrl } from '../utils/actorImages'
 import { recordOriginCounts, type OriginCounts } from './originCounts'
 
 // ---------------------------------------------------------------------------
@@ -268,9 +268,9 @@ function displayObject(activity: Record<string, unknown>): unknown {
 /**
  * Fetch the AP actor document for `actorUri` and upsert into `ap_actor_cache`
  * if the existing entry is missing or older than AP_ACTOR_CACHE_TTL_MS.
- * Always fire-and-forget (never awaited by callers).
+ * Never throws. Ingestion doesn't wait for it; the profile directory does, for a moment.
  */
-async function cacheApActorIfStale(actorUri: string): Promise<void> {
+export async function cacheApActorIfStale(actorUri: string): Promise<void> {
   if (_actorFetchInFlight.has(actorUri)) return
   _actorFetchInFlight.add(actorUri)
   try {
@@ -317,22 +317,10 @@ async function cacheApActorIfStale(actorUri: string): Promise<void> {
       : null
     const domain = extractDomain(actorUri)
 
-    // icon = avatar, image = banner
-    const iconObj = actor['icon']
-    const imageObj = actor['image']
-    function extractMediaUrl(obj: unknown): string | null {
-      // Reject non-public URLs (private IPs, loopback, javascript:, file:, etc.)
-      // before storing — the browser will later request these directly so we
-      // must not let federated actors point clients at internal hosts.
-      if (typeof obj === 'string') return isPublicHttpUrl(obj) ? obj : null
-      if (typeof obj === 'object' && obj !== null && !Array.isArray(obj)) {
-        const url = (obj as Record<string, unknown>)['url']
-        if (typeof url === 'string' && isPublicHttpUrl(url)) return url
-      }
-      return null
-    }
-    const avatarUrl = extractMediaUrl(iconObj)
-    const bannerUrl = extractMediaUrl(imageObj)
+    // icon = avatar, image = banner. Non-public addresses are left out before storing: the browser will later
+    // request these directly, so federated actors must not point clients at internal hosts.
+    const avatarUrl = actorImageUrl(actor['icon'])
+    const bannerUrl = actorImageUrl(actor['image'])
 
     // Extract follower/following/post counts when the actor document exposes
     // them as collection objects with totalItems (Misskey, Pleroma, some others).

@@ -18,6 +18,7 @@ import { podSentFollowRequest } from './ProviderAccount'
 import { secureFetch } from '../utils/secureFetch'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { isPublicHttpUrl } from '../utils/urlGuards'
+import { actorImageUrl } from '../utils/actorImages'
 
 export type AccountProtocol = 'activitypub' | 'atproto' | 'both'
 export type AlertAllow = 'followers' | 'mutuals' | 'none'
@@ -92,13 +93,6 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? 
 const count = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : null)
 const list = (v: unknown): string[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]).filter((x): x is string => typeof x === 'string')
 const idOf = (v: unknown): string | null => typeof v === 'string' ? v : v && typeof v === 'object' ? str((v as Json).id) ?? str((v as Json)['@id']) : null
-const mediaUrl = (v: unknown): string | null => {
-  const url = typeof v === 'string' ? v : v && typeof v === 'object' && !Array.isArray(v) ? (v as Json).url : null
-  const first = Array.isArray(url) ? url[0] : url
-  const href = typeof first === 'string' ? first : first && typeof first === 'object' ? (first as Json).href : null
-  return isPublicHttpUrl(href) ? href : null
-}
-
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
 /** A bio as plain text: tags out, paragraphs and line breaks kept, entities decoded. */
 export function plainText(html: string | null, max = 2_000): string {
@@ -229,11 +223,20 @@ async function fromActor(uri: string, actor: Json, did: string | null, sources: 
     did,
     handle: fediHandle(actor, uri),
     name: (str(actor.name) ?? str(actor.preferredUsername) ?? new URL(uri).hostname).slice(0, 200),
-    avatarUrl: mediaUrl(actor.icon),
-    bannerUrl: mediaUrl(actor.image),
+    avatarUrl: actorImageUrl(actor.icon),
+    bannerUrl: actorImageUrl(actor.image),
     bio: plainText(str(actor.summary)),
     counts: { posts, followers, following },
     locked: actor.manuallyApprovesFollowers === true,
+  }
+}
+
+/** Someone on both networks who set a picture on only one of them is shown with it. */
+function withPicturesOf<T extends { avatarUrl: string | null, bannerUrl: string | null }>(profile: T, view: Json | null): T {
+  return {
+    ...profile,
+    avatarUrl: profile.avatarUrl ?? actorImageUrl(view?.avatar),
+    bannerUrl: profile.bannerUrl ?? actorImageUrl(view?.banner),
   }
 }
 
@@ -267,7 +270,7 @@ export async function publicProfile(rawId: string, sources: ProfileSources = SOU
     if (!actor || !uri || uri !== actorUri) throw new AccountNotFound()
     const did = await linkedDid(actor, uri, sources)
     const view = did ? await sources.blueskyProfile(did) : null
-    profile = { ...await fromActor(uri, actor, did, sources), alertsAllow: allowOf(view) }
+    profile = { ...withPicturesOf(await fromActor(uri, actor, did, sources), view), alertsAllow: allowOf(view) }
   } else if (isDid(id) || HANDLE.test(id.replace(/^@/, ''))) {
     const view = await sources.blueskyProfile(id.replace(/^@/, ''))
     const did = str(view?.did)
@@ -278,7 +281,7 @@ export async function publicProfile(rawId: string, sources: ProfileSources = SOU
     // fediverse account (the copy isn't the person's own Bluesky identity), so following and Chat go to the original.
     const original = linked ? null : await bridgedOriginal(did, str(view.handle) ?? '', sources)
     profile = linked
-      ? { ...await fromActor(linked.uri, linked.actor, did, sources), alertsAllow: allowOf(view) }
+      ? { ...withPicturesOf(await fromActor(linked.uri, linked.actor, did, sources), view), alertsAllow: allowOf(view) }
       : original
       ? { ...await fromActor(original.uri, original.actor, null, sources), alertsAllow: 'followers' }
       : {

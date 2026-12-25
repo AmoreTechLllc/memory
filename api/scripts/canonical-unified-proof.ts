@@ -248,7 +248,7 @@ async function main(): Promise<void> {
 
       assert(uniqueAuthors.size === 1, 'Projected feed authors are not unified')
       assert(uniqueHandles.size === 1, 'Projected feed handles are not unified')
-      assert([...uniqueHandles][0] === sharedAliceAccount, 'Unified display handle should be canonical account id')
+      assert([...uniqueHandles][0] === atIntent.sourceAccountRef.handle, 'Unified display handle should be the Bluesky handle, never the account id')
 
       console.log('Canonical unified proof passed (DB verify mode)')
       console.log(`runId=${runId}`)
