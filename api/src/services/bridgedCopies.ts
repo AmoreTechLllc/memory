@@ -36,6 +36,10 @@ export function originalAccountId(id: string): string {
 export const withOriginalAccounts = (ids: Iterable<string>): Set<string> =>
   new Set([...ids].flatMap(id => [id, originalAccountId(id)]))
 
+/** Hidden accounts (lower case), each Bluesky account with its fediverse copy and the other way round: hiding one hides both. */
+export const withCopiesOf = (keys: Iterable<string>): Set<string> =>
+  new Set([...keys].flatMap(key => DID.test(key) ? [key, `${COPIED_ACCOUNT}${key}`] : [key, originalAccountId(key)]))
+
 const textArray = (values: readonly string[]) => sql`ARRAY[${sql.join(values.map(value => sql`${value}`), sql`, `)}]::text[]`
 
 /** The original's at:// address, from the address of its fediverse copy. */

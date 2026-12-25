@@ -2,7 +2,8 @@ import Elysia, { t } from 'elysia'
 import { HTTPError } from 'ky'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
-import { AccountNotFound, accountProfile, follow, FollowSelf, NoAtprotoIdentity, sentFollowRequest, unfollow } from '../services/AccountProfiles'
+import { AccountNotFound, accountProfile, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, sentFollowRequest, unfollow } from '../services/AccountProfiles'
+import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
 import { resolveFollowedAuthorIds } from './atBridge'
 import { COLLECTION_KINDS, CollectionsUnavailable, profileCollections } from '../services/ProfileCollections'
 import setupPlugin from './setup'
@@ -25,6 +26,10 @@ function failWith(set: any, headers: any, error: unknown, label: string) {
   if (error instanceof FollowSelf) {
     set.status = 400
     return apiError('FOLLOW_SELF', translate(locale, 'accounts.followSelf'))
+  }
+  if (error instanceof FollowBlocked) {
+    set.status = 403
+    return apiError('FOLLOW_BLOCKED', translate(locale, 'accounts.followBlocked'))
   }
   if (error instanceof NoAtprotoIdentity) {
     set.status = 409
@@ -75,14 +80,14 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
   })
   .post('/accounts/follow', async ({ user, set, headers, body }: any) => {
     try {
-      return { data: await follow(user, body.id) }
+      return { data: await follow(user, body.id, ids => blockedBetween(blockOwnerOf(user), ids)) }
     } catch (error) {
       return failWith(set, headers, error, 'follow')
     }
   }, {
     ...signedIn,
     body: t.Object({ id: ACCOUNT_ID }),
-    detail: { description: 'Follows the account by one path (ActivityPub when it has an actor, else Bluesky): { following, requested }. Safe to repeat. 409 NO_BLUESKY_IDENTITY when it is only on Bluesky and the signed-in account has no identity there.' },
+    detail: { description: 'Follows the account by one path (ActivityPub when it has an actor, else Bluesky): { following, requested }. Safe to repeat. 409 NO_BLUESKY_IDENTITY when it is only on Bluesky and the signed-in account has no identity there. 403 FOLLOW_BLOCKED when either blocks the other.' },
   })
   .post('/accounts/unfollow', async ({ user, set, headers, body }: any) => {
     try {

@@ -6,6 +6,7 @@ import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { tagsForInterests } from '../interests'
 import { CATEGORIES, MAX_POPULAR, MAX_TRENDS, maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, trending, type Viewer } from '../services/Explore'
+import { MarkedAccounts } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -25,7 +26,8 @@ async function viewerOf(user: any): Promise<Viewer> {
   const own = [typeof user.getWebId === 'function' ? user.getWebId() : null, user.atprotoDid]
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
     .map(id => id.toLowerCase())
-  return { hidden: new Set([...(hidden ?? []), ...own]), followed }
+  const named = [...(hidden ?? []), ...own]
+  return { hidden: hidden instanceof MarkedAccounts ? hidden.with(named) : new Set(named), followed }
 }
 
 function unavailable(set: any, headers: any, error: unknown, label: string) {

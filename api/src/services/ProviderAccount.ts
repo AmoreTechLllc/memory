@@ -1,3 +1,4 @@
+import { blockedAmong } from './blockMarks'
 import ky, { HTTPError } from 'ky'
 import type User from '../decorater/User'
 import { newKeywordFilters, PROVIDER_SENSITIVE_MEDIA, providerFilterFor, type SafetyChoices } from '../onboarding'
@@ -431,7 +432,48 @@ export class BlueskyChatRefusal extends Error {
 // Conversations, group chats, and the account's chat status; the Pod keeps the exact list.
 const BSKY_NSID = /^chat\.bsky\.(convo\.[a-zA-Z]{1,40}|group\.[a-zA-Z]{1,40}|actor\.getStatus)$/
 
+const didsOf = (people: unknown): string[] => (Array.isArray(people) ? people : [])
+  .map(person => (typeof person === 'string' ? person : (person as { did?: unknown } | null)?.did))
+  .filter((did): did is string => typeof did === 'string')
+
+/**
+ * Bluesky chat with the account's blocks applied. Bluesky's chat service applies the blocks it can see, which a
+ * private block never is: here a chat with someone across a block is left out, their messages in a group too, and no
+ * chat is started with them.
+ */
 export async function blueskyChat(
+  user: User,
+  method: 'GET' | 'POST',
+  nsid: string,
+  params: Record<string, string | string[]> | Record<string, unknown>,
+  blockedOf: (ids: string[]) => Promise<Set<string>> = ids => blockedAmong(user, ids),
+): Promise<unknown> {
+  const members = typeof params.members === 'string' ? [params.members] : didsOf(params.members)
+  if (members.length && !nsid.endsWith('.removeMembers') && (await blockedOf(members)).size) {
+    throw new BlueskyChatRefusal('BlockedActor', 'There is a block between these accounts')
+  }
+  const answer = await callBlueskyChat(user, method, nsid, params)
+  if (method !== 'GET' || !answer || typeof answer !== 'object') return answer
+  const body = answer as { convos?: unknown; requests?: unknown; messages?: unknown }
+  type Convo = { members?: unknown; kind?: { $type?: unknown } }
+  for (const field of ['convos', 'requests'] as const) {
+    if (!Array.isArray(body[field])) continue
+    const convos = body[field] as Convo[]
+    const blocked = await blockedOf(convos.flatMap(convo => didsOf(convo?.members)))
+    if (!blocked.size) continue
+    // In a group the others stay reachable: only the blocked person's own messages go (below).
+    const isGroup = (convo: Convo) => String(convo?.kind?.$type ?? '').includes('group') || didsOf(convo?.members).length > 2
+    body[field] = convos.filter(convo => isGroup(convo) || !didsOf(convo?.members).some(did => blocked.has(did)))
+  }
+  if (Array.isArray(body.messages)) {
+    const messages = body.messages as Array<{ sender?: { did?: string } }>
+    const blocked = await blockedOf(didsOf(messages.map(message => message?.sender)))
+    if (blocked.size) body.messages = messages.filter(message => !blocked.has(message?.sender?.did ?? ''))
+  }
+  return body
+}
+
+async function callBlueskyChat(
   user: User,
   method: 'GET' | 'POST',
   nsid: string,

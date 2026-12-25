@@ -11,6 +11,7 @@ import apBridgeWebhookPlugin from './routes/apBridgeWebhook'
 import { db } from './db/client'
 import { startAtBridgeRetentionService } from './services/AtBridgeRetentionService'
 import { startApRemoteReconciliationService, startSubjectResolution } from './services/ApRemoteIngestionService'
+import { startBlockSweep } from './services/blockSweep'
 import { startNewPostsStream } from './services/newPostsStream'
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
 import { assertJwtSecretReadyForProduction } from './services/jwtSecret'
@@ -151,5 +152,6 @@ startAtBridgeRetentionService()
 startApRemoteReconciliationService()
 startSubjectResolution()
 startNewPostsStream()
+startBlockSweep()
 
 export type App = typeof app
