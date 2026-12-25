@@ -660,3 +660,9 @@ export const blockMarks = table('block_marks', {
   primaryKey({ columns: [row.ownerWebId, row.subjectHash] }),
   index('block_marks_subject').on(row.subjectHash),
 ])
+
+/** Posts that are one and the same on both networks, as the author's own server says (services/bridgedCopies.ts). */
+export const postPairs = table('post_pairs', {
+  secondUri: varchar('second_uri', { length: 2048 }).primaryKey(),
+  firstUri: varchar('first_uri', { length: 2048 }).notNull(),
+})
