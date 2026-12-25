@@ -28,6 +28,7 @@
  */
 
 import { extractHashtagsFromFacets, mergeHashtags, normalizeHashtag } from '../utils/hashtags'
+import { atHandleOf } from '../utils/atHandles'
 import { contentSafetyFromCanonical, hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { db } from '../db/client'
 import { noteNewPost } from './newPostsStream'
@@ -678,7 +679,7 @@ export class AtBridgeIngestionService {
       .insert(atIdentities)
       .values({
         did,
-        handle: identity.handle ?? null,
+        handle: atHandleOf(identity.handle),
         didDocument: identity.didDocument as any,
         isActive: true,
         resolvedAt: new Date(),
@@ -687,7 +688,8 @@ export class AtBridgeIngestionService {
       .onConflictDoUpdate({
         target: atIdentities.did,
         set: {
-          handle: identity.handle ?? null,
+          // An identity event can come without the handle: the one Memory has stays.
+          ...(atHandleOf(identity.handle) ? { handle: atHandleOf(identity.handle) } : {}),
           didDocument: identity.didDocument as any,
           isActive: true,
           resolvedAt: new Date(),
@@ -992,9 +994,9 @@ export class AtBridgeIngestionService {
     actorIdentity: string,
     isActive: boolean,
   ): Promise<void> {
-    const displayHandle = intent.sourceAccountRef.canonicalAccountId
-      ?? intent.sourceAccountRef.handle
-      ?? null
+    // The account id is an address (a DID, an actor URI), not something to show: without a handle in the event, the
+    // one Memory has stays.
+    const displayHandle = atHandleOf(intent.sourceAccountRef.handle)
 
     await db
       .insert(atIdentities)
@@ -1016,7 +1018,7 @@ export class AtBridgeIngestionService {
       .onConflictDoUpdate({
         target: atIdentities.did,
         set: {
-          handle: displayHandle,
+          ...(displayHandle ? { handle: displayHandle } : {}),
           didDocument: {
             canonicalAccountId: intent.sourceAccountRef.canonicalAccountId ?? null,
             did: intent.sourceAccountRef.did ?? null,
