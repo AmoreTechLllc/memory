@@ -23,9 +23,10 @@ import { blockersOf, blockOwnerOf, markBlocks, markedBy, type BlockedListMembers
 import { notCopyOfApPost, notCopyOfAtPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
+import { profilesOf, storedProfilesOf, withAuthorProfiles } from '../services/profileDirectory'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
-import { atPosts, atIdentities, atFirehoseCursors, unifiedFeedView, atRecords, unifiedFeedCandidatesView, apRemotePosts, apActorCache } from '../db/atBridgeSchema'
+import { atPosts, atIdentities, atFirehoseCursors, unifiedFeedView, atRecords, unifiedFeedCandidatesView, apRemotePosts } from '../db/atBridgeSchema'
 import { desc, eq, and, sql, ilike, or, gt, inArray, type SQL } from 'drizzle-orm'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import setupPlugin from './setup'
@@ -67,7 +68,6 @@ import { atprotoFeedMedia } from '../services/AtprotoMedia'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
 import { followBlocks } from '../services/blockSweep'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, listSubscriptionsOf, type ListRead } from '../services/moderationListMembers'
-import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
 import { FIRST_SCREEN } from '../services/Explore'
 import { attachOriginCounts } from '../services/originCounts'
@@ -1085,58 +1085,15 @@ function labelsFailure(set: { status?: number | string }, error: unknown, settin
   return apiError('POD_UNAVAILABLE', doing === 'read' ? 'Could not read label settings from your Pod' : 'Your Pod did not take the change. Try again.')
 }
 
-const blueskyAppViewClient = BlueskyAppViewClient.fromEnv(process.env, console)
-
-/**
- * For AT rows whose author_name is still a raw DID (handle not yet resolved),
- * batch-fetch handles from the Bluesky public API and upsert into at_identities.
- * Returns a map of did → handle for all DIDs successfully resolved in this call.
- */
-async function resolveAndCacheHandles(dids: string[]): Promise<Map<string, string>> {
-  const resolved = new Map<string, string>()
-  if (dids.length === 0) return resolved
-
+/** Handles for Bluesky authors whose name is still their DID; those that can't be read in a moment are left out. */
+async function handlesOf(dids: string[]): Promise<Map<string, string>> {
   try {
-    const profiles = await blueskyAppViewClient.getProfiles(dids)
-    for (const profile of profiles) resolved.set(profile.did, profile.handle)
-
-    const upsertValues = profiles.map(profile => ({
-      did: profile.did,
-      handle: profile.handle,
-      displayName: profile.displayName ?? null,
-      avatarUrl: profile.avatar ?? null,
-      bannerUrl: profile.banner ?? null,
-      followersCount: typeof profile.followersCount === 'number' ? profile.followersCount : null,
-      followsCount: typeof profile.followsCount === 'number' ? profile.followsCount : null,
-      postsCount: typeof profile.postsCount === 'number' ? profile.postsCount : null,
-      isActive: true,
-      resolvedAt: new Date(),
-      updatedAt: new Date(),
-    }))
-
-    if (upsertValues.length > 0) {
-      db.insert(atIdentities)
-        .values(upsertValues)
-        .onConflictDoUpdate({
-          target: atIdentities.did,
-          set: {
-            handle: sql`EXCLUDED.handle`,
-            displayName: sql`EXCLUDED.display_name`,
-            avatarUrl: sql`EXCLUDED.avatar_url`,
-            bannerUrl: sql`EXCLUDED.banner_url`,
-            followersCount: sql`EXCLUDED.followers_count`,
-            followsCount: sql`EXCLUDED.follows_count`,
-            postsCount: sql`EXCLUDED.posts_count`,
-            resolvedAt: new Date(),
-            updatedAt: new Date(),
-          },
-        })
-        .catch(err => console.warn('[AT Bridge] Failed to cache resolved handles:', err))
-    }
-  } catch (err) {
-    console.warn('[AT Bridge] resolveAndCacheHandles failed:', err)
+    const profiles = await profilesOf(dids)
+    return new Map([...profiles].flatMap(([did, profile]): Array<[string, string]> => (profile.handle ? [[did, profile.handle.slice(1)]] : [])))
+  } catch (error) {
+    console.warn('[AT Bridge] could not read handles:', error instanceof Error ? error.message : error)
+    return new Map()
   }
-  return resolved
 }
 
 function canonicalFeedDedupeKey(row: UnifiedFeedRow): string {
@@ -1264,39 +1221,25 @@ export function isAddressOnlyName(name: string, actorId: string) {
 }
 
 /**
- * Gives the reposters shown on a repost their names and pictures from what Memory already holds: ATProto
- * identities, the fediverse actors it has cached, and else the latest post it has from that account. A repost record
+ * Gives the reposters shown on a repost their names and pictures from the profile directory, and
+ * else the latest post it has from that account. A repost record
  * often carries only the reposter's address, and Paper would otherwise show that address as the name.
  */
 type ActorName = { name?: string | null; handle?: string | null; avatar?: string | null }
 
 /**
- * Names and pictures for actors (ATProto DIDs and fediverse actor URIs) from what Memory already has: its identity
- * and actor caches, then, for fediverse actors in `fallbackIds` that the cache can't name, the author name on the
+ * Names and pictures for actors (ATProto DIDs and fediverse actor URIs) from the profile directory, then, for fediverse actors in `fallbackIds` that the cache can't name, the author name on the
  * latest post Memory has from them (indexed by author and time). Throws on a database error.
  */
-export async function lookupActorNames(ids: readonly string[], fallbackIds: readonly string[] = []): Promise<Map<string, ActorName>> {
+export async function lookupActorNames(ids: readonly string[], fallbackIds: readonly string[] = [], profiles = profilesOf): Promise<Map<string, ActorName>> {
   const names = new Map<string, ActorName>()
   const unique = [...new Set(ids)]
   const dids = unique.filter(id => id.startsWith('did:'))
   const actorUris = unique.filter(id => /^https?:\/\//i.test(id))
   if (dids.length === 0 && actorUris.length === 0) return names
 
-  const [identities, cachedActors] = await Promise.all([
-    dids.length === 0 ? [] : db
-      .select({ id: atIdentities.did, name: atIdentities.displayName, handle: atIdentities.handle, avatar: atIdentities.avatarUrl })
-      .from(atIdentities)
-      .where(inArray(atIdentities.did, dids)),
-    actorUris.length === 0 ? [] : db
-      .select({ id: apActorCache.actorUri, name: apActorCache.displayName, handle: apActorCache.preferredUsername, avatar: apActorCache.avatarUrl })
-      .from(apActorCache)
-      .where(inArray(apActorCache.actorUri, actorUris)),
-  ])
-  for (const row of identities) {
-    names.set(row.id, { name: row.name || row.handle, handle: row.handle ? `@${row.handle}` : null, avatar: row.avatar })
-  }
-  for (const row of cachedActors) {
-    names.set(row.id, { name: row.name || row.handle, handle: fediverseHandle(row.handle, row.id), avatar: row.avatar })
+  for (const [id, profile] of await profiles([...dids, ...actorUris])) {
+    names.set(id, { name: profile.name || profile.handle?.replace(/^@/, '').split('@')[0], handle: profile.handle, avatar: profile.avatar })
   }
 
   const unnamed = fallbackIds.filter(id => /^https?:\/\//i.test(id) && !names.get(id)?.name)
@@ -1315,17 +1258,6 @@ export async function lookupActorNames(ids: readonly string[], fallbackIds: read
   return names
 }
 
-/** @user@host for a fediverse actor, from its preferred username and its URI's host; null when either is missing. */
-function fediverseHandle(username: string | null | undefined, actorUri: string): string | null {
-  const user = typeof username === 'string' ? username.trim().replace(/^@/, '') : ''
-  if (!user) return null
-  try {
-    return `@${user}@${new URL(actorUri).host}`
-  } catch {
-    return null
-  }
-}
-
 async function nameRepostActors(repostGroups: Map<string, RepostGroup>) {
   const shown = [...repostGroups.values()].flatMap(group => group.actors)
   // Reposters missing a real name or a picture; a name that is more than an address is never replaced.
@@ -1338,7 +1270,8 @@ async function nameRepostActors(repostGroups: Map<string, RepostGroup>) {
   const addressOnly = ids.filter(id => shown.some(actor => actor.actorId === id && isAddressOnlyName(actor.displayName, actor.actorId)))
   let names: Map<string, ActorName>
   try {
-    names = await lookupActorNames(ids, addressOnly)
+    // Only what is stored: these are all the candidates; the page that is shown gets the rest (withAuthorProfiles).
+    names = await lookupActorNames(ids, addressOnly, storedProfilesOf)
   } catch (error) {
     // Names are a nicety: the reposts still show, with the address Paper can shorten.
     console.warn('[AT Bridge] could not name reposters:', error instanceof Error ? error.message : error)
@@ -1521,7 +1454,7 @@ export async function feedPostsByUri(uris: readonly string[], user: any): Promis
   const rows = dedupeFeedRows(found)
   const unnamed = [...new Set(rows.filter(row => row.authorName === row.authorWebId && row.authorWebId.startsWith('did:')).map(row => row.authorWebId))]
   if (unnamed.length) {
-    const handles = await resolveAndCacheHandles(unnamed)
+    const handles = await handlesOf(unnamed)
     for (const row of rows) row.authorName = handles.get(row.authorWebId) ?? row.authorName
   }
 
@@ -1534,7 +1467,7 @@ export async function feedPostsByUri(uris: readonly string[], user: any): Promis
     console.warn('[AT Bridge] Thread metrics unavailable for popular posts:', error)
     return new Map<string, ViewerThreadMetrics>()
   })
-  return withOriginCounts(await attachPostMedia(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse), media))
+  return withOriginCounts(await attachPostMedia(await withAuthorProfiles(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse)), media))
 }
 
 /**
@@ -3270,7 +3203,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         )]
         if (unresolvedDids.length > 0) {
           try {
-            const handleMap = await resolveAndCacheHandles(unresolvedDids)
+            const handleMap = await handlesOf(unresolvedDids)
             if (handleMap.size > 0) {
               for (const row of candidateRows) {
                 const resolved = handleMap.get(row.authorWebId)
@@ -3346,7 +3279,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
 
         const finalOutput = await withOriginCounts(await attachPostMedia(
-          applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse),
+          await withAuthorProfiles(applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse)),
           localMedia,
         ))
         const nextCursor = useCursorPaging && hasMore && cursorRow
@@ -3517,9 +3450,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // Opened directly, the root is never left out for a label: it stays reachable, behind a cover.
         if (preparedRoot && !moderationState?.labelIndex) await attachPageLabels([preparedRoot], moderationState)
         const visibleRoot = preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
-          ? (await withOriginCounts(await attachPostMedia([
+          ? (await withOriginCounts(await attachPostMedia(await withAuthorProfiles([
               mapFeedItemForResponse(flagRowsForViewer([preparedRoot], moderationState, 'view')[0]),
-            ], rootPrepared.media)))[0]
+            ]), rootPrepared.media)))[0]
           : null
         const markedReplies = { rows: visiblePage, media: replyMedia }
 
@@ -3530,7 +3463,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           rootUri: normalizedRootUri,
           root: visibleRoot,
           items: await withOriginCounts(await attachPostMedia(
-            flagRowsForViewer(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse),
+            await withAuthorProfiles(flagRowsForViewer(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse)),
             markedReplies.media,
           )),
           nextCursor,

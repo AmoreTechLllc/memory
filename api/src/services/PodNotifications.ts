@@ -1,8 +1,10 @@
 import { inArray } from 'drizzle-orm'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
-import { apActorCache, atIdentities, atPosts } from '../db/atBridgeSchema'
+import { atPosts } from '../db/atBridgeSchema'
 import { blockedAmong } from './blockMarks'
+import { profilesOf } from './profileDirectory'
+import { atHandleOf } from '../utils/atHandles'
 import type User from '../decorater/User'
 import { notificationFilterMatch, type ViewerModerationFilter } from '../routes/atBridgeViewerProjection'
 import { normalizeViewerFilter } from '../routes/atBridge'
@@ -18,8 +20,8 @@ import {
 
 /**
  * The account's notifications for Memory's apps, from the one list the Pod keeps for both protocols (its mutes and
- * blocks already applied there), with what an app shows added here: each person's name and picture from the
- * profiles Memory has read, the text of the account's own post a like or a repost is about, and the account's
+ * blocks already applied there), with what an app shows added here: each person's name, handle and
+ * picture (profileDirectory), the text of the account's own post a like or a repost is about, and the account's
  * keyword filters in the notifications context (hide leaves a reply, mention or quote out; warn marks it).
  * Direct messages are left to Messages.
  */
@@ -120,6 +122,15 @@ async function notificationFilters(user: User): Promise<ViewerModerationFilter[]
   }
 }
 
+/** What an account nobody could name yet is called, in place of its DID. */
+export const UNNAMED_BLUESKY = 'Bluesky account'
+
+/** The handle the Pod keeps for an account, when it is one and not the account's address. */
+function handleShown(value: unknown): string | null {
+  const handle = str(value)
+  return handle && !/^@?(did:|https?:)/i.test(handle) ? handle : null
+}
+
 function fallbackName(id: string, handle: string | null): string {
   if (handle) return handle.replace(/^@/, '').split('@')[0] || handle
   try {
@@ -130,26 +141,20 @@ function fallbackName(id: string, handle: string | null): string {
   }
 }
 
-/** Names and pictures for these accounts, from the profiles Memory has read: one query per kind of id. */
-export async function peopleFor(accounts: PodAccount[]): Promise<Map<string, ActivityPerson>> {
+/**
+ * Names, handles and pictures for these accounts. An account none of them is known for is never shown by its DID or
+ * web address: it gets the name in its address, or the network it is on.
+ */
+export async function peopleFor(accounts: PodAccount[], profiles: typeof profilesOf = profilesOf): Promise<Map<string, ActivityPerson>> {
   const uris = [...new Set(accounts.map(a => str(a.uri)).filter((v): v is string => !!v))]
   const dids = [...new Set(accounts.map(a => str(a.did)).filter((v): v is string => !!v))]
-  const [actors, locals, identities] = await Promise.all([
+  const [known, locals] = await Promise.all([
+    profiles([...uris, ...dids]),
     uris.length
-      ? db.select({ uri: apActorCache.actorUri, name: apActorCache.displayName, username: apActorCache.preferredUsername, avatar: apActorCache.avatarUrl })
-          .from(apActorCache).where(inArray(apActorCache.actorUri, uris))
-      : Promise.resolve([]),
-    uris.length
-      ? db.select({ webId: users.webId, name: users.name, handle: users.atprotoHandle }).from(users).where(inArray(users.webId, uris))
-      : Promise.resolve([]),
-    dids.length
-      ? db.select({ did: atIdentities.did, handle: atIdentities.handle, name: atIdentities.displayName, avatar: atIdentities.avatarUrl })
-          .from(atIdentities).where(inArray(atIdentities.did, dids))
+      ? db.select({ webId: users.webId, name: users.name }).from(users).where(inArray(users.webId, uris))
       : Promise.resolve([]),
   ])
-  const actorBy = new Map(actors.map(a => [a.uri, a]))
   const localBy = new Map(locals.map(l => [l.webId, l]))
-  const identityBy = new Map(identities.map(i => [i.did, i]))
 
   const people = new Map<string, ActivityPerson>()
   for (const account of accounts) {
@@ -157,30 +162,26 @@ export async function peopleFor(accounts: PodAccount[]): Promise<Map<string, Act
     const did = str(account.did)
     const id = uri ?? did
     if (!id || people.has(id)) continue
+    const profile = known.get(id)
+    // Someone on both networks: the Bluesky side fills in what the fediverse one lacks.
+    const other = uri && did ? known.get(did) : undefined
     if (uri) {
-      const actor = actorBy.get(uri)
-      const local = localBy.get(uri)
-      let handle = str(account.handle)
-      if (!handle && actor?.username) {
-        try {
-          handle = `@${actor.username}@${new URL(uri).hostname}`
-        } catch { /* keep none */ }
-      }
+      const handle = handleShown(account.handle) ?? profile?.handle ?? other?.handle ?? null
       people.set(id, {
         id,
-        name: actor?.name || local?.name || fallbackName(uri, handle),
+        name: profile?.name || localBy.get(uri)?.name || other?.name || fallbackName(uri, handle),
         handle,
-        avatarUrl: actor?.avatar ?? null,
+        avatarUrl: profile?.avatar ?? other?.avatar ?? null,
         protocol: 'activitypub',
       })
     } else {
-      const identity = identityBy.get(did!)
-      const handle = str(account.handle) ?? identity?.handle ?? null
+      const atHandle = atHandleOf(account.handle)
+      const handle = atHandle ? `@${atHandle}` : profile?.handle ?? null
       people.set(id, {
         id,
-        name: identity?.name || (handle ? handle : did!),
-        handle: handle ? `@${handle.replace(/^@/, '')}` : null,
-        avatarUrl: identity?.avatar ?? null,
+        name: profile?.name || handle?.slice(1) || UNNAMED_BLUESKY,
+        handle,
+        avatarUrl: profile?.avatar ?? null,
         protocol: 'atproto',
       })
     }
