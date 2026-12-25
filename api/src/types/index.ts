@@ -6,7 +6,7 @@ export interface PodProviderSignInResponse {
 
 export interface MediaAttachmentInput {
   id?: string
-  type: 'Image' | 'Video'
+  type: 'Image' | 'Video' | 'Audio'
   mediaType: string
   url: string
   name?: string

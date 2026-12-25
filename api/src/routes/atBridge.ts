@@ -2515,7 +2515,7 @@ function hasMediaEmbed(embed: unknown): boolean {
   if (record.external && typeof record.external === 'object') return true
   if (record.media && typeof record.media === 'object') return true
   if (record.video && typeof record.video === 'object') return true
-  if (record.type === 'Image' || record.type === 'Video') return true
+  if (record.type === 'Image' || record.type === 'Video' || record.type === 'Audio') return true
   return false
 }
 
