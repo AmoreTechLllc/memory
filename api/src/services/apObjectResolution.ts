@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apObjectResolution as jobs, apRemotePosts } from '../db/atBridgeSchema'
-import { secureFetch } from '../utils/secureFetch'
+import { signedFetch } from './signedFetch'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 
@@ -32,7 +32,7 @@ export async function queueReference(
   return true
 }
 
-async function loadSubject(uri: string, fetcher: typeof secureFetch, refresh: boolean): Promise<Document | null> {
+async function loadSubject(uri: string, fetcher: typeof signedFetch, refresh: boolean): Promise<Document | null> {
   const [cached] = await db.select({ visible: apRemotePosts.isPublic, deleted: apRemotePosts.deletedAt }).from(apRemotePosts)
     .where(eq(apRemotePosts.objectUri, uri)).limit(1)
   if (cached?.deleted) return null
@@ -40,7 +40,9 @@ async function loadSubject(uri: string, fetcher: typeof secureFetch, refresh: bo
 
   const signal = AbortSignal.timeout(6000)
   const { response, finalUrl } = await fetcher(uri, {
-    headers: { Accept: 'application/activity+json, application/ld+json' },
+    // The sidecar keeps an answer for a minute, by address and Accept: an edit or delete must not be given the
+    // copy read when the post first came in, so it asks in its own words.
+    headers: { Accept: `application/activity+json, application/ld+json${refresh ? ';q=0.9' : ''}` },
     timeoutMs: 5000, maxRedirects: 0, signal,
   })
   const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
@@ -89,7 +91,7 @@ async function finish(job: Job, retry: boolean) {
 
 // Claims expire after a crash. Concurrent workers skip each other's rows.
 // Reuse one subject read for different announcers in the same batch.
-export async function resolveBatch(persist: Persist, fetcher = secureFetch) {
+export async function resolveBatch(persist: Persist, fetcher = signedFetch) {
   const batch = await claimBatch()
   const full = batch.length === BATCH_SIZE
   const reads = new Map<string, ReturnType<typeof loadSubject>>()
