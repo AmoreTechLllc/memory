@@ -8,9 +8,13 @@
  *    the bridge's actor for that same account;
  *  - on Bluesky, a copy's record names its original (`bridgyOriginalUrl`). Anyone can write that, so the author's
  *    handle must also be the one the bridge gives that original's server (`<user>.<host>.ap.brid.gy`).
+ *
+ * An account of our own servers is one identity on both networks, and its posts are native to both: neither is a
+ * copy. Its server says which two posts are one (`post_pairs`), and the one written first is shown for both.
  */
-import { sql, type SQL } from 'drizzle-orm'
+import { and, eq, or, sql, type SQL } from 'drizzle-orm'
 import { db } from '../db/client'
+import { postPairs } from '../db/atBridgeSchema'
 
 const COPIED_POST = 'https://bsky.brid.gy/convert/ap/'
 const COPIED_ACCOUNT = 'https://bsky.brid.gy/ap/'
@@ -60,7 +64,7 @@ const inReach = (reach: FeedReach, author: SQL, hashtags: SQL): SQL => sql.join(
  * For feed rows `c` from `ap_remote_posts`: not the copy of a Bluesky post that the same feed holds. Meant for rows
  * already picked and limited, since it looks up each one; the original is as recent, so the feed holds it instead.
  */
-export const notCopyOfAtPost = (reach: FeedReach): SQL => sql`NOT (
+export const notCopyOfAtPost = (reach: FeedReach): SQL => sql`(NOT (
   c.object_uri LIKE ${sql.raw(`'${COPIED_POST}at://%'`)}
   AND EXISTS (
     SELECT 1 FROM at_posts o
@@ -69,10 +73,15 @@ export const notCopyOfAtPost = (reach: FeedReach): SQL => sql`NOT (
       AND c.author_web_id = ${sql.raw(`'${COPIED_ACCOUNT}'`)} || o.author_did
       AND ${inReach(reach, sql`o.author_did`, sql`o.hashtags`)}
   )
-)`
+) AND NOT EXISTS (
+  SELECT 1 FROM post_pairs pp JOIN at_posts o ON o.at_uri = pp.first_uri
+  WHERE pp.second_uri = c.object_uri
+    AND o.is_public = true
+    AND ${inReach(reach, sql`o.author_did`, sql`o.hashtags`)}
+))`
 
 /** The same for feed rows `c` from `at_posts`, whose `author_name` is the author's handle: not the copy of a fediverse post. */
-export const notCopyOfApPost = (reach: FeedReach): SQL => sql`NOT (
+export const notCopyOfApPost = (reach: FeedReach): SQL => sql`(NOT (
   ${isBridgedHandle(sql`c.author_name`)}
   AND EXISTS (
     SELECT 1 FROM at_records r
@@ -93,14 +102,38 @@ export const notCopyOfApPost = (reach: FeedReach): SQL => sql`NOT (
       )
     )
   )
-)`
+) AND NOT EXISTS (
+  SELECT 1 FROM post_pairs pp
+  WHERE pp.second_uri = c.at_uri AND (
+    EXISTS (
+      SELECT 1 FROM ap_remote_posts o
+      WHERE o.object_uri = pp.first_uri AND o.is_public = true
+        AND ${inReach(reach, sql`o.author_web_id`, sql`o.hashtags`)}
+    )
+    OR EXISTS (
+      SELECT 1 FROM posts o JOIN users ou ON ou.id = o.author_id
+      WHERE o.object_uri = pp.first_uri AND o.is_public = true
+        AND ${inReach(reach, sql`ou.web_id`, sql`o.hashtags`)}
+    )
+  )
+))`
 
-/** The originals Memory has of the copies among these posts, by the copy's address. */
+/** The originals Memory has of the copies among these posts, by the copy's address; of a pair, the one written first. */
 export async function originalsOfCopies(uris: readonly string[]): Promise<Map<string, string>> {
   const originals = new Map<string, string>()
   const onFediverse = uris.filter(uri => uri.startsWith(`${COPIED_POST}at://`))
   const onBluesky = uris.filter(uri => uri.startsWith('at://'))
   const reads: SQL[] = []
+  if (uris.length) {
+    reads.push(sql`
+      SELECT pp.second_uri AS copy, pp.first_uri AS original
+      FROM post_pairs pp
+      WHERE pp.second_uri = ANY(${textArray(uris)}) AND (
+        EXISTS (SELECT 1 FROM at_posts o WHERE o.at_uri = pp.first_uri AND o.is_public = true)
+        OR EXISTS (SELECT 1 FROM ap_remote_posts o WHERE o.object_uri = pp.first_uri AND o.is_public = true)
+        OR EXISTS (SELECT 1 FROM posts o WHERE o.object_uri = pp.first_uri AND o.is_public = true)
+      )`)
+  }
   if (onFediverse.length) {
     reads.push(sql`
       SELECT c.uri AS copy, o.at_uri AS original
@@ -125,4 +158,34 @@ export async function originalsOfCopies(uris: readonly string[]): Promise<Map<st
     for (const row of rows as Array<{ copy: string, original: string }>) originals.set(row.copy, row.original)
   }
   return originals
+}
+
+export interface PostPair {
+  /** The address of the post where it was written. */
+  first: string
+  /** The address of the same post on the other network. */
+  second: string
+}
+
+/** Whether the two are one ATProto post and one ActivityPub id, which a pair always is. */
+export function isPostPair({ first, second }: PostPair): boolean {
+  const onAtproto = (uri: string) => /^at:\/\/did:[^/\s]+\/app\.bsky\.feed\.post\/[^/\s]+$/.test(uri)
+  const onFediverse = (uri: string) => /^https?:\/\/[^/\s]+\/\S+$/.test(uri)
+  // Addresses are ASCII, and longer ones don't fit the index.
+  if (![first, second].every(uri => uri.length <= 2048 && /^[\x21-\x7e]+$/.test(uri))) return false
+  return (onAtproto(first) && onFediverse(second)) || (onFediverse(first) && onAtproto(second))
+}
+
+/** Keeps which posts are one and the same, as the accounts' own server says. Saying it again does no harm. */
+export async function savePostPairs(pairs: readonly PostPair[]): Promise<void> {
+  const bySecond = new Map(pairs.map(({ first, second }) => [second, first]))
+  if (!bySecond.size) return
+  await db.transaction(async tx => {
+    // The other way round would hide both.
+    await tx.delete(postPairs).where(or(...[...bySecond].map(([second, first]) =>
+      and(eq(postPairs.secondUri, first), eq(postPairs.firstUri, second)))))
+    await tx.insert(postPairs)
+      .values([...bySecond].map(([secondUri, firstUri]) => ({ secondUri, firstUri })))
+      .onConflictDoUpdate({ target: postPairs.secondUri, set: { firstUri: sql`excluded.first_uri` } })
+  })
 }

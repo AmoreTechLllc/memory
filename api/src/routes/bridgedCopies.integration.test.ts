@@ -2,9 +2,10 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { eq, inArray, like } from 'drizzle-orm'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
-import { apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
+import { apRemotePosts, atIdentities, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
 import { withOriginalAccounts } from '../services/bridgedCopies'
 import { queryFeedCandidates } from './atBridge'
+import atBridgeWebhookPlugin from './atBridgeWebhook'
 
 const enabled = process.env.MEMORY_REPOST_DB_TEST === 'true'
 const integration = test.skipIf(!enabled)
@@ -67,6 +68,7 @@ beforeAll(async () => {
 })
 afterAll(async () => {
   if (!userId) return
+  await db.delete(postPairs).where(like(postPairs.secondUri, `%${run}%`))
   await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `%${run}%`))
   await db.delete(atPosts).where(like(atPosts.authorDid, `%${run}%`))
   await db.delete(atRecords).where(like(atRecords.authorDid, `%${run}%`))
@@ -117,4 +119,47 @@ integration('a repost of a copy shows on the original, but not on a post someone
   expect(addresses(reposted)).toEqual(sorted(post('bob', 'both'), note('1'), post('liar', 'claim')))
   const following = await shown({ followedAuthorIds: [did('fan')] })
   expect(addresses(following)).toEqual(sorted(post('bob', 'both'), note('1'), post('liar', 'claim')))
+})
+
+integration('a post our own account has on both networks shows once, as it was first written', async () => {
+  const eve = `https://${host}/eve`
+  const eveNote = (id: string) => `${eve}/data/${id}`
+  const names = ['app', 'pod', 'mine', 'hidden', 'swapped']
+  await db.insert(atPosts).values([...names.map(name => atRow('eve', name)), atRow('mia', 'mine')])
+  await db.insert(apRemotePosts).values(names.map(name => apRow(eveNote(name), eve)).concat(apRow(eveNote('gone'), eve)))
+  await db.insert(atRecords).values(record('fan', 'r9', { subject: { uri: post('eve', 'pod') } }, 'app.bsky.feed.repost'))
+  await db.update(atPosts).set({ isPublic: false }).where(eq(atPosts.atUri, post('eve', 'hidden')))
+
+  const before = process.env.AP_BRIDGE_SECRET
+  process.env.AP_BRIDGE_SECRET = before || 'a-secret-of-this-test-alone-000000000'
+  const secret = process.env.FIREHOSE_BRIDGE_SECRET || process.env.AP_BRIDGE_SECRET
+  const send = async (pairs: object[], given = secret) => atBridgeWebhookPlugin.handle(new Request('http://localhost/at/webhook/same-posts', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-bridge-secret': given }, body: JSON.stringify({ pairs }),
+  }))
+  const pairs = [
+    { first: post('eve', 'app'), second: eveNote('app') },
+    { first: eveNote('pod'), second: post('eve', 'pod') },
+    { first: own, second: post('mia', 'mine') },
+    // Its first is no longer public: the other one is all there is.
+    { first: post('eve', 'hidden'), second: eveNote('hidden') },
+    { first: post('eve', 'swapped'), second: eveNote('swapped') },
+  ]
+  expect((await send(pairs, 'wrong')).status).toBe(401)
+  expect(await (await send([...pairs, { first: eveNote('pod'), second: eveNote('app') }, { first: post('eve', 'x'), second: `${eve}/${'x'.repeat(2100)}` }])).json())
+    .toEqual({ saved: 5, ignored: 2 })
+  // Said again, and one of them the other way round: never both hidden.
+  expect((await send([pairs[0]!, { first: eveNote('swapped'), second: post('eve', 'swapped') }])).status).toBe(200)
+  if (before === undefined) delete process.env.AP_BRIDGE_SECRET
+
+  const mine = (uris: string[]) => uris.filter(uri => uri.includes(`${run}eve`) || uri.startsWith(eve) || uri.includes(`${run}mia`) || uri === own)
+  const once = sorted(post('eve', 'app'), eveNote('pod'), eveNote('hidden'), eveNote('swapped'), eveNote('mine'), post('eve', 'mine'), eveNote('gone'))
+  const all = await shown()
+  expect(mine(addresses(all))).toEqual(sorted(...once, own))
+  // A repost of the one left out shows on the other.
+  expect(addresses(all.filter(row => row.repostGroup))).toContain(eveNote('pod'))
+  expect(addresses(await shown({ followedAuthorIds: [eve, did('eve')] }))).toEqual(once)
+  // Followed on one network only: that network's post is the one the feed can hold.
+  expect(addresses(await shown({ followedAuthorIds: [did('eve')] }))).toContain(post('eve', 'pod'))
+  expect(addresses(await shown({ followedAuthorIds: [eve] }))).toContain(eveNote('app'))
+  expect(addresses(await shown({ uris: [post('eve', 'pod')] }))).toEqual([post('eve', 'pod')])
 })
