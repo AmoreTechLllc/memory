@@ -754,7 +754,9 @@ async function hiddenBothWays(
     }),
     readBlockers(viewer),
   ])
-  return withCopiesOf([...hidden, ...blockers])
+  // The marks also hold the other id of a blocked account that is on Memory, whose post may be shown under either.
+  const named = withCopiesOf([...hidden, ...blockers])
+  return markedBy(viewer).then(marked => marked.with(named), () => named)
 }
 
 /**
