@@ -27,6 +27,7 @@
 
 import Elysia, { t } from 'elysia'
 import { atBridgeIngestionService } from '../services/AtBridgeIngestionService'
+import { isPostPair, savePostPairs } from '../services/bridgedCopies'
 import crypto from 'crypto'
 
 // ---------------------------------------------------------------------------
@@ -161,6 +162,42 @@ const atBridgeWebhookPlugin = new Elysia({ name: 'at-bridge-webhook', prefix: '/
           total: t.Number(),
         }),
         400: t.String(),
+        401: t.String(),
+        503: t.String(),
+      },
+    },
+  )
+
+  // -------------------------------------------------------------------------
+  // POST /at/webhook/same-posts — Which posts of our own accounts are one post on both networks
+  // -------------------------------------------------------------------------
+  .post(
+    '/same-posts',
+    async ({ body, headers, set }) => {
+      const bridgeSecret = bridgeSecretOf()
+      if (!bridgeSecret) {
+        set.status = 503
+        return 'Bridge not configured'
+      }
+      const providedSecret = headers['x-bridge-secret']
+      if (!providedSecret || !safeCompare(providedSecret, bridgeSecret)) {
+        set.status = 401
+        return 'Unauthorized'
+      }
+      const pairs = body.pairs.filter(isPostPair)
+      await savePostPairs(pairs)
+      return { saved: pairs.length, ignored: body.pairs.length - pairs.length }
+    },
+    {
+      body: t.Object({
+        pairs: t.Array(t.Object({
+          first: t.String({ maxLength: 3072 }),
+          second: t.String({ maxLength: 3072 }),
+        }), { maxItems: 500 }),
+      }),
+      detail: { description: 'Receive which ATProto and ActivityPub posts are the same post, written first where `first` says' },
+      response: {
+        200: t.Object({ saved: t.Number(), ignored: t.Number() }),
         401: t.String(),
         503: t.String(),
       },

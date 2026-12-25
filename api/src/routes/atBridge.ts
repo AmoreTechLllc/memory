@@ -1599,7 +1599,7 @@ export async function queryFeedCandidates(params: {
 
   const cteFragments: SQL[] = []
   const unionArms: SQL[] = []
-  // A Bridgy Fed copy gives way to its original, except in a view of one network or when asked for by address.
+  // A Bridgy Fed copy gives way to its original, and the second of a pair to the first, except in a view of one network or when asked for by address.
   const reach = includeAt && includeAp && !uris
     ? { authorIds: normalizedFollowed, tagged: normalizedTag ? (hashtags: SQL) => taggedWith(hashtags, normalizedTag) : undefined }
     : null
@@ -1652,7 +1652,7 @@ export async function queryFeedCandidates(params: {
       ORDER BY p.created_at DESC
       LIMIT ${fetchLimit}
     )`)
-    unionArms.push(sql`SELECT * FROM ap_limited`)
+    unionArms.push(sql`SELECT * FROM ap_limited c WHERE ${reach ? notCopyOfAtPost(reach) : sql`true`}`)
 
     cteFragments.push(sql`ap_remote_limited AS MATERIALIZED (
       SELECT
