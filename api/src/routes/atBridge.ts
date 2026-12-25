@@ -1562,7 +1562,10 @@ export async function queryFeedCandidates(params: {
     : []
 
   const atFilters: SQL[] = [sql`ap.is_public = true`]
-  const apFilters: SQL[] = [sql`p.is_public = true`]
+  // A post for fewer people than everyone shows to its own author, and to nobody else here.
+  const apFilters: SQL[] = [viewerIds?.size
+    ? sql`(p.is_public = true OR u.web_id = ANY(${sqlTextArray([...viewerIds])}))`
+    : sql`p.is_public = true`]
   const apRemoteFilters: SQL[] = [sql`apr.is_public = true`]
 
   if (normalizedTag) {
@@ -2295,14 +2298,15 @@ function feedItemObjectId(row: UnifiedFeedRow): string | null {
   return null
 }
 
-function isRepostableTargetUri(value: string): boolean {
+/** A Bluesky post, or a fediverse post at a public address or on the account's own provider. */
+function isRepostableTargetUri(value: string, user: { endpoint?: string }): boolean {
   if (value.startsWith('at://')) return parseAtUri(value) !== null
-  return isPublicHttpUrl(value)
+  return (Boolean(user.endpoint) && value.startsWith(`${user.endpoint!.replace(/\/+$/, '')}/`)) || isPublicHttpUrl(value)
 }
 
-function normalizeRepostTarget(body: { objectUri?: string | null; atUri?: string | null }): string | null {
+function normalizeRepostTarget(body: { objectUri?: string | null; atUri?: string | null }, user: { endpoint?: string }): string | null {
   const target = normalizeString(body.atUri) ?? normalizeString(body.objectUri)
-  if (!target || !isRepostableTargetUri(target)) return null
+  if (!target || !isRepostableTargetUri(target, user)) return null
   return target
 }
 
@@ -2387,6 +2391,14 @@ type EngagementOutcome =
 
 // Adds or removes the user's repost or like. The claim is serialized in the database; the
 // Pod request runs outside any transaction, and its outcome is kept only if no newer attempt replaced it.
+/** The author of a fediverse post, as far as Memory has the post. */
+async function authorOfPost(objectUri: string): Promise<string | null> {
+  const [local] = await db.select({ webId: users.webId }).from(posts).innerJoin(users, eq(posts.authorId, users.id)).where(eq(posts.objectUri, objectUri)).limit(1)
+  if (local) return local.webId
+  const [remote] = await db.select({ webId: apRemotePosts.authorWebId }).from(apRemotePosts).where(eq(apRemotePosts.objectUri, objectUri)).limit(1)
+  return remote?.webId ?? null
+}
+
 async function changeEngagement(
   kind: EngagementKind, user: User, target: string, desired: boolean, findOwnRecords?: FindOwnRecords,
 ): Promise<EngagementOutcome> {
@@ -2484,7 +2496,7 @@ async function changeEngagement(
     }
   } else {
     try {
-      const id = await ActivityPod.publishEngagement(kind, user, target, claim.undoId)
+      const id = await ActivityPod.publishEngagement(kind, user, target, claim.undoId, await authorOfPost(target))
       delivery = claim.undoId ? { state: 'undone', announceId: claim.undoId }
         : id ? { state: 'announced', announceId: id } : { state: 'unknown' }
     } catch {
@@ -3206,7 +3218,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const followedIds = authorIds.length
           ? new Set(authorIds)
           : timelineMode === 'following'
-            ? withOriginalAccounts(await followsRead)
+            // The person's own posts are in their Following too, as on Mastodon and Bluesky.
+            ? new Set([...withOriginalAccounts(await followsRead), ...extractCurrentUserIds(user)])
             : null
         if (timelineMode === 'following' && (!followedIds || followedIds.size === 0)) {
           return useCursorPaging
@@ -3397,7 +3410,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       const threadCursor = decodeFeedCursor(cursor)
 
       try {
-        const [rootRow] = await db
+        const [publicRootRow] = await db
           .select()
           .from(unifiedFeedCandidatesView)
           .where(
@@ -3407,6 +3420,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             ),
           )
           .limit(1)
+        // The person's own followers-only post isn't in the view, which holds public posts.
+        const rootRow = publicRootRow ?? (normalizedRootUri.startsWith(`${user.getWebId()}/`)
+          ? (await queryFeedCandidates({ fetchLimit: 1, source: 'activitypods', uris: [normalizedRootUri], viewerIds: new Set([user.getWebId()]) }))[0]
+          : undefined)
 
         // A remote ActivityPub thread (or one Memory hasn't seen): have the sidecar read it again from
         // its origin, replies and counts included. They show on the next read; this read doesn't wait.
@@ -3560,7 +3577,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         set.status = code
         return message
       }
-      const targetUri = normalizeRepostTarget(body)
+      const targetUri = normalizeRepostTarget(body, user)
       if (!targetUri) {
         return status(400, 'Choose a valid ActivityPub object URL or AT URI to repost')
       }
@@ -3602,7 +3619,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         set.status = code
         return message
       }
-      const targetUri = normalizeRepostTarget(body)
+      const targetUri = normalizeRepostTarget(body, user)
       if (!targetUri) {
         return status(400, 'Choose a valid ActivityPub object URL or AT URI to remove from reposts')
       }
@@ -3639,7 +3656,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   .post(
     '/likes',
     async ({ body, user, set }) => {
-      const targetUri = normalizeRepostTarget(body)
+      const targetUri = normalizeRepostTarget(body, user)
       if (!targetUri) {
         set.status = 400
         return 'Choose a valid ActivityPub object URL or AT URI to like'
@@ -3671,7 +3688,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   .post(
     '/likes/remove',
     async ({ body, user, set }) => {
-      const targetUri = normalizeRepostTarget(body)
+      const targetUri = normalizeRepostTarget(body, user)
       if (!targetUri) {
         set.status = 400
         return 'Choose a valid ActivityPub object URL or AT URI to unlike'

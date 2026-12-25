@@ -1,0 +1,70 @@
+/**
+ * A post as an `app.bsky.feed.post` record: what a reply to (or a quote of) a Bluesky post is written as, in the
+ * account's own repository. The content warning and the sensitive mark take the same form as the sidecar gives posts
+ * that began on the Pod (protocol-bridge/canonical/CanonicalContentSafety.ts), so both read back the same.
+ */
+import { normalizeHashtag } from '../utils/hashtags'
+import { textEntities } from '../utils/noteHtml'
+import { graphemeCount } from './atprotoRecords'
+import type { MentionedAccount } from './mentions'
+
+export const AT_POST_MAX_GRAPHEMES = 300
+const AT_POST_MAX_BYTES = 3000
+const WARNING_MAX_GRAPHEMES = 100
+
+export class AtPostTooLongError extends Error {
+  constructor(readonly over: number) {
+    super(`The post is ${over} characters over Bluesky's limit`)
+  }
+}
+
+export interface AtPostInput {
+  text: string
+  createdAt: Date
+  mentions?: readonly MentionedAccount[]
+  contentWarning?: string | null
+  reply?: { root: StrongRef, parent: StrongRef } | null
+  quote?: StrongRef | null
+}
+interface StrongRef { uri: string, cid: string }
+
+const bytes = (value: string) => Buffer.byteLength(value, 'utf8')
+const strongRef = ({ uri, cid }: StrongRef): StrongRef => ({ uri, cid })
+
+/** Links, hashtags and mentions as rich-text facets, which count in UTF-8 bytes. */
+export function atFacets(text: string, mentions: readonly MentionedAccount[] = []): Array<Record<string, unknown>> {
+  return textEntities(text).flatMap((entity): Array<Record<string, unknown>> => {
+    const index = { byteStart: bytes(text.slice(0, entity.start)), byteEnd: bytes(text.slice(0, entity.end)) }
+    if (entity.kind === 'url') return [{ index, features: [{ $type: 'app.bsky.richtext.facet#link', uri: entity.text }] }]
+    if (entity.kind === 'tag') {
+      const tag = normalizeHashtag(entity.text)
+      return tag ? [{ index, features: [{ $type: 'app.bsky.richtext.facet#tag', tag: entity.text.slice(1) }] }] : []
+    }
+    const did = mentions.find(mention => mention.name === entity.text)?.did
+    return did ? [{ index, features: [{ $type: 'app.bsky.richtext.facet#mention', did }] }] : []
+  })
+}
+
+/** "CW: <warning>" and an empty line, in front of the text: Bluesky has no field for a warning. */
+function warningLine(warning: string | null | undefined): string {
+  if (!warning) return ''
+  const line = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(warning)]
+    .slice(0, WARNING_MAX_GRAPHEMES).map(part => part.segment).join('').trimEnd()
+  return line ? `CW: ${line}\n\n` : ''
+}
+
+export function atPostRecord({ text: typed, createdAt, mentions, contentWarning, reply, quote }: AtPostInput): Record<string, unknown> {
+  const text = `${warningLine(contentWarning)}${typed}`
+  const over = graphemeCount(text) - AT_POST_MAX_GRAPHEMES
+  if (over > 0 || bytes(text) > AT_POST_MAX_BYTES) throw new AtPostTooLongError(Math.max(over, 1))
+  const facets = atFacets(text, mentions)
+  return {
+    $type: 'app.bsky.feed.post',
+    text,
+    ...(facets.length > 0 ? { facets } : {}),
+    ...(contentWarning ? { activitypodsContentWarning: contentWarning } : {}),
+    ...(reply ? { reply: { root: strongRef(reply.root), parent: strongRef(reply.parent) } } : {}),
+    ...(quote ? { embed: { $type: 'app.bsky.embed.record', record: strongRef(quote) } } : {}),
+    createdAt: createdAt.toISOString(),
+  }
+}

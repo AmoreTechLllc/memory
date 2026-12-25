@@ -144,6 +144,19 @@ export class BlueskyAppViewClient {
     }
   }
 
+  /** A post as the network has it now (its CID, and the thread it belongs to); null when it isn't there. */
+  async getPost(atUri: string): Promise<{ uri: string, cid: string, replyRootUri: string | null } | null> {
+    try {
+      const data = await this.getJson<{ posts?: Array<{ uri?: unknown, cid?: unknown, record?: { reply?: { root?: { uri?: unknown } } } }> }>(
+        `/app.bsky.feed.getPosts?uris=${encodeURIComponent(atUri)}`)
+      const post = data.posts?.find(({ uri }) => uri === atUri)
+      const root = post?.record?.reply?.root?.uri
+      return typeof post?.cid === 'string' ? { uri: atUri, cid: post.cid, replyRootUri: typeof root === 'string' ? root : null } : null
+    } catch {
+      return null
+    }
+  }
+
   /**
    * One page of what an account made, for its profile tabs: feed generators (getActorFeeds), starter packs
    * (getActorStarterPacks) or lists (getLists, curation and moderation lists). Throws when the AppView fails, so a

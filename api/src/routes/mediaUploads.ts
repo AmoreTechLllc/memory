@@ -1,6 +1,7 @@
 import Elysia from 'elysia'
 import { signedIn } from './elysiaCompat'
 import setupPlugin from './setup'
+import { stripLocation } from '../services/stripLocation'
 import ActivityPod from '../services/ActivityPod'
 import { localeFromHeaders, translate } from '../i18n'
 import {
@@ -100,7 +101,7 @@ const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
 
       let uploaded: Awaited<ReturnType<typeof ActivityPod.uploadMedia>>
       try {
-        const uploadFile = new File([bytes], file.name || 'media', { type: mediaType })
+        const uploadFile = new File([stripLocation(new Uint8Array(bytes), mediaType)], file.name || 'media', { type: mediaType })
         uploaded = await ActivityPod.uploadMedia(user, uploadFile, buildPrivateMediaSlug(mediaType))
       } catch (error) {
         const upstreamStatus = getUpstreamStatus(error)

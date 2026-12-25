@@ -2,9 +2,23 @@ import type User from './decorater/User'
 import type { MediaAttachmentInput, NoteCreateRequest } from './types'
 import { mergeHashtags, toActivityPubHashtagTags } from './utils/hashtags'
 import { FEP_C16B_CONTEXT, looksLikeMfm, renderMfmToHtml } from './utils/mfm'
+import { noteHtml, type TextFormat } from './utils/noteHtml'
 import { normalizeContentWarning } from './services/contentSafety'
+import { MAX_ALT_TEXT_LENGTH } from './services/altText'
 
 export type MemoryPostType = 'note' | 'article'
+
+/** Who a post is for: everyone, the account's followers, or only the people it mentions. */
+export type PostAudience = 'public' | 'followers' | 'mentioned'
+export const AS_PUBLIC = 'https://www.w3.org/ns/activitystreams#Public'
+
+/** An account the post mentions, as its text writes it; `uri` is what the post is addressed to. */
+export interface PostMention {
+  name: string
+  uri: string | null
+  /** Where the mention links: the account's page. */
+  href: string
+}
 
 export interface BuildOutboxPostInput {
   user: User
@@ -18,13 +32,30 @@ export interface BuildOutboxPostInput {
   /** The post (its media) is sensitive: ActivityPub `sensitive`, as Mastodon sends it. */
   sensitive?: boolean | null
   attachments?: MediaAttachmentInput[] | null
+  /** Left out, `isPublic` says it. */
+  audience?: PostAudience
+  mentions?: readonly PostMention[]
+  formats?: readonly TextFormat[]
+  /** The post being answered, its author, and whether the author first has to let the reply in. */
+  reply?: { uri: string, author: { uri: string, name: string } | null, needsApproval?: boolean } | null
+  /** The post being quoted. */
+  quote?: string | null
 }
 
 /** Mastodon's term for `sensitive`; the ActivityStreams context does not define it. */
 export const SENSITIVE_CONTEXT = { sensitive: 'as:sensitive' } as const
 
-function contextFor(hasMfm: boolean, sensitive: boolean): NoteCreateRequest['@context'] {
+/** The quote terms, as the sidecar and the other servers define them. */
+export const QUOTE_CONTEXT = {
+  quote: { '@id': 'https://w3id.org/fep/044f#quote', '@type': '@id' },
+  quoteUrl: 'as:quoteUrl',
+  quoteUri: 'http://fedibird.com/ns#quoteUri',
+  _misskey_quote: 'https://misskey-hub.net/ns/#_misskey_quote',
+} as const
+
+function contextFor(hasMfm: boolean, sensitive: boolean, quotes = false): NoteCreateRequest['@context'] {
   const extras: Array<Record<string, unknown>> = []
+  if (quotes) extras.push(QUOTE_CONTEXT)
   if (sensitive) extras.push(SENSITIVE_CONTEXT)
   if (hasMfm) extras.push(FEP_C16B_CONTEXT)
   return extras.length > 0 ? ['https://www.w3.org/ns/activitystreams', ...extras] : 'https://www.w3.org/ns/activitystreams'
@@ -146,7 +177,7 @@ function normalizeExplicitMediaAttachment(attachment: MediaAttachmentInput): Non
       type: mediaType.startsWith('video/') ? 'Video' : 'Image',
       mediaType,
       url: parsed.toString(),
-      ...(typeof attachment.name === 'string' && attachment.name.trim() ? { name: attachment.name.trim().slice(0, 160) } : {}),
+      ...(typeof attachment.name === 'string' && attachment.name.trim() ? { name: attachment.name.trim().slice(0, MAX_ALT_TEXT_LENGTH) } : {}),
     }
   } catch {
     return null
@@ -171,6 +202,38 @@ function normalizeMediaUrl(rawUrl: string): { url: string; mediaType: string } |
   }
 }
 
+/** What a note's typed text is published as: HTML, like every fediverse post. Memory stores the same. */
+export function publishedNoteHtml(
+  user: User,
+  content: string,
+  { mentions = [], formats }: { mentions?: readonly PostMention[], formats?: readonly TextFormat[] } = {},
+): string {
+  return noteHtml(content, {
+    tagHref: tag => toActivityPubHashtagTags([tag], user.endpoint)[0]?.href ?? '',
+    mentions: new Map(mentions.map(({ name, href }) => [name, href])),
+    formats,
+  })
+}
+
+/**
+ * Who the post is addressed to. A reply always reaches the author of the post it answers; one that the author has to
+ * let in goes to nobody else until then, as the Pod's own reply route does.
+ */
+function recipients(user: User, audience: PostAudience, mentions: readonly PostMention[], reply: BuildOutboxPostInput['reply']) {
+  const own = `${user.endpoint}/${user.userName}`
+  const author = reply?.author?.uri
+  if (reply?.needsApproval && author) return { to: [author], cc: [] }
+  const people = [...new Set([...(author ? [author] : []), ...mentions.flatMap(({ uri }) => uri ? [uri] : [])])].filter(uri => uri !== own)
+  if (audience === 'mentioned') return { to: people, cc: [] }
+  return { to: [`${user.endpoint}/${user.userName}/followers`, ...(audience === 'public' ? [AS_PUBLIC] : [])], cc: people }
+}
+
+function mentionTags(mentions: readonly PostMention[], author: { uri: string, name: string } | null) {
+  const names = new Map(author ? [[author.uri, author.name]] : [])
+  for (const { uri, name } of mentions) if (uri) names.set(uri, name)
+  return [...names].map(([href, name]) => ({ type: 'Mention' as const, href, name }))
+}
+
 export function buildOutboxPost({
   user,
   content,
@@ -181,9 +244,13 @@ export function buildOutboxPost({
   summary,
   sensitive,
   attachments,
+  audience = isPublic ? 'public' : 'followers',
+  mentions = [],
+  formats,
+  reply,
+  quote,
 }: BuildOutboxPostInput): NoteCreateRequest {
-  const addressats = [`${user.endpoint}/${user.userName}/followers`]
-  if (isPublic) addressats.push('https://www.w3.org/ns/activitystreams#Public')
+  const { to: addressats, cc } = recipients(user, audience, mentions, reply ?? null)
 
   const normalizedName = normalizeOptionalText(name)
   const normalizedSummary = normalizeOptionalText(summary)
@@ -200,6 +267,7 @@ export function buildOutboxPost({
       attributedTo: `${user.endpoint}/${user.userName}`,
       content,
       to: addressats,
+      ...(cc.length > 0 ? { cc } : {}),
       ...(activityPubTags.length > 0 ? { tag: activityPubTags } : {}),
       ...(mediaAttachments ? { attachment: mediaAttachments } : {}),
       source: {
@@ -215,14 +283,17 @@ export function buildOutboxPost({
     return post
   }
 
-  const renderedContent = hasMfm ? renderMfmToHtml(content) : content
+  const tags = [...activityPubTags, ...mentionTags(mentions, reply?.author ?? null)]
   const post: NoteCreateRequest = {
-    '@context': contextFor(hasMfm, isSensitive),
+    '@context': contextFor(hasMfm, isSensitive, Boolean(quote)),
     type: 'https://www.w3.org/ns/activitystreams#Note',
     attributedTo: `${user.endpoint}/${user.userName}`,
-    content: renderedContent,
+    content: hasMfm ? renderMfmToHtml(content) : publishedNoteHtml(user, content, { mentions, formats }),
     to: addressats,
-    ...(activityPubTags.length > 0 ? { tag: activityPubTags } : {}),
+    ...(cc.length > 0 ? { cc } : {}),
+    ...(tags.length > 0 ? { tag: tags } : {}),
+    ...(reply ? { inReplyTo: reply.uri } : {}),
+    ...(quote ? { quote, quoteUrl: quote, quoteUri: quote, _misskey_quote: quote } : {}),
     ...(mediaAttachments ? { attachment: mediaAttachments } : {}),
     ...(hasMfm && {
       htmlMfm: true,

@@ -1,16 +1,10 @@
 import Elysia, { t } from 'elysia'
 import { signedInGuard } from './elysiaCompat'
-import { eq } from 'drizzle-orm'
 import ActivityPod from '../services/ActivityPod'
-import { db } from '../db/client'
-import { posts } from '../db/schema'
-import { atPosts } from '../db/atBridgeSchema'
-import type User from '../decorater/User'
-import { createAtRecord, graphemeCount, newTid, postRef } from '../services/atprotoRecords'
-import { noteNewPost } from '../services/newPostsStream'
+import { publishPost } from '../services/publishPost'
 import setupPlugin from './setup'
+import { publishRefusal } from './posts'
 import { localeFromHeaders, translate } from '../i18n'
-import { mergeHashtags } from '../utils/hashtags'
 
 // ---------------------------------------------------------------------------
 // Shared validation helpers
@@ -23,59 +17,6 @@ const isAbsoluteHttpsUrl = (value: string): boolean => {
     return u.protocol === 'https:'
   } catch {
     return false
-  }
-}
-
-type AtReplyOutcome =
-  | { status: 400 | 422 | 502, messageKey: string }
-  | { result: { atUri: string, cid: string, replyObjectUri: string, replyParentUri: string, replyRootUri: string } }
-
-// Publishes a reply to a Bluesky post as an app.bsky.feed.post in the user's repo, then stores it in
-// at_posts so threads show it before the network echoes it back.
-export async function replyToAtPost(user: User, parentUri: string, content: string): Promise<AtReplyOutcome> {
-  const did = user.atprotoDid
-  if (!did) return { status: 422, messageKey: 'reply.atIdentityMissing' }
-  if (graphemeCount(content) > 300) return { status: 400, messageKey: 'reply.atTooLong' }
-
-  const parent = await postRef(parentUri)
-  const root = parent && (parent.replyRootUri ? await postRef(parent.replyRootUri) : parent)
-  if (!parent || !root) return { status: 422, messageKey: 'reply.atParentUnknown' }
-
-  const target = { did, collection: 'app.bsky.feed.post', rkey: newTid() }
-  const createdAt = new Date()
-  let created
-  try {
-    created = await createAtRecord(user, target, {
-      $type: 'app.bsky.feed.post',
-      text: content,
-      reply: { root: { uri: root.uri, cid: root.cid }, parent: { uri: parent.uri, cid: parent.cid } },
-      createdAt: createdAt.toISOString(),
-    })
-  } catch (e) {
-    console.error('Error while publishing a Bluesky reply:', e)
-    return { status: 502, messageKey: 'reply.atSubmitFailed' }
-  }
-
-  await db.insert(atPosts).values({
-    authorDid: did,
-    rkey: target.rkey,
-    atUri: created.uri,
-    cid: created.cid,
-    content,
-    hashtags: mergeHashtags(content),
-    isPublic: true,
-    replyParentUri: parent.uri,
-    replyRootUri: root.uri,
-    createdAt,
-    sourceRelay: 'memory:ui',
-  }).onConflictDoNothing({ target: atPosts.atUri })
-  noteNewPost({ network: 'atproto', authors: [did, user.getWebId()], hashtags: mergeHashtags(content), uris: [created.uri, parent.uri, root.uri], createdAt })
-
-  return {
-    result: {
-      atUri: created.uri, cid: created.cid, replyObjectUri: created.uri,
-      replyParentUri: parent.uri, replyRootUri: root.uri,
-    },
   }
 }
 
@@ -111,63 +52,29 @@ const replyPlugin = new Elysia({ name: 'reply' })
   )
   .post(
     '/replies',
-    async ({ body, user, headers, status }: any) => {
-      const locale = localeFromHeaders(headers)
+    async ({ body, user, headers, set }: any) => {
       if (!!body.objectUri === !!body.atUri) {
-        return status(400, translate(locale, 'reply.targetRequired'))
+        set.status = 400
+        return translate(localeFromHeaders(headers), 'reply.targetRequired')
       }
-      if (body.objectUri && !isAbsoluteHttpsUrl(body.objectUri)) {
-        return status(400, translate(locale, 'reply.objectUriHttps'))
-      }
-      // Strip C0/C1 control characters before forwarding
-      // eslint-disable-next-line no-control-regex
-      const content = (body.content as string).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, '').trim()
-      if (content.length === 0) {
-        return status(400, translate(locale, 'reply.contentEmpty'))
-      }
-      if (body.atUri) {
-        const outcome = await replyToAtPost(user, body.atUri, content)
-        if ('messageKey' in outcome) return status(outcome.status, translate(locale, outcome.messageKey))
-        return outcome.result
+      if (body.content.trim().length === 0) {
+        set.status = 400
+        return translate(localeFromHeaders(headers), 'reply.contentEmpty')
       }
       try {
-        const replyResult = await ActivityPod.replyToObject(user, body.objectUri, content, body.isPublic ?? true)
-        const replyObjectUri = typeof replyResult.replyObjectUri === 'string' ? replyResult.replyObjectUri : null
-
-        if (replyObjectUri) {
-          const [parentPost] = await db
-            .select({
-              objectUri: posts.objectUri,
-              replyRootUri: posts.replyRootUri,
-            })
-            .from(posts)
-            .where(eq(posts.objectUri, body.objectUri))
-            .limit(1)
-
-          const replyRootUri = parentPost?.replyRootUri ?? parentPost?.objectUri ?? body.objectUri
-
-          await db.insert(posts).values({
-            authorId: user.userId,
-            content,
-            hashtags: mergeHashtags(content),
-            isPublic: body.isPublic ?? true,
-            objectUri: replyObjectUri,
-            replyParentUri: body.objectUri,
-            replyRootUri,
-            postType: 'note',
-            canonicalUrl: null,
-            name: null,
-            summary: null,
-          })
-          if (body.isPublic ?? true) {
-            noteNewPost({ network: 'activitypods', authors: [user.getWebId(), user.atprotoDid], hashtags: mergeHashtags(content), uris: [replyObjectUri, body.objectUri, replyRootUri] })
-          }
+        const published = await publishPost(user, {
+          content: body.content,
+          audience: body.isPublic === false ? 'followers' : 'public',
+          replyTo: body.atUri ?? body.objectUri,
+        })
+        if (published.network === 'atproto') {
+          const { atUri, cid, replyParentUri, replyRootUri } = published
+          return { atUri, cid, replyObjectUri: atUri, replyParentUri, replyRootUri }
         }
-
-        return replyResult
-      } catch (e) {
-        console.error('Error while submitting reply:', e)
-        return status(502, translate(locale, 'reply.submitFailed'))
+        const { post, pendingApproval, policyLabel } = published
+        return { success: true, pendingApproval, policyLabel, objectUri: body.objectUri, replyObjectUri: post.objectUri }
+      } catch (error) {
+        return publishRefusal(error, set, headers)
       }
     },
     {
@@ -182,7 +89,9 @@ const replyPlugin = new Elysia({ name: 'reply' })
         202: t.Any(),
         400: t.String(),
         401: t.String(),
+        403: t.String(),
         422: t.String(),
+        500: t.String(),
         502: t.String()
       },
       detail: {

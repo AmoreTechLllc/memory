@@ -6,6 +6,7 @@ import { db } from '../db/client'
 import { atPosts } from '../db/atBridgeSchema'
 import type User from '../decorater/User'
 import { ownRecordsOfSubject } from './AtprotoRepoReader'
+import { BlueskyAppViewClient } from './BlueskyAppViewClient'
 
 const TIMEOUT_MS = 10_000
 const TID_ALPHABET = '234567abcdefghijklmnopqrstuvwxyz'
@@ -45,15 +46,17 @@ export function ownRecordUri(value: unknown, did: string, collection: string): s
   return `at://${did}/${collection}/${parsed.rkey}`
 }
 
-// A strong reference to an ingested Bluesky post, or null when its CID is not known.
-export async function postRef(atUri: string): Promise<(StrongRef & { replyRootUri: string | null }) | null> {
+const appView = BlueskyAppViewClient.fromEnv()
+
+/** A strong reference to a Bluesky post: as Memory has it, else as the network does. Null when neither knows it. */
+export async function postRef(atUri: string, find: typeof appView.getPost = uri => appView.getPost(uri)): Promise<(StrongRef & { replyRootUri: string | null }) | null> {
   if (!parseAtRecordUri(atUri)) return null
   const [row] = await db
     .select({ cid: atPosts.cid, replyRootUri: atPosts.replyRootUri })
     .from(atPosts)
     .where(eq(atPosts.atUri, atUri))
     .limit(1)
-  return row?.cid ? { uri: atUri, cid: row.cid, replyRootUri: row.replyRootUri } : null
+  return row?.cid ? { uri: atUri, cid: row.cid, replyRootUri: row.replyRootUri } : find(atUri)
 }
 
 // The Pod's route for an app writing the signed-in account's own ATProto records
