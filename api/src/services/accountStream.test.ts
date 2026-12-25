@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { stream } from '@durable-streams/client'
 import Elysia from 'elysia'
 import atBridgeWebhookPlugin from '../routes/atBridgeWebhook'
@@ -21,8 +21,8 @@ describe('the webhook', () => {
   }))
   const events = [{ account: account('ada'), what: 'activity' }]
   const before = process.env.FIREHOSE_BRIDGE_SECRET
-  beforeAll(() => { process.env.FIREHOSE_BRIDGE_SECRET = 'bridge-secret' })
-  afterAll(() => {
+  beforeEach(() => { process.env.FIREHOSE_BRIDGE_SECRET = 'bridge-secret' })
+  afterEach(() => {
     if (before === undefined) delete process.env.FIREHOSE_BRIDGE_SECRET
     else process.env.FIREHOSE_BRIDGE_SECRET = before
   })
@@ -50,8 +50,9 @@ describe('the webhook', () => {
 /** Against a real Durable Streams server, as newPostsStream.test.ts. */
 describe.skipIf(!process.env.DURABLE_STREAMS_TEST_URL)('on a Durable Streams server', () => {
   let api: ReturnType<typeof Bun.serve>
-  const abort = new AbortController()
-  beforeAll(() => {
+  let abort: AbortController
+  beforeEach(() => {
+    abort = new AbortController()
     process.env.DURABLE_STREAMS_URL = `${process.env.DURABLE_STREAMS_TEST_URL}/test-${crypto.randomUUID()}`
     process.env.DURABLE_STREAMS_TOKEN = process.env.DURABLE_STREAMS_TEST_TOKEN
     setSystemTime(new Date(Math.ceil(Date.now() / DAY) * DAY + 40 * DAY + DAY / 2))
@@ -71,7 +72,7 @@ describe.skipIf(!process.env.DURABLE_STREAMS_TEST_URL)('on a Durable Streams ser
       },
     })
   })
-  afterAll(async () => {
+  afterEach(async () => {
     abort.abort()
     await api.stop(true)
     setSystemTime()
