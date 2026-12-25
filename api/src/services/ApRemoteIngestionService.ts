@@ -26,7 +26,7 @@ import { db } from '../db/client'
 import { apRemotePosts, atRecords, apActorCache } from '../db/atBridgeSchema'
 import { eq, and, sql, isNull, isNotNull } from 'drizzle-orm'
 import crypto from 'crypto'
-import { secureFetch } from '../utils/secureFetch'
+import { signedFetch } from './signedFetch'
 import { actorImageUrl } from '../utils/actorImages'
 import { recordOriginCounts, type OriginCounts } from './originCounts'
 
@@ -287,7 +287,7 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
 
     const resp = await (async () => {
       try {
-        const { response } = await secureFetch(actorUri, {
+        const { response } = await signedFetch(actorUri, {
           headers: { Accept: 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"' },
           timeoutMs: 5000,
           // AP actor URIs are federation identifiers; we still run the
@@ -745,7 +745,7 @@ export function startApRemoteReconciliationService(intervalMs = 5 * 60 * 1000): 
   return timer
 }
 
-export function resolvePendingSubjects(fetcher = secureFetch) {
+export function resolvePendingSubjects(fetcher = signedFetch) {
   return resolveBatch((activity, relay) => ingestSingleActivity(activity, relay, true), fetcher)
 }
 

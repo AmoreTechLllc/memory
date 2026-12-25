@@ -16,6 +16,7 @@ import { noteFollow, noteUnfollow, repoFollows } from './repoFollowing'
 import { alertFor } from './PodAlerts'
 import { podSentFollowRequest } from './ProviderAccount'
 import { secureFetch } from '../utils/secureFetch'
+import { signedFetch } from './signedFetch'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { actorImageUrl } from '../utils/actorImages'
@@ -70,7 +71,9 @@ async function fetchJsonCapped(url: string, accept: string): Promise<Json | null
   try {
     // Redirects are allowed (a WebFinger on example.com often answers from social.example.com): each caller checks
     // the document is the one it asked for, by its id (an actor, a DID document) or by reading it again (WebFinger).
-    const { response } = await secureFetch(url, { headers: { Accept: accept }, timeoutMs: FETCH_TIMEOUT_MS })
+    // ActivityPub documents are read signed; WebFinger and DID documents are open to everyone.
+    const read = accept.includes('activity+json') ? signedFetch : secureFetch
+    const { response } = await read(url, { headers: { Accept: accept }, timeoutMs: FETCH_TIMEOUT_MS })
     if (!response.ok) return null
     return await readJsonBodyCapped(response, MAX_DOC_BYTES)
   } catch {
