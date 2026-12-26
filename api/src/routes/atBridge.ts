@@ -72,6 +72,7 @@ import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
 import { FIRST_SCREEN } from '../services/Explore'
 import { attachOriginCounts } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
+import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
 import { repoFollows } from '../services/repoFollowing'
 import { contentSafetyOf, type ContentSafety } from '../services/contentSafety'
@@ -130,6 +131,8 @@ type UnifiedFeedRow = {
   viewerHasReposted?: boolean
   viewerHasLiked?: boolean
   feedSortAt?: Date | null
+  /** For You: the followed hashtag (without the #) this post is there for, when nobody the viewer follows brought it. */
+  viaHashtag?: string
 }
 
 type FeedItemType = 'post' | 'thread_summary'
@@ -173,7 +176,7 @@ type FeedPageResponse = {
   originUnread?: true
 }
 
-type TimelineMode = 'chronological' | 'balanced' | 'following'
+type TimelineMode = 'chronological' | 'balanced' | 'following' | 'foryou'
 
 type LexiconFamily = 'bsky' | 'standard.site' | 'other'
 
@@ -1439,8 +1442,8 @@ async function loadRepostCandidateRows(params: {
   return repostRows
 }
 
-/** Stored with this hashtag (`#tag`, as normalizeHashtag writes it): fediverse posts keep their tags without the #, the others with it. */
-const taggedWith = (hashtags: SQL, tag: string): SQL => sql`${hashtags} && ${sqlTextArray([tag, tag.slice(1)])}`
+/** Stored with one of these hashtags (`#tag`, as normalizeHashtag writes it): fediverse posts keep their tags without the #, the others with it. */
+const taggedWith = (hashtags: SQL, ...tags: string[]): SQL => sql`${hashtags} && ${sqlTextArray(tags.flatMap(tag => [tag, tag.slice(1)]))}`
 
 /**
  * Posts with this hashtag, also when only their text has it: the candidates view reads tags from a Bluesky post's
@@ -1493,6 +1496,8 @@ export async function queryFeedCandidates(params: {
   fetchLimit: number
   source?: string | null
   hashtag?: string | null
+  /** Posts with any of these hashtags (written as normalizeHashtag does); reposts of them are not added. */
+  anyHashtag?: readonly string[]
   sinceDate?: Date | null
   viewerIds?: ReadonlySet<string>
   followedAuthorIds?: readonly string[]
@@ -1500,10 +1505,13 @@ export async function queryFeedCandidates(params: {
   /** Only these posts, by object URI or at:// address; reposts of them are not added. */
   uris?: readonly string[]
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds, keysetCursor, uris } = params
+  const { fetchLimit, source, hashtag, anyHashtag, sinceDate, viewerIds, followedAuthorIds, keysetCursor, uris } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
+  // Not something that can be a hashtag: no post has it (and never every post, as with no filter).
+  if (hashtag && !normalizedTag) return []
+  const tags = normalizedTag ? [normalizedTag] : [...(anyHashtag ?? [])]
   const normalizedFollowed = followedAuthorIds
     ? [...new Set(followedAuthorIds.map(id => id.trim()).filter(id => id.length > 0))]
     : []
@@ -1515,11 +1523,11 @@ export async function queryFeedCandidates(params: {
     : sql`p.is_public = true`]
   const apRemoteFilters: SQL[] = [sql`apr.is_public = true`]
 
-  if (normalizedTag) {
+  if (tags.length) {
     // By the stored hashtags alone, which are indexed: a search through the text would read every post.
-    atFilters.push(taggedWith(sql`ap.hashtags`, normalizedTag))
-    apFilters.push(taggedWith(sql`p.hashtags`, normalizedTag))
-    apRemoteFilters.push(taggedWith(sql`apr.hashtags`, normalizedTag))
+    atFilters.push(taggedWith(sql`ap.hashtags`, ...tags))
+    apFilters.push(taggedWith(sql`p.hashtags`, ...tags))
+    apRemoteFilters.push(taggedWith(sql`apr.hashtags`, ...tags))
   }
   if (sinceDate) {
     atFilters.push(sql`ap.created_at > ${sinceDate}`)
@@ -1564,7 +1572,7 @@ export async function queryFeedCandidates(params: {
   const unionArms: SQL[] = []
   // A Bridgy Fed copy gives way to its original, and the second of a pair to the first, except in a view of one network or when asked for by address.
   const reach = includeAt && includeAp && !uris
-    ? { authorIds: normalizedFollowed, tagged: normalizedTag ? (hashtags: SQL) => taggedWith(hashtags, normalizedTag) : undefined }
+    ? { authorIds: normalizedFollowed, tagged: tags.length ? (hashtags: SQL) => taggedWith(hashtags, ...tags) : undefined }
     : null
 
   if (includeAt) {
@@ -1734,13 +1742,36 @@ export async function queryFeedCandidates(params: {
 
   const [result, repostRows] = await Promise.all([
     db.execute(fullQuery),
-    uris ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds }),
+    uris || anyHashtag ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds }),
   ])
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows
   const postRows = rows.map(mapDbRowToFeedRow)
-  if (uris) return postRows
+  if (uris || anyHashtag) return postRows
 
   return mergeRepostRows(postRows, repostRows, fetchLimit)
+}
+
+/**
+ * For You: posts by the people someone follows (and their own, and what those people reposted) together with public
+ * posts that have a hashtag they follow. A post there only for its hashtag says which one, in viaHashtag.
+ */
+async function queryForYouCandidates(
+  params: Omit<Parameters<typeof queryFeedCandidates>[0], 'followedAuthorIds' | 'hashtag' | 'anyHashtag' | 'uris'>,
+  followedIds: ReadonlySet<string>,
+  followedTags: ReadonlySet<string>,
+): Promise<UnifiedFeedRow[]> {
+  const tags = [...followedTags].map(normalizeHashtag).filter((tag): tag is string => !!tag)
+  const [byPeople, byTag] = await Promise.all([
+    followedIds.size ? queryFeedCandidates({ ...params, followedAuthorIds: [...followedIds] }) : [],
+    tags.length ? queryFeedCandidates({ ...params, anyHashtag: tags }) : [],
+  ])
+  const fromPeople = new Set(byPeople.map(canonicalFeedDedupeKey))
+  const wanted = new Set(tags)
+  return [...byPeople, ...byTag.map((row) => {
+    if (followedIds.has(row.authorWebId) || fromPeople.has(canonicalFeedDedupeKey(row))) return row
+    const tag = row.hashtags.map(normalizeHashtag).find(name => name && wanted.has(name))
+    return tag ? { ...row, viaHashtag: tag.slice(1) } : row
+  })].sort(compareFeedRowsNewestFirst)
 }
 
 async function loadViewerThreadMetricsByRootUri(
@@ -2956,7 +2987,7 @@ const feedQuery = t.Object({
   cursor: t.Optional(t.String({ minLength: 1, maxLength: 512, description: '`start` for the first page, then the previous response\'s `nextCursor`' })),
   source: t.Optional(t.Union([t.Literal('activitypods'), t.Literal('atproto'), t.Literal('all')])),
   hashtag: t.Optional(t.String({ minLength: 2, maxLength: 65 })),
-  mode: t.Optional(t.Union([t.Literal('chronological'), t.Literal('balanced'), t.Literal('following')])),
+  mode: t.Optional(t.Union([t.Literal('chronological'), t.Literal('balanced'), t.Literal('following'), t.Literal('foryou')])),
   apWeight: t.Optional(t.Integer({ default: 50, minimum: 1, maximum: 99 })),
   atWeight: t.Optional(t.Integer({ default: 50, minimum: 1, maximum: 99 })),
   excludeViewed: t.Optional(t.Boolean({ default: false })),
@@ -3149,7 +3180,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const followsRead = resolveFollowedAuthorIds(user)
         // Awaited only when a post is a reply; a failure is thrown there.
         followsRead.catch(() => undefined)
-        const timelineMode: TimelineMode = authorIds.length ? 'chronological' : mode ?? 'balanced'
+        // One hashtag's posts are not a For You of their own.
+        const timelineMode: TimelineMode = authorIds.length ? 'chronological' : mode === 'foryou' && hashtag?.trim() ? 'balanced' : mode ?? 'balanced'
+        const tagsRead = timelineMode === 'foryou' ? followedHashtags(user) : null
         const normalizedApWeight = apWeight ?? 50
         const normalizedAtWeight = atWeight ?? 50
         // Keep the initial candidate window modest for local dev responsiveness.
@@ -3165,8 +3198,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
         const followedIds = authorIds.length
           ? new Set(authorIds)
-          : timelineMode === 'following'
-            // The person's own posts are in their Following too, as on Mastodon and Bluesky.
+          : timelineMode === 'following' || timelineMode === 'foryou'
+            // The person's own posts are in their Following and For You too, as on Mastodon and Bluesky.
             ? new Set([...withOriginalAccounts(await followsRead), ...extractCurrentUserIds(user)])
             : null
         if (timelineMode === 'following' && (!followedIds || followedIds.size === 0)) {
@@ -3175,15 +3208,23 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             : []
         }
 
-        const readCandidates = async () => dedupeFeedRows(await queryFeedCandidates({
-          fetchLimit,
-          source: source && source !== 'all' ? source : null,
-          hashtag: hashtag?.trim().length ? hashtag : null,
-          sinceDate,
-          viewerIds: extractCurrentUserIds(user),
-          followedAuthorIds: followedIds ? [...followedIds] : undefined,
-          keysetCursor,
-        }))
+        const followedTags = await tagsRead
+        const readCandidates = async () => {
+          const wanted = {
+            fetchLimit,
+            source: source && source !== 'all' ? source : null,
+            sinceDate,
+            viewerIds: extractCurrentUserIds(user),
+            keysetCursor,
+          }
+          return dedupeFeedRows(followedTags && followedIds
+            ? await queryForYouCandidates(wanted, followedIds, followedTags)
+            : await queryFeedCandidates({
+              ...wanted,
+              hashtag: hashtag?.trim().length ? hashtag : null,
+              followedAuthorIds: followedIds ? [...followedIds] : undefined,
+            }))
+        }
         const profile = authorIds.length && useCursorPaging
           ? await readAuthorRows({ uri: authorUri, did: authorDid, cursor: keysetCursor, read: readCandidates })
           : null
@@ -3337,6 +3378,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'with `limit` and `offset`, the response is a plain array; with `cursor=start` for the first page, ' +
           'the response is `{ items, nextCursor, hasMore }` and each next page passes `nextCursor` back as `cursor`. ' +
           'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
+          '`mode=following` is the people the account follows; `mode=foryou` adds posts with the hashtags it follows (GET /hashtags/follows), where `viaHashtag` names the hashtag a post is there for. ' +
           'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show.'
       },
       ...signedIn,

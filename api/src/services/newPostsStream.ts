@@ -165,6 +165,8 @@ export function startNewPostsStream(): void {
 
 export type TimelineOf =
   | { feed: 'following', authorIds: ReadonlySet<string> }
+  /** Followed people and followed tags (lower case, without the #). */
+  | { feed: 'foryou', authorIds: ReadonlySet<string>, tags: ReadonlySet<string> }
   | { feed: 'everything' | 'fediverse' | 'bluesky' }
   | { hashtag: string }
   | { authorIds: ReadonlySet<string> }
@@ -179,6 +181,10 @@ export function signalMatcher(timeline: TimelineOf): (signal: NewPostSignal, now
   const recent = (signal: NewPostSignal, now = Date.now()) => now - signal.at < RECENT_MS
   if (!('feed' in timeline)) return signal => signal.a.some(id => timeline.authorIds.has(id))
   if (timeline.feed === 'following') return (signal, now) => recent(signal, now) && signal.a.some(id => timeline.authorIds.has(id))
+  if (timeline.feed === 'foryou') {
+    return (signal, now) => recent(signal, now)
+      && (signal.a.some(id => timeline.authorIds.has(id)) || (signal.t?.some(tag => timeline.tags.has(tag)) ?? false))
+  }
   if (timeline.feed === 'fediverse') return (signal, now) => signal.n === 'activitypods' && recent(signal, now)
   if (timeline.feed === 'bluesky') return (signal, now) => signal.n === 'atproto' && recent(signal, now)
   return recent
