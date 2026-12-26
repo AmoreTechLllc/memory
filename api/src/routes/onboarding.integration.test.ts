@@ -73,7 +73,7 @@ const pod = enabled ? Bun.serve({
       case 'POST /api/dashboard/hashtags/follows/import':
         if (importFails) return json({ name: 'MoleculerError', code: 503 }, 503)
         followedTags.push(...body.data.tags)
-        return json({ data: { added: body.data.tags.length, total: followedTags.length } })
+        return json({ data: { canonicalAccountId: `${url.origin}/${names[0]}`, added: body.data.tags.length, total: followedTags.length } })
       case 'PUT /api/dashboard/apps/moderation/preferences': {
         const entry = podSettings.preferences.find(item => item['@id'] === body.resourceUri)
         if (entry) Object.assign(entry, body.data)

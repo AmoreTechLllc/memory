@@ -27,7 +27,7 @@ export const escapeHtml = (value: string): string => value
   .replace(/"/g, '&quot;')
 
 const URL_RE = /https?:\/\/[^\s<>"]+/giu
-const TAG_RE = /(?<![\p{L}\p{N}_&/#])#[\p{L}\p{N}_]{1,64}/gu
+const TAG_RE = /(?<![\p{L}\p{M}\p{N}_&/#])#[\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_\u00B7\u30FB\u200C]{0,62}[\p{L}\p{M}\p{N}_])?/gu
 /** `@user@host.tld`, or a Bluesky-style `@handle.tld`. */
 const MENTION_RE = /(?<![\p{L}\p{N}_@/.])@(?:[a-z0-9_](?:[a-z0-9_.-]{0,62}[a-z0-9_])?@)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9](?![\p{L}\p{N}_@])/giu
 

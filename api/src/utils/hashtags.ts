@@ -1,4 +1,8 @@
-const HASHTAG_RE = /(^|[^\p{L}\p{N}_])#([\p{L}\p{N}_][\p{L}\p{N}_]{0,63})/gu
+// Letters, digits and _, with the marks many scripts write vowels with (Hindi, Thai, Arabic), and inside the tag the
+// dots and joiner that Mastodon and the Pod allow.
+const TAG = String.raw`[\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_\u00B7\u30FB\u200C]{0,62}[\p{L}\p{M}\p{N}_])?`
+const HASHTAG_RE = new RegExp(String.raw`(^|[^\p{L}\p{M}\p{N}_])#(${TAG})`, 'gu')
+const WHOLE_HASHTAG_RE = new RegExp(`^#(${TAG})$`, 'u')
 
 export interface ActivityPubHashtagTag {
   type: 'Hashtag'
@@ -13,7 +17,7 @@ export function normalizeHashtag(value: string): string | null {
   if (trimmed.length === 0) return null
 
   const withHash = trimmed.startsWith('#') ? trimmed : `#${trimmed}`
-  const match = withHash.match(/^#([\p{L}\p{N}_][\p{L}\p{N}_]{0,63})$/u)
+  const match = withHash.match(WHOLE_HASHTAG_RE)
   if (!match) return null
 
   return `#${match[1].toLowerCase()}`

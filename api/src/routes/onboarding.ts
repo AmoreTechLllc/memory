@@ -18,11 +18,11 @@ import {
   confirmEmailVerificationCode,
   readContentSettings,
   emailVerificationStatus,
-  followHashtags,
   ModerationAccessRequiredError,
   ProviderAccountError,
   sendEmailVerificationCode,
 } from '../services/ProviderAccount'
+import { followHashtags } from '../services/followedHashtags'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
 import { blockedAmong } from '../services/blockMarks'
 import setupPlugin from './setup'
