@@ -9,7 +9,7 @@
 import { noteAccountChanges, type AccountChange } from './accountStream'
 import { API_PREFIX } from '../apiPrefix'
 
-const SETTINGS = /^\/(at\/moderation\/|accounts\/(follow|unfollow)$|follows$)/
+const SETTINGS = /^\/(at\/moderation\/|accounts\/(follow|unfollow)$|follows$|hashtags\/follows$)/
 
 /** What a request that went through changed. Null: nothing the other apps keep. */
 export function changedBy(method: string, path: string, body?: unknown): AccountChange | null {
