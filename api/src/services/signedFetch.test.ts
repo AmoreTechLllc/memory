@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { signedFetch } from './signedFetch'
+import { logOutcomes } from './signedFetchOutcomes'
 import { SOURCES } from './AccountProfiles'
 
 const KEYS = ['FEDIFY_SIDECAR_URL', 'ACTIVITYPODS_SIDECAR_URL', 'SIDECAR_TOKEN', 'MEMORY_DISCOVERY_SIDECAR_TOKEN',
@@ -92,7 +93,7 @@ describe('signedFetch', () => {
     network(() => Response.json({ error: 'remote-status' }, { status: 401 }))
     await signedFetch(url)
     await signedFetch(url)
-    expect(warnings).toEqual([['[signedFetch] a server refused a read', { host: '93.184.216.35', status: 401, reason: 'remote-status' }]])
+    expect(warnings).toEqual([['[signedFetch] a server refused a read {"host":"93.184.216.35","status":401,"reason":"remote-status"}']])
   })
 
   test('private addresses never reach the sidecar, and a slow one ends the read in time', async () => {
@@ -105,5 +106,39 @@ describe('signedFetch', () => {
     }) as typeof fetch
     await expect(signedFetch(ACTOR, { timeoutMs: 30 })).rejects.toThrow()
     expect(asked).toHaveLength(1)
+  })
+
+  test('every outcome is counted for its server, and our own blocks are not called refusals', async () => {
+    const realLog = console.log
+    const lines: string[] = []
+    console.log = () => undefined
+    logOutcomes()
+    console.log = (line: string) => { lines.push(line) }
+    try {
+      const document = { contentType: 'application/activity+json', body: DOCUMENT, finalUrl: ACTOR }
+      const answers = [
+        () => Response.json(document),
+        () => Response.json({ ...document, cached: true }),
+        () => Response.json({ error: 'domain-blocked' }, { status: 403 }),
+        () => Response.json({ error: 'remote-status', remoteStatus: 429 }, { status: 502 }),
+        () => Response.json({ error: 'timeout' }, { status: 504 }),
+      ]
+      for (const answer of answers) {
+        network(answer)
+        await signedFetch(ACTOR)
+      }
+      expect(warnings).toEqual([])
+      // Out of our own time counts; a caller that gives up doesn't.
+      globalThis.fetch = ((_: unknown, init: RequestInit) =>
+        new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))) as typeof fetch
+      await expect(signedFetch(ACTOR, { timeoutMs: 30 })).rejects.toThrow()
+      await expect(signedFetch(ACTOR, { signal: AbortSignal.timeout(30) })).rejects.toThrow()
+      logOutcomes()
+    } finally {
+      console.log = realLog
+    }
+    const counts = { ok: 1, cached: 1, blocked_here: 1, limited: 1, timeout: 2 }
+    expect(JSON.parse(lines[0].slice(lines[0].indexOf('{')))).toEqual({ servers: 1, unsigned: 0, ...counts })
+    expect(JSON.parse(lines[1].slice(lines[1].indexOf('{')))).toEqual({ '93.184.216.34': counts })
   })
 })
