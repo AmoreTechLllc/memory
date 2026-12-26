@@ -8,6 +8,7 @@ import { createCipheriv, createDecipheriv, createSecretKey, hkdfSync, randomByte
 import { HTTPError } from 'ky'
 import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
+import { normalizeHashtag } from '../utils/hashtags'
 import { DiscoveryUnavailableError, count, discoveryConfigured, discoveryRequest, httpsUrl, text } from './Discovery'
 import { CATEGORIES, FIRST_SCREEN, perMinute, type Category } from './Explore'
 import { getJwtSecret } from './jwtSecret'
@@ -28,7 +29,6 @@ const MAX_SOURCE_CURSOR = 2048
 const DID = /^did:(plc|web):[a-zA-Z0-9._:%-]{1,2000}$/
 const FEED = /^at:\/\/(did:(?:plc|web):[a-zA-Z0-9._:%-]{1,2000})\/app\.bsky\.feed\.generator\/[A-Za-z0-9._:~-]{1,512}$/
 const POST = /^at:\/\/did:(plc|web):[a-zA-Z0-9._:%-]{1,2000}\/app\.bsky\.feed\.post\/[A-Za-z0-9._:~-]{1,512}$/
-const TAG = /^[\p{L}\p{M}\p{N}_]{1,100}$/u
 const HOST = /^(?=.{1,253}$)[a-z0-9-]+(\.[a-z0-9-]+)+$/i
 
 export interface Feed {
@@ -126,7 +126,7 @@ async function ask(path: string, json: Record<string, unknown>, timeout: number,
  * all the places. Within the interests, the main hashtag of each comes before the others of any.
  */
 export function tagsForFeeds(followed: Iterable<string>, interests: readonly (readonly string[])[]): string[] {
-  const own = [...followed].map(tag => tag.trim().replace(/^#/, '').toLowerCase()).filter(tag => TAG.test(tag))
+  const own = [...followed].flatMap(tag => normalizeHashtag(tag)?.slice(1) ?? [])
   const longest = Math.max(0, ...interests.map(tags => tags.length))
   const picked = Array.from({ length: longest }, (_, place) => interests.flatMap(tags => tags[place] ?? [])).flat()
   const tags = new Set<string>()

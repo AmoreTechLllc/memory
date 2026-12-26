@@ -209,17 +209,36 @@ async function setSensitiveMediaPreference(user: User, value: string) {
   }
 }
 
+const FOLLOWED_HASHTAGS = '/api/dashboard/hashtags/follows'
+
+function followedHashtagsOf(result: { data?: { hashtags?: unknown } } | undefined): string[] {
+  const items = result?.data?.hashtags
+  // Never an empty list for an answer that isn't one: the app would show every tag as unfollowed.
+  if (!Array.isArray(items)) throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
+  return [...new Set(items
+    .map(item => (item as { tag?: unknown } | null)?.tag)
+    .filter((tag): tag is string => typeof tag === 'string' && tag.length > 0)
+    .map(tag => tag.replace(/^#/, '').toLowerCase()))]
+}
+
+/** The hashtags the account follows on its Pod, the list the provider's own pages keep: lower case, without the #. */
+export async function getFollowedHashtags(user: User): Promise<string[]> {
+  return followedHashtagsOf(await call(user, 'get', FOLLOWED_HASHTAGS))
+}
+
+/** Follows (without a notification for each post) or unfollows one hashtag; the whole list after it. */
+export async function changeFollowedHashtag(user: User, tag: string, follow: boolean): Promise<string[]> {
+  return followedHashtagsOf(follow
+    ? await call(user, 'post', FOLLOWED_HASHTAGS, { data: { tag, options: { notify: false } } })
+    : await call(user, 'delete', FOLLOWED_HASHTAGS, { data: { tag } }))
+}
+
 /**
- * Follows hashtags on the Pod, the same followed-hashtag list the provider's own pages keep, so they apply on
- * both protocols. Tags already followed are left as they are. Interest tags are followed without a notification
- * for each post; the person can turn one on later.
+ * Follows several hashtags on the Pod. Tags already followed are left as they are. Interest tags are followed
+ * without a notification for each post; the person can turn one on later.
  */
-export async function followHashtags(user: User, tags: string[]) {
-  if (!tags.length) return { added: 0 }
-  const result = await call(user, 'post', '/api/dashboard/hashtags/follows/import', {
-    data: { tags, options: { notify: false } },
-  }) as { data?: { added?: unknown } } | undefined
-  return { added: typeof result?.data?.added === 'number' ? result.data.added : 0 }
+export async function importFollowedHashtags(user: User, tags: string[]): Promise<void> {
+  await call(user, 'post', `${FOLLOWED_HASHTAGS}/import`, { data: { tags, options: { notify: false } } })
 }
 
 /** One saved feed, as Bluesky keeps it (savedFeedsPrefV2): a feed generator, a list, or the Following timeline. */

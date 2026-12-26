@@ -16,6 +16,7 @@ import streamsPlugin from './streams'
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true' || !process.env.DURABLE_STREAMS_TEST_URL)
 const name = `streams-${crypto.randomUUID().slice(0, 8)}`
 const did = `did:plc:${name.slice(8)}viewer`
+const zoe = `https://a.example/${name}/zoe`
 const ada = `https://a.example/${name}/ada`
 const uri = (id: string) => `https://a.example/${name}/${id}`
 const follow = `at://${did}/canonical.follow/1`
@@ -26,28 +27,37 @@ const app = new Elysia({ aot: false })
     const user = new User()
     user.userId = Number(query.id)
     user.userName = name
+    user.endpoint = pod.url.origin
     return jwt.sign(getTokenObject(user))
   })
   .use(streamsPlugin)
 
 let userId = 0
 let server: ReturnType<typeof Bun.serve> | undefined
+// The account's Pod, for the hashtags it follows.
+const pod = Bun.serve({
+  hostname: '127.0.0.1', port: 0,
+  fetch: request => (new URL(request.url).pathname === '/api/dashboard/hashtags/follows'
+    ? Response.json({ data: { hashtags: [{ tag: 'vinyl' }] } })
+    : Response.json({}, { status: 404 })),
+})
 const abort = new AbortController()
 afterAll(async () => {
   abort.abort()
   await server?.stop(true)
+  await pod.stop(true)
   delete process.env.DURABLE_STREAMS_URL
   delete process.env.DURABLE_STREAMS_TOKEN
   if (!userId) return
-  await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, ['tagged', 'reply', 'private'].map(uri)))
+  await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, ['tagged', 'reply', 'private', 'followed-tag', 'other-tag'].map(uri)))
   await db.delete(atRecords).where(eq(atRecords.atUri, follow))
   await db.delete(users).where(eq(users.id, userId))
 })
 
-const note = (id: string, extra: Record<string, unknown> = {}) => ({
-  type: 'Create', id: `${uri(id)}/activity`, actor: ada, to: ['https://www.w3.org/ns/activitystreams#Public'],
+const note = (id: string, extra: Record<string, unknown> = {}, author = ada) => ({
+  type: 'Create', id: `${uri(id)}/activity`, actor: author, to: ['https://www.w3.org/ns/activitystreams#Public'],
   object: {
-    type: 'Note', id: uri(id), attributedTo: ada, content: '<p>Hello</p>', published: new Date().toISOString(),
+    type: 'Note', id: uri(id), attributedTo: author, content: '<p>Hello</p>', published: new Date().toISOString(),
     to: ['https://www.w3.org/ns/activitystreams#Public'], ...extra,
   },
 })
@@ -56,7 +66,7 @@ integration('a stored post reaches the timelines it belongs to, and says nothing
   process.env.DURABLE_STREAMS_URL = `${process.env.DURABLE_STREAMS_TEST_URL}/${name}`
   process.env.DURABLE_STREAMS_TOKEN = process.env.DURABLE_STREAMS_TEST_TOKEN
   const [row] = await db.insert(users).values({
-    name, email: `${name}@example.com`, webId: `http://127.0.0.1:9/${name}`, providerEndpoint: 'http://127.0.0.1:9',
+    name, email: `${name}@example.com`, webId: `${pod.url.origin}/${name}`, providerEndpoint: pod.url.origin,
     podToken: encryptToken('pod-token'), role: 'user', atprotoDid: did,
   }).returning()
   userId = row!.id
@@ -89,6 +99,7 @@ integration('a stored post reaches the timelines it belongs to, and says nothing
     return news
   }
   const following = await heard({ feed: 'following' })
+  const forYou = await heard({ feed: 'foryou' })
   const bluesky = await heard({ feed: 'bluesky' })
   const tag = await heard({ hashtag: 'Tides' })
   const thread = await heard({ threadUri: uri('tagged') })
@@ -99,9 +110,13 @@ integration('a stored post reaches the timelines it belongs to, and says nothing
   await ingestApRemoteActivities(note('tagged'))
   await ingestApRemoteActivities(note('private', { to: ['https://a.example/followers'] }))
   await ingestApRemoteActivities(note('reply', { inReplyTo: uri('tagged') }))
+  // From someone they don't follow: a hashtag they follow, and one they don't.
+  await ingestApRemoteActivities(note('followed-tag', { tag: [{ type: 'Hashtag', name: '#Vinyl' }] }, zoe))
+  await ingestApRemoteActivities(note('other-tag', { tag: [{ type: 'Hashtag', name: '#shellac' }] }, zoe))
   for (const started = Date.now(); following.length < 2 && Date.now() - started < 5_000;) await Bun.sleep(50)
   await Bun.sleep(700)
   expect(following).toEqual([{ new: true }, { new: true }])
+  expect(forYou).toEqual([{ new: true }, { new: true }, { new: true }])
   expect(tag).toEqual([{ new: true }])
   expect(thread).toHaveLength(2)
   expect(bluesky).toHaveLength(0)

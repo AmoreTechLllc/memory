@@ -9,6 +9,7 @@ import {
   exploreFeeds, feedInfo, feedPosts, MAX_FEED_CURSOR, MAX_FEED_INFO, MAX_FEED_POSTS, MAX_FEED_URI, mayReadFeeds, maySearchFeeds,
   openCursor, sealCursor, searchFeeds, tagsForFeeds, waitForPosts,
 } from '../services/Feeds'
+import { followedHashtags } from '../services/followedHashtags'
 import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -48,16 +49,16 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
     if (!mayReadFeeds(user.userId)) return tooMany(set, headers)
     try {
       // Blocks must be known before anyone's feed is listed; without the follows or interests there is less to suggest.
-      const [hidden, followed, interests] = await Promise.all([
+      const [hidden, followed, interests, followedTags] = await Promise.all([
         resolveHiddenSubjects(user),
         resolveFollowedAuthorIds(user).catch((error) => {
           console.warn('[feeds] follows unavailable:', error)
           return new Set<string>()
         }),
         savedInterests(user.userId),
+        followedHashtags(user),
       ])
-      // The first list is for the account's followed hashtags, once Memory reads them from the Pod.
-      const tags = tagsForFeeds([], interests.map(id => tagsForInterests([id])))
+      const tags = tagsForFeeds(followedTags, interests.map(id => tagsForInterests([id])))
       return { data: await exploreFeeds({ hidden: hidden ?? new Set(), followed, tags }) }
     } catch (error) {
       return unavailable(set, headers, error, 'explore')
@@ -66,7 +67,7 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
     ...signedIn,
     detail: {
       description: 'Custom feeds to try, without those by accounts the account blocks or mutes: { data: { popular, trending, forYou, '
-        + 'fromFollows, paper, categories: [{ category, feeds }] } }. forYou is by the account\'s interests, '
+        + 'fromFollows, paper, categories: [{ category, feeds }] } }. forYou is by the account\'s followed hashtags and interests, '
         + `fromFollows is made by people it follows, paper is served by Paper's own architecture. A feed is ${FEED_SHAPE}. personal: it only `
         + 'works when it knows who reads. The lists are empty where feeds are turned off. Errors: 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },

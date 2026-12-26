@@ -49,6 +49,7 @@ const pod = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   fetch(request) {
     const { pathname } = new URL(request.url)
+    if (pathname === '/api/dashboard/hashtags/follows') return Response.json({ data: { hashtags: [{ tag: 'tides' }] } })
     if (!pathname.startsWith('/api/dashboard/apps/moderation/')) return Response.json({}, { status: 404 })
     if (podStatus !== 200) return Response.json({}, { status: podStatus })
     if (pathname.endsWith('/blocks')) return Response.json({ data: [{ subjectCanonicalId: 'did:plc:blocked', subjectProtocol: 'atproto' }] })
@@ -127,7 +128,7 @@ integration('feeds to explore leave out those by accounts the account blocks or 
   expect(body.data.categories.map((entry: any) => [entry.category, uris(entry.feeds)])).toEqual([['nature', [feedUri('maker')]]])
   // Hashtags only: nobody is followed, and nothing says who is asking.
   expect(Object.keys(calls[0]!.body).sort()).toEqual(['limit', 'tags'])
-  expect(calls[0]!.body.tags.slice(0, 2)).toEqual(['photography', 'music'])
+  expect(calls[0]!.body.tags.slice(0, 3)).toEqual(['tides', 'photography', 'music'])
 })
 
 integration('feeds are found by words and by address', async () => {
