@@ -297,17 +297,18 @@ async function atmosphereAuthor(uri: string, page: URL, sources: PageAuthorSourc
     site = str((await sources.record(publication.did, PUBLICATION, publication.rkey))?.url)
   }
   if (!site || !isRecordOf(page, site, str(value.path))) return null
+  return accountOfDid(document.did, sources)
+}
 
-  const [view, linked] = await Promise.all([
-    sources.blueskyProfile(document.did),
-    linkedActor(document.did, sources),
-  ])
-  if (linked) return fromActor(linked.uri, linked.actor, document.did)
+/** A DID's account: the fediverse one when the two link to each other, else the one on Bluesky. */
+export async function accountOfDid(did: string, sources: ProfileSources): Promise<PageAuthor | null> {
+  const [view, linked] = await Promise.all([sources.blueskyProfile(did), linkedActor(did, sources)])
+  if (linked) return fromActor(linked.uri, linked.actor, did)
   const handle = str(view?.handle)
-  if (!view || !handle || str(view.did) !== document.did) return null
+  if (!view || !handle || str(view.did) !== did) return null
   return {
     uri: null,
-    did: document.did,
+    did,
     handle: `@${handle}`,
     name: (str(view.displayName) ?? handle).slice(0, 200),
     avatarUrl: actorImageUrl(view.avatar),

@@ -9,6 +9,9 @@ import { CATEGORIES, MAX_LINKS, MAX_POPULAR, MAX_TRENDS, mayOpenLink, maySearch,
 import { noteCredits } from '../services/authorArticles'
 import { conversationOrder, postsAbout, someMissing } from '../services/linkConversation'
 import { fetchLinkPreview } from '../services/LinkPreviewService'
+import { pageAuthorsFor } from '../services/pageAuthors'
+import { pageSite, peopleOfSite } from '../services/pageSite'
+import { sentFollowRequest } from '../services/AccountProfiles'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { MarkedAccounts } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
@@ -16,6 +19,7 @@ import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
 const MAX_SUGGESTED = 20
+const RELATIONSHIPS = { followed: (user: any) => resolveFollowedAuthorIds(user), requested: sentFollowRequest }
 const categoryQuery = t.Optional(t.Union(CATEGORIES.map(category => t.Literal(category))))
 
 /** Blocks must be known before people are listed; without the follows, everyone shows as not followed. */
@@ -153,14 +157,21 @@ const explorePlugin = new Elysia({ name: 'explore' })
     }
     try {
       const uris = await postsAbout(query.url)
-      const [items, waiting, followed, page] = await Promise.all([
+      const [items, waiting, viewer, page, found] = await Promise.all([
         feedPostsByUri(uris, user),
         someMissing(uris),
-        resolveFollowedAuthorIds(user).catch(() => new Set<string>()),
+        viewerOf(user).catch(() => null),
         uris.length ? fetchLinkPreview(query.url).catch(() => null) : null,
+        pageSite(query.url),
+      ])
+      // Without the reader's blocks, a site they may have blocked isn't shown.
+      const site = found && viewer && ![found.account.uri, found.did].some(id => id && viewer.hidden.has(id.toLowerCase())) ? found : null
+      const [people, [account]] = await Promise.all([
+        site ? peopleOfSite(site, items.map(item => item.authorWebId)) : new Set<string>(),
+        site ? pageAuthorsFor([site.account], user, RELATIONSHIPS) : [],
       ])
       if (items.length) void noteCredits(query.url)
-      return { data: { posts: conversationOrder(items, followed, page?.title ?? null), waiting } }
+      return { data: { posts: conversationOrder(items, viewer?.followed ?? new Set(), page?.title ?? null, people), waiting, site: site && account ? { account, packs: site.packs } : null } }
     } catch (error) {
       return unavailable(set, headers, error, 'link conversation')
     }
@@ -168,10 +179,10 @@ const explorePlugin = new Elysia({ name: 'explore' })
     ...signedIn,
     query: t.Object({ url: t.String({ minLength: 8, maxLength: 4096 }) }),
     detail: {
-      description: 'Public posts on the fediverse and ATProto that link to a page, trending or not: { data: { posts: [{ item, followed }], waiting } }. '
-        + 'First those by people the account follows, then those that say something about the page, then bare links; one per author. item is a post as in '
+      description: 'Public posts on the fediverse and ATProto that link to a page, trending or not: { data: { posts: [{ item, followed, fromSite }], waiting, site } }. '
+        + 'First those by people the account follows, then those by the site and its people (fromSite), then those that say something about the page, then bare links; one per author. item is a post as in '
         + 'GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied. waiting is true while some posts are still on '
-        + 'their way: ask again in a few seconds. Errors: 400 NOT_A_PAGE, 429 RATE_LIMITED, 503 TRY_AGAIN.',
+        + 'their way: ask again in a few seconds. site is the Bluesky account whose handle is the page\'s domain, with its starter packs: { account, packs: [{ uri, name, description }] }, account as an author in GET /link-preview; null when there is none. Errors: 400 NOT_A_PAGE, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
   })
   .get('/explore/suggested', async ({ user, headers, set }: any) => {

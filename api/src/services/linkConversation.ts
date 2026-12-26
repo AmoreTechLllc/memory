@@ -54,16 +54,16 @@ export function hasWords(content: string, title: string | null): boolean {
 }
 
 /**
- * The conversation in reading order: people the reader follows, then others who say something, then posts that are only
- * the link; in each, what drew most answer first. One post per person, so no account fills the page.
+ * The conversation in reading order: people the reader follows, then the page's own site and its people, then others who
+ * say something, then posts that are only the link; in each, what drew most answer first. One post per person, so no account fills the page.
  */
-export function conversationOrder<T extends ConversationPost>(items: readonly T[], followed: ReadonlySet<string>, title: string | null): { item: T, followed: boolean }[] {
+export function conversationOrder<T extends ConversationPost>(items: readonly T[], followed: ReadonlySet<string>, title: string | null, fromSite: ReadonlySet<string> = new Set()): { item: T, followed: boolean, fromSite: boolean }[] {
   const drew = (item: T) => (item.likeCount ?? 0) + 2 * (item.repostCount ?? 0) + 3 * (item.threadReplyCount ?? 0)
   const time = (item: T) => (item.createdAt ? new Date(item.createdAt).getTime() : 0)
   const seen = new Set<string>()
   return items
-    .map(item => ({ item, followed: followed.has(item.authorWebId), words: hasWords(item.content, title) }))
-    .sort((a, b) => Number(b.followed) - Number(a.followed) || Number(b.words) - Number(a.words) || drew(b.item) - drew(a.item) || time(b.item) - time(a.item))
+    .map(item => ({ item, followed: followed.has(item.authorWebId), fromSite: fromSite.has(item.authorWebId), words: hasWords(item.content, title) }))
+    .sort((a, b) => Number(b.followed) - Number(a.followed) || Number(b.fromSite) - Number(a.fromSite) || Number(b.words) - Number(a.words) || drew(b.item) - drew(a.item) || time(b.item) - time(a.item))
     .filter(({ item }) => !seen.has(item.authorWebId) && seen.add(item.authorWebId))
-    .map(({ item, followed }) => ({ item, followed }))
+    .map(({ item, followed, fromSite }) => ({ item, followed, fromSite }))
 }
