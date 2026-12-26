@@ -80,6 +80,8 @@ The API has 55 frontend paths, grouped below; `/docs` has each one's fields. Eve
 | Sessions | `POST /signup`, `POST /signin`, `POST /logout` | See the sign-in section |
 | Home feed | `GET /at/feed`, `POST /at/feed/viewed`, `GET /at/thread` | One feed across ActivityPub and Bluesky |
 | Posting | `POST /posts`, `GET /posts`, `POST /replies`, `POST /replies/resolve` | `POST /posts` takes an `idempotencyKey`, so a retry never posts twice |
+| Edit your own post | `GET /posts/source?uri=`, `POST /posts/edit` | The source gives the text and its styles as they were written; the edit takes them back with `summary` and `sensitive`. Works on both networks; media, audience and what a post answers stay |
+| Whom you follow, in a list | `POST /accounts/relationships` | Body is `ids` (actor URIs or DIDs, at most 20); answers `following`, `requested` and `isSelf` for each |
 | Likes and reposts | `POST /at/likes`, `POST /at/likes/remove`, `POST /at/reposts`, `POST /at/reposts/remove` | Body is `objectUri` (ActivityPub) or `atUri` (Bluesky) |
 | Following | `POST /follows`, `POST /follows/resolve` |  |
 | Profile | `GET /profile`, `PUT /profile` | The signed-in user's ActivityPub profile |
