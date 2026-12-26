@@ -28,6 +28,8 @@ const SAFE_RETRY: KyOptions['retry'] = {
  * Prevents zombie connections when the pod server is unresponsive.
  */
 const DEFAULT_TIMEOUT = 10_000
+/** The slowest a media upload to the Pod may go before it is given up: 1 MB a second, on top of the usual timeout. */
+const UPLOAD_BYTES_PER_MS = 1_000
 const MAX_ACTIVITYPUB_RESPONSE_BYTES = 2_000_000
 const TRUSTED_ACTIVITYPUB_PROXY_ORIGINS = new Set(
   [
@@ -404,18 +406,24 @@ export default abstract class ActivityPod {
     })
   }
 
-  static async uploadMedia(user: User, file: File, slug: string): Promise<UploadedPodMedia> {
+  static async uploadMedia(user: User, file: Blob, slug: string): Promise<UploadedPodMedia> {
     const uploadContainerUrl = `${user.endpoint.replace(/\/$/, '')}/${encodeURIComponent(user.userName)}/data/semapps/file`
-    const response = await ky.post(uploadContainerUrl, {
+    // Not with ky: it copies the request, and with it the whole body.
+    const response = await fetch(uploadContainerUrl, {
+      method: 'POST',
       headers: {
         Authorization: `Bearer ${user.token}`,
         'Content-Type': file.type,
+        'Content-Length': String(file.size),
         Slug: slug,
       },
-      body: file,
-      timeout: DEFAULT_TIMEOUT,
-      retry: 0,
+      // As a stream: a file given whole is read into memory whole before it goes out over HTTPS.
+      body: file.stream(),
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT + Math.ceil(file.size / UPLOAD_BYTES_PER_MS)),
     })
+    if (!response.ok) {
+      throw Object.assign(new Error(`ActivityPods media upload failed with status ${response.status}`), { response })
+    }
     const location = response.headers.get('Location') || response.headers.get('location')
     if (!location) {
       throw new Error('ActivityPods media upload did not return a Location header')
