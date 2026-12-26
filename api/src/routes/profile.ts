@@ -81,7 +81,7 @@ const profilePlugin = new Elysia({ name: 'profile' })
 
       let currentProfile: Record<string, unknown>
       try {
-        currentProfile = await ActivityPod.getProfile(user)
+        currentProfile = await ActivityPod.getProfile(user, { fresh: true })
       } catch (e) {
         console.error('Error while fetching current profile for update:', e)
         set.status = 502

@@ -3,6 +3,7 @@
  * by other apps come back whole (Mastodon hides part of a long address), and a mention as `@name@server`.
  */
 import type { TextFormat, TextLink, TextStyle } from './noteHtml'
+import { HTML_ENTITIES } from './htmlEntities'
 import { placeAfterEdit } from './textMove'
 
 /** `links`: words that lead somewhere, as other apps can write them; Memory's own links are the address itself. */
@@ -10,10 +11,10 @@ export interface NoteSource { content: string, formats: TextFormat[], links: Tex
 
 const STYLE_OF: Record<string, TextStyle> = { strong: 'bold', b: 'bold', em: 'italic', i: 'italic', u: 'underline' }
 const BLOCKS = new Set(['p', 'div', 'blockquote', 'ul', 'ol', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
-const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
 
-export const decodeEntities = (value: string): string => value.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));/gi, (whole, dec, hex, name) => {
-  if (name) return NAMED[name.toLowerCase()] ?? whole
+export const decodeEntities = (value: string): string => value.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z][a-z0-9]{1,7}));/gi, (whole, dec, hex, name) => {
+  // A space that doesn't break is typed as any other space.
+  if (name) return name === 'nbsp' ? ' ' : HTML_ENTITIES.get(name) ?? HTML_ENTITIES.get(name.toLowerCase()) ?? whole
   const code = Number.parseInt(dec ?? hex, dec ? 10 : 16)
   return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : whole
 })
