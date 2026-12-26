@@ -116,6 +116,11 @@ describe('ActivityPub articles', () => {
     expect(await at({ [ARTICLE]: article({ url: 'https://news.example.com/other' }), ...writer() })).toEqual([])
   })
 
+  it('are not a link someone shares', async () => {
+    expect(await at({ [ARTICLE]: article({ type: 'Page' }), ...writer() }, '', [ARTICLE])).toEqual([])
+    expect(await at({ [PAGE]: article({ id: PAGE, type: 'Page', url: 'https://elsewhere.example/a' }), ...writer() }, PAGE)).toHaveLength(1)
+  })
+
   it('can\'t name an account of another server unless it lists the site', async () => {
     expect(await at({ [ARTICLE]: article({ attributedTo: ANA }), ...writer(ANA) })).toEqual([])
     expect(await at({ [ARTICLE]: article({ attributedTo: ANA }), ...writer(ANA, { attributionDomains: ['example.com'] }) })).toHaveLength(1)

@@ -236,7 +236,9 @@ async function objectAt(address: string, sources: PageAuthorSources): Promise<Js
 async function articleAuthors(address: string, named: boolean, page: URL, sources: PageAuthorSources): Promise<PageAuthor[]> {
   const object = await objectAt(address, sources)
   const id = str(object?.id)
-  if (!object || !id || ![id, ...addressesOf(object.url)].some(url => samePage(url, page))) return []
+  // A `Page` is a link someone shares (Lemmy and its like): its url can be another person's article, so only its id counts.
+  const urls = object && !listOf(object.type).includes('Page') ? addressesOf(object.url) : []
+  if (!object || !id || ![id, ...urls].some(url => samePage(url, page))) return []
   const host = new URL(id).host
   const found = await Promise.all(addressesOf(object.attributedTo).slice(0, MAX_PAGE_AUTHORS).map(async (uri): Promise<PageAuthor | null> => {
     if (!isPublicHttpUrl(uri)) return null
