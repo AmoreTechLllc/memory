@@ -111,6 +111,17 @@ integration('an article is read as the Markdown that its Pod has', async () => {
   expect(source).toMatchObject({ postType: 'article', content: 'New **text**', formats: [], name: 'Title' })
 })
 
+integration('a note that another app wrote in Markdown keeps its styles', async () => {
+  const uri = note('markdown', { content: '<p>New <b>text</b></p>', source: { content: 'New **text**', mediaType: 'text/markdown' } })
+  const { content, formats } = await postSource(user, uri)
+  expect({ content, formats }).toEqual({ content: 'New text', formats: [{ start: 4, end: 8, style: 'bold' }] })
+  await editOwnPost(user, uri, { content: 'New text!', formats })
+  expect(outbox[0].object.content).toBe('<p>New <strong>text</strong>!</p>')
+  expect(outbox[0].object.source).toBeUndefined()
+  const animated = note('mfm', { content: '<p>big</p>', source: { content: '$[tada big]', mediaType: 'text/x.misskeymarkdown' } })
+  expect((await postSource(user, animated)).content).toBe('$[tada big]')
+})
+
 integration('an edit of the words keeps a teaser and links that another app wrote', async () => {
   const teaser = note('teaser', { type: 'Article', name: 'Title', summary: '<p>First &amp; last</p>', content: '<p>x</p>' })
   await editOwnPost(user, teaser, { content: 'y' })

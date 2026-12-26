@@ -86,10 +86,14 @@ function audienceOf(user: User, stored: JsonRecord): PostAudience {
   return reached.includes(`${user.getWebId()}/followers`) ? 'followers' : 'mentioned'
 }
 
-/** What the post was written as, when that was Markdown (articles) or MFM: the Pod keeps it beside the HTML. */
-function markdownOf(stored: JsonRecord): string | null {
+/**
+ * What the post was written as, when it is published from that again: an article's Markdown, or a note with MFM. A note
+ * that another app wrote in Markdown is edited by its HTML, since a note goes out with its styles and not as Markdown.
+ */
+function markdownOf(stored: JsonRecord, postType: MemoryPostType): string | null {
   const source = stored.source as { content?: unknown, mediaType?: unknown } | undefined
-  return (source?.mediaType === 'text/x.misskeymarkdown' || source?.mediaType === 'text/markdown') && typeof source.content === 'string' ? source.content : null
+  if ((source?.mediaType !== 'text/x.misskeymarkdown' && source?.mediaType !== 'text/markdown') || typeof source.content !== 'string') return null
+  return postType === 'article' || looksLikeMfm(source.content) ? source.content : null
 }
 
 const textOf = ({ content, formats }: NoteSource) => ({ content, formats })
@@ -98,8 +102,8 @@ const textOf = ({ content, formats }: NoteSource) => ({ content, formats })
 const heldSummary = (stored: JsonRecord): string | null =>
   (typeof stored.summary === 'string' && noteSource(stored.summary).content) || null
 
-function noteWords(stored: JsonRecord): NoteSource {
-  const marked = markdownOf(stored)
+function noteWords(stored: JsonRecord, postType: MemoryPostType): NoteSource {
+  const marked = markdownOf(stored, postType)
   if (marked !== null) return { content: marked, formats: [], links: [] }
   const tags = (Array.isArray(stored.tag) ? stored.tag : [stored.tag]) as Array<JsonRecord | undefined>
   const mentions = new Map(tags.flatMap(tag => tag?.type === 'Mention' && typeof tag.href === 'string' && typeof tag.name === 'string' && /^@[^@]+@[^@]+$/.test(tag.name)
@@ -133,9 +137,9 @@ export async function postSource(user: User, uri: string): Promise<PostSource> {
   try {
     const { stored, postType } = await storedNote(user, own)
     // An article from before the Pod kept its Markdown has it only in Memory's own row.
-    const words = postType === 'article' && markdownOf(stored) === null
-      ? { content: (await rowOf(user, own))?.content ?? noteWords(stored).content, formats: [] }
-      : textOf(noteWords(stored))
+    const words = postType === 'article' && markdownOf(stored, postType) === null
+      ? { content: (await rowOf(user, own))?.content ?? noteWords(stored, postType).content, formats: [] }
+      : textOf(noteWords(stored, postType))
     return {
       uri: own, network: 'activitypods', postType, ...words,
       name: typeof stored.name === 'string' ? stored.name : null,
@@ -175,7 +179,7 @@ async function editNote(user: User, uri: string, { content, formats, ...edit }: 
   const mentions = postType === 'note' ? await mentionsOf(user, content, audienceOf(user, stored)) : []
 
   // Links that another app set on words stay on them; the composer has no way to show or change them.
-  const links = postType === 'note' ? keptLinks(noteWords(stored), content) : []
+  const links = postType === 'note' ? keptLinks(noteWords(stored, postType), content) : []
 
   await ActivityPod.publishUpdate(user, buildPostEditUpdate(user, stored, { content, mentions, formats, links, hashtags, name, summary, sensitive }, postType))
 
