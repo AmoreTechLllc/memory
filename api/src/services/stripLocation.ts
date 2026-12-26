@@ -1,3 +1,5 @@
+import { closeSync, fstatSync, openSync, readSync, writeSync } from 'node:fs'
+
 /**
  * Takes the place a photo was taken out of it before it is published: phones write it into the picture (EXIF GPS).
  * Only those bytes are blanked, so the picture, its turning and everything else stay as they were.
@@ -39,34 +41,79 @@ function blankGps(bytes: Uint8Array, start: number, end: number): boolean {
   return found.length > 0
 }
 
-/** The same picture without where it was taken; a new array when something was taken out. */
-export function stripLocation(original: Uint8Array, mediaType: string): Uint8Array {
-  if (mediaType !== 'image/jpeg' && mediaType !== 'image/webp') return original
-  const bytes = original.slice()
-  let changed = false
+/** Reads `length` bytes of the picture from `at`; fewer at its end. */
+type ReadBytes = (at: number, length: number) => Uint8Array
+
+/** Where the picture's EXIF blocks are, as TIFF blocks: from `start` to before `end`. */
+function* exifBlocks(read: ReadBytes, size: number, mediaType: string): Generator<{ start: number; end: number }> {
+  const hasExifHeader = (at: number) => {
+    const found = read(at, EXIF_HEADER.length)
+    return EXIF_HEADER.every((byte, index) => found[index] === byte)
+  }
   if (mediaType === 'image/jpeg') {
     // Segments follow one another up to the picture itself (SOS).
-    for (let at = 2; at + 4 <= bytes.length && bytes[at] === 0xff && bytes[at + 1] !== 0xda;) {
-      const end = at + 2 + ((bytes[at + 2] << 8) | bytes[at + 3])
-      if (end <= at + 4 || end > bytes.length) break
-      if (bytes[at + 1] === 0xe1 && EXIF_HEADER.every((byte, index) => bytes[at + 4 + index] === byte)) {
-        changed = blankGps(bytes, at + 10, end) || changed
-      }
+    for (let at = 2; at + 4 <= size;) {
+      const [marker, kind, high, low] = read(at, 4)
+      if (marker !== 0xff || kind === 0xda) return
+      const end = at + 2 + ((high << 8) | low)
+      if (end <= at + 4 || end > size) return
+      if (kind === 0xe1 && hasExifHeader(at + 4)) yield { start: at + 10, end }
       at = end
     }
-  } else {
+  } else if (mediaType === 'image/webp') {
     // RIFF chunks: a name, a size and the content, padded to an even length.
-    const view = new DataView(bytes.buffer)
-    for (let at = 12; at + 8 <= bytes.length;) {
-      const size = view.getUint32(at + 4, true)
-      const end = at + 8 + size
-      if (end > bytes.length) break
-      if (String.fromCharCode(...bytes.subarray(at, at + 4)) === 'EXIF') {
-        const header = EXIF_HEADER.every((byte, index) => bytes[at + 8 + index] === byte) ? EXIF_HEADER.length : 0
-        changed = blankGps(bytes, at + 8 + header, end) || changed
+    for (let at = 12; at + 8 <= size;) {
+      const header = read(at, 8)
+      const length = new DataView(header.buffer, header.byteOffset, 8).getUint32(4, true)
+      const end = at + 8 + length
+      if (end > size) return
+      if (String.fromCharCode(...header.subarray(0, 4)) === 'EXIF') {
+        yield { start: at + 8 + (hasExifHeader(at + 8) ? EXIF_HEADER.length : 0), end }
       }
-      at = end + (size % 2)
+      at = end + (length % 2)
     }
   }
+}
+
+/** The same picture without where it was taken; a new array when something was taken out. */
+export function stripLocation(original: Uint8Array, mediaType: string): Uint8Array {
+  const bytes = original.slice()
+  let changed = false
+  for (const { start, end } of exifBlocks((at, length) => bytes.subarray(at, at + length), bytes.length, mediaType)) {
+    if (start < end) changed = blankGps(bytes, start, end) || changed
+  }
   return changed ? bytes : original
+}
+
+const READ_AHEAD_BYTES = 64 * 1024
+
+/** The same for a picture on disk, changed in place; only its EXIF blocks are held in memory. */
+export async function stripLocationInFile(path: string, mediaType: string): Promise<boolean> {
+  if (mediaType !== 'image/jpeg' && mediaType !== 'image/webp') return false
+  const file = openSync(path, 'r+')
+  try {
+    let window: Uint8Array = new Uint8Array(0)
+    let windowStart = 0
+    const read: ReadBytes = (at, length) => {
+      if (at < windowStart || at + length > windowStart + window.length) {
+        const buffer = new Uint8Array(Math.max(length, READ_AHEAD_BYTES))
+        window = buffer.subarray(0, readSync(file, buffer, 0, buffer.length, at))
+        windowStart = at
+      }
+      return window.subarray(at - windowStart, at - windowStart + length)
+    }
+    let changed = false
+    for (const { start, end } of exifBlocks(read, fstatSync(file).size, mediaType)) {
+      if (start >= end) continue
+      const block = read(start, end - start).slice()
+      if (!blankGps(block, 0, block.length)) continue
+      for (let written = 0; written < block.length;) {
+        written += writeSync(file, block, written, block.length - written, start + written)
+      }
+      changed = true
+    }
+    return changed
+  } finally {
+    closeSync(file)
+  }
 }

@@ -2,11 +2,31 @@ import { createHash, randomUUID } from 'node:crypto'
 import { and, eq, inArray, isNotNull, isNull, lt } from 'drizzle-orm'
 import { db } from '../db/client'
 import { mediaAttachments } from '../db/schema'
+import { attachmentTypeOf } from '../utils/mediaTypes'
 import type { MediaAttachmentInput } from '../types'
 import { MAX_ALT_TEXT_LENGTH } from './altText'
 
 export const MAX_MEDIA_ATTACHMENTS = 8
-export const SUPPORTED_ATTACHMENT_MEDIA_TYPES = /^(image\/(avif|gif|jpeg|png|webp)|video\/(mp4|quicktime|webm))$/
+/** Other names for the types that sniffMediaType gives. */
+const MEDIA_TYPE_ALIASES: Record<string, string> = {
+  'image/heif': 'image/heic',
+  'image/jpg': 'image/jpeg',
+  'audio/mp3': 'audio/mpeg',
+  'audio/x-mp3': 'audio/mpeg',
+  'audio/m4a': 'audio/mp4',
+  'audio/x-m4a': 'audio/mp4',
+  'audio/x-aac': 'audio/aac',
+  'audio/opus': 'audio/ogg',
+  'application/ogg': 'audio/ogg',
+  'audio/wave': 'audio/wav',
+  'audio/x-wav': 'audio/wav',
+  'audio/vnd.wave': 'audio/wav',
+  'audio/x-flac': 'audio/flac',
+  'audio/x-aiff': 'audio/aiff',
+}
+
+/** What a sender says of a file it doesn't know. */
+const UNKNOWN_MEDIA_TYPES = ['', 'application/octet-stream', 'text/plain']
 
 const DEFAULT_ATTACHMENT_TTL_MS = 24 * 60 * 60 * 1000
 const MAX_ORIGINAL_FILENAME_LENGTH = 240
@@ -67,10 +87,15 @@ export function buildPrivateMediaSlug(mediaType: string): string {
 
 export function normalizeMediaType(value: string): string | null {
   const normalized = value.split(';')[0]?.trim().toLowerCase()
-  return normalized || null
+  if (normalized === undefined || UNKNOWN_MEDIA_TYPES.includes(normalized)) return null
+  return MEDIA_TYPE_ALIASES[normalized] ?? normalized
 }
 
 export function chooseMediaType(declaredMediaType: string | null, sniffedMediaType: string | null): string | null {
+  // MP4 and WebM hold sound alone as well as video, and their first bytes don't say which.
+  if (declaredMediaType?.startsWith('audio/') && sniffedMediaType === declaredMediaType.replace('audio/', 'video/')) {
+    return declaredMediaType
+  }
   if (declaredMediaType && sniffedMediaType && declaredMediaType !== sniffedMediaType) {
     return null
   }
@@ -97,11 +122,29 @@ export function sniffMediaType(bytes: Uint8Array): string | null {
   if (bytes.length >= 12 && ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 12) === 'WEBP') return 'image/webp'
   if (bytes.length >= 12 && ascii(bytes, 4, 8) === 'ftyp') {
     const brand = ascii(bytes, 8, 12)
+    if (/^(heic|heix|heim|heis|hevc|hevx)$/.test(brand)) return 'image/heic'
+    if (brand === 'mif1' || brand === 'msf1') {
+      // The general brands of HEIF: the ones after them tell AVIF from HEIC.
+      const boxEnd = Math.min(bytes.length, new DataView(bytes.buffer, bytes.byteOffset).getUint32(0))
+      return /avi[fs]/.test(ascii(bytes, 16, boxEnd)) ? 'image/avif' : 'image/heic'
+    }
+    if (brand === 'M4A ' || brand === 'M4B ') return 'audio/mp4'
     if (brand === 'avif' || brand === 'avis') return 'image/avif'
     if (brand === 'qt  ') return 'video/quicktime'
     return 'video/mp4'
   }
   if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video/webm'
+  if (bytes.length >= 12) {
+    const start = ascii(bytes, 0, 4)
+    if (start === 'OggS') return 'audio/ogg'
+    if (start === 'fLaC') return 'audio/flac'
+    if (start === 'RIFF' && ascii(bytes, 8, 12) === 'WAVE') return 'audio/wav'
+    if (start === 'FORM' && /^AIF[FC]$/.test(ascii(bytes, 8, 12))) return 'audio/aiff'
+    if (start.startsWith('ID3')) return 'audio/mpeg'
+    // The first frame of a stream without tags: AAC (ADTS), or MPEG audio layer 3.
+    if (bytes[0] === 0xff && (bytes[1] & 0xf6) === 0xf0) return 'audio/aac'
+    if (bytes[0] === 0xff && (bytes[1] & 0xe6) === 0xe2) return 'audio/mpeg'
+  }
   return null
 }
 
@@ -443,7 +486,7 @@ export function toActivityPubMediaAttachment(row: MediaAttachmentRow): MediaAtta
     throw new MediaAttachmentError(409, 'media.attachments.notAttachable', 'Media attachment has no usable URL')
   }
   return {
-    type: row.sourceMediaType.startsWith('video/') ? 'Video' : 'Image',
+    type: attachmentTypeOf(row.sourceMediaType),
     mediaType: row.sourceMediaType,
     url,
     ...(row.altText ? { name: row.altText } : {}),
@@ -467,7 +510,22 @@ function extensionForMediaType(mediaType: string): string {
     case 'video/quicktime':
       return '.mov'
     case 'video/webm':
+    case 'audio/webm':
       return '.webm'
+    case 'audio/aac':
+      return '.aac'
+    case 'audio/aiff':
+      return '.aiff'
+    case 'audio/flac':
+      return '.flac'
+    case 'audio/mp4':
+      return '.m4a'
+    case 'audio/mpeg':
+      return '.mp3'
+    case 'audio/ogg':
+      return '.ogg'
+    case 'audio/wav':
+      return '.wav'
     default:
       return ''
   }

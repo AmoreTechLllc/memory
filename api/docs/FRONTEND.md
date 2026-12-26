@@ -143,8 +143,9 @@ Upload the file first, then attach it by id when posting.
 3. **Attach** the `id` in `attachmentIds` on `POST /v1/posts`, or as `mediaAttachmentId` on `POST /v1/at/stories`.
 4. **Remove** an upload the user discards with `DELETE /v1/media/uploads/{id}`.
 
-- **Accepted types:** JPEG, PNG, GIF, WebP and AVIF images; MP4, MOV and WebM video. The API checks the file's actual bytes, so a renamed file is refused (415).
-- **Size:** 50 MB by default; the server can change it (`MEMORY_MEDIA_UPLOAD_MAX_BYTES`).
+- **Accepted types:** JPEG, PNG, GIF, WebP, AVIF and HEIC images; MP4, MOV and WebM video; MP3, M4A, AAC, Ogg, WebM, WAV, FLAC and AIFF audio. A HEIC photo is stored as JPEG. The API checks the file's actual bytes, so a renamed file is refused (415).
+- **Size:** 99 MB for a video or audio and 50 MB for a picture (413 above that). The server can lower both with `MEMORY_MEDIA_UPLOAD_MAX_BYTES`.
+- **Video:** at most 4K (8,294,400 pixels a frame, either way up) and 120 frames per second (422 above that).
 - **State:** an upload moves through `uploading`, `uploaded`, `processing`, `ready`, or `failed`. Video may still be `processing` after posting; `GET /v1/media/uploads/{id}` returns the current state.
 - **Errors:** upload errors still use the standard error body, but their codes come from the status only (`BAD_REQUEST`, `UNSUPPORTED_MEDIA_TYPE`, `BAD_GATEWAY`).
 

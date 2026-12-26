@@ -1,4 +1,5 @@
 import Elysia, { t } from 'elysia'
+import { SUPPORTED_ATTACHMENT_MEDIA_TYPES } from '../utils/mediaTypes'
 import { signedIn } from './elysiaCompat'
 import { posts, postsView } from '../db/schema'
 import ActivityPod from '../services/ActivityPod'
@@ -54,8 +55,8 @@ const postsRoutes = new Elysia({ name: 'posts' })
         summary: t.Optional(t.String({ minLength: 1, maxLength: 500, description: 'On a note: its content warning (shown before the post, as on Mastodon). On an article: its teaser.' })),
         sensitive: t.Optional(t.Boolean({ description: 'Marks the post (its media) sensitive: ActivityPub `sensitive`, and a self-label on Bluesky when it has media.' })),
         attachments: t.Optional(t.Array(t.Object({
-          type: t.Union([t.Literal('Image'), t.Literal('Video')]),
-          mediaType: t.String({ minLength: 3, maxLength: 120, pattern: '^(image/(avif|gif|jpeg|png|webp)|video/(mp4|quicktime|webm))$' }),
+          type: t.Union([t.Literal('Image'), t.Literal('Video'), t.Literal('Audio')]),
+          mediaType: t.String({ minLength: 3, maxLength: 120, pattern: SUPPORTED_ATTACHMENT_MEDIA_TYPES.source }),
           url: t.String({ minLength: 1, maxLength: 2048 }),
           name: t.Optional(t.String({ minLength: 1, maxLength: MAX_ALT_TEXT_LENGTH }))
         }), { maxItems: 8 })),
