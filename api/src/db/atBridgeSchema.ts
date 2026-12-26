@@ -665,4 +665,6 @@ export const blockMarks = table('block_marks', {
 export const postPairs = table('post_pairs', {
   secondUri: varchar('second_uri', { length: 2048 }).primaryKey(),
   firstUri: varchar('first_uri', { length: 2048 }).notNull(),
-})
+}, row => [
+  index('post_pairs_first_uri_idx').using('hash', row.firstUri),
+])

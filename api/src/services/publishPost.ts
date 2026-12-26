@@ -6,10 +6,10 @@
  * the account's own repository, so that it hangs under that very post. Either way the account's server publishes it
  * on the other network too, so neither is a copy made by Memory.
  */
-import { and, eq } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import { HTTPError } from 'ky'
 import { db } from '../db/client'
-import { apActorCache, atPosts } from '../db/atBridgeSchema'
+import { apActorCache, apRemotePosts, atPosts } from '../db/atBridgeSchema'
 import { mediaAttachments, posts, users } from '../db/schema'
 import type User from '../decorater/User'
 import { deriveArticleCanonicalUrl } from '../articleShare'
@@ -27,6 +27,7 @@ import {
 } from './MediaAttachments'
 import { lookUpMentions, mentionHref, type MentionedAccount } from './mentions'
 import { noteNewPost } from './newPostsStream'
+import { withdrawCopies } from './ownPostCopies'
 
 export type PostRow = typeof posts.$inferSelect
 
@@ -302,12 +303,21 @@ export async function deleteOwnPost(user: User, uri: string): Promise<void> {
       console.error('[publish] Bluesky post not deleted', { userId: user.userId, uri, error: error instanceof Error ? error.message : String(error) })
       throw podSignInEnded(error) ? new PublishError(403, 'posts.podSignInEnded') : new PublishError(502, 'posts.deleteFailed')
     }
-    await db.delete(atPosts).where(and(eq(atPosts.atUri, uri), eq(atPosts.authorDid, user.atprotoDid)))
+    const { atprotoDid } = user
+    await db.transaction(async (tx) => {
+      await tx.delete(atPosts).where(and(eq(atPosts.atUri, uri), eq(atPosts.authorDid, atprotoDid)))
+      await withdrawCopies(tx, { webId: user.getWebId(), atprotoDid }, uri)
+    })
     return
   }
   const [row] = await db.select().from(posts).where(eq(posts.objectUri, uri)).limit(1)
-  if (!row) throw new PublishError(404, 'posts.editNotFound')
-  if (row.authorId !== user.userId) throw new PublishError(403, 'posts.deleteForbidden')
+  if (row && row.authorId !== user.userId) throw new PublishError(403, 'posts.deleteForbidden')
+  if (!row) {
+    // Their own post written in another app, which Memory has as it came over ActivityPub.
+    const [other] = await db.select({ id: apRemotePosts.id }).from(apRemotePosts)
+      .where(and(eq(apRemotePosts.objectUri, uri), eq(apRemotePosts.authorWebId, user.getWebId()), isNull(apRemotePosts.deletedAt))).limit(1)
+    if (!other) throw new PublishError(404, 'posts.editNotFound')
+  }
   try {
     await ActivityPod.publishDelete(user, uri)
   } catch (error) {
@@ -315,7 +325,10 @@ export async function deleteOwnPost(user: User, uri: string): Promise<void> {
     throw podSignInEnded(error) ? new PublishError(403, 'posts.podSignInEnded') : new PublishError(502, 'posts.deleteFailed')
   }
   await db.transaction(async (tx) => {
-    await tx.update(mediaAttachments).set({ postId: null, state: 'deleted', updatedAt: new Date() }).where(eq(mediaAttachments.postId, row.id))
-    await tx.delete(posts).where(eq(posts.id, row.id))
+    if (row) {
+      await tx.update(mediaAttachments).set({ postId: null, state: 'deleted', updatedAt: new Date() }).where(eq(mediaAttachments.postId, row.id))
+      await tx.delete(posts).where(eq(posts.id, row.id))
+    }
+    await withdrawCopies(tx, { webId: user.getWebId(), atprotoDid: user.atprotoDid }, uri)
   })
 }
