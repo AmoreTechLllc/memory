@@ -2,8 +2,8 @@
  * A post of someone here can also be in Memory as it came back: over ActivityPub, and as the same post on the other
  * network. Once its author deletes it, those must go too, or the deleted post stays in feeds as anyone else's would.
  */
-import { and, eq, inArray, or, sql } from 'drizzle-orm'
-import { atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
+import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
+import { apRemotePosts, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
 import { db } from '../db/client'
 import { mediaAttachments, posts, users } from '../db/schema'
 import { withdrawObject } from './ApRemoteIngestionService'
@@ -88,7 +88,7 @@ export async function removeDeletedPairs(uris?: readonly string[]): Promise<numb
       FROM post_pairs
       ${list ? sql`WHERE first_uri = ANY(${list}) OR second_uri = ANY(${list})` : sql``}
     )
-    SELECT p.at_uri, p.ap_uri, u.web_id, u.atproto_did, r.is_active = false AS gone_on_atproto
+    SELECT p.at_uri, p.ap_uri, u.web_id, u.atproto_did AS did, r.is_active = false AS gone_on_atproto
     FROM pairs p
     JOIN users u ON u.atproto_did = split_part(p.at_uri, '/', 3) AND starts_with(p.ap_uri, u.web_id || '/')
     LEFT JOIN at_records r ON r.at_uri = p.at_uri
@@ -96,16 +96,27 @@ export async function removeDeletedPairs(uris?: readonly string[]): Promise<numb
     LEFT JOIN at_posts t ON t.at_uri = p.at_uri
     WHERE (r.is_active = false AND a.deleted_at IS NULL)
       OR (a.deleted_at IS NOT NULL AND a.author_web_id = u.web_id AND t.is_public = true)`)
-  for (const row of rows as Array<{ at_uri: string, ap_uri: string, web_id: string, atproto_did: string, gone_on_atproto: boolean | null }>) {
-    if (row.gone_on_atproto) await removeOwnPostOf(row.atproto_did, row.at_uri)
-    else await removeDeletedPost({ webId: row.web_id, atprotoDid: row.atproto_did }, row.ap_uri)
+  for (const row of rows as Array<{ at_uri: string, ap_uri: string, web_id: string, did: string, gone_on_atproto: boolean | null }>) {
+    if (row.gone_on_atproto) await removeOwnPostOf(row.did, row.at_uri)
+    else await removePostDeletedElsewhere(row.web_id, row.ap_uri)
   }
   return rows.length
 }
 
+/** Memory's own rows of posts that their author deleted in another fediverse app, before that was looked for. */
+export async function removeRowsDeletedElsewhere(): Promise<number> {
+  const rows = await db.select({ webId: users.webId, uri: apRemotePosts.objectUri }).from(posts)
+    .innerJoin(users, eq(users.id, posts.authorId))
+    .innerJoin(apRemotePosts, and(eq(apRemotePosts.objectUri, posts.objectUri), eq(apRemotePosts.authorWebId, users.webId)))
+    .where(isNotNull(apRemotePosts.deletedAt))
+  for (const { webId, uri } of rows) await removePostDeletedElsewhere(webId, uri)
+  return rows.length
+}
+
 /** Once per start: what deletes left behind before Memory looked for it. */
-export function sweepDeletedPairs(): void {
-  removeDeletedPairs()
+export function sweepDeletedPosts(): void {
+  Promise.all([removeDeletedPairs(), removeRowsDeletedElsewhere()])
+    .then(([pairs, rows]) => pairs + rows)
     .then(removed => { if (removed) console.info('[own posts] deleted posts taken out of feeds', { removed }) })
     .catch((error: unknown) => console.error('[own posts] deleted posts not looked for', error))
 }

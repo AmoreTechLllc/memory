@@ -7,7 +7,7 @@ import { posts, users } from '../db/schema'
 import { atBridgeIngestionService } from './AtBridgeIngestionService'
 import { withdrawObject } from './ApRemoteIngestionService'
 import { savePostPairs } from './bridgedCopies'
-import { removeDeletedPairs, removePostDeletedElsewhere } from './ownPostCopies'
+import { removeDeletedPairs, removePostDeletedElsewhere, removeRowsDeletedElsewhere } from './ownPostCopies'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 
@@ -130,6 +130,16 @@ integration('a post deleted before Memory knew its other version, or before that
     await withdrawObject(ap('six'), webId, null)
     await savePostPairs([{ first: at('six'), second: ap('six') }])
     assert.equal(await shownOnBluesky('six'), false)
+    // And when the post itself comes last.
+    await withdrawObject(ap('seven'), webId, null)
+    await savePostPairs([{ first: at('seven'), second: ap('seven') }])
+    await event('create', 'seven')
+    assert.equal(await shownOnBluesky('seven'), false)
+    // Memory's own row, left from before.
+    await db.insert(posts).values(['eight', 'nine'].map(key => ({ authorId: user.id, content: key, objectUri: ap(key), isPublic: true })))
+    await withdrawObject(ap('nine'), webId, null)
+    assert.equal(await removeRowsDeletedElsewhere(), 1)
+    assert.deepEqual((await db.select().from(posts).where(eq(posts.authorId, user.id))).map(row => row.content), ['eight'])
     // An outside account's delete of a post Memory never had leaves no note.
     await event('delete', 'five', 'wss://relay.example')
     assert.equal((await db.select().from(atRecords).where(eq(atRecords.atUri, at('five')))).length, 0)
@@ -138,6 +148,7 @@ integration('a post deleted before Memory knew its other version, or before that
     await db.delete(atPosts).where(eq(atPosts.authorDid, did))
     await db.delete(atRecords).where(eq(atRecords.authorDid, did))
     await db.delete(postPairs).where(like(postPairs.firstUri, `at://${did}/%`))
+    await db.delete(posts).where(eq(posts.authorId, user.id))
     await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `${webId}%`))
     await db.delete(users).where(eq(users.webId, webId))
   }

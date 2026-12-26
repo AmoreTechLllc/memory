@@ -34,7 +34,7 @@ import { db } from '../db/client'
 import { noteNewPost } from './newPostsStream'
 import { findArticlePage } from './articlePages'
 import { documentPage, DOCUMENT, isStandardSite } from './standardSite'
-import { ownPostOf, removeOwnPostOf } from './ownPostCopies'
+import { ownPostOf, removeDeletedPairs, removeOwnPostOf } from './ownPostCopies'
 import { atPosts, atIdentities, atFirehoseCursors, atRecords, postPairs } from '../db/atBridgeSchema'
 import { posts, users } from '../db/schema'
 import User from '../decorater/User'
@@ -646,6 +646,8 @@ export class AtBridgeIngestionService {
           sensitive: hasSensitiveSelfLabel(selfLabels),
         },
       })
+    // Already deleted on the fediverse, whose news came first.
+    if (source === OWN_REPOSITORY && await removeDeletedPairs([atUri])) return
     if (commit.collection === DOCUMENT && !canonicalUrl) findArticlePage(atUri)
     if (commit.operation === 'create') {
       noteNewPost({
