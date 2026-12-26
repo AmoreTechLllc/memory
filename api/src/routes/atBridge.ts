@@ -1803,7 +1803,7 @@ async function queryForYouCandidates(
     if (followedIds.has(row.authorWebId) || fromPeople.has(canonicalFeedDedupeKey(row))) return row
     const tag = row.hashtags.map(normalizeHashtag).find(name => name && wanted.has(name))
     return tag ? { ...row, viaHashtag: tag.slice(1) } : row
-  })]
+  })].sort(compareFeedRowsNewestFirst)
 }
 
 async function loadViewerThreadMetricsByRootUri(
