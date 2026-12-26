@@ -64,7 +64,7 @@ import type User from '../decorater/User'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
-import { atprotoFeedMedia } from '../services/AtprotoMedia'
+import { atprotoFeedMedia, atprotoLinkCard, atprotoTextLinks, type FeedLinkCard, type TextLink } from '../services/AtprotoMedia'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
 import { followBlocks } from '../services/blockSweep'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, listSubscriptionsOf, type ListRead } from '../services/moderationListMembers'
@@ -141,6 +141,11 @@ type UnifiedFeedResponseItem = Omit<UnifiedFeedRow, 'feedSortAt'> & {
    * its CDN's copy. Fediverse posts carry only hasMedia: their attachments are not kept.
    */
   media?: FeedMediaItem[]
+  /** The author's handle with its @, as the account's own server gives it; null while it isn't known. */
+  authorHandle?: string | null
+  /** Bluesky posts: the link preview the post carries, and where its text leads. */
+  linkCard?: FeedLinkCard
+  textLinks?: TextLink[]
 }
 
 type ThreadContextResponse = {
@@ -358,18 +363,27 @@ async function attachMemoryPostMedia(
   })
 }
 
-/** Adds the pictures and videos of Bluesky posts, from the embeds kept with them. A failed read leaves them out. */
+/** Adds the pictures, videos, link preview and text links of Bluesky posts, from what is kept with them. A failed read leaves them out. */
 export async function attachAtprotoPostMedia(
   items: UnifiedFeedResponseItem[],
-  read: (uris: string[]) => Promise<Array<{ atUri: string, authorDid: string, embeds: unknown }>> = readAtprotoEmbeds,
+  read: (uris: string[]) => Promise<Array<{ atUri: string, authorDid: string, embeds: unknown, facets?: unknown }>> = readAtprotoEmbeds,
 ): Promise<UnifiedFeedResponseItem[]> {
-  const uris = [...new Set(items.flatMap(item => item.source === 'atproto' && item.hasMedia === true && item.atUri ? [item.atUri] : []))]
+  const uris = [...new Set(items.flatMap(item => item.source === 'atproto' && item.atUri ? [item.atUri] : []))]
   if (uris.length === 0) return items
   try {
-    const mediaByUri = new Map((await read(uris)).map(row => [row.atUri, atprotoFeedMedia(row.authorDid, row.embeds)]))
+    const kept = new Map((await read(uris)).map(row => [row.atUri, row]))
     return items.map(item => {
-      const media = item.source === 'atproto' && item.atUri ? mediaByUri.get(item.atUri) : undefined
-      return media && media.length > 0 ? { ...item, media } : item
+      const row = item.source === 'atproto' && item.atUri ? kept.get(item.atUri) : undefined
+      if (!row) return item
+      const media = atprotoFeedMedia(row.authorDid, row.embeds)
+      const linkCard = atprotoLinkCard(row.authorDid, row.embeds)
+      const textLinks = atprotoTextLinks(item.content ?? '', row.facets)
+      return {
+        ...item,
+        ...(media.length > 0 ? { media } : {}),
+        ...(linkCard ? { linkCard } : {}),
+        ...(textLinks.length > 0 ? { textLinks } : {}),
+      }
     })
   } catch (error) {
     console.warn('[AT Bridge] Bluesky post media unavailable:', error)
@@ -378,7 +392,7 @@ export async function attachAtprotoPostMedia(
 }
 
 const readAtprotoEmbeds = (uris: string[]) => db
-  .select({ atUri: atPosts.atUri, authorDid: atPosts.authorDid, embeds: atPosts.embeds })
+  .select({ atUri: atPosts.atUri, authorDid: atPosts.authorDid, embeds: atPosts.embeds, facets: atPosts.facets })
   .from(atPosts)
   .where(inArray(atPosts.atUri, uris))
 

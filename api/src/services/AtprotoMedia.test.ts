@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { atprotoFeedMedia } from './AtprotoMedia'
+import { atprotoFeedMedia, atprotoLinkCard, atprotoTextLinks } from './AtprotoMedia'
 
 const did = 'did:plc:ewvi7nxzyoun6zhxrhs64oiz'
 const cid = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
@@ -50,5 +50,52 @@ describe('Bluesky media for the feed', () => {
     for (const bad of [null, 'text', 3, {}, [null, 'x'], { $type: 'app.bsky.embed.images', images: 'x' }]) {
       expect(atprotoFeedMedia(did, bad)).toEqual([])
     }
+  })
+})
+
+describe('link preview of a Bluesky post', () => {
+  const author = 'did:plc:ewvi7nxzyoun6zhxrhs64oiz'
+  const image = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
+  const card = (over = {}) => ({ $type: 'app.bsky.embed.external', external: { uri: 'https://a.example/x', title: ' A page ', description: 'About', thumb: { ref: { $link: image } }, ...over } })
+  const expected = { url: 'https://a.example/x', title: 'A page', description: 'About', image: `https://cdn.bsky.app/img/feed_thumbnail/plain/${author}/${image}` }
+
+  it('is read alone and beside a quoted post', () => {
+    expect(atprotoLinkCard(author, card())).toEqual(expected)
+    expect(atprotoLinkCard(author, { $type: 'app.bsky.embed.recordWithMedia', media: card() })).toEqual(expected)
+  })
+
+  it('goes by the site when it has no title, and leaves out what is missing', () => {
+    expect(atprotoLinkCard(author, card({ title: '', description: undefined, thumb: undefined }))).toEqual({ url: 'https://a.example/x', title: 'a.example' })
+  })
+
+  it('is left out for anything but a web address, and for other embeds', () => {
+    for (const uri of ['javascript:alert(1)', 'https://a:b@a.example', 'nothing', 5]) expect(atprotoLinkCard(author, card({ uri }))).toBeNull()
+    for (const embed of [null, 'x', [], { $type: 'app.bsky.embed.images' }]) expect(atprotoLinkCard(author, embed)).toBeNull()
+  })
+})
+
+describe('links in the text of a Bluesky post', () => {
+  const facet = (byteStart: unknown, byteEnd: unknown, feature: object) => ({ index: { byteStart, byteEnd }, features: [feature] })
+  const tag = { $type: 'app.bsky.richtext.facet#tag', tag: 'été' }
+
+  it('are placed by characters, though Bluesky counts bytes', () => {
+    const text = '👋🏽 #été a.example/lo… @ada'
+    const at = (part: string) => [Buffer.byteLength(text.slice(0, text.indexOf(part))), Buffer.byteLength(text.slice(0, text.indexOf(part) + part.length))] as const
+    const links = atprotoTextLinks(text, [
+      facet(...at('@ada'), { $type: 'app.bsky.richtext.facet#mention', did: 'did:plc:ewvi7nxzyoun6zhxrhs64oiz' }),
+      facet(...at('#été'), tag),
+      facet(...at('a.example/lo…'), { $type: 'app.bsky.richtext.facet#link', uri: 'https://a.example/long' }),
+    ])
+    expect(links.map(link => [text.slice(link.start, link.end), link.type, link.value])).toEqual([
+      ['#été', 'tag', 'été'], ['a.example/lo…', 'link', 'https://a.example/long'], ['@ada', 'mention', 'did:plc:ewvi7nxzyoun6zhxrhs64oiz'],
+    ])
+  })
+
+  it('leaves out what is outside the text, inside a character, overlapping or not a web address', () => {
+    expect(atprotoTextLinks('é #a', [
+      facet(1, 4, tag), facet(0, 99, tag), facet(3, 3, tag), facet('0', 2, tag), null, { index: null },
+      facet(3, 5, tag), facet(4, 5, tag), facet(0, 2, { $type: 'app.bsky.richtext.facet#link', uri: 'javascript:alert(1)' }),
+    ])).toEqual([{ start: 2, end: 4, type: 'tag', value: 'été' }])
+    expect(atprotoTextLinks('a', 'nothing')).toEqual([])
   })
 })
