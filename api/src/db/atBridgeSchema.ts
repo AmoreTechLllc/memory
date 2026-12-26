@@ -22,6 +22,7 @@
 import { index, primaryKey, text, serial, pgTable as table, timestamp, boolean, integer, varchar, jsonb, pgView } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import { users } from './schema'
+import { postWords } from './postText'
 
 // ---------------------------------------------------------------------------
 // AT Identities (DID → handle cache)
@@ -157,6 +158,8 @@ export const atPosts = table('at_posts', {
 }, t => [
   // A hashtag's posts.
   index('at_posts_hashtags_idx').using('gin', t.hashtags),
+  // Posts that use a hashtag as a plain word.
+  index('at_posts_words_idx').using('gin', postWords(t.title, t.content)),
   // The oldest first, for AtBridgeRetentionService.
   index('at_posts_ingested_at_idx').on(t.ingestedAt),
   // A post's replies and quotes, for its counts. Hash: only looked up by equality, and an address can be longer than a btree entry.
@@ -308,10 +311,14 @@ export const apRemotePosts = table('ap_remote_posts', {
   originRepostCount: integer('origin_repost_count'),
   originReplyCount: integer('origin_reply_count'),
   originCountsAt: timestamp('origin_counts_at', { withTimezone: true }),
+
+  /** The post's own `searchableBy` leaves the public out: it isn't found by its text, whatever its author's account says. */
+  searchRefused: boolean('search_refused').notNull().default(false),
 }, t => [
   // A fediverse account's latest post: the name Memory shows for a reposter it has no cached profile for.
   index('ap_remote_posts_author_created_at_idx').on(t.authorWebId, t.createdAt),
   index('ap_remote_posts_hashtags_idx').using('gin', t.hashtags),
+  index('ap_remote_posts_words_idx').using('gin', postWords(t.title, t.content)),
   index('ap_remote_posts_ingested_at_idx').on(t.ingestedAt),
   index('ap_remote_posts_reply_root_uri_idx').using('hash', t.replyRootUri),
   index('ap_remote_posts_reply_parent_uri_idx').using('hash', t.replyParentUri),
@@ -363,6 +370,9 @@ export const apActorCache = table('ap_actor_cache', {
 
   /** Status/post count from the actor's outbox collection (if exposed inline). */
   postsCount: integer('posts_count'),
+
+  /** The account asks to be found by the text of its posts (`indexable`, `searchableBy`). NULL until its profile is read for this. */
+  searchable: boolean('searchable'),
 
   /** ISO-8601 timestamp of when this cache entry was last refreshed. */
   cachedAt: timestamp('cached_at', { withTimezone: true }).defaultNow().notNull(),

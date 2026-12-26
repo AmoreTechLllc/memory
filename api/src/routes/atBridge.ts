@@ -20,6 +20,7 @@
 
 import Elysia, { t } from 'elysia'
 import { blockersOf, blockOwnerOf, markBlocks, markedBy, type BlockedListMembers, type BlockOwner } from '../services/blockMarks'
+import { matchesHashtag, taggedWith, type HashtagMatch, type PostTable } from '../services/hashtagMatch'
 import { notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
@@ -1443,9 +1444,6 @@ async function loadRepostCandidateRows(params: {
   return repostRows
 }
 
-/** Stored with one of these hashtags (`#tag`, as normalizeHashtag writes it): fediverse posts keep their tags without the #, the others with it. */
-const taggedWith = (hashtags: SQL, ...tags: string[]): SQL => sql`${hashtags} && ${sqlTextArray(tags.flatMap(tag => [tag, tag.slice(1)]))}`
-
 /**
  * Posts with this hashtag, also when only their text has it: the candidates view reads tags from a Bluesky post's
  * facets only. In the text the tag must end there, so #art doesn't bring in #artist. No index serves this, so only
@@ -1529,6 +1527,8 @@ export async function queryFeedCandidates(params: {
   fetchLimit: number
   source?: string | null
   hashtag?: string | null
+  /** With `hashtag`: also posts that have these words (see hashtagMatch). */
+  words?: string | null
   /** Posts with any of these hashtags (written as normalizeHashtag does); reposts of them are not added. */
   anyHashtag?: readonly string[]
   sinceDate?: Date | null
@@ -1538,13 +1538,14 @@ export async function queryFeedCandidates(params: {
   /** Only these posts, by object URI or at:// address; reposts of them are not added. */
   uris?: readonly string[]
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, anyHashtag, sinceDate, viewerIds, followedAuthorIds, keysetCursor, uris } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, sinceDate, viewerIds, followedAuthorIds, keysetCursor, uris } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
   // Not something that can be a hashtag: no post has it (and never every post, as with no filter).
   if (hashtag && !normalizedTag) return []
   const tags = normalizedTag ? [normalizedTag] : [...(anyHashtag ?? [])]
+  const wanted: HashtagMatch = { tags, words: normalizedTag ? words : null, viewerIds }
   const normalizedFollowed = followedAuthorIds
     ? [...new Set(followedAuthorIds.map(id => id.trim()).filter(id => id.length > 0))]
     : []
@@ -1557,10 +1558,10 @@ export async function queryFeedCandidates(params: {
   const apRemoteFilters: SQL[] = [sql`apr.is_public = true`]
 
   if (tags.length) {
-    // By the stored hashtags alone, which are indexed: a search through the text would read every post.
-    atFilters.push(taggedWith(sql`ap.hashtags`, ...tags))
-    apFilters.push(taggedWith(sql`p.hashtags`, ...tags))
-    apRemoteFilters.push(taggedWith(sql`apr.hashtags`, ...tags))
+    // By the stored hashtags and the words index: a search through the text itself would read every post.
+    atFilters.push(matchesHashtag('at_posts', sql`ap`, wanted))
+    apFilters.push(matchesHashtag('posts', sql`p`, wanted))
+    apRemoteFilters.push(matchesHashtag('ap_remote_posts', sql`apr`, wanted))
   }
   if (sinceDate) {
     atFilters.push(sql`ap.created_at > ${sinceDate}`)
@@ -1605,7 +1606,7 @@ export async function queryFeedCandidates(params: {
   const unionArms: SQL[] = []
   // A Bridgy Fed copy gives way to its original, and the second of a pair to the first, except in a view of one network or when asked for by address.
   const reach = includeAt && includeAp && !uris
-    ? { authorIds: normalizedFollowed, tagged: tags.length ? (hashtags: SQL) => taggedWith(hashtags, ...tags) : undefined }
+    ? { authorIds: normalizedFollowed, holds: tags.length ? (table: PostTable, alias: SQL) => matchesHashtag(table, alias, wanted) : undefined }
     : null
 
   if (includeAt) {
@@ -3020,6 +3021,8 @@ const feedQuery = t.Object({
   cursor: t.Optional(t.String({ minLength: 1, maxLength: 512, description: '`start` for the first page, then the previous response\'s `nextCursor`' })),
   source: t.Optional(t.Union([t.Literal('activitypods'), t.Literal('atproto'), t.Literal('all')])),
   hashtag: t.Optional(t.String({ minLength: 2, maxLength: 65 })),
+  /** With `hashtag`: also posts that have these words, one after the other. */
+  words: t.Optional(t.String({ maxLength: 100 })),
   mode: t.Optional(t.Union([t.Literal('chronological'), t.Literal('balanced'), t.Literal('following'), t.Literal('foryou')])),
   apWeight: t.Optional(t.Integer({ default: 50, minimum: 1, maximum: 99 })),
   atWeight: t.Optional(t.Integer({ default: 50, minimum: 1, maximum: 99 })),
@@ -3189,7 +3192,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/feed',
-    async ({ query: { limit, offset, cursor, source, hashtag, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid }, user, status }) => {
+    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid }, user, status }) => {
       const feedStartTime = Date.now()
       // One account's posts (its profile): its fediverse address and/or its Bluesky DID, newest first.
       const authorIds = [authorUri, authorDid].filter((id): id is string => typeof id === 'string' && id.length > 0)
@@ -3255,6 +3258,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             : await queryFeedCandidates({
               ...wanted,
               hashtag: hashtag?.trim().length ? hashtag : null,
+              words,
               followedAuthorIds: followedIds ? [...followedIds] : undefined,
             }))
         }
@@ -3263,7 +3267,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           : null
         let candidateRows = profile?.rows ?? await readCandidates()
         // Someone opened a hashtag Memory has little or nothing of: the sidecar takes recent posts in from both networks.
-        const openedTag = filterContext === 'search' && startsCursorPaging && !authorIds.length && hashtag ? normalizeHashtag(hashtag)?.slice(1) : null
+        const openedTag = (filterContext === 'search' || words) && startsCursorPaging && !authorIds.length && hashtag ? normalizeHashtag(hashtag)?.slice(1) : null
         if (openedTag && candidateRows.length < limit) {
           const taking = takeInTagPosts(openedTag)
           if (!candidateRows.length) {
@@ -3412,6 +3416,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'the response is `{ items, nextCursor, hasMore }` and each next page passes `nextCursor` back as `cursor`. ' +
           'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
           '`mode=following` is the people the account follows; `mode=foryou` adds posts with the hashtags it follows (GET /hashtags/follows), where `viaHashtag` names the hashtag a post is there for. ' +
+          'With `hashtag` it is that hashtag\'s posts; `words` (such as `words=nfl` for #NFL) adds public posts that have those words, from the fediverse only by accounts that ask to be searchable. ' +
           'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show.'
       },
       ...signedIn,

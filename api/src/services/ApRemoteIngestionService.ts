@@ -28,6 +28,9 @@ import { eq, and, sql, isNull, isNotNull } from 'drizzle-orm'
 import crypto from 'crypto'
 import { signedFetch } from './signedFetch'
 import { actorImageUrl } from '../utils/actorImages'
+import { extractHashtagsFromText } from '../utils/hashtags'
+import { refusesPublicSearch, resolveActorIndexable } from '../profileDiscovery'
+import { hasOptOutTag } from './hashtagMatch'
 import { recordOriginCounts, type OriginCounts } from './originCounts'
 
 // ---------------------------------------------------------------------------
@@ -265,6 +268,19 @@ function displayObject(activity: Record<string, unknown>): unknown {
 // AP Actor Cache helpers
 // ---------------------------------------------------------------------------
 
+/** Whether an account asks to be found by the text of its posts; anything unclear is a no. Exported for tests. */
+export function actorIsSearchable(actor: Record<string, unknown>): boolean {
+  // Mastodon writes a hashtag as #<span>tag</span>.
+  const summary = typeof actor['summary'] === 'string' ? actor['summary'].replace(/([#＃])(?:<[^>]*>)+/g, '$1').replace(/<[^>]*>/g, ' ') : ''
+  if (hasOptOutTag([...extractTags(actor), ...extractHashtagsFromText(summary)])) return false
+  if (actor['noindex'] === true || actor['noindex'] === 'true') return false
+  try {
+    return resolveActorIndexable(actor)
+  } catch {
+    return false
+  }
+}
+
 /**
  * Fetch the AP actor document for `actorUri` and upsert into `ap_actor_cache`
  * if the existing entry is missing or older than AP_ACTOR_CACHE_TTL_MS.
@@ -277,11 +293,12 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
     // Skip if a fresh entry already exists.
     const threshold = new Date(Date.now() - AP_ACTOR_CACHE_TTL_MS)
     const existing = await db
-      .select({ cachedAt: apActorCache.cachedAt })
+      .select({ cachedAt: apActorCache.cachedAt, searchable: apActorCache.searchable })
       .from(apActorCache)
       .where(eq(apActorCache.actorUri, actorUri))
       .limit(1)
-    if (existing.length > 0 && existing[0].cachedAt && existing[0].cachedAt > threshold) {
+    // Profiles kept before `searchable` was are read once more.
+    if (existing.length > 0 && existing[0].searchable !== null && existing[0].cachedAt && existing[0].cachedAt > threshold) {
       return
     }
 
@@ -336,6 +353,7 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
     const followersCount = extractCollectionCount(actor['followers'])
     const followingCount = extractCollectionCount(actor['following'])
     const postsCount = extractCollectionCount(actor['outbox'])
+    const searchable = actorIsSearchable(actor)
 
     await db
       .insert(apActorCache)
@@ -350,6 +368,7 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
         followersCount,
         followingCount,
         postsCount,
+        searchable,
         cachedAt: new Date(),
       })
       .onConflictDoUpdate({
@@ -364,6 +383,7 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
           followersCount,
           followingCount,
           postsCount,
+          searchable,
           cachedAt: new Date(),
         },
       })
@@ -522,7 +542,7 @@ async function ingestSingleActivity(
 
   const fields = {
     content, postType, title, summary, canonicalUrl, hashtags, replyParentUri, sensitive, hasMedia,
-    replyRootUri: null, quotedPostUri, isPublic: true,
+    replyRootUri: null, quotedPostUri, isPublic: true, searchRefused: refusesPublicSearch(noteObject),
     revisedAt, ingestedAt: new Date(), sourceRelay: sourceRelayUri ?? null,
   }
   const insert = db.insert(apRemotePosts).values({
