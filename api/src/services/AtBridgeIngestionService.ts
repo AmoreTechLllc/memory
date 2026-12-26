@@ -32,6 +32,8 @@ import { atHandleOf } from '../utils/atHandles'
 import { contentSafetyFromCanonical, hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { db } from '../db/client'
 import { noteNewPost } from './newPostsStream'
+import { findArticlePage } from './articlePages'
+import { documentPage, DOCUMENT, isStandardSite } from './standardSite'
 import { withdrawCopies } from './ownPostCopies'
 import { atPosts, atIdentities, atFirehoseCursors, atRecords, postPairs } from '../db/atBridgeSchema'
 import { mediaAttachments, posts, users } from '../db/schema'
@@ -219,7 +221,7 @@ export function hashtagsOfRecord(record: any): string[] {
 function isSupportedLexiconCollection(collection: string): boolean {
   return (
     collection.startsWith('app.bsky.') ||
-    collection.startsWith('standard.site.') ||
+    isStandardSite(collection) ||
     // ActivityPods-specific lexicons (e.g. org.activitypods.wall.post)
     collection.startsWith('org.activitypods.')
   )
@@ -235,8 +237,8 @@ function extractRecordCreatedAt(record: any): Date {
   return parsed > now ? now : parsed
 }
 
-function extractRecordContent(record: any): string | null {
-  const candidates = [record?.text, record?.content, record?.body, record?.description]
+export function extractRecordContent(record: any): string | null {
+  const candidates = [record?.text, record?.content, record?.body, record?.textContent, record?.description, record?.title]
   for (const value of candidates) {
     if (typeof value === 'string' && value.trim().length > 0) return value
   }
@@ -251,7 +253,7 @@ function inferFeedPostType(
   collection: string,
   value: { content?: CanonicalContent | null } | Record<string, unknown> | null | undefined,
 ): 'note' | 'article' {
-  if (collection.startsWith('standard.site.')) return 'article'
+  if (collection === DOCUMENT) return 'article'
   if (value && typeof value === 'object' && 'content' in value) {
     const content = (value as { content?: CanonicalContent | null }).content
     if (content?.kind === 'article') return 'article'
@@ -270,15 +272,15 @@ function extractRecordSummary(record: any): string | null {
     ?? normalizeOptionalString(record?.description)
 }
 
-function extractRecordCanonicalUrl(record: any): string | null {
+export function extractRecordCanonicalUrl(record: any): string | null {
+  const site = normalizeOptionalString(record?.site)
   return normalizeOptionalString(record?.url)
+    ?? (site ? documentPage(site, normalizeOptionalString(record?.path))?.href ?? null : null)
 }
 
-function shouldProjectToFeed(collection: string, record: any): boolean {
+export function shouldProjectToFeed(collection: string, record: any): boolean {
   if (collection === 'app.bsky.feed.post') return true
-  if (!collection.startsWith('standard.site.')) return false
-  const hasDisplayContent = typeof extractRecordContent(record) === 'string'
-  return hasDisplayContent
+  return collection === DOCUMENT && extractRecordContent(record) !== null
 }
 
 function isCanonicalIntentEvent(event: unknown): event is CanonicalIntentEvent {
@@ -536,7 +538,7 @@ export class AtBridgeIngestionService {
   private async handleCommit(event: AtIngressCommitEvent): Promise<void> {
     const { commit, did, source, seq } = event
 
-    // Support Bluesky lexicons plus standard.site lexicons.
+    // Support Bluesky lexicons plus Standard.site's (site.standard.*).
     if (!isSupportedLexiconCollection(commit.collection)) {
       return
     }
@@ -664,6 +666,7 @@ export class AtBridgeIngestionService {
           sensitive: hasSensitiveSelfLabel(selfLabels),
         },
       })
+    if (commit.collection === DOCUMENT && !canonicalUrl) findArticlePage(atUri)
     if (commit.operation === 'create') {
       noteNewPost({
         network: 'atproto',
@@ -842,6 +845,7 @@ export class AtBridgeIngestionService {
               selfLabels: safety.selfLabels,
             },
           })
+        if (collection === DOCUMENT && !canonicalUrl) findArticlePage(uri)
         if (operation === 'create') {
           noteNewPost({ network: 'atproto', authors: canonicalActorIds(intent.sourceAccountRef), hashtags, uris: [uri, parentUri], createdAt })
         }

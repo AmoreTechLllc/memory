@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { DiscoveryUnavailableError } from './Discovery'
-import { maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, toTrend, trending, tagsToList } from './Explore'
+import { maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, toTrend, trending, trendingLinks, tagsToList } from './Explore'
 
 const asked: { path: string, auth: string | null, body: any }[] = []
 let answer: (path: string, body: any) => Response = () => Response.json({})
@@ -115,4 +115,20 @@ test('one account may search 40 times a minute', () => {
   expect(results.filter(Boolean)).toHaveLength(40)
   expect(maySearch(2, 1000)).toBe(true)
   expect(maySearch(1, 61_000)).toBe(true)
+})
+
+describe('trending links', () => {
+  test('are asked for by language and category, and only whole public ones are passed on', async () => {
+    const link = { url: 'https://news.example.com/tides', title: ' Tides ', description: '', image: 'https://files.example.com/k.jpg', people: 35, category: 'science', langs: ['en'] }
+    answer = () => Response.json({ links: [
+      link, { ...link, url: 'http://127.0.0.1/x' }, { ...link, url: 'javascript:alert(1)' }, { ...link, title: '' }, { ...link, people: 0 }, null,
+      { ...link, url: 'https://news.example.com/two', image: 'http://127.0.0.1/k.jpg', category: 'nonsense' },
+    ] })
+    expect(await trendingLinks(10, 'science', ['en'])).toEqual([
+      { url: link.url, title: 'Tides', description: null, image: link.image, people: 35, category: 'science' },
+      { url: 'https://news.example.com/two', title: 'Tides', description: null, image: null, people: 35, category: null },
+    ])
+    expect(asked).toMatchObject([{ path: '/internal/discovery/trending-links', auth: 'Bearer sidecar-token', body: { languages: ['en'], category: 'science' } }])
+    expect(await trendingLinks(1)).toHaveLength(1)
+  })
 })

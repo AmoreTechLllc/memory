@@ -8,12 +8,14 @@
 import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { normalizeHashtag } from '../utils/hashtags'
+import { isPublicHttpUrl } from '../utils/urlGuards'
 import { discoveryRequest, toSuggestion, type FollowSuggestion } from './Discovery'
 import { friendsOfFriends, friendSuggestionsEnabled, rankSuggestions, type SharedFollow } from './FriendSuggestions'
 
 export const MAX_PEOPLE = 25
 export const MAX_TRENDS = 25
 export const MAX_POPULAR = 30
+export const MAX_LINKS = 20
 /** The sidecar's topic categories (discovery/Categories.ts there), in the order apps list them. */
 export const CATEGORIES = [
   'news', 'sports', 'entertainment', 'music', 'gaming', 'tech', 'science', 'arts', 'life', 'nature', 'business', 'social-web',
@@ -179,6 +181,38 @@ export async function popularPosts(category?: Category, languages: string[] = []
   const body = await discoveryRequest<{ posts?: unknown }>('popular-posts', { limit: 50, languages, ...(category ? { category } : {}) }, 10_000)
   const posts = (Array.isArray(body.posts) ? body.posts : []).map(toPopularPost).filter((post): post is PopularPost => post !== null)
   return [...new Map(posts.map(post => [post.uri, post])).values()]
+}
+
+export interface TrendingLink {
+  url: string
+  title: string
+  description: string | null
+  image: string | null
+  /** Different people who shared it in the last day, on the fediverse server that saw most. */
+  people: number
+  category: Category | null
+}
+
+/** One trending page from the sidecar, kept only when it has a public address and a title. Exported for tests. */
+export function toTrendingLink(raw: unknown): TrendingLink | null {
+  const entry = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const text = (value: unknown, most: number) => (typeof value === 'string' ? value.trim().slice(0, most) : '')
+  const title = text(entry.title, 300)
+  if (!title || !isPublicHttpUrl(entry.url) || entry.url.length > 4096 || typeof entry.people !== 'number' || !(entry.people >= 1)) return null
+  return {
+    url: entry.url,
+    title,
+    description: text(entry.description, 1000) || null,
+    image: isPublicHttpUrl(entry.image) && entry.image.startsWith('https:') ? entry.image : null,
+    people: Math.floor(entry.people),
+    category: categoryOf(entry.category),
+  }
+}
+
+/** Web pages many people share now, best first. Who made one comes with its preview (GET /link-preview). */
+export async function trendingLinks(limit: number, category?: Category, languages: string[] = []): Promise<TrendingLink[]> {
+  const body = await discoveryRequest<{ links?: unknown }>('trending-links', { limit: MAX_LINKS, languages, ...(category ? { category } : {}) }, 10_000)
+  return (Array.isArray(body.links) ? body.links : []).map(toTrendingLink).filter((link): link is TrendingLink => link !== null).slice(0, limit)
 }
 
 /**
