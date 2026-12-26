@@ -84,6 +84,19 @@ function extractExistingDomains(actor: unknown): string[] {
   return parseNormalizedDomains(record.attributionDomains).domains
 }
 
+/** The sites an actor allows to credit them, under the short name or either full one of the term. */
+export function attributionDomainsOf(actor: unknown): string[] {
+  const record = asActorRecord(actor)
+  if (!record) return []
+  return parseNormalizedDomains(record.attributionDomains ?? record['toot:attributionDomains'] ?? record['http://joinmastodon.org/ns#attributionDomains']).domains
+}
+
+/** Whether the actor allows this host to credit them. A listed site covers its subdomains, as on Mastodon. */
+export function coversSite(actor: unknown, host: string): boolean {
+  const site = normalizeDomain(host)
+  return !!site && attributionDomainsOf(actor).some(domain => site === domain || site.endsWith(`.${domain}`))
+}
+
 export function normalizeProfileAuthorAttribution(
   actor: ActorRecord,
   options: {
