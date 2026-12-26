@@ -27,6 +27,7 @@ import { apRemotePosts, atRecords, apActorCache } from '../db/atBridgeSchema'
 import { eq, and, sql, isNull, isNotNull } from 'drizzle-orm'
 import crypto from 'crypto'
 import { signedFetch } from './signedFetch'
+import { removePostDeletedElsewhere } from './ownPostCopies'
 import { actorImageUrl } from '../utils/actorImages'
 import { recordOriginCounts, type OriginCounts } from './originCounts'
 
@@ -434,7 +435,11 @@ async function ingestSingleActivity(
     if (!fromOrigin) {
       return await queueReference(activity, actor, uri, sourceRelayUri) ? 'queued' : false
     }
-    if (!editing) return withdrawObject(uri, actor, null)
+    if (!editing) {
+      const withdrawn = await withdrawObject(uri, actor, null)
+      if (withdrawn) await removePostDeletedElsewhere(actor, uri)
+      return withdrawn
+    }
   }
 
   const object = displayObject(activity)

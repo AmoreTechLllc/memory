@@ -11,6 +11,7 @@ import apBridgeWebhookPlugin from './routes/apBridgeWebhook'
 import { db } from './db/client'
 import { startAtBridgeRetentionService } from './services/AtBridgeRetentionService'
 import { startApRemoteReconciliationService, startSubjectResolution } from './services/ApRemoteIngestionService'
+import { sweepDeletedPairs } from './services/ownPostCopies'
 import { startBlockSweep } from './services/blockSweep'
 import { startNewPostsStream } from './services/newPostsStream'
 import { expectOwnChange, handleNotingOwnChange } from './services/ownChanges'
@@ -155,6 +156,7 @@ console.info(`Listening on port ${port}`)
 startAtBridgeRetentionService()
 startApRemoteReconciliationService()
 startSubjectResolution()
+sweepDeletedPairs()
 startNewPostsStream()
 startBlockSweep()
 

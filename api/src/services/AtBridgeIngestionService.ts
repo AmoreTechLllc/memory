@@ -34,9 +34,9 @@ import { db } from '../db/client'
 import { noteNewPost } from './newPostsStream'
 import { findArticlePage } from './articlePages'
 import { documentPage, DOCUMENT, isStandardSite } from './standardSite'
-import { withdrawCopies } from './ownPostCopies'
+import { ownPostOf, removeOwnPostOf } from './ownPostCopies'
 import { atPosts, atIdentities, atFirehoseCursors, atRecords, postPairs } from '../db/atBridgeSchema'
-import { mediaAttachments, posts, users } from '../db/schema'
+import { posts, users } from '../db/schema'
 import User from '../decorater/User'
 import { publishedNoteHtml } from '../postPayload'
 import { and, eq, isNotNull } from 'drizzle-orm'
@@ -432,33 +432,8 @@ function shouldProjectCanonicalToWall(intent: CanonicalIntentEvent): boolean {
   return typeof contentFromCanonical(intent) === 'string'
 }
 
-/** The post written here that this Bluesky post is the same as, when its own account changed it in a Bluesky app. */
-async function ownPostOf(did: string, atUri: string) {
-  const [own] = await db
-    .select({ id: posts.id, user: users })
-    .from(postPairs)
-    .innerJoin(posts, eq(posts.objectUri, postPairs.firstUri))
-    .innerJoin(users, eq(users.id, posts.authorId))
-    .where(and(eq(postPairs.secondUri, atUri), eq(users.atprotoDid, did)))
-    .limit(1)
-  return own ?? null
-}
-
-async function removeOwnPostOf(did: string, atUri: string): Promise<void> {
-  const own = await ownPostOf(did, atUri)
-  // Written in a Bluesky app, it has no row of its own here, but it may have come back over ActivityPub.
-  const author = own?.user ?? (await db.select({ user: users }).from(postPairs)
-    .innerJoin(users, eq(users.atprotoDid, did))
-    .where(eq(postPairs.firstUri, atUri)).limit(1))[0]?.user
-  if (!author) return
-  await db.transaction(async (tx) => {
-    if (own) {
-      await tx.update(mediaAttachments).set({ postId: null, state: 'deleted', updatedAt: new Date() }).where(eq(mediaAttachments.postId, own.id))
-      await tx.delete(posts).where(eq(posts.id, own.id))
-    }
-    await withdrawCopies(tx, author, atUri)
-  })
-}
+/** What the sidecar names as the source of what our own accounts write in ATProto apps. */
+const OWN_REPOSITORY = 'own-repository'
 
 async function updateOwnPostOf(did: string, atUri: string, content: string): Promise<void> {
   const own = await ownPostOf(did, atUri)
@@ -565,15 +540,14 @@ export class AtBridgeIngestionService {
 
     if (commit.operation === 'delete') {
       // Soft-delete both canonical raw record and feed projection.
-      await db
-        .update(atRecords)
-        .set({
-          isActive: false,
-          operation: 'delete',
-          firehoseSeq: storedSeq(seq),
-          ingestedAt: new Date(),
-        })
-        .where(eq(atRecords.atUri, atUri))
+      const gone = { isActive: false, operation: 'delete', firehoseSeq: storedSeq(seq), ingestedAt: new Date() }
+      const marked = await db.update(atRecords).set(gone).where(eq(atRecords.atUri, atUri)).returning({ id: atRecords.id })
+      // Our own account's post that Memory never saw: noted, as its version on the fediverse may still come.
+      if (!marked.length && source === OWN_REPOSITORY) {
+        await db.insert(atRecords)
+          .values({ ...gone, authorDid: did, collection: commit.collection, rkey: commit.rkey, atUri, sourceRelay: source })
+          .onConflictDoUpdate({ target: atRecords.atUri, set: gone })
+      }
 
       await db
         .update(atPosts)

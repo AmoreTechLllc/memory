@@ -4,6 +4,7 @@ import { db } from '../db/client'
 import { apRemotePosts, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
 import { posts, users } from '../db/schema'
 import User from '../decorater/User'
+import { AtprotoRepoError } from './AtprotoRepoReader'
 import { editOwnPost, postSource } from './editPost'
 import { PostEditError } from './postEdit'
 import { PublishError } from './publishPost'
@@ -41,7 +42,7 @@ beforeAll(async () => {
   user.webId = `${user.endpoint}/${user.userName}`
   user.token = 'fixture'
   user.atprotoDid = `did:plc:${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`
-  const [row] = await db.insert(users).values({ name: user.userName, webId: user.webId, email: `${user.userName}@example.org`, providerEndpoint: user.endpoint }).returning()
+  const [row] = await db.insert(users).values({ name: user.userName, webId: user.webId, email: `${user.userName}@example.org`, providerEndpoint: user.endpoint, atprotoDid: user.atprotoDid }).returning()
   user.userId = row!.id
 })
 beforeEach(() => {
@@ -170,6 +171,28 @@ integration('the edit goes to the post that was written, whichever version is na
   expect(outbox[0].type).toBe('Update')
   expect((await editOwnPost(user, copy, { content: 'y' })).uri).toBe(app)
   expect(outbox[1].rkey).toBe('seven')
+})
+
+integration('a post that is already deleted leaves the feeds when its author tries to edit it', async () => {
+  const app = await atPost('gone1', { $type: 'app.bsky.feed.post', text: 'Deleted in the Bluesky app', createdAt: '2026-12-26T01:00:00.000Z' })
+  const version = note('gone1')
+  await db.insert(postPairs).values({ firstUri: app, secondUri: version })
+  await db.insert(apRemotePosts).values({ objectUri: version, authorWebId: user.webId!, authorName: 'x', content: 'x', createdAt: new Date() })
+  const shown = async () => [
+    (await db.select().from(apRemotePosts).where(eq(apRemotePosts.objectUri, version)))[0]?.isPublic,
+    (await db.select().from(atPosts).where(eq(atPosts.atUri, app)))[0]?.isPublic,
+  ]
+  // A server that can't be reached says nothing about the post.
+  const failing = (code: 'UPSTREAM' | 'RECORD_NOT_FOUND') => async () => { throw new AtprotoRepoError(code, 'HTTP 404') }
+  expect((await postSource(user, version, failing('UPSTREAM'))).content).toBe('Deleted in the Bluesky app')
+  expect(await shown()).toEqual([true, true])
+  expect(await refusal(postSource(user, version, failing('RECORD_NOT_FOUND')))).toEqual([404, 'posts.editNotFound'])
+  expect(await shown()).toEqual([false, false])
+
+  const uri = note('gone2', { type: 'Tombstone' })
+  await db.insert(posts).values({ authorId: user.userId, objectUri: uri, content: 'x', isPublic: true })
+  expect(await refusal(postSource(user, uri))).toEqual([404, 'posts.editNotFound'])
+  expect(await db.select().from(posts).where(eq(posts.objectUri, uri))).toEqual([])
 })
 
 integration('nobody else\'s post can be read or edited, and refusals say why', async () => {
