@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { stream } from '@durable-streams/client'
-import { flushNewPosts, headNewPosts, noteNewPost, parseOffset, readNewPosts, responseCursor, segmentAt, signalMatcher, StreamReadError, type NewPostSignal, type TimelineOf } from './newPostsStream'
+import { responseCursor, SegmentedStream, StreamReadError } from './durableStreams'
+import { flushNewPosts, headNewPosts, noteNewPost, readNewPosts, signalMatcher, type NewPostSignal, type TimelineOf } from './newPostsStream'
 
 const HOUR = 3_600_000
+const hourly = new SegmentedStream('new-posts', HOUR, true)
+const segmentAt = (time: number) => hourly.segmentAt(time)
+const parseOffset = (value: string | undefined, now?: number) => hourly.parseOffset(value, now)
 
 describe('offsets', () => {
   const now = Date.UTC(2026, 11, 24, 3, 20)
