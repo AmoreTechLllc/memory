@@ -50,7 +50,7 @@ const pod = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   fetch(request) {
     const { pathname } = new URL(request.url)
-    if (pathname === '/api/dashboard/hashtags/follows') return Response.json({ data: { hashtags: [{ tag: 'tides' }] } })
+    if (pathname === '/api/dashboard/hashtags/follows') return Response.json({ data: { canonicalAccountId: people[0]?.webId, hashtags: [{ tag: 'tides' }] } })
     if (!pathname.startsWith('/api/dashboard/apps/moderation/')) return Response.json({}, { status: 404 })
     if (podStatus !== 200) return Response.json({}, { status: podStatus })
     if (pathname.endsWith('/blocks')) return Response.json({ data: [{ subjectCanonicalId: 'did:plc:blocked', subjectProtocol: 'atproto' }] })
