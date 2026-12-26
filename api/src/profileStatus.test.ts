@@ -26,6 +26,8 @@ describe('profile status normalization', () => {
     )
 
     expect(actor.id).toBe('https://pods.example/users/alice')
+    // Two addresses in one actor is what the Pod refuses, also when they are the same.
+    expect(actor).not.toHaveProperty('@id')
     expect(actor.status).toMatchObject({
       type: 'ActorStatus',
       attributedTo: 'https://pods.example/users/alice',
