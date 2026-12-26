@@ -10,7 +10,7 @@ import { and, eq, isNull } from 'drizzle-orm'
 import { HTTPError } from 'ky'
 import { db } from '../db/client'
 import { apActorCache, apRemotePosts, atPosts } from '../db/atBridgeSchema'
-import { mediaAttachments, posts, users } from '../db/schema'
+import { posts, users } from '../db/schema'
 import type User from '../decorater/User'
 import { deriveArticleCanonicalUrl } from '../articleShare'
 import { buildOutboxPost, publishedContentWarning, publishedNoteHtml, publishedSensitive, type MemoryPostType, type PostAudience, type PostMention } from '../postPayload'
@@ -28,7 +28,7 @@ import {
 } from './MediaAttachments'
 import { lookUpMentions, mentionHref, type MentionedAccount } from './mentions'
 import { noteNewPost } from './newPostsStream'
-import { withdrawCopies } from './ownPostCopies'
+import { removeDeletedPost, withdrawCopies } from './ownPostCopies'
 
 export type PostRow = typeof posts.$inferSelect
 
@@ -327,11 +327,5 @@ export async function deleteOwnPost(user: User, uri: string): Promise<void> {
     console.error('[publish] post not deleted', { userId: user.userId, uri, error: error instanceof Error ? error.message : String(error) })
     throw podSignInEnded(error) ? new PublishError(403, 'posts.podSignInEnded') : new PublishError(502, 'posts.deleteFailed')
   }
-  await db.transaction(async (tx) => {
-    if (row) {
-      await tx.update(mediaAttachments).set({ postId: null, state: 'deleted', updatedAt: new Date() }).where(eq(mediaAttachments.postId, row.id))
-      await tx.delete(posts).where(eq(posts.id, row.id))
-    }
-    await withdrawCopies(tx, { webId: user.getWebId(), atprotoDid: user.atprotoDid }, uri)
-  })
+  await removeDeletedPost({ webId: user.getWebId(), atprotoDid: user.atprotoDid }, uri, row?.id)
 }

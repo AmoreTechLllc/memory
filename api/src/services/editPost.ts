@@ -17,11 +17,12 @@ import { keptLinks, noteSource, type NoteSource } from '../utils/noteSource'
 import ActivityPod from './ActivityPod'
 import { hashtagsOfRecord } from './AtBridgeIngestionService'
 import { atPostSource, AtPostTooLongError, editedAtPostRecord } from './atPostRecord'
-import { ownRecord } from './AtprotoRepoReader'
+import { AtprotoRepoError, ownRecord } from './AtprotoRepoReader'
 import { parseAtRecordUri, updateAtRecord, type AtRecordUri } from './atprotoRecords'
 import { apObjectHasMedia, contentSafetyFromApObject, hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { lookUpMentions } from './mentions'
 import { assertEditable, buildPostEditUpdate, PostEditError } from './postEdit'
+import { removeDeletedPost, removeMissedAtPost } from './ownPostCopies'
 import { cleaned, isAt, mentionsOf, podSignInEnded, PublishError } from './publishPost'
 
 type JsonRecord = Record<string, unknown>
@@ -73,7 +74,10 @@ const rowOf = async (user: User, uri: string) =>
 /** The note as the Pod has it, with what kind of post it is. */
 async function storedNote(user: User, uri: string): Promise<{ stored: JsonRecord, postType: MemoryPostType }> {
   const stored = await ActivityPod.getOwnObject(user, uri)
-  if (stored.type === 'Tombstone') throw new PublishError(404, 'posts.editNotFound')
+  if (stored.type === 'Tombstone') {
+    await removeDeletedPost({ webId: user.getWebId(), atprotoDid: user.atprotoDid }, uri, (await rowOf(user, uri))?.id)
+    throw new PublishError(404, 'posts.editNotFound')
+  }
   return { stored, postType: assertEditable(user, uri, stored) }
 }
 
@@ -112,10 +116,14 @@ function noteWords(stored: JsonRecord, postType: MemoryPostType): NoteSource {
 }
 
 /** The record as the account's repository has it; as Memory last saw it while that can't be read. */
-async function storedRecord(place: AtRecordUri): Promise<JsonRecord> {
+async function storedRecord(place: AtRecordUri, read = ownRecord): Promise<JsonRecord> {
   try {
-    return await ownRecord(place.did, place.collection, place.rkey)
+    return await read(place.did, place.collection, place.rkey)
   } catch (error) {
+    if (error instanceof AtprotoRepoError && error.code === 'RECORD_NOT_FOUND') {
+      await removeMissedAtPost(place.did, `at://${place.did}/${place.collection}/${place.rkey}`)
+      throw new PublishError(404, 'posts.editNotFound')
+    }
     const [row] = await db.select({ record: atRecords.record }).from(atRecords)
       .where(and(eq(atRecords.atUri, `at://${place.did}/${place.collection}/${place.rkey}`), eq(atRecords.isActive, true))).limit(1)
     if (row?.record && typeof row.record === 'object') return row.record as JsonRecord
@@ -124,10 +132,10 @@ async function storedRecord(place: AtRecordUri): Promise<JsonRecord> {
   }
 }
 
-export async function postSource(user: User, uri: string): Promise<PostSource> {
+export async function postSource(user: User, uri: string, read = ownRecord): Promise<PostSource> {
   const own = await ownPostUri(user, uri)
   if (isAt(own)) {
-    const record = await storedRecord(parseAtRecordUri(own)!)
+    const record = await storedRecord(parseAtRecordUri(own)!, read)
     const { text, contentWarning } = atPostSource(record)
     return {
       uri: own, network: 'atproto', postType: 'note', content: text, formats: [], name: null, summary: contentWarning,

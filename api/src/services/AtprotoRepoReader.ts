@@ -33,7 +33,7 @@ export interface OwnRecordsPage {
 }
 
 export class AtprotoRepoError extends Error {
-  constructor(readonly code: 'NO_PDS' | 'UPSTREAM', message: string) {
+  constructor(readonly code: 'NO_PDS' | 'UPSTREAM' | 'RECORD_NOT_FOUND', message: string) {
     super(message)
   }
 }
@@ -66,13 +66,19 @@ export function didDocumentUrl(did: string, plcDirectory = 'https://plc.director
   return null
 }
 
+/** Only the server's own word that a record is gone counts as that: a 404 alone can come from anything on the way. */
+export async function repoRefusal(response: Response): Promise<AtprotoRepoError> {
+  const answer = [400, 404].includes(response.status) ? await readJsonBodyCapped(response, 10_000).catch(() => null) as { error?: unknown } | null : null
+  await response.body?.cancel().catch(() => undefined)
+  return new AtprotoRepoError(answer?.error === 'RecordNotFound' ? 'RECORD_NOT_FOUND' : 'UPSTREAM', `HTTP ${response.status}`)
+}
+
 export async function publicJson(url: string): Promise<unknown> {
   const { response } = await secureFetch(url, {
     headers: { Accept: 'application/json' }, timeoutMs: 8_000, signal: AbortSignal.timeout(16_000),
   })
   if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined)
-    throw new AtprotoRepoError('UPSTREAM', `HTTP ${response.status}`)
+    throw await repoRefusal(response)
   }
   const body = await readJsonBodyCapped(response, MAX_JSON_BYTES)
   if (!body) throw new AtprotoRepoError('UPSTREAM', 'The answer is not a JSON object, or too long')
