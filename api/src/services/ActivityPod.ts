@@ -456,9 +456,10 @@ export default abstract class ActivityPod {
     return ActivityPod.publishEngagement('repost', user, target, announceId)
   }
 
-  static async getProfile(user: User) {
+  /** `fresh`: as the Pod has it now, for a change that writes the whole profile back. */
+  static async getProfile(user: User, { fresh = false } = {}) {
     const webId = user.getWebId()
-    const cached = profileCache.get(webId)
+    const cached = fresh ? undefined : profileCache.get(webId)
     if (cached && cached.expiresAt > Date.now()) {
       return cached.profile
     }

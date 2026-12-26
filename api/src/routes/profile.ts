@@ -5,9 +5,10 @@ import setupPlugin from './setup'
 import { applyLocaleHeaders, localeFromHeaders, translate } from '../i18n'
 import { podFollowCounts } from '../services/podFollowing'
 import { normalizeProfileActorUpdate, ProfileStatusValidationError } from '../profileStatus'
-import { normalizeProfileAuthorAttribution, ProfileAuthorAttributionValidationError } from '../profileAuthorAttribution'
+import { attributionDomainsOf, normalizeProfileAuthorAttribution, ProfileAuthorAttributionValidationError } from '../profileAuthorAttribution'
 import { normalizeProfileDiscovery, ProfileDiscoveryValidationError } from '../profileDiscovery'
 import { apiError } from '../errors'
+import { fediHandle } from '../services/AccountProfiles'
 import { buildPrivateMediaSlug, chooseMediaType, normalizeMediaType, sniffMediaType } from '../services/MediaAttachments'
 import { isProfileImageKind, parseProfileImageLimit, PROFILE_IMAGE_MEDIA_TYPES, withProfileImage } from '../profileImages'
 
@@ -134,6 +135,48 @@ const profilePlugin = new Elysia({ name: 'profile' })
         502: t.String()
       },
       detail: { description: 'Update the authenticated ActivityPub actor profile' }
+    }
+  )
+  .get(
+    '/profile/attribution-domains',
+    async ({ set, user, headers }: any) => {
+      const locale = localeFromHeaders(headers)
+      applyLocaleHeaders(set, locale)
+      try {
+        const actor = await ActivityPod.getProfile(user, { fresh: true })
+        return { data: { handle: fediHandle(actor, user.getWebId()), domains: attributionDomainsOf(actor) } }
+      } catch (error) {
+        console.error('Error while reading attribution domains:', error)
+        set.status = 502
+        return apiError('PROFILE_UNAVAILABLE', translate(locale, 'profile.fetchFailed'))
+      }
+    },
+    { detail: { description: 'The sites whose pages may credit this account as their author (`attributionDomains`), and the handle a page names it by' } }
+  )
+  .put(
+    '/profile/attribution-domains',
+    async ({ set, body, user, headers }: any) => {
+      const locale = localeFromHeaders(headers)
+      applyLocaleHeaders(set, locale)
+      try {
+        // The Pod takes a whole profile, so the change is made to what it has now.
+        const current = await ActivityPod.getProfile(user, { fresh: true })
+        const actor = normalizeProfileAuthorAttribution({ ...current, attributionDomains: body.domains })
+        await ActivityPod.updateProfile(user, actor)
+        return { data: { handle: fediHandle(actor, user.getWebId()), domains: attributionDomainsOf(actor) } }
+      } catch (error) {
+        if (error instanceof ProfileAuthorAttributionValidationError) {
+          set.status = 400
+          return apiError('INVALID_DOMAINS', translate(locale, error.translationKey))
+        }
+        console.error('Error while saving attribution domains:', error)
+        set.status = 502
+        return apiError('PROFILE_UPDATE_FAILED', translate(locale, 'profile.updateFailed'))
+      }
+    },
+    {
+      body: t.Object({ domains: t.Array(t.String({ maxLength: 2048 }), { maxItems: 50 }) }),
+      detail: { description: 'Replaces the sites whose pages may credit this account; the rest of the profile stays as it is. 400 INVALID_DOMAINS.' }
     }
   )
   .post(

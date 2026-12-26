@@ -49,14 +49,14 @@ export interface AccountProfile {
 
 export class AccountNotFound extends Error {}
 
-const ACTOR_ACCEPT = 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"'
+export const ACTOR_ACCEPT = 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"'
 const MAX_DOC_BYTES = 256 * 1024
 const FETCH_TIMEOUT_MS = 5_000
 const CACHE_TTL_MS = 10 * 60_000
 const MAX_CACHE = 2_000
 const DID = /^did:(plc:[a-z2-7]{24}|web:[a-zA-Z0-9.-]{1,253})$/
 const HANDLE = /^(?=.{3,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/
-const FEDI_HANDLE = /^@?([a-zA-Z0-9_.~-]{1,64})@([a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63})$/
+export const FEDI_HANDLE = /^@?([a-zA-Z0-9_.~-]{1,64})@([a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63})$/
 
 type Json = Record<string, unknown>
 
@@ -126,7 +126,7 @@ function didDocumentUrl(did: string): string {
 }
 
 /** The account's AT DID, when its actor and DID document both point at each other. */
-async function linkedDid(actor: Json, actorUri: string, sources: ProfileSources): Promise<string | null> {
+export async function linkedDid(actor: Json, actorUri: string, sources: ProfileSources): Promise<string | null> {
   const dids = list(actor.alsoKnownAs).filter(v => v.startsWith('at://')).map(v => v.slice('at://'.length)).filter(isDid)
   for (const did of dids.slice(0, 2)) {
     const doc = await sources.fetchJson(didDocumentUrl(did), 'application/json, application/did+ld+json')
@@ -207,7 +207,7 @@ async function collectionCount(value: unknown, actorHost: string, sources: Profi
   return count(doc?.totalItems)
 }
 
-function fediHandle(actor: Json, uri: string): string {
+export function fediHandle(actor: Json, uri: string): string {
   const user = str(actor.preferredUsername)
   return user ? `@${user}@${new URL(uri).hostname}` : uri
 }

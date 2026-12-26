@@ -1,15 +1,22 @@
 import Elysia, { t } from 'elysia'
 import { signedIn } from './elysiaCompat'
 import { fetchLinkPreview } from '../services/LinkPreviewService'
+import { pageAuthorsFor } from '../services/pageAuthors'
+import { sentFollowRequest } from '../services/AccountProfiles'
+import { resolveFollowedAuthorIds } from './atBridge'
 import setupPlugin from './setup'
+
+const RELATIONSHIPS = { followed: (user: any) => resolveFollowedAuthorIds(user), requested: sentFollowRequest }
 
 const linkPreviewPlugin = new Elysia({ name: 'link-preview' })
   .use(setupPlugin)
   .get(
     '/link-preview',
-    async ({ query, set }) => {
+    async ({ query, set, user }: any) => {
       try {
-        return await fetchLinkPreview(query.url)
+        const { authors, ...preview } = await fetchLinkPreview(query.url)
+        if (!authors?.length) return preview
+        return { ...preview, authors: await pageAuthorsFor(authors, user, RELATIONSHIPS) }
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to fetch link preview'
         const responseStatus = /url|http\(s\)|private|local|numeric|safe browsing|credentials|dns|redirect|too many/i.test(message)
@@ -32,11 +39,23 @@ const linkPreviewPlugin = new Elysia({ name: 'link-preview' })
           domain: t.String(),
           authorName: t.Optional(t.String()),
           authorUrl: t.Optional(t.String()),
+          authors: t.Optional(t.Array(t.Object({
+            id: t.String(),
+            ids: t.Array(t.String()),
+            handle: t.String(),
+            name: t.String(),
+            avatarUrl: t.Union([t.String(), t.Null()]),
+            locked: t.Boolean(),
+            isSelf: t.Boolean(),
+            following: t.Boolean(),
+            requested: t.Boolean(),
+          }))),
         }),
         400: t.String(),
         502: t.String(),
       },
-      detail: { description: 'Fetches Open Graph metadata for a URL to power link previews' },
+      detail: { description: 'Fetches Open Graph metadata for a URL to power link previews. `authors` are the accounts the page names '
+          + '(fediverse:creator, site.standard.document) that confirm it from their side, with the reader\'s follow of each' },
       ...signedIn,
     },
   )

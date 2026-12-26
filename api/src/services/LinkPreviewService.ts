@@ -1,10 +1,13 @@
 import { sanitizeHttpUrl as sharedSanitizeHttpUrl } from '../utils/urlGuards'
 import { secureFetch } from '../utils/secureFetch'
+import { MAX_PAGE_AUTHORS, verifyPageAuthors, type PageAuthor, type PageAuthorClaims } from './pageAuthors'
 
 const PREVIEW_CACHE_TTL_MS = 15 * 60 * 1000
 const MAX_CACHED = 2_000
 const MAX_HTML_BYTES = 512_000
 const NETWORK_TIMEOUT_MS = 4500
+/** How long a preview waits for its page's authors to be confirmed; later ones are there for the next reader. */
+const AUTHORS_WAIT_MS = 4000
 
 /**
  * Re-export the shared sanitizer under the legacy name so existing
@@ -22,6 +25,8 @@ export interface LinkPreviewResult {
   domain: string
   authorName?: string
   authorUrl?: string
+  /** The accounts that made the page, each confirmed from both sides. */
+  authors?: PageAuthor[]
 }
 
 type CacheEntry = {
@@ -84,6 +89,24 @@ export function readMetaTags(html: string): Map<string, string> {
     if (key && content && !found.has(key)) found.set(key, content)
   }
   return found
+}
+
+/** The accounts the page's own markup names as its authors. Nothing here is confirmed yet. */
+export function readPageAuthorClaims(html: string): PageAuthorClaims {
+  const creators: string[] = []
+  let document: string | null = null
+  // Markup in a comment isn't the page's.
+  for (const [tag, kind] of html.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<(meta|link)\s(?:"[^"]*"|'[^']*'|[^>"'])*>/gi)) {
+    const attributes = attributesOf(tag)
+    if (kind.toLowerCase() === 'link') {
+      if (attributes.get('rel')?.toLowerCase().split(/\s+/).includes('site.standard.document')) document ??= sanitizeText(attributes.get('href'))
+      continue
+    }
+    if ((attributes.get('name') ?? attributes.get('property'))?.toLowerCase() !== 'fediverse:creator') continue
+    const handle = sanitizeText(attributes.get('content'))?.replace(/^@/, '').toLowerCase()
+    if (handle && creators.length < MAX_PAGE_AUTHORS && !creators.includes(handle)) creators.push(handle)
+  }
+  return { creators, document }
 }
 
 function readTitle(html: string): string | null {
@@ -189,6 +212,21 @@ async function fetchYouTubePreview(url: string): Promise<LinkPreviewResult | nul
   }
 }
 
+/** The preview with its page's confirmed authors, or as it is when that takes too long. */
+async function withAuthors(url: string, preview: LinkPreviewResult, claims: PageAuthorClaims): Promise<LinkPreviewResult> {
+  if (!claims.creators.length && !claims.document) return keep(url, preview)
+  const confirmed = verifyPageAuthors(claims, preview.url)
+    .then(authors => keep(url, authors.length ? { ...preview, authors } : preview))
+    .catch(() => keep(url, preview))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<LinkPreviewResult>(resolve => { timer = setTimeout(() => resolve(preview), AUTHORS_WAIT_MS) })
+  try {
+    return await Promise.race([confirmed, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function fetchLinkPreview(inputUrl: string): Promise<LinkPreviewResult> {
   const url = sanitizeHttpUrl(inputUrl)
   const cached = cache.get(url)
@@ -244,7 +282,7 @@ export async function fetchLinkPreview(inputUrl: string): Promise<LinkPreviewRes
       ...(authorUrl ? { authorUrl } : {}),
     }
 
-    return keep(url, preview)
+    return await withAuthors(url, preview, readPageAuthorClaims(html))
   } finally {
     // Drain any remaining body so the connection is released.
     try { await response.body?.cancel() } catch { /* ignore */ }
