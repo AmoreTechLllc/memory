@@ -22,7 +22,7 @@ jobs:
           node-version: 22
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.2.15
+          bun-version: 1.4.5
       - run: bun install --cwd frontend --ignore-scripts
       - run: bun --cwd frontend test:unit run src/stores/__tests__/atBridgeFreshness.spec.ts
       - run: bun install --cwd api --frozen-lockfile

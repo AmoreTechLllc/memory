@@ -1,7 +1,12 @@
 import Elysia from 'elysia'
 import { signedIn } from './elysiaCompat'
 import setupPlugin from './setup'
-import { stripLocation } from '../services/stripLocation'
+import { stripLocationInFile } from '../services/stripLocation'
+import { UnreadableUploadError, UploadTooLargeError, withSpooledUpload } from '../services/spoolUpload'
+import { maxUploadBytes } from '../services/uploadLimits'
+import { SUPPORTED_ATTACHMENT_MEDIA_TYPES } from '../utils/mediaTypes'
+import { convertHeicToJpeg } from '../services/heic'
+import { findVideoProblem } from '../services/videoLimits'
 import ActivityPod from '../services/ActivityPod'
 import { localeFromHeaders, translate } from '../i18n'
 import {
@@ -17,40 +22,18 @@ import {
   normalizeMediaType,
   sanitizeAltText,
   sniffMediaType,
-  SUPPORTED_ATTACHMENT_MEDIA_TYPES,
   toActivityPubMediaAttachment,
   toPublicMediaAttachment,
 } from '../services/MediaAttachments'
 
-const DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-const MAX_UPLOAD_BYTES = parseUploadLimit(process.env.MEMORY_MEDIA_UPLOAD_MAX_BYTES)
-
-type UploadForm = { file: unknown; altText: unknown }
-
-function firstValue(value: unknown): unknown {
-  return Array.isArray(value) ? value[0] : value
-}
-
-/**
- * The upload's form fields. Elysia has already read a multipart body into `body` whenever a hook on the
- * route asks for the body, and the request stream can then no longer be read; so the parsed body comes
- * first and the raw request is read only when Elysia left it unread. Null when neither can be read.
- */
-export async function readUploadForm(body: unknown, request: Request): Promise<UploadForm | null> {
-  if (body && typeof body === 'object' && !Array.isArray(body) && !(body instanceof FormData)) {
-    const fields = body as Record<string, unknown>
-    return { file: firstValue(fields.file), altText: firstValue(fields.altText) }
-  }
-  const formData = body instanceof FormData ? body : await request.formData().catch(() => null)
-  if (!formData) return null
-  return { file: formData.get('file'), altText: formData.get('altText') }
-}
+/** Enough of a file's start to tell its type. */
+const SNIFF_BYTES = 64
 
 const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
   .use(setupPlugin)
   .post(
     '/media/uploads',
-    async ({ body, request, set, user, headers }) => {
+    async ({ request, set, user, headers }) => {
       const locale = localeFromHeaders(headers)
       const contentType = request.headers.get('content-type') || ''
       if (!contentType.toLowerCase().includes('multipart/form-data')) {
@@ -58,79 +41,95 @@ const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
         return { error: translate(locale, 'media.upload.multipartRequired') }
       }
 
-      const form = await readUploadForm(body, request)
-      if (!form) {
-        set.status = 400
-        return { error: translate(locale, 'media.upload.invalidBody') }
-      }
-
-      const file = form.file
-      if (!(file instanceof File)) {
-        set.status = 400
-        return { error: translate(locale, 'media.upload.fileRequired') }
-      }
-
       if (!user?.token) {
         set.status = 401
         return { error: translate(locale, 'common.mustBeSignedIn') }
       }
 
-      if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
-        set.status = 413
-        return { error: translate(locale, 'media.upload.tooLarge') }
+      const refuse = (status: number, message: Parameters<typeof translate>[1]) => {
+        set.status = status
+        return { error: translate(locale, message) }
       }
 
-      const bytes = await file.arrayBuffer()
-      const declaredMediaType = normalizeMediaType(file.type)
-      const sniffedMediaType = sniffMediaType(new Uint8Array(bytes))
-      const mediaType = chooseMediaType(declaredMediaType, sniffedMediaType)
-      if (!mediaType || !SUPPORTED_ATTACHMENT_MEDIA_TYPES.test(mediaType)) {
-        set.status = 415
-        return { error: translate(locale, 'media.upload.unsupportedType') }
-      }
-
-      await cleanupExpiredMediaAttachments(user.userId)
-
-      const attachmentRow = await createUploadingMediaAttachment({
-        userId: user.userId,
-        mediaType,
-        size: file.size,
-        originalFilename: file.name,
-        altText: sanitizeAltText(form.altText),
-      })
-
-      let uploaded: Awaited<ReturnType<typeof ActivityPod.uploadMedia>>
       try {
-        const uploadFile = new File([stripLocation(new Uint8Array(bytes), mediaType)], file.name || 'media', { type: mediaType })
-        uploaded = await ActivityPod.uploadMedia(user, uploadFile, buildPrivateMediaSlug(mediaType))
+        return await withSpooledUpload(request, maxUploadBytes(), async ({ file: received, altText }) => {
+          let file = received
+          if (!file) return refuse(400, 'media.upload.fileRequired')
+          if (file.size <= 0) return refuse(413, 'media.upload.tooLarge')
+
+          const head = new Uint8Array(await Bun.file(file.path).slice(0, SNIFF_BYTES).arrayBuffer())
+          let mediaType = chooseMediaType(normalizeMediaType(file.type), sniffMediaType(head))
+          if (mediaType === 'image/heic') {
+            if (file.size > maxUploadBytes(mediaType)) return refuse(413, 'media.upload.tooLarge')
+            const path = `${file.path}.jpg`
+            try {
+              await convertHeicToJpeg(file.path, path)
+            } catch (error) {
+              console.error('[mediaUploads] could not read a HEIC photo:', error)
+              return refuse(415, 'media.upload.unsupportedType')
+            }
+            mediaType = 'image/jpeg'
+            file = { ...file, path, size: Bun.file(path).size }
+          }
+          if (!mediaType || !SUPPORTED_ATTACHMENT_MEDIA_TYPES.test(mediaType)) {
+            return refuse(415, 'media.upload.unsupportedType')
+          }
+          if (file.size > maxUploadBytes(mediaType)) return refuse(413, 'media.upload.tooLarge')
+          if (mediaType.startsWith('video/')) {
+            const problem = await findVideoProblem(file.path)
+            if (problem === 'dimensions') return refuse(422, 'media.upload.videoDimensions')
+            if (problem === 'frameRate') return refuse(422, 'media.upload.videoFrameRate')
+          }
+
+          await cleanupExpiredMediaAttachments(user.userId)
+
+          const attachmentRow = await createUploadingMediaAttachment({
+            userId: user.userId,
+            mediaType,
+            size: file.size,
+            originalFilename: file.name,
+            altText: sanitizeAltText(altText),
+          })
+
+          let uploaded: Awaited<ReturnType<typeof ActivityPod.uploadMedia>>
+          try {
+            await stripLocationInFile(file.path, mediaType)
+            uploaded = await ActivityPod.uploadMedia(user, Bun.file(file.path, { type: mediaType }), buildPrivateMediaSlug(mediaType))
+          } catch (error) {
+            const upstreamStatus = getUpstreamStatus(error)
+            console.error('[mediaUploads] ActivityPods media upload failed:', error)
+            await markMediaAttachmentFailed(attachmentRow.id, 'POD_UPLOAD_FAILED', 'Could not upload media to the user pod')
+            return refuse(upstreamStatus === 401 || upstreamStatus === 403 ? 401 : 502, 'media.upload.failed')
+          }
+
+          const updatedAttachment = await markMediaAttachmentUploaded(attachmentRow.id, uploaded.url)
+          const media = toPublicMediaAttachment(updatedAttachment)
+
+          return {
+            id: updatedAttachment.id,
+            state: updatedAttachment.state,
+            url: uploaded.url,
+            mediaType: uploaded.mediaType,
+            size: uploaded.size,
+            media,
+            attachment: {
+              id: updatedAttachment.id,
+              ...toActivityPubMediaAttachment(updatedAttachment),
+              previewUrl: media.previewUrl || uploaded.url,
+              state: updatedAttachment.state,
+            },
+          }
+        })
       } catch (error) {
-        const upstreamStatus = getUpstreamStatus(error)
-        console.error('[mediaUploads] ActivityPods media upload failed:', error)
-        await markMediaAttachmentFailed(attachmentRow.id, 'POD_UPLOAD_FAILED', 'Could not upload media to the user pod')
-        set.status = upstreamStatus === 401 || upstreamStatus === 403 ? 401 : 502
-        return { error: translate(locale, 'media.upload.failed') }
-      }
-
-      const updatedAttachment = await markMediaAttachmentUploaded(attachmentRow.id, uploaded.url)
-      const media = toPublicMediaAttachment(updatedAttachment)
-
-      return {
-        id: updatedAttachment.id,
-        state: updatedAttachment.state,
-        url: uploaded.url,
-        mediaType: uploaded.mediaType,
-        size: uploaded.size,
-        media,
-        attachment: {
-          id: updatedAttachment.id,
-          ...toActivityPubMediaAttachment(updatedAttachment),
-          previewUrl: media.previewUrl || uploaded.url,
-          state: updatedAttachment.state,
-        },
+        if (error instanceof UploadTooLargeError) return refuse(413, 'media.upload.tooLarge')
+        if (error instanceof UnreadableUploadError) return refuse(400, 'media.upload.invalidBody')
+        throw error
       }
     },
     {
-      detail: { description: 'Uploads image or video media into the signed-in user pod' },
+      // The handler reads the body itself, straight to disk; Elysia would hold all of it in memory.
+      type: 'none',
+      detail: { description: 'Uploads image, video or audio media into the signed-in user pod' },
       ...signedIn,
     }
   )
@@ -175,12 +174,6 @@ const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
       ...signedIn,
     }
   )
-
-function parseUploadLimit(value: string | undefined): number {
-  if (!value) return DEFAULT_MAX_UPLOAD_BYTES
-  const parsed = Number(value)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_UPLOAD_BYTES
-}
 
 function getUpstreamStatus(error: unknown): number | null {
   if (!error || typeof error !== 'object') return null

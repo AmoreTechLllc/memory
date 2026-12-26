@@ -1,5 +1,6 @@
 import type User from './decorater/User'
 import type { MediaAttachmentInput, NoteCreateRequest } from './types'
+import { attachmentTypeOf, SUPPORTED_ATTACHMENT_MEDIA_TYPES } from './utils/mediaTypes'
 import { mergeHashtags, toActivityPubHashtagTags } from './utils/hashtags'
 import { FEP_C16B_CONTEXT, looksLikeMfm, renderMfmToHtml } from './utils/mfm'
 import { noteHtml, type TextFormat } from './utils/noteHtml'
@@ -92,8 +93,6 @@ const MEDIA_EXTENSION_MIME_TYPES: Record<string, string> = {
   webp: 'image/webp',
 }
 
-const SUPPORTED_ATTACHMENT_MEDIA_TYPES = /^(image\/(avif|gif|jpeg|png|webp)|video\/(mp4|quicktime|webm))$/
-
 function normalizeOptionalText(value: string | null | undefined): string | null {
   if (typeof value !== 'string') return null
   const normalized = value.trim()
@@ -133,7 +132,7 @@ function extractMediaAttachments(content: string): NonNullable<NoteCreateRequest
 
     seen.add(normalized.url)
     attachments.push({
-      type: normalized.mediaType.startsWith('video/') ? 'Video' : 'Image',
+      type: attachmentTypeOf(normalized.mediaType),
       mediaType: normalized.mediaType,
       url: normalized.url,
     })
@@ -174,7 +173,7 @@ function normalizeExplicitMediaAttachment(attachment: MediaAttachmentInput): Non
     const parsed = new URL(attachment.url)
     if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) return null
     return {
-      type: mediaType.startsWith('video/') ? 'Video' : 'Image',
+      type: attachmentTypeOf(mediaType),
       mediaType,
       url: parsed.toString(),
       ...(typeof attachment.name === 'string' && attachment.name.trim() ? { name: attachment.name.trim().slice(0, MAX_ALT_TEXT_LENGTH) } : {}),

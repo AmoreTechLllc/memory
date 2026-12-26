@@ -1,4 +1,4 @@
-FROM oven/bun:1.2-debian AS base
+FROM oven/bun:1.4.5-debian AS base
 
 WORKDIR /app/api
 
