@@ -15,8 +15,8 @@ import { getJwtSecret } from './jwtSecret'
 
 export const MAX_FEED_INFO = 50
 export const MAX_FEED_POSTS = 30
-/** Longer addresses are refused; a DID and a record key fit well within it. */
-export const MAX_FEED_URI = 2600
+/** The longest address the sidecar takes; one longer would have it refuse the others asked with it. */
+export const MAX_FEED_URI = 2048
 export const MAX_FEED_CURSOR = 4096
 const MAX_LISTED = 30
 const MAX_TAGS = 50
