@@ -256,18 +256,22 @@ async function suggestedByInterest(tags: string[], limit: number, viewer: Viewer
   return (people.length || !tags.length ? people : pick(await suggestedAccounts([]))).slice(0, limit)
 }
 
-const searches = new Map<number, { since: number, count: number }>()
+/** Lets each account do something this many times a minute. */
+export function perMinute(most: number): (userId: number, now?: number) => boolean {
+  const uses = new Map<number, { since: number, count: number }>()
+  return (userId, now = Date.now()) => {
+    if (uses.size > 10_000) {
+      for (const [id, entry] of uses) if (now - entry.since >= 60_000) uses.delete(id)
+    }
+    const entry = uses.get(userId)
+    if (!entry || now - entry.since >= 60_000) {
+      uses.set(userId, { since: now, count: 1 })
+      return true
+    }
+    entry.count += 1
+    return entry.count <= most
+  }
+}
 
 /** Whether this account may search again now. Outside indexes limit the whole server, so one account can't use it all. */
-export function maySearch(userId: number, now = Date.now()): boolean {
-  if (searches.size > 10_000) {
-    for (const [id, entry] of searches) if (now - entry.since >= 60_000) searches.delete(id)
-  }
-  const entry = searches.get(userId)
-  if (!entry || now - entry.since >= 60_000) {
-    searches.set(userId, { since: now, count: 1 })
-    return true
-  }
-  entry.count += 1
-  return entry.count <= PER_MINUTE
-}
+export const maySearch = perMinute(PER_MINUTE)

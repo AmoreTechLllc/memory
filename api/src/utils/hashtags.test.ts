@@ -14,6 +14,14 @@ describe('hashtags utils', () => {
     expect(normalizeHashtag('#')).toBeNull()
   })
 
+  it('takes tags in scripts that write vowels with marks, and the dots allowed inside a tag', () => {
+    expect(normalizeHashtag('हिन्दी')).toBe('#हिन्दी')
+    expect(extractHashtagsFromText('#ภาษาไทย and #ぼっち・ざ・ろっく, #jazz·')).toEqual(['#ภาษาไทย', '#ぼっち・ざ・ろっく', '#jazz'])
+    expect(normalizeHashtag('two words')).toBeNull()
+    expect(normalizeHashtag('a'.repeat(64))).toBe(`#${'a'.repeat(64)}`)
+    expect(normalizeHashtag('a'.repeat(65))).toBeNull()
+  })
+
   it('extracts hashtags from text and deduplicates', () => {
     expect(extractHashtagsFromText('Hello #Fediverse and #fediverse #ActivityPub')).toEqual([
       '#fediverse',
