@@ -1,0 +1,260 @@
+/**
+ * Custom feeds (ATProto feed generators): finding them, and reading one, through the fedify-sidecar's discovery.
+ *
+ * The sidecar is told hashtags, words, feed addresses and, for "from people you follow", the followed DIDs, never who
+ * is asking. The one exception is `viewer` on feedPosts, sent only when the reader asked for the feed to know them.
+ */
+import { createCipheriv, createDecipheriv, createSecretKey, hkdfSync, randomBytes } from 'node:crypto'
+import { HTTPError } from 'ky'
+import { sql } from 'drizzle-orm'
+import { db } from '../db/client'
+import { DiscoveryUnavailableError, count, discoveryConfigured, discoveryRequest, httpsUrl, text } from './Discovery'
+import { CATEGORIES, FIRST_SCREEN, perMinute, type Category } from './Explore'
+import { getJwtSecret } from './jwtSecret'
+
+export const MAX_FEED_INFO = 50
+export const MAX_FEED_POSTS = 30
+/** Longer addresses are refused; a DID and a record key fit well within it. */
+export const MAX_FEED_URI = 2600
+export const MAX_FEED_CURSOR = 4096
+const MAX_LISTED = 30
+const MAX_TAGS = 50
+const MAX_PEOPLE = 1000
+const FOR_EXPLORE = 12
+const PER_SEARCH = 25
+/** A feed's own cursor, in bytes. One that is longer could not come back in a web address, so the feed ends there. */
+const MAX_SOURCE_CURSOR = 2048
+
+const DID = /^did:(plc|web):[a-zA-Z0-9._:%-]{1,2000}$/
+const FEED = /^at:\/\/(did:(?:plc|web):[a-zA-Z0-9._:%-]{1,2000})\/app\.bsky\.feed\.generator\/[A-Za-z0-9._:~-]{1,512}$/
+const POST = /^at:\/\/did:(plc|web):[a-zA-Z0-9._:%-]{1,2000}\/app\.bsky\.feed\.post\/[A-Za-z0-9._:~-]{1,512}$/
+const TAG = /^[\p{L}\p{M}\p{N}_]{1,100}$/u
+const HOST = /^(?=.{1,253}$)[a-z0-9-]+(\.[a-z0-9-]+)+$/i
+
+export interface Feed {
+  uri: string
+  /** ActivityPub has no standard for feeds yet, so only ATProto's are passed on. */
+  protocol: 'at'
+  /** paper: served by this architecture. */
+  madeWith: 'paper' | null
+  name: string
+  description: string | null
+  avatarUrl: string | null
+  creator: { did: string, handle: string | null, name: string | null, avatarUrl: string | null }
+  /** The host that runs it. */
+  service: string | null
+  likes: number
+  likesToday: number | null
+  category: Category | null
+  /** Made of videos. */
+  video: boolean
+  /** Only works when it knows who reads. */
+  personal: boolean
+  /** The time of its newest post when last checked; null when not checked. */
+  lastPostAt: string | null
+}
+
+export interface FeedsToExplore {
+  popular: Feed[]
+  trending: Feed[]
+  forYou: Feed[]
+  fromFollows: Feed[]
+  paper: Feed[]
+  categories: { category: Category, feeds: Feed[] }[]
+}
+
+export const isFeedUri = (value: unknown): value is string => typeof value === 'string' && value.length <= MAX_FEED_URI && FEED.test(value)
+
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
+
+/** One feed from the sidecar, kept only when its address, creator and name are well formed. Exported for tests. */
+export function toFeed(raw: unknown): Feed | null {
+  if (!raw || typeof raw !== 'object') return null
+  const entry = raw as Record<string, unknown>
+  if (entry.protocol !== 'at' || !isFeedUri(entry.uri)) return null
+  const creator = (entry.creator && typeof entry.creator === 'object' ? entry.creator : {}) as Record<string, unknown>
+  const did = FEED.exec(entry.uri)![1]!
+  const name = text(entry.name, 200)
+  if (creator.did !== did || !name) return null
+  const lastPostAt = typeof entry.lastPostAt === 'string' ? new Date(entry.lastPostAt) : null
+  return {
+    uri: entry.uri,
+    protocol: 'at',
+    madeWith: entry.madeWith === 'paper' ? 'paper' : null,
+    name,
+    description: text(entry.description, 1000),
+    avatarUrl: httpsUrl(entry.avatarUrl),
+    creator: { did, handle: text(creator.handle, 300), name: text(creator.name, 200), avatarUrl: httpsUrl(creator.avatarUrl) },
+    service: typeof entry.service === 'string' && HOST.test(entry.service) ? entry.service.toLowerCase() : null,
+    likes: count(entry.likes) ?? 0,
+    likesToday: count(entry.likesToday),
+    category: CATEGORIES.find(category => category === entry.category) ?? null,
+    video: entry.video === true,
+    personal: entry.personal === true,
+    lastPostAt: lastPostAt && !Number.isNaN(lastPostAt.getTime()) ? lastPostAt.toISOString() : null,
+  }
+}
+
+/** The well-formed feeds of a list, each once, without those whose creator is hidden. */
+function feedsOf(raw: unknown, limit: number, hidden: ReadonlySet<string> = new Set()): Feed[] {
+  const feeds = new Map<string, Feed>()
+  for (const entry of list(raw)) {
+    const feed = toFeed(entry)
+    if (feed && !feeds.has(feed.uri) && !hidden.has(feed.creator.did.toLowerCase())) feeds.set(feed.uri, feed)
+    if (feeds.size >= limit) break
+  }
+  return [...feeds.values()]
+}
+
+/** Whether feeds are turned off on the sidecar, or there is no sidecar: nothing to show, rather than something broken. */
+const turnedOff = (error: unknown) => !discoveryConfigured()
+  || (error instanceof DiscoveryUnavailableError && error.cause instanceof HTTPError && error.cause.response.status === 503)
+
+/** Asks the sidecar; `off` when feeds are turned off there. Throws when it did not answer. */
+async function ask(path: string, json: Record<string, unknown>, timeout: number, off: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  try {
+    const answer = await discoveryRequest<unknown>(path, json, timeout)
+    return answer && typeof answer === 'object' ? answer as Record<string, unknown> : {}
+  } catch (error) {
+    if (turnedOff(error)) return off
+    throw error
+  }
+}
+
+/**
+ * The hashtags to find feeds by: those the account follows and those of its interests in turn, so that neither takes
+ * all the places. Within the interests, the main hashtag of each comes before the others of any.
+ */
+export function tagsForFeeds(followed: Iterable<string>, interests: readonly (readonly string[])[]): string[] {
+  const own = [...followed].map(tag => tag.trim().replace(/^#/, '').toLowerCase()).filter(tag => TAG.test(tag))
+  const longest = Math.max(0, ...interests.map(tags => tags.length))
+  const picked = Array.from({ length: longest }, (_, place) => interests.flatMap(tags => tags[place] ?? [])).flat()
+  const tags = new Set<string>()
+  for (let place = 0; place < Math.max(own.length, picked.length); place++) {
+    if (own[place]) tags.add(own[place]!)
+    if (picked[place]) tags.add(picked[place]!)
+  }
+  return [...tags].slice(0, MAX_TAGS)
+}
+
+export async function exploreFeeds(viewer: { hidden: ReadonlySet<string>, followed: ReadonlySet<string>, tags: string[] }): Promise<FeedsToExplore> {
+  const { hidden, followed, tags } = viewer
+  // Sorted, so the list says nothing about when each was followed.
+  const people = [...followed].filter(id => DID.test(id) && !hidden.has(id.toLowerCase())).slice(0, MAX_PEOPLE).sort()
+  const body = await ask('feeds', {
+    limit: FOR_EXPLORE,
+    ...(tags.length ? { tags: tags.slice(0, MAX_TAGS) } : {}),
+    ...(people.length ? { people } : {}),
+  }, 10_000)
+  const feeds = (raw: unknown) => feedsOf(raw, MAX_LISTED, hidden)
+  const categories = new Map<Category, Feed[]>()
+  for (const raw of list(body.categories)) {
+    const entry = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    const category = CATEGORIES.find(known => known === entry.category)
+    const found = category && !categories.has(category) ? feeds(entry.feeds) : []
+    if (category && found.length) categories.set(category, found)
+  }
+  return {
+    popular: feeds(body.popular),
+    trending: feeds(body.trending),
+    forYou: feeds(body.forTags),
+    fromFollows: feeds(body.byPeople),
+    paper: feeds(body.paper),
+    categories: [...categories].map(([category, found]) => ({ category, feeds: found })),
+  }
+}
+
+export async function searchFeeds(q: string, cursor: string | undefined, hidden: ReadonlySet<string>): Promise<{ feeds: Feed[], nextCursor: string | null }> {
+  const body = await ask('search-feeds', { q, limit: PER_SEARCH, ...(cursor ? { cursor } : {}) }, 10_000)
+  return { feeds: feedsOf(body.feeds, PER_SEARCH, hidden), nextCursor: nextOf(body.cursor, cursor) }
+}
+
+/** What is known of these feeds, in the order asked. Unknown ones are left out. */
+export async function feedInfo(uris: readonly string[]): Promise<Feed[]> {
+  const asked = [...new Set(uris.filter(isFeedUri))].slice(0, MAX_FEED_INFO)
+  if (!asked.length) return []
+  const body = await ask('feed-info', { uris: asked }, 10_000)
+  const found = new Map(feedsOf(body.feeds, MAX_FEED_INFO).map(feed => [feed.uri, feed]))
+  return asked.flatMap(uri => found.get(uri) ?? [])
+}
+
+/** The cursor for the next page. A feed that answers the cursor it was given would go round for ever, so it ends. */
+function nextOf(cursor: unknown, given: string | undefined): string | null {
+  if (typeof cursor !== 'string' || !cursor || cursor === given) return null
+  return Buffer.byteLength(cursor) <= MAX_SOURCE_CURSOR ? cursor : null
+}
+
+const STATUSES = ['ok', 'sign-in', 'gone', 'unavailable'] as const
+export type FeedStatus = typeof STATUSES[number]
+
+export interface FeedPage {
+  status: FeedStatus
+  /** The posts' addresses in the feed's order. Those Memory lacks are on their way. */
+  uris: string[]
+  cursor: string | null
+}
+
+/** A page of a feed. `viewer` tells the feed's operator who reads: only for a reader who asked for that. */
+export async function feedPosts(uri: string, options: { limit: number, cursor?: string, viewer?: string }): Promise<FeedPage> {
+  const { limit, cursor, viewer } = options
+  const body = await ask('feed-posts', { uri, limit, ...(cursor ? { cursor } : {}), ...(viewer ? { viewer } : {}) }, 12_000)
+  const status = STATUSES.find(known => known === body.status) ?? 'unavailable'
+  if (status !== 'ok') return { status, uris: [], cursor: null }
+  const uris = [...new Set(list(body.uris).filter((post): post is string => typeof post === 'string' && POST.test(post)))].slice(0, limit)
+  return { status, uris, cursor: nextOf(body.cursor, cursor) }
+}
+
+/** Which of these posts Memory has not taken in yet. One it has but can't show (deleted, or not public) is not missing. */
+async function missingPosts(uris: readonly string[]): Promise<string[]> {
+  const asked = sql`ARRAY[${sql.join(uris.map(uri => sql`${uri}`), sql`, `)}]::text[]`
+  const { rows } = await db.execute(sql`SELECT uri FROM unnest(${asked}) AS asked(uri)
+    WHERE NOT EXISTS (SELECT 1 FROM at_posts WHERE at_uri = uri)
+      AND NOT EXISTS (SELECT 1 FROM at_records WHERE at_uri = uri AND is_active = false)`)
+  return (rows as { uri: string }[]).map(row => row.uri)
+}
+
+/** Waits briefly for posts that are being taken in, less long once a first screen is there; how many are still missing. */
+export async function waitForPosts(uris: readonly string[], missing = missingPosts): Promise<number> {
+  if (!uris.length) return 0
+  const started = Date.now()
+  for (;;) {
+    const left = (await missing(uris)).length
+    const here = uris.length - left
+    if (!left || Date.now() - started > (here < FIRST_SCREEN ? 2750 : 1500)) return left
+    await Bun.sleep(250)
+  }
+}
+
+let cursorKey: ReturnType<typeof createSecretKey> | null = null
+const keyForCursors = () => (cursorKey ??= createSecretKey(new Uint8Array(hkdfSync('sha256', getJwtSecret(), '', 'memory-api:feed-cursor:v1', 32))))
+
+export interface CursorOwner { userId: number, uri: string, personal: boolean }
+const boundTo = ({ userId, uri, personal }: CursorOwner) => new TextEncoder().encode(JSON.stringify([userId, uri, personal]))
+
+/** A feed's cursor, sealed: it can't be read, and works only for this account, this feed and this way of reading it. */
+export function sealCursor(cursor: string, owner: CursorOwner): string {
+  const iv = new Uint8Array(randomBytes(12))
+  const cipher = createCipheriv('aes-256-gcm', keyForCursors(), iv)
+  cipher.setAAD(boundTo(owner))
+  const sealed = [cipher.update(cursor, 'utf8'), cipher.final()].map(part => new Uint8Array(part))
+  return Buffer.concat([iv, ...sealed, new Uint8Array(cipher.getAuthTag())]).toString('base64url')
+}
+
+/** The feed's own cursor again; null when it was not sealed for this owner. */
+export function openCursor(sealed: string, owner: CursorOwner): string | null {
+  const bytes = new Uint8Array(Buffer.from(sealed, 'base64url'))
+  if (bytes.length <= 28) return null
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', keyForCursors(), bytes.slice(0, 12), { authTagLength: 16 })
+    decipher.setAAD(boundTo(owner))
+    decipher.setAuthTag(bytes.slice(-16))
+    return decipher.update(bytes.slice(12, -16), undefined, 'utf8') + decipher.final('utf8')
+  } catch {
+    return null
+  }
+}
+
+/** Outside servers answer these, so one account can't use up what they allow the whole server. */
+export const maySearchFeeds = perMinute(40)
+/** A page of a feed asks its operator, and the app asks again for posts still arriving. */
+export const mayReadFeeds = perMinute(90)

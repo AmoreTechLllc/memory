@@ -1,0 +1,149 @@
+import Elysia, { t } from 'elysia'
+import { eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { onboardingPreferences } from '../db/schema'
+import { apiError } from '../errors'
+import { localeFromHeaders, translate } from '../i18n'
+import { tagsForInterests } from '../interests'
+import {
+  exploreFeeds, feedInfo, feedPosts, MAX_FEED_CURSOR, MAX_FEED_INFO, MAX_FEED_POSTS, MAX_FEED_URI, mayReadFeeds, maySearchFeeds,
+  openCursor, sealCursor, searchFeeds, tagsForFeeds, waitForPosts,
+} from '../services/Feeds'
+import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
+import setupPlugin from './setup'
+import { signedIn } from './elysiaCompat'
+
+const FEED_URI = t.String({
+  minLength: 1,
+  maxLength: MAX_FEED_URI,
+  pattern: '^at://did:(plc|web):[a-zA-Z0-9._:%-]+/app\\.bsky\\.feed\\.generator/[A-Za-z0-9._:~-]+$',
+})
+const ANY_URI = t.String({ minLength: 1, maxLength: MAX_FEED_URI })
+
+function unavailable(set: any, headers: any, error: unknown, label: string) {
+  console.error(`[feeds] ${label} failed:`, error instanceof Error ? error.message : error)
+  set.status = 503
+  return apiError('TRY_AGAIN', translate(localeFromHeaders(headers), 'explore.unavailable'))
+}
+
+function tooMany(set: any, headers: any) {
+  set.status = 429
+  set.headers['retry-after'] = '60'
+  return apiError('RATE_LIMITED', translate(localeFromHeaders(headers), 'feeds.rateLimited'))
+}
+
+const savedInterests = async (userId: number): Promise<string[]> => {
+  const [saved] = await db.select({ interests: onboardingPreferences.interests }).from(onboardingPreferences)
+    .where(eq(onboardingPreferences.userId, userId)).limit(1)
+  return saved?.interests ?? []
+}
+
+const FEED_SHAPE = '{ uri, protocol, madeWith, name, description, avatarUrl, creator: { did, handle, name, avatarUrl }, service, likes, '
+  + 'likesToday, category, video, personal, lastPostAt }'
+
+/** The Feeds page: finding custom feeds and reading one. The account's saved feeds are in savedFeeds.ts. */
+const feedsPlugin = new Elysia({ name: 'feeds' })
+  .use(setupPlugin)
+  .get('/feeds/explore', async ({ user, headers, set }: any) => {
+    if (!mayReadFeeds(user.userId)) return tooMany(set, headers)
+    try {
+      // Blocks must be known before anyone's feed is listed; without the follows or interests there is less to suggest.
+      const [hidden, followed, interests] = await Promise.all([
+        resolveHiddenSubjects(user),
+        resolveFollowedAuthorIds(user).catch((error) => {
+          console.warn('[feeds] follows unavailable:', error)
+          return new Set<string>()
+        }),
+        savedInterests(user.userId),
+      ])
+      // The first list is for the account's followed hashtags, once Memory reads them from the Pod.
+      const tags = tagsForFeeds([], interests.map(id => tagsForInterests([id])))
+      return { data: await exploreFeeds({ hidden: hidden ?? new Set(), followed, tags }) }
+    } catch (error) {
+      return unavailable(set, headers, error, 'explore')
+    }
+  }, {
+    ...signedIn,
+    detail: {
+      description: 'Custom feeds to try, without those by accounts the account blocks or mutes: { data: { popular, trending, forYou, '
+        + 'fromFollows, paper, categories: [{ category, feeds }] } }. forYou is by the account\'s interests, '
+        + `fromFollows is made by people it follows, paper is served by Paper's own architecture. A feed is ${FEED_SHAPE}. personal: it only `
+        + 'works when it knows who reads. The lists are empty where feeds are turned off. Errors: 429 RATE_LIMITED, 503 TRY_AGAIN.',
+    },
+  })
+  .get('/feeds/search', async ({ user, query, headers, set }: any) => {
+    const q = query.q.trim()
+    if ([...q].length < 2) {
+      set.status = 400
+      return apiError('QUERY_TOO_SHORT', translate(localeFromHeaders(headers), 'explore.queryTooShort'))
+    }
+    if (!maySearchFeeds(user.userId)) return tooMany(set, headers)
+    try {
+      const { feeds, nextCursor } = await searchFeeds(q, query.cursor, await resolveHiddenSubjects(user) ?? new Set())
+      return { data: feeds, nextCursor }
+    } catch (error) {
+      return unavailable(set, headers, error, 'search')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ q: t.String({ minLength: 1, maxLength: 100 }), cursor: t.Optional(t.String({ minLength: 1, maxLength: 2048 })) }),
+    detail: {
+      description: 'Custom feeds by name or subject, without those by accounts the account blocks or mutes: { data: [feed], nextCursor }, each as in '
+        + 'GET /feeds/explore. A page can be empty and still have a nextCursor. Errors: 400 QUERY_TOO_SHORT, 429 RATE_LIMITED, 503 TRY_AGAIN.',
+    },
+  })
+  .get('/feeds/info', async ({ user, query, headers, set }: any) => {
+    if (!mayReadFeeds(user.userId)) return tooMany(set, headers)
+    try {
+      return { data: await feedInfo([query.uri].flat()) }
+    } catch (error) {
+      return unavailable(set, headers, error, 'info')
+    }
+  }, {
+    ...signedIn,
+    // One uri alone is not made a list of by the framework.
+    query: t.Object({ uri: t.Union([ANY_URI, t.Array(ANY_URI, { minItems: 1, maxItems: MAX_FEED_INFO })]) }),
+    detail: {
+      description: `Up to ${MAX_FEED_INFO} feeds by address (repeat uri), such as the account's saved ones: { data: [feed] }, each as in GET /feeds/explore, in `
+        + 'the order asked. Feeds that are not known, and addresses that are not a feed\'s, are left out. Errors: 429 RATE_LIMITED, 503 TRY_AGAIN.',
+    },
+  })
+  .get('/feeds/posts', async ({ user, query, headers, set }: any) => {
+    // What one reader is shown, and for a personal feed what it knows of them, is never for a cache that others share.
+    set.headers['cache-control'] = 'private, no-store'
+    if (!mayReadFeeds(user.userId)) return tooMany(set, headers)
+    const { uri } = query
+    const personal = query.personal === '1'
+    const owner = { userId: user.userId, uri, personal }
+    const cursor = query.cursor ? openCursor(query.cursor, owner) : undefined
+    if (cursor === null) {
+      set.status = 400
+      return apiError('INVALID_CURSOR', translate(localeFromHeaders(headers), 'feeds.badCursor'))
+    }
+    try {
+      const page = await feedPosts(uri, { limit: query.limit ?? 20, cursor, ...(personal ? { viewer: user.getWebId() } : {}) })
+      const arriving = await waitForPosts(page.uris)
+      const items = await feedPostsByUri(page.uris, user, { context: 'feeds', lastKnown: true })
+      const nextCursor = page.cursor ? sealCursor(page.cursor, owner) : null
+      return { status: page.status, items, hasMore: nextCursor !== null, nextCursor, arriving }
+    } catch (error) {
+      return unavailable(set, headers, error, 'posts')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({
+      uri: FEED_URI,
+      cursor: t.Optional(t.String({ minLength: 1, maxLength: MAX_FEED_CURSOR })),
+      limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_FEED_POSTS })),
+      personal: t.Optional(t.Literal('1')),
+    }),
+    detail: {
+      description: 'A page of a custom feed in the feed\'s own order: { status, items, hasMore, nextCursor, arriving }. Items are posts as in GET /at/feed, with '
+        + 'the account\'s blocks, mutes, filters (those for feeds) and content settings applied, so a page can be empty and have more after it. status: ok; sign-in (the feed '
+        + 'gives nothing useful without knowing who reads); gone; unavailable. arriving: how many posts of the page are still being taken in, so asking for the same page again '
+        + 'shortly shows more; some never come. personal=1 tells the feed\'s operator which account reads: send it only when the person chose that. '
+        + 'A nextCursor works only for the same account, feed and personal. Errors: 400 INVALID_CURSOR, 429 RATE_LIMITED, 503 TRY_AGAIN.',
+    },
+  })
+
+export default feedsPlugin

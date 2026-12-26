@@ -73,12 +73,13 @@ Other codes come from the HTTP status (`FORBIDDEN`, `GONE`, `PAYLOAD_TOO_LARGE`,
 
 ## Routes by area
 
-The API has 55 frontend paths, grouped below; `/docs` has each one's fields. Every route needs the token except sign-up, sign-in, the two ActivityPods app routes and the public wall pages. A request with a bad body is answered 422 before the token is checked.
+The API has 59 frontend paths, grouped below; `/docs` has each one's fields. Every route needs the token except sign-up, sign-in, the two ActivityPods app routes and the public wall pages. A request with a bad body is answered 422 before the token is checked.
 
 | Area | Routes (all under `/v1`) | Notes |
 | --- | --- | --- |
 | Sessions | `POST /signup`, `POST /signin`, `POST /logout` | See the sign-in section |
 | Home feed | `GET /at/feed`, `POST /at/feed/viewed`, `GET /at/thread` | One feed across ActivityPub and Bluesky |
+| Custom feeds | `GET /feeds/explore`, `GET /feeds/search`, `GET /feeds/info`, `GET /feeds/posts`, `GET /feeds/saved`, `POST /feeds/saved` | ATProto feeds. Posts keep the feed's own order. When `arriving` is above 0, ask for the same page again a few seconds later, a few times at most. Send `personal=1` only when the person chose to let the feed know who reads |
 | Posting | `POST /posts`, `GET /posts`, `POST /replies`, `POST /replies/resolve` | `POST /posts` takes an `idempotencyKey`, so a retry never posts twice |
 | Likes and reposts | `POST /at/likes`, `POST /at/likes/remove`, `POST /at/reposts`, `POST /at/reposts/remove` | Body is `objectUri` (ActivityPub) or `atUri` (Bluesky) |
 | Following | `POST /follows`, `POST /follows/resolve` |  |
