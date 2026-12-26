@@ -5,7 +5,6 @@
  * Responsibilities:
  * - Avatar with initials fallback
  * - Author display name
- * - Verified badge behavior
  * - PostMetadataRow integration
  * - Follow button behavior
  * - ActivityPods-only follow behavior
@@ -121,22 +120,6 @@ function handleAuthorClick() {
         >
           {{ props.item.authorName }}
         </p>
-        
-        <!-- Verified badge -->
-        <span
-          v-if="props.item.authorHandle"
-          class="feed-verified-badge"
-          aria-label="Verified"
-          role="img"
-        >
-          <svg class="feed-verified-icon" viewBox="0 0 20 20" fill="currentColor">
-            <path
-              fill-rule="evenodd"
-              d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
-              clip-rule="evenodd"
-            />
-          </svg>
-        </span>
       </div>
 
       <div class="feed-author-meta">
@@ -231,27 +214,6 @@ function handleAuthorClick() {
 
 .feed-author-name:hover {
   text-decoration: underline;
-}
-
-.feed-verified-badge {
-  flex-shrink: 0;
-  
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  
-  width: 1rem;
-  height: 1rem;
-  
-  background: var(--color-blue-500, #1d9bf0);
-  border-radius: 50%;
-}
-
-.feed-verified-icon {
-  width: 0.625rem;
-  height: 0.625rem;
-  
-  color: white;
 }
 
 .feed-author-meta {
