@@ -2,7 +2,7 @@ import Elysia, { t } from 'elysia'
 import { HTTPError } from 'ky'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
-import { AccountNotFound, accountProfile, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, sentFollowRequest, unfollow } from '../services/AccountProfiles'
+import { AccountNotFound, accountProfile, accountRelationships, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, sentFollowRequest, unfollow } from '../services/AccountProfiles'
 import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
 import { resolveFollowedAuthorIds } from './atBridge'
 import { COLLECTION_KINDS, CollectionsUnavailable, profileCollections } from '../services/ProfileCollections'
@@ -57,6 +57,17 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
         + 'counts, protocol (activitypub, atproto or both, both sides of the link checked), locked, following, requested, the bell '
         + '(alerts) and who may turn it on (alertsAllow). 404 ACCOUNT_NOT_FOUND.',
     },
+  })
+  .post('/accounts/relationships', async ({ user, set, headers, body }: any) => {
+    try {
+      return { data: await accountRelationships(user, body.ids, RELATIONSHIPS) }
+    } catch (error) {
+      return failWith(set, headers, error, 'relationships')
+    }
+  }, {
+    ...signedIn,
+    body: t.Object({ ids: t.Array(t.String({ minLength: 8, maxLength: 2048, pattern: '^(https?://|did:)' }), { minItems: 1, maxItems: 20 }) }),
+    detail: { description: 'Whether you follow each of these accounts (actor URIs or DIDs, at most 20), or have asked to: [{ id, following, requested, isSelf }].' },
   })
   .get('/accounts/collections', async ({ set, headers, query }: any) => {
     try {
