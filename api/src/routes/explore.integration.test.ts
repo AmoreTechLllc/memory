@@ -1,10 +1,11 @@
 import { afterAll, expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
-import { eq, inArray, sql } from 'drizzle-orm'
+import { eq, inArray, like, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { onboardingPreferences, users } from '../db/schema'
 import { apRemotePosts, atPosts } from '../db/atBridgeSchema'
 import User from '../decorater/User'
+import { forgetHighlights } from '../services/Highlights'
 import { normalizeOnboardingPreferences } from '../onboarding'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
@@ -104,7 +105,8 @@ afterAll(async () => {
   }
   if (!userId) return
   await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [blockedPost, apPost('tides'), apPost('tidesong'), apPost('opened'), ...['a1', 'a2', 'a3', 'a9'].map(apPost)]))
-  await db.delete(atPosts).where(eq(atPosts.atUri, atPost))
+  await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, ['sharer', 'blocked-sharer'].map(apPost)))
+  await db.delete(atPosts).where(like(atPosts.rkey, `${name}%`))
   await db.delete(onboardingPreferences).where(eq(onboardingPreferences.userId, userId))
   await db.delete(users).where(eq(users.id, userId))
 })
@@ -155,6 +157,32 @@ integration('Explore lists people without those the account blocks or mutes, and
     .toEqual([[atPost, 'science', ['at']], [apPost('tides'), 'science', ['ap', 'at']]])
   expect(popular.body.data[0].item).toMatchObject({ source: 'atproto', likeCount: 0, viewerHasLiked: false })
   expect((await get('/explore/popular?category=astrology')).status).toBe(422)
+
+  // The carousel: a Bluesky video and a page two networks share, without what is marked sensitive or by a blocked account.
+  const did = `did:plc:${'a'.repeat(24)}`
+  const embedded = (id: string, embeds: unknown, extra: object = {}) => ({
+    atUri: `at://${did}/app.bsky.feed.post/${name}-${id}`, authorDid: `${did.slice(0, -1)}${id}`, rkey: `${name}-${id}`, cid: `bafy${id}`, content: `Post ${id}`,
+    embeds, isPublic: true, createdAt: new Date(Date.now() - 60_000), ...extra,
+  })
+  const videoEmbed = { $type: 'app.bsky.embed.video', video: { ref: { $link: 'bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } } }
+  const external = (uri: string) => ({ $type: 'app.bsky.embed.external', external: { uri, title: 'The page', description: '', thumb: { ref: { $link: 'bafkreibbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' } } } })
+  // An address that can't be looked up: the page isn't read, and the post's own card stands.
+  const shared = `https://${name}.invalid/story`
+  await db.insert(atPosts).values([
+    embedded('b', videoEmbed), embedded('c', external(`${shared}?utm_source=x`)), embedded('d', videoEmbed, { sensitive: true }),
+    embedded('e', { $type: 'app.bsky.embed.recordWithMedia', media: videoEmbed }, { createdAt: new Date(Date.now() - 5 * 86_400_000) }),
+  ] as any)
+  await db.insert(apRemotePosts).values([
+    { ...remote('sharer', 'none', 'ada'), content: `<p><a href="${shared}">story</a></p>` },
+    { ...remote('blocked-sharer', 'none', 'Blocked'), content: `<p><a href="https://${name}.invalid/other">story</a></p>` },
+  ])
+  forgetHighlights()
+  const highlights = await get('/explore/highlights?limit=20')
+  expect(highlights.status).toBe(200)
+  const ours = highlights.body.data.filter((entry: any) => `${entry.url} ${entry.item.atUri}`.includes(name))
+  expect(ours.map((entry: any) => [entry.kind, entry.url, entry.title, entry.people]).sort()).toEqual([['link', shared, 'The page', 2], ['video', null, null, 1]])
+  expect(ours.find((entry: any) => entry.kind === 'video')).toMatchObject({ image: expect.stringContaining('/thumbnail.jpg'), item: { source: 'atproto', media: [{ type: 'video' }] } })
+  expect((await get('/explore/highlights', false)).status).toBe(401)
 
   // Now that there are posts with it, the hashtag is listed.
   expect((await get('/explore/trending?limit=5')).body.data).toEqual([
