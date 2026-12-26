@@ -14,6 +14,7 @@
  */
 import { and, eq, or, sql, type SQL } from 'drizzle-orm'
 import { db } from '../db/client'
+import { removeDeletedPairs } from './ownPostCopies'
 import { postPairs, type unifiedFeedCandidatesView, type unifiedFeedView } from '../db/atBridgeSchema'
 
 const COPIED_POST = 'https://bsky.brid.gy/convert/ap/'
@@ -201,4 +202,6 @@ export async function savePostPairs(pairs: readonly PostPair[]): Promise<void> {
       .values([...bySecond].map(([secondUri, firstUri]) => ({ secondUri, firstUri })))
       .onConflictDoUpdate({ target: postPairs.secondUri, set: { firstUri: sql`excluded.first_uri` } })
   })
+  // One of the two may have been deleted before Memory knew of the other.
+  await removeDeletedPairs([...bySecond.keys()])
 }
