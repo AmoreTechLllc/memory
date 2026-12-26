@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { eq, inArray } from 'drizzle-orm'
+import { eq, inArray, like } from 'drizzle-orm'
 import { db } from '../db/client'
-import { atPosts } from '../db/atBridgeSchema'
+import { apRemotePosts, atPosts, postPairs } from '../db/atBridgeSchema'
 import { posts, users } from '../db/schema'
 import User from '../decorater/User'
 import { deleteOwnPost, publishPost, PublishError, type PublishInput } from './publishPost'
@@ -58,6 +58,8 @@ afterAll(async () => {
   if (!server) return
   server.stop(true)
   await db.delete(posts).where(eq(posts.authorId, user.userId))
+  await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `${user.webId}/%`))
+  await db.delete(postPairs).where(like(postPairs.firstUri, `${user.webId}/%`))
   await db.delete(atPosts).where(eq(atPosts.authorDid, user.atprotoDid!))
   await db.delete(users).where(eq(users.id, user.userId))
 })
@@ -161,4 +163,51 @@ integration('only the author deletes a post, and it leaves Memory once the Pod t
   assert.equal(last.object, uri)
   assert.deepEqual(last.to, [`${user.webId}/followers`, PUBLIC])
   assert.equal((await db.select().from(posts).where(inArray(posts.objectUri, [uri]))).length, 0)
+})
+
+const cameBack = (objectUri: string, authorWebId = user.webId) =>
+  ({ objectUri, authorWebId, authorName: user.userName, content: 'Oops', createdAt: new Date() })
+const shownCopy = async (uri: string) =>
+  (await db.select({ visible: apRemotePosts.isPublic }).from(apRemotePosts).where(eq(apRemotePosts.objectUri, uri)))[0]?.visible
+
+integration('a deleted post also goes where it had come back over either network, and a late copy stays out', async () => {
+  const published = await publish({ content: 'Oops again' })
+  assert.ok(published.network === 'activitypods')
+  const uri = published.post.objectUri!
+  const twin = `at://${user.atprotoDid}/app.bsky.feed.post/3ktwin`
+  const stranger = `${user.endpoint}/someone/data/1`
+  await db.insert(apRemotePosts).values([cameBack(uri), cameBack(stranger, `${user.endpoint}/someone`)])
+  await db.insert(atPosts).values({ authorDid: user.atprotoDid!, rkey: '3ktwin', atUri: twin, content: 'Oops again' })
+  await db.insert(postPairs).values([{ firstUri: uri, secondUri: twin }, { firstUri: uri, secondUri: stranger }])
+  try {
+    await deleteOwnPost(user, uri)
+    assert.equal(await shownCopy(uri), false)
+    assert.equal((await db.select().from(atPosts).where(eq(atPosts.atUri, twin)))[0]?.isPublic, false)
+    // A pair can't take out what isn't theirs.
+    assert.equal(await shownCopy(stranger), true)
+  } finally {
+    await db.delete(apRemotePosts).where(eq(apRemotePosts.objectUri, stranger))
+  }
+
+  const early = await publish({ content: 'Gone before it came back' })
+  assert.ok(early.network === 'activitypods')
+  await deleteOwnPost(user, early.post.objectUri!)
+  await db.insert(apRemotePosts).values(cameBack(early.post.objectUri!)).onConflictDoNothing()
+  assert.equal(await shownCopy(early.post.objectUri!), false)
+})
+
+integration('their own post from another app can be deleted here, someone else\'s cannot', async () => {
+  const mine = `${user.webId}/data/elsewhere`
+  const theirs = `${user.endpoint}/someone/data/2`
+  stored.set(mine, { id: mine, type: 'Note', to: [PUBLIC] })
+  await db.insert(apRemotePosts).values([cameBack(mine), cameBack(theirs, `${user.endpoint}/someone`)])
+  try {
+    assert.equal(await refusal(deleteOwnPost(user, theirs)), '404 posts.editNotFound')
+    await deleteOwnPost(user, mine)
+    assert.equal(outbox.at(-1).object, mine)
+    assert.equal(await shownCopy(mine), false)
+    assert.equal(await refusal(deleteOwnPost(user, mine)), '404 posts.editNotFound')
+  } finally {
+    await db.delete(apRemotePosts).where(eq(apRemotePosts.objectUri, theirs))
+  }
 })

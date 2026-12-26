@@ -1,7 +1,7 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { eq } from 'drizzle-orm'
-import { atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
+import { apRemotePosts, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
 import { atBridgeIngestionService } from './AtBridgeIngestionService'
@@ -44,12 +44,22 @@ integration('what an account does in a Bluesky app reaches its posts here, and n
     assert.equal(await written(), '<p>Edited &lt;there&gt;</p>')
     await event('delete', rkey, null)
     assert.equal(await written(), undefined)
+
+    // Written in the Bluesky app: once deleted there, the same post on the fediverse goes too.
+    const there = `https://pod.example/own-${id}/data/2`
+    await db.insert(postPairs).values({ firstUri: `at://${did}/app.bsky.feed.post/3kpicture`, secondUri: there })
+    await db.insert(apRemotePosts).values({ objectUri: there, authorWebId: user.webId, authorName: 'x', content: 'x', createdAt: new Date() })
+    await event('delete', '3kpicture', null)
+    const [copy] = await db.select().from(apRemotePosts).where(eq(apRemotePosts.objectUri, there))
+    assert.equal(copy?.isPublic, false)
   } finally {
     for (const author of [did, `${did}x`]) {
       await db.delete(atPosts).where(eq(atPosts.authorDid, author))
       await db.delete(atRecords).where(eq(atRecords.authorDid, author))
     }
     await db.delete(postPairs).where(eq(postPairs.firstUri, objectUri))
+    await db.delete(postPairs).where(eq(postPairs.firstUri, `at://${did}/app.bsky.feed.post/3kpicture`))
+    await db.delete(apRemotePosts).where(eq(apRemotePosts.authorWebId, user.webId))
     await db.delete(posts).where(eq(posts.authorId, user.id))
     await db.delete(users).where(eq(users.id, user.id))
   }

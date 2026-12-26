@@ -20,7 +20,7 @@
 
 import Elysia, { t } from 'elysia'
 import { blockersOf, blockOwnerOf, markBlocks, markedBy, type BlockedListMembers, type BlockOwner } from '../services/blockMarks'
-import { notCopyOfApPost, notCopyOfAtPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
+import { notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { profilesOf, storedProfilesOf, withAuthorProfiles } from '../services/profileDirectory'
@@ -1750,6 +1750,7 @@ async function loadViewerThreadMetricsByRootUri(
           inArray(unifiedFeedCandidatesView.replyParentUri, uniqueRootUris),
         ),
         eq(unifiedFeedCandidatesView.isPublic, true),
+        notEchoOfOwnPost(unifiedFeedCandidatesView),
       ),
     )
     .orderBy(desc(unifiedFeedCandidatesView.createdAt), desc(unifiedFeedCandidatesView.id))) as UnifiedFeedRow[]
@@ -2757,7 +2758,7 @@ async function loadThreadAnchorRows(items: UnifiedFeedRow[], metaById: ReadonlyM
   const fetched = await db
     .select()
     .from(unifiedFeedView)
-    .where(conditions.length === 1 ? conditions[0] : or(...conditions))
+    .where(and(or(...conditions), notEchoOfOwnPost(unifiedFeedView)))
 
   for (const row of fetched as UnifiedFeedRow[]) {
     if (row.atUri) anchors.set(row.atUri, row)
@@ -3346,12 +3347,13 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const [publicRootRow] = await db
           .select()
           .from(unifiedFeedCandidatesView)
-          .where(
+          .where(and(
             or(
               eq(unifiedFeedCandidatesView.atUri, normalizedRootUri),
               eq(unifiedFeedCandidatesView.objectUri, normalizedRootUri),
             ),
-          )
+            notEchoOfOwnPost(unifiedFeedCandidatesView),
+          ))
           .limit(1)
         // The person's own followers-only post isn't in the view, which holds public posts.
         const rootRow = publicRootRow ?? (normalizedRootUri.startsWith(`${user.getWebId()}/`)
@@ -3386,6 +3388,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
               eq(unifiedFeedCandidatesView.replyParentUri, normalizedRootUri),
             )!,
             eq(unifiedFeedCandidatesView.isPublic, true),
+            notEchoOfOwnPost(unifiedFeedCandidatesView),
           ]
 
           if (queryCursor) {
