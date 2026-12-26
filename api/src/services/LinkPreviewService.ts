@@ -2,7 +2,8 @@ import { sanitizeHttpUrl as sharedSanitizeHttpUrl } from '../utils/urlGuards'
 import { secureFetch } from '../utils/secureFetch'
 
 const PREVIEW_CACHE_TTL_MS = 15 * 60 * 1000
-const MAX_HTML_BYTES = 256_000
+const MAX_CACHED = 2_000
+const MAX_HTML_BYTES = 512_000
 const NETWORK_TIMEOUT_MS = 4500
 
 /**
@@ -30,17 +31,31 @@ type CacheEntry = {
 
 const cache = new Map<string, CacheEntry>()
 
+function keep(url: string, value: LinkPreviewResult): LinkPreviewResult {
+  cache.delete(url)
+  if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value as string)
+  cache.set(url, { value, expiresAt: Date.now() + PREVIEW_CACHE_TTL_MS })
+  return value
+}
+
 function normalizeWhitespace(value: string): string {
   return value.replace(/\s+/g, ' ').trim()
 }
 
+function codePoint(code: number): string {
+  return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : ''
+}
+
 function decodeEntities(value: string): string {
   return value
-    .replace(/&amp;/gi, '&')
+    .replace(/&#(\d{1,7});/g, (_, code: string) => codePoint(Number(code)))
+    .replace(/&#x([0-9a-f]{1,6});/gi, (_, code: string) => codePoint(parseInt(code, 16)))
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&apos;/gi, "'")
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+    .replace(/&amp;/gi, '&')
 }
 
 function sanitizeText(value: string | null | undefined): string | null {
@@ -49,12 +64,26 @@ function sanitizeText(value: string | null | undefined): string | null {
   return normalized.length > 0 ? normalized : null
 }
 
-function readMeta(html: string, key: string, attr: 'property' | 'name' = 'property'): string | null {
-  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const regex = new RegExp(`<meta[^>]+${attr}=["']${escaped}["'][^>]*content=["']([^"']+)["'][^>]*>`, 'i')
-  const reverseRegex = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]*${attr}=["']${escaped}["'][^>]*>`, 'i')
-  const match = html.match(regex) || html.match(reverseRegex)
-  return sanitizeText(match?.[1])
+/** The attributes of a tag; a value ends at the kind of quote it began with, so "Don't" stays whole. */
+function attributesOf(tag: string): Map<string, string> {
+  const found = new Map<string, string>()
+  for (const match of tag.matchAll(/([a-z:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) {
+    const name = match[1].toLowerCase()
+    if (!found.has(name)) found.set(name, match[2] ?? match[3] ?? match[4] ?? '')
+  }
+  return found
+}
+
+/** What the page's <meta> tags say, by property or name: sites use either for both Open Graph and Twitter's. */
+export function readMetaTags(html: string): Map<string, string> {
+  const found = new Map<string, string>()
+  for (const [tag] of html.matchAll(/<meta\s(?:"[^"]*"|'[^']*'|[^>"'])*>/gi)) {
+    const attributes = attributesOf(tag)
+    const key = (attributes.get('property') ?? attributes.get('name'))?.toLowerCase()
+    const content = sanitizeText(attributes.get('content'))
+    if (key && content && !found.has(key)) found.set(key, content)
+  }
+  return found
 }
 
 function readTitle(html: string): string | null {
@@ -124,12 +153,51 @@ async function readCappedTextBody(response: Response, maxBytes: number): Promise
   return text
 }
 
+const YOUTUBE_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'])
+
+/** YouTube's page says little to a server that isn't a browser; its oEmbed answer has the title, channel and still. */
+async function fetchYouTubePreview(url: string): Promise<LinkPreviewResult | null> {
+  const { hostname } = new URL(url)
+  if (!YOUTUBE_HOSTS.has(hostname)) return null
+  try {
+    const { response } = await secureFetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, {
+      timeoutMs: NETWORK_TIMEOUT_MS,
+      headers: { Accept: 'application/json' },
+    })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      return null
+    }
+    const found = JSON.parse(await readCappedTextBody(response, 64_000)) as Record<string, unknown>
+    const said = (key: string) => sanitizeText(typeof found?.[key] === 'string' ? found[key] : null)
+    const title = said('title')
+    if (!title) return null
+    const image = resolveRelativeUrl(said('thumbnail_url'), url)
+    const authorName = said('author_name')
+    const authorUrl = resolveRelativeUrl(said('author_url'), url)
+    return {
+      url,
+      title,
+      domain: hostname,
+      ...(image ? { image } : {}),
+      ...(authorName ? { authorName } : {}),
+      ...(authorUrl ? { authorUrl } : {}),
+    }
+  } catch {
+    // Not a video, or no answer: the page itself is read instead.
+    return null
+  }
+}
+
 export async function fetchLinkPreview(inputUrl: string): Promise<LinkPreviewResult> {
   const url = sanitizeHttpUrl(inputUrl)
   const cached = cache.get(url)
   if (cached && cached.expiresAt > Date.now()) {
     return cached.value
   }
+
+  const video = await fetchYouTubePreview(url)
+  if (video) return keep(url, video)
 
   // `secureFetch` runs sanitize → DNS-public-resolution → Safe Browsing on
   // the initial URL and on every redirect hop, so we don't repeat those
@@ -150,34 +218,21 @@ export async function fetchLinkPreview(inputUrl: string): Promise<LinkPreviewRes
 
     const contentType = response.headers.get('content-type') || ''
     if (!contentType.toLowerCase().includes('text/html')) {
-      const preview = fallbackPreview(finalUrl)
-      cache.set(url, { value: preview, expiresAt: Date.now() + PREVIEW_CACHE_TTL_MS })
-      return preview
+      return keep(url, fallbackPreview(finalUrl))
     }
 
     const html = await readCappedTextBody(response, MAX_HTML_BYTES)
 
-    const title = readMeta(html, 'og:title')
-      || readMeta(html, 'twitter:title', 'name')
-      || readTitle(html)
-      || inferDomain(finalUrl)
-
-    const description = readMeta(html, 'og:description')
-      || readMeta(html, 'twitter:description', 'name')
-      || readMeta(html, 'description', 'name')
-      || undefined
-
+    const meta = readMetaTags(html)
+    const title = meta.get('og:title') || meta.get('twitter:title') || readTitle(html) || inferDomain(finalUrl)
+    const description = meta.get('og:description') || meta.get('twitter:description') || meta.get('description')
     const image = resolveRelativeUrl(
-      readMeta(html, 'og:image')
-        || readMeta(html, 'twitter:image', 'name'),
+      meta.get('og:image:secure_url') || meta.get('og:image') || meta.get('twitter:image') || meta.get('twitter:image:src') || null,
       finalUrl,
-    ) || undefined
-
-    const authorName = readMeta(html, 'article:author')
-      || readMeta(html, 'author', 'name')
-      || undefined
-
-    const authorUrl = resolveRelativeUrl(readMeta(html, 'article:author:url'), finalUrl) || undefined
+    )
+    // Many sites put a profile address here, which is not a name.
+    const authorName = [meta.get('article:author'), meta.get('author')].find(name => name && !/^https?:/i.test(name))
+    const authorUrl = resolveRelativeUrl(meta.get('article:author:url') ?? null, finalUrl)
 
     const preview: LinkPreviewResult = {
       url: finalUrl,
@@ -189,12 +244,7 @@ export async function fetchLinkPreview(inputUrl: string): Promise<LinkPreviewRes
       ...(authorUrl ? { authorUrl } : {}),
     }
 
-    cache.set(url, {
-      value: preview,
-      expiresAt: Date.now() + PREVIEW_CACHE_TTL_MS,
-    })
-
-    return preview
+    return keep(url, preview)
   } finally {
     // Drain any remaining body so the connection is released.
     try { await response.body?.cancel() } catch { /* ignore */ }

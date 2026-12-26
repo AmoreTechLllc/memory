@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { sanitizeHttpUrl } from './LinkPreviewService'
+import { readMetaTags, sanitizeHttpUrl } from './LinkPreviewService'
 
 describe('sanitizeHttpUrl', () => {
   test('accepts ordinary http(s) URLs', () => {
@@ -69,5 +69,19 @@ describe('sanitizeHttpUrl', () => {
   test('accepts public IPs and uncommon-but-public hostnames', () => {
     expect(sanitizeHttpUrl('https://8.8.8.8/')).toBe('https://8.8.8.8/')
     expect(sanitizeHttpUrl('https://203.0.114.1/')).toBe('https://203.0.114.1/') // 203.0.114 is public (113 is doc range, blocked)
+  })
+})
+
+describe('readMetaTags', () => {
+  test('reads tags in either order of attributes, by property or name', () => {
+    const tags = readMetaTags(`<meta property="og:title" content="Don't stop"><META content='A "b" > c' name='description'/><meta name=twitter:image content=https://a.example/i.png>`)
+    expect(tags.get('og:title')).toBe("Don't stop")
+    expect(tags.get('description')).toBe('A "b" > c')
+    expect(tags.get('twitter:image')).toBe('https://a.example/i.png')
+  })
+
+  test('decodes entities once, and keeps the first of two', () => {
+    const tags = readMetaTags('<meta property="og:title" content="Caf&#xe9; &amp;amp; &#8217;s"><meta property="og:title" content="Second">')
+    expect(tags.get('og:title')).toBe('Café &amp; ’s')
   })
 })

@@ -3,6 +3,7 @@
 import type { FeedMediaItem } from './MediaReadback'
 
 const IMAGE_CDN = 'https://cdn.bsky.app/img/feed_fullsize/plain'
+const THUMBNAIL_CDN = 'https://cdn.bsky.app/img/feed_thumbnail/plain'
 const VIDEO_CDN = 'https://video.bsky.app/watch'
 /** As many as a post shows, whatever its record lists. */
 const MAX_ITEMS = 10
@@ -86,4 +87,77 @@ export function atprotoFeedMedia(authorDid: string, embeds: unknown): FeedMediaI
   const embed = object(embeds)
   const items = Array.isArray(embeds) ? fromAttachments(authorDid, objects(embeds)) : embed ? fromEmbed(authorDid, embed) : []
   return items.slice(0, MAX_ITEMS)
+}
+
+export type FeedLinkCard = { url: string, title: string, description?: string, image?: string }
+
+const MAX_URL = 4_096
+
+function webAddress(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > MAX_URL) return null
+  try {
+    const url = new URL(value)
+    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password ? url.href : null
+  } catch {
+    return null
+  }
+}
+
+/** The link preview a Bluesky post carries (app.bsky.embed.external), alone or beside a quoted post. */
+export function atprotoLinkCard(authorDid: string, embeds: unknown): FeedLinkCard | null {
+  const embed = object(embeds)
+  const own = embed?.$type === 'app.bsky.embed.recordWithMedia' ? object(embed.media) : embed
+  const external = own?.$type === 'app.bsky.embed.external' ? object(own.external) : null
+  const url = webAddress(external?.uri)
+  if (!external || !url) return null
+  const title = typeof external.title === 'string' ? external.title.trim().slice(0, 300) : ''
+  const description = typeof external.description === 'string' ? external.description.trim().slice(0, 1_000) : ''
+  const thumb = DID.test(authorDid) ? blobCid(external.thumb) : null
+  return {
+    url,
+    title: title || new URL(url).hostname,
+    ...(description ? { description } : {}),
+    ...(thumb ? { image: `${THUMBNAIL_CDN}/${authorDid}/${thumb}` } : {}),
+  }
+}
+
+/** A part of a post's text that leads somewhere. `start` and `end` count as JavaScript strings do (UTF-16). */
+export type TextLink = { start: number, end: number, type: 'link' | 'tag' | 'mention', value: string }
+
+const MAX_LINKS = 100
+
+/** The links, hashtags and mentions of a Bluesky post's text, whose facets count in UTF-8 bytes. In order, never overlapping. */
+export function atprotoTextLinks(text: string, facets: unknown): TextLink[] {
+  const bytes = Buffer.from(text, 'utf8')
+  /** The place in the string, or null when the byte is outside the text or inside a character. */
+  const place = (byte: unknown): number | null => {
+    if (typeof byte !== 'number' || !Number.isInteger(byte) || byte < 0 || byte > bytes.length) return null
+    return byte < bytes.length && (bytes[byte] & 0xc0) === 0x80 ? null : bytes.toString('utf8', 0, byte).length
+  }
+  const found = objects(facets).slice(0, MAX_LINKS).flatMap((facet): TextLink[] => {
+    const index = object(facet.index)
+    const start = place(index?.byteStart)
+    const end = place(index?.byteEnd)
+    if (start === null || end === null || end <= start) return []
+    for (const feature of objects(facet.features)) {
+      if (feature.$type === 'app.bsky.richtext.facet#link') {
+        const value = webAddress(feature.uri)
+        if (value) return [{ start, end, type: 'link', value }]
+      }
+      if (feature.$type === 'app.bsky.richtext.facet#tag' && typeof feature.tag === 'string') {
+        const value = feature.tag.trim().replace(/^[#＃]/, '')
+        if (value && value.length <= 640) return [{ start, end, type: 'tag', value }]
+      }
+      if (feature.$type === 'app.bsky.richtext.facet#mention' && typeof feature.did === 'string' && DID.test(feature.did)) {
+        return [{ start, end, type: 'mention', value: feature.did }]
+      }
+    }
+    return []
+  })
+  let last = 0
+  return found.sort((a, b) => a.start - b.start).filter(link => {
+    if (link.start < last) return false
+    last = link.end
+    return true
+  })
 }

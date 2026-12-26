@@ -22,6 +22,19 @@ function fake(over: Partial<ProfileDirectorySources> = {}, kept = new Map<string
   return { sources, asked, actors, kept }
 }
 
+describe('handles on a page of posts', () => {
+  const bridged = `https://bsky.brid.gy/ap/${ADA}`
+  const profiles = async () => new Map([[bridged, { name: 'Ada', handle: '@ada.bsky.social@bsky.brid.gy', avatar: null }]])
+
+  it('are the account server\'s own for authors and reposters, never made from the address', async () => {
+    const post = (authorWebId: string) => ({ source: 'activitypub', authorWebId, authorName: 'Ada', repostGroup: { actors: [{ actorId: bridged, displayName: 'Ada' }] } })
+    const [known, unknown] = await withAuthorProfiles([post(bridged), post(CAROL)] as never[], profiles as never) as unknown as Array<{ authorHandle: string | null, repostGroup: { actors: Array<{ handle: string | null }> } }>
+    expect(known.authorHandle).toBe('@ada.bsky.social@bsky.brid.gy')
+    expect(known.repostGroup.actors[0].handle).toBe('@ada.bsky.social@bsky.brid.gy')
+    expect(unknown.authorHandle).toBeNull()
+  })
+})
+
 describe('profile directory', () => {
   it('reads what Memory lacks on both networks', async () => {
     const { sources, asked, actors } = fake()

@@ -37,11 +37,23 @@ describe('media of Bluesky posts', () => {
     { id: 1, source: 'activitypods', atUri: null, hasMedia: true },
   ] as never[]
 
-  it('goes on the posts that have some, reading only those', async () => {
+  it('goes on the posts that have some, reading only Bluesky posts', async () => {
     const read = mock(async (_uris: string[]) => [{ atUri: 'at://a/1', authorDid, embeds }])
     const found = await attachAtprotoPostMedia(items, read) as Array<{ media?: Array<{ type: string }> }>
-    expect(read.mock.calls).toEqual([[['at://a/1']]])
+    expect(read.mock.calls).toEqual([[['at://a/1', 'at://a/2']]])
     expect(found.map(item => item.media?.map(({ type }) => type))).toEqual([['video'], undefined, undefined])
+  })
+
+  it('brings the link preview and the links in the text, also without media', async () => {
+    const post = { id: 2, source: 'atproto', atUri: 'at://a/2', hasMedia: false, content: 'See #art' }
+    const [found] = await attachAtprotoPostMedia([post] as never[], async () => [{
+      atUri: 'at://a/2', authorDid,
+      embeds: { $type: 'app.bsky.embed.external', external: { uri: 'https://a.example/x', title: 'X', description: '' } },
+      facets: [{ index: { byteStart: 4, byteEnd: 8 }, features: [{ $type: 'app.bsky.richtext.facet#tag', tag: 'art' }] }],
+    }])
+    expect(found).toEqual({
+      ...post, linkCard: { url: 'https://a.example/x', title: 'X' }, textLinks: [{ start: 4, end: 8, type: 'tag', value: 'art' }],
+    } as never)
   })
 
   it('leaves the page as it is when the read fails', async () => {

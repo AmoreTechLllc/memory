@@ -43,7 +43,7 @@ const appView = BlueskyAppViewClient.fromEnv(process.env, console)
 
 function actorHandle(username: string | null, uri: string): string | null {
   const user = username?.trim().replace(/^@/, '')
-  if (!user) return null
+  if (!user || user.startsWith('did:')) return null
   try {
     return `@${user}@${new URL(uri).host}`
   } catch {
@@ -197,7 +197,7 @@ export async function storedProfilesOf(ids: Iterable<string>): Promise<Map<strin
   return stored(wanted.filter(isDid), wanted.filter(isActorUri))
 }
 
-type Shown = { authorWebId: string, authorAvatar: string | null, authorName: string, source: string, repostGroup?: { actors: Array<{ actorId: string, displayName: string, avatar?: string | null }> } }
+type Shown = { authorWebId: string, authorAvatar: string | null, authorName: string, source: string, repostGroup?: { actors: Array<{ actorId: string, displayName: string, avatar?: string | null }> } | null }
 
 /** Posts about to be shown, with the pictures and handles their authors and reposters lack. Never fails a page. */
 export async function withAuthorProfiles<T extends object>(items: T[], profiles: typeof profilesOf = profilesOf): Promise<T[]> {
@@ -220,13 +220,15 @@ export async function withAuthorProfiles<T extends object>(items: T[], profiles:
       ...item,
       authorAvatar: item.authorAvatar ?? author?.avatar ?? null,
       authorName: nameless && name ? name : item.authorName,
+      // An actor's address doesn't always end in its username (Bridgy Fed's ends in a DID), so the handle is sent too.
+      authorHandle: author?.handle ?? null,
       ...(item.repostGroup ? {
         repostGroup: {
           ...item.repostGroup,
           actors: item.repostGroup.actors.map(actor => {
             const found = known.get(actor.actorId)
             const address = !actor.displayName || actor.displayName === actor.actorId || /^(did:|https?:\/\/)/i.test(actor.displayName)
-            return { ...actor, displayName: (address && (found?.name ?? found?.handle)) || actor.displayName, avatar: actor.avatar ?? found?.avatar ?? null }
+            return { ...actor, displayName: (address && (found?.name ?? found?.handle)) || actor.displayName, handle: found?.handle ?? null, avatar: actor.avatar ?? found?.avatar ?? null }
           }),
         },
       } : {}),
