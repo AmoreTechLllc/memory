@@ -113,10 +113,19 @@ integration('a post under a Bluesky post is changed in the account\'s repository
   await editOwnPost(user, uri, { content: 'New #cats', summary: null })
   expect(outbox[0]).toMatchObject({ collection: 'app.bsky.feed.post', rkey: 'edit1', record: { text: 'New #cats', reply, createdAt: '2026-12-26T01:00:00.000Z' } })
   const [row] = await db.select().from(atPosts).where(eq(atPosts.atUri, uri))
-  expect(row).toMatchObject({ content: 'New #cats', cid: 'bafyedited', hashtags: ['#cats'] })
+  expect(row).toMatchObject({ content: 'New #cats', cid: 'bafyedited', hashtags: ['#cats'], contentWarning: null, sensitive: false })
   expect((await postSource(user, uri)).content).toBe('New #cats')
   expect(await refusal(editOwnPost(user, uri, { content: 'a'.repeat(301) }))).toEqual([400, 'reply.atTooLong'])
   expect(await refusal(editOwnPost(user, uri, { content: '' }))).toEqual([400, 'posts.editEmpty'])
+})
+
+integration('a warning and a sensitive mark on a Bluesky post show at once', async () => {
+  const uri = await atPost('edit2', { $type: 'app.bsky.feed.post', text: 'Pic', embed: { $type: 'app.bsky.embed.images', images: [] }, createdAt: '2026-12-26T01:00:00.000Z' })
+  expect(await postSource(user, uri)).toMatchObject({ hasMedia: true, sensitive: false })
+  await editOwnPost(user, uri, { content: 'Pic', summary: 'blood', sensitive: true })
+  const [row] = await db.select().from(atPosts).where(eq(atPosts.atUri, uri))
+  expect(row).toMatchObject({ contentWarning: 'blood', sensitive: true, selfLabels: ['graphic-media'] })
+  expect(await postSource(user, uri)).toMatchObject({ content: 'Pic', summary: 'blood', sensitive: true })
 })
 
 integration('the edit goes to the post that was written, whichever version is named', async () => {

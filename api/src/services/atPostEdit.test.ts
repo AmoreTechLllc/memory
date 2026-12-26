@@ -38,6 +38,16 @@ test('a content warning reads back without its line, and can be changed or taken
   expect(() => editedAtPostRecord(record, { text: 'a'.repeat(301) })).toThrow(AtPostTooLongError)
 })
 
+test('a post is marked sensitive by its own labels, and only when asked', () => {
+  const labels = (...values: string[]) => ({ $type: 'com.atproto.label.defs#selfLabels', values: values.map(val => ({ val })) })
+  const edited = (extra: Record<string, unknown>, sensitive?: boolean | null) => editedAtPostRecord(written('x', extra), { text: 'y', sensitive }).labels
+  expect(edited({ labels: labels('porn', '!no-unauthenticated') })).toEqual(labels('porn', '!no-unauthenticated'))
+  expect(edited({ labels: labels('porn') }, true)).toEqual(labels('porn'))
+  expect(edited({}, true)).toEqual(labels('graphic-media'))
+  expect(edited({ labels: labels('porn', '!no-unauthenticated') }, false)).toEqual(labels('!no-unauthenticated'))
+  expect(edited({ labels: labels('nudity') }, false)).toBeUndefined()
+})
+
 test('a record is read from the account\'s own repository', async () => {
   const asked: string[] = []
   const did = `did:plc:${'a'.repeat(24)}`

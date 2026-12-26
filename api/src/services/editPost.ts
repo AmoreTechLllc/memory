@@ -18,7 +18,7 @@ import ActivityPod from './ActivityPod'
 import { atPostSource, AtPostTooLongError, editedAtPostRecord } from './atPostRecord'
 import { ownRecord } from './AtprotoRepoReader'
 import { parseAtRecordUri, updateAtRecord, type AtRecordUri } from './atprotoRecords'
-import { apObjectHasMedia, contentSafetyFromApObject } from './contentSafety'
+import { apObjectHasMedia, contentSafetyFromApObject, hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { lookUpMentions } from './mentions'
 import { assertEditable, buildPostEditUpdate, PostEditError } from './postEdit'
 import { cleaned, isAt, mentionsOf, podSignInEnded, PublishError } from './publishPost'
@@ -114,7 +114,7 @@ export async function postSource(user: User, uri: string): Promise<PostSource> {
     const { text, contentWarning } = atPostSource(record)
     return {
       uri: own, network: 'atproto', postType: 'note', content: text, formats: [], name: null, summary: contentWarning,
-      sensitive: false, audience: 'public', hasMedia: Boolean(record.embed),
+      sensitive: hasSensitiveSelfLabel(selfLabelsFromAtRecord(record)), audience: 'public', hasMedia: atRecordHasMedia(record),
     }
   }
   try {
@@ -171,7 +171,13 @@ async function editNote(user: User, uri: string, { content, formats, ...edit }: 
   })
 }
 
-async function editAtPost(user: User, uri: string, { content, summary }: PostEdit): Promise<void> {
+/** Pictures or a video, on their own or beside a quote; a link card or a quote alone is no media. */
+function atRecordHasMedia(record: JsonRecord): boolean {
+  const embed = record.embed as { $type?: unknown, media?: { $type?: unknown } } | undefined
+  return [embed?.$type, embed?.media?.$type].some(type => type === 'app.bsky.embed.images' || type === 'app.bsky.embed.video')
+}
+
+async function editAtPost(user: User, uri: string, { content, summary, sensitive }: PostEdit): Promise<void> {
   const place = parseAtRecordUri(uri)!
   const stored = await storedRecord(place)
   const words = content.trim()
@@ -180,10 +186,13 @@ async function editAtPost(user: User, uri: string, { content, summary }: PostEdi
     text: words,
     mentions: mentionsIn(words).length ? (await lookUpMentions(words, user)).found : [],
     contentWarning: summary === undefined ? atPostSource(stored).contentWarning : summary,
+    sensitive,
   })
+  const selfLabels = selfLabelsFromAtRecord(record)
   const { cid } = await updateAtRecord(user, place, record)
   await db.transaction(async (tx) => {
-    await tx.update(atPosts).set({ content: record.text as string, cid, facets: record.facets ?? null, hashtags: mergeHashtags(words) })
+    await tx.update(atPosts).set({ content: record.text as string, cid, facets: record.facets ?? null, hashtags: mergeHashtags(words),
+      contentWarning: atPostSource(record).contentWarning, selfLabels, sensitive: hasSensitiveSelfLabel(selfLabels) })
       .where(and(eq(atPosts.atUri, uri), eq(atPosts.authorDid, place.did)))
     await tx.update(atRecords).set({ record: { ...record, $type: POST }, cid }).where(and(eq(atRecords.atUri, uri), eq(atRecords.authorDid, place.did)))
   })
