@@ -13,7 +13,7 @@ import { publishedNoteHtml, publishedSensitive, type MemoryPostType, type PostAu
 import { mergeHashtags } from '../utils/hashtags'
 import { looksLikeMfm } from '../utils/mfm'
 import { mentionsIn, type TextFormat } from '../utils/noteHtml'
-import { noteSource } from '../utils/noteSource'
+import { keptLinks, noteSource, type NoteSource } from '../utils/noteSource'
 import ActivityPod from './ActivityPod'
 import { atPostSource, AtPostTooLongError, editedAtPostRecord } from './atPostRecord'
 import { ownRecord } from './AtprotoRepoReader'
@@ -91,9 +91,15 @@ function markdownOf(stored: JsonRecord): string | null {
   return (source?.mediaType === 'text/x.misskeymarkdown' || source?.mediaType === 'text/markdown') && typeof source.content === 'string' ? source.content : null
 }
 
-function noteWords(stored: JsonRecord): { content: string, formats: TextFormat[] } {
+const textOf = ({ content, formats }: NoteSource) => ({ content, formats })
+
+/** The warning or teaser as plain text: the Pod can hold it as HTML. */
+const heldSummary = (stored: JsonRecord): string | null =>
+  (typeof stored.summary === 'string' && noteSource(stored.summary).content) || null
+
+function noteWords(stored: JsonRecord): NoteSource {
   const marked = markdownOf(stored)
-  if (marked !== null) return { content: marked, formats: [] }
+  if (marked !== null) return { content: marked, formats: [], links: [] }
   const tags = (Array.isArray(stored.tag) ? stored.tag : [stored.tag]) as Array<JsonRecord | undefined>
   const mentions = new Map(tags.flatMap(tag => tag?.type === 'Mention' && typeof tag.href === 'string' && typeof tag.name === 'string' && /^@[^@]+@[^@]+$/.test(tag.name)
     ? [[tag.href, tag.name] as const] : []))
@@ -128,11 +134,11 @@ export async function postSource(user: User, uri: string): Promise<PostSource> {
     // An article from before the Pod kept its Markdown has it only in Memory's own row.
     const words = postType === 'article' && markdownOf(stored) === null
       ? { content: (await rowOf(user, own))?.content ?? noteWords(stored).content, formats: [] }
-      : noteWords(stored)
+      : textOf(noteWords(stored))
     return {
       uri: own, network: 'activitypods', postType, ...words,
       name: typeof stored.name === 'string' ? stored.name : null,
-      summary: typeof stored.summary === 'string' && stored.summary ? noteSource(stored.summary).content : null,
+      summary: heldSummary(stored),
       sensitive: contentSafetyFromApObject(stored, postType).sensitive,
       audience: audienceOf(user, stored),
       hasMedia: apObjectHasMedia(stored),
@@ -160,17 +166,20 @@ async function editNote(user: User, uri: string, { content, formats, ...edit }: 
   const held = (value: unknown) => (typeof value === 'string' && value ? value : null)
   const name = postType === 'article' ? edit.name === undefined ? row?.name ?? held(stored.name) : edit.name : null
   // A note's summary is its content warning: kept unless the edit changes it (null removes it).
-  const summary = edit.summary === undefined ? row ? row.summary : held(stored.summary) : edit.summary
+  const summary = edit.summary === undefined ? row ? row.summary : heldSummary(stored) : edit.summary
   // A note that keeps or gains a warning is sensitive. Left out, the flag stays, also when the warning goes.
   const asked = edit.sensitive ?? (row ? row.sensitive : contentSafetyFromApObject(stored, postType).sensitive)
   const sensitive = publishedSensitive({ postType, summary, sensitive: asked })
   const hashtags = mergeHashtags(content, edit.hashtags)
   const mentions = postType === 'note' ? await mentionsOf(user, content, audienceOf(user, stored)) : []
 
-  await ActivityPod.publishUpdate(user, buildPostEditUpdate(user, stored, { content, mentions, formats, hashtags, name, summary, sensitive }, postType))
+  // Links that another app set on words stay on them; the composer has no way to show or change them.
+  const links = postType === 'note' ? keptLinks(noteWords(stored), content) : []
+
+  await ActivityPod.publishUpdate(user, buildPostEditUpdate(user, stored, { content, mentions, formats, links, hashtags, name, summary, sensitive }, postType))
 
   // The Pod holds the edit now; what Memory shows of the post follows. The copy that comes back says the same later.
-  const html = postType === 'note' && !looksLikeMfm(content) ? publishedNoteHtml(user, content, { mentions, formats }) : content
+  const html = postType === 'note' && !looksLikeMfm(content) ? publishedNoteHtml(user, content, { mentions, formats, links }) : content
   const shown = { content: html, hashtags, summary, sensitive }
   await db.transaction(async (tx) => {
     if (row) await tx.update(posts).set({ ...shown, name }).where(eq(posts.id, row.id))

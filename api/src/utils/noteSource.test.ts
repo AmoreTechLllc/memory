@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { noteHtml, type TextFormat } from './noteHtml'
-import { noteSource } from './noteSource'
+import { keptLinks, noteSource } from './noteSource'
 
 const mentions = new Map([['@bob@example.org', 'https://example.org/users/bob'], ['@cat.example', 'https://bsky.app/profile/did:plc:cat']])
 const html = (text: string, formats: TextFormat[] = []) => noteHtml(text, { tagHref: tag => `https://pod.example/tags/${tag.slice(1)}`, mentions, formats })
@@ -31,8 +31,19 @@ test('a post from Mastodon: whole addresses and mentions', () => {
   expect(noteSource('<a href="https://example.org/a/very/long">example.org/a/ver...</a>').content).toBe('https://example.org/a/very/long')
 })
 
+test('words that lead somewhere keep doing so after an edit, while they are there', () => {
+  const source = noteSource('<p>See <a href="https://example.org/report?a=1&amp;b=2">the <b>report</b></a> or <a href="javascript:alert(1)">this</a></p>')
+  expect(source).toMatchObject({ content: 'See the report or this', links: [{ start: 4, end: 14, href: 'https://example.org/report?a=1&b=2' }] })
+  const edited = 'Hi. the report? See the report or this'
+  const html = noteHtml(edited, { tagHref: () => '', formats: [{ start: 24, end: 30, style: 'bold' }], links: keptLinks(source, edited) })
+  expect(html).toBe('<p>Hi. the report? See <a href="https://example.org/report?a=1&amp;b=2" rel="nofollow noopener noreferrer" target="_blank">the <strong>report</strong></a> or this</p>')
+  expect(keptLinks(source, 'See it or this')).toEqual([])
+  // An address that has grown around the words is a link of its own.
+  expect(noteHtml('https://a.example/x', { tagHref: () => '', links: [{ start: 8, end: 17, href: 'https://b.example' }] })).toContain('href="https://a.example/x"')
+})
+
 test('text that only looks like markup, and empty markup', () => {
   expect(noteSource('plain text &amp;lt;b&amp;gt; &#39;x&#39; &#x1F600; &bogus;').content).toBe("plain text &lt;b&gt; 'x' 😀 &bogus;")
-  expect(noteSource('<p></p><br><p> </p>')).toEqual({ content: ' ', formats: [] })
+  expect(noteSource('<p></p><br><p> </p>')).toEqual({ content: ' ', formats: [], links: [] })
   expect(noteSource('<ul><li>one</li><li>two</li></ul><p>end</p>').content).toBe('one\ntwo\n\nend')
 })

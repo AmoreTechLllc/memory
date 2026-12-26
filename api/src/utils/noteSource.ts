@@ -2,9 +2,11 @@
  * A note's HTML as text that can be edited again: what `noteHtml` made, turned back into what was typed. Links written
  * by other apps come back whole (Mastodon hides part of a long address), and a mention as `@name@server`.
  */
-import type { TextFormat, TextStyle } from './noteHtml'
+import type { TextFormat, TextLink, TextStyle } from './noteHtml'
+import { placeAfterEdit } from './textMove'
 
-export interface NoteSource { content: string, formats: TextFormat[] }
+/** `links`: words that lead somewhere, as other apps can write them; Memory's own links are the address itself. */
+export interface NoteSource { content: string, formats: TextFormat[], links: TextLink[] }
 
 const STYLE_OF: Record<string, TextStyle> = { strong: 'bold', b: 'bold', em: 'italic', i: 'italic', u: 'underline' }
 const BLOCKS = new Set(['p', 'div', 'blockquote', 'ul', 'ol', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
@@ -25,6 +27,7 @@ function attribute(tag: string, name: string): string {
 export function noteSource(html: string, mentions: ReadonlyMap<string, string> = new Map()): NoteSource {
   let content = ''
   const formats: TextFormat[] = []
+  const links: TextLink[] = []
   const open: Array<{ style: TextStyle, start: number }> = []
   let link: { href: string, start: number, kind: 'mention' | 'tag' | 'url' } | null = null
   /** Line breaks wait for the text that follows them, so none are left at the end. */
@@ -80,7 +83,10 @@ export function noteSource(html: string, mentions: ReadonlyMap<string, string> =
         let whole = shown
         if (kind === 'mention') whole = mentions.get(href) ?? fullMention(shown, href)
         // An address shown cut short, or without its "https://", comes back whole; words that link somewhere stay words.
-        else if (kind === 'url' && /^https?:\/\//i.test(href) && shown !== href && isAddress(shown, href)) whole = href
+        else if (kind === 'url' && /^https?:\/\//i.test(href) && shown !== href) {
+          if (isAddress(shown, href)) whole = href
+          else links.push({ start, end: content.length, href })
+        }
         if (whole !== shown) {
           content = content.slice(0, start) + whole
           for (const entry of open) if (entry.start > start) entry.start = start
@@ -89,7 +95,18 @@ export function noteSource(html: string, mentions: ReadonlyMap<string, string> =
       }
     }
   }
-  return { content, formats: joined(formats) }
+  return { content, formats: joined(formats), links }
+}
+
+/** The links of a note that still have their words in its new text, where those are now. */
+export function keptLinks({ content, links }: NoteSource, edited: string): TextLink[] {
+  let from = 0
+  return links.flatMap(({ start, end, href }) => {
+    const at = placeAfterEdit(content, edited, start, end, from)
+    if (at === null) return []
+    from = at + end - start
+    return [{ start: at, end: from, href }]
+  })
 }
 
 /** "@bob" with the server it links to. "@bob@example.org" and a Bluesky handle ("@bob.example") are whole already. */

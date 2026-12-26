@@ -7,6 +7,7 @@ import { hasSensitiveSelfLabel, selfLabelsFromAtRecord, SENSITIVE_SELF_LABELS } 
 import { normalizeHashtag } from '../utils/hashtags'
 import { textEntities } from '../utils/noteHtml'
 import { graphemeCount } from './atprotoRecords'
+import { placeAfterEdit } from '../utils/textMove'
 import type { MentionedAccount } from './mentions'
 
 export const AT_POST_MAX_GRAPHEMES = 300
@@ -90,15 +91,17 @@ export function editedAtPostRecord(record: AtRecord, { sensitive, ...edit }: Pic
   const { text: words, facets: found = [], activitypodsContentWarning } = atPostRecord({ ...edit, createdAt: new Date(0) }) as
     { text: string, facets?: Facet[], activitypodsContentWarning?: string }
   let facets = [...found]
-  const before = Buffer.from(text(record.text), 'utf8')
-  const after = Buffer.from(words, 'utf8')
+  const old = text(record.text)
+  const before = Buffer.from(old, 'utf8')
   let from = 0
   for (const facet of (Array.isArray(record.facets) ? record.facets as Facet[] : []).toSorted((a, b) => (a?.index?.byteStart ?? 0) - (b?.index?.byteStart ?? 0))) {
     const { byteStart, byteEnd } = facet?.index ?? {}
     if (!Number.isInteger(byteStart) || !Number.isInteger(byteEnd) || byteStart! < 0 || byteEnd! <= byteStart! || byteEnd! > before.length) continue
+    const start = before.subarray(0, byteStart).toString('utf8').length
     const shown = before.subarray(byteStart, byteEnd).toString('utf8')
-    const at = after.indexOf(shown, from)
-    if (at < 0) continue
+    const place = placeAfterEdit(old, words, start, start + shown.length, from)
+    if (place === null) continue
+    const at = bytes(words.slice(0, place))
     const end = at + bytes(shown)
     // The same words lead where they led, also when they look like an address of their own ("https://a.example/lo...").
     // Words that are now part of something longer, such as an address typed further, are what they became.
@@ -106,7 +109,7 @@ export function editedAtPostRecord(record: AtRecord, { sensitive, ...edit }: Pic
     if (over.some(other => other.index.byteStart < at || other.index.byteEnd > end)) continue
     facets = facets.filter(other => !over.includes(other))
     facets.push({ ...facet, index: { ...facet.index, byteStart: at, byteEnd: end } })
-    from = end
+    from = place + shown.length
   }
   const next: AtRecord = { ...record, text: words }
   for (const field of ['facets', 'entities', 'activitypodsContentWarning']) delete next[field]
