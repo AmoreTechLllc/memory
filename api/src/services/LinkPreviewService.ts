@@ -2,13 +2,18 @@ import { sanitizeHttpUrl as sharedSanitizeHttpUrl } from '../utils/urlGuards'
 import { secureFetch } from '../utils/secureFetch'
 import { readPageFacts, type PageFacts } from './pageKind'
 import { MAX_PAGE_AUTHORS, verifyPageAuthors, type PageAuthor, type PageAuthorClaims } from './pageAuthors'
+import { DOCUMENT, PUBLICATION } from './standardSite'
 
 const PREVIEW_CACHE_TTL_MS = 15 * 60 * 1000
 const MAX_CACHED = 2_000
 const MAX_HTML_BYTES = 512_000
 const NETWORK_TIMEOUT_MS = 4500
+/** For a page's whole answer, its body included. */
+const PAGE_TIMEOUT_MS = 9000
 /** How long a preview waits for its page's authors to be confirmed; later ones are there for the next reader. */
 const AUTHORS_WAIT_MS = 4000
+/** The same for a page that says nothing about its author, where one is only found now and then. */
+const UNCLAIMED_WAIT_MS = 1000
 
 /**
  * Re-export the shared sanitizer under the legacy name so existing
@@ -94,22 +99,36 @@ export function readMetaTags(html: string): Map<string, string> {
   return found
 }
 
-/** The accounts the page's own markup names as its authors. Nothing here is confirmed yet. */
-export function readPageAuthorClaims(html: string): PageAuthorClaims {
+/** Blog software whose pages answer with their ActivityPub object at the same address, though not all say so in the page. */
+const ANSWERS_AS_OBJECT = /^(?:writefreely|write\.as|plume|ghost)\b/i
+
+/** The accounts the page's own markup names as its authors, and where else to look. Nothing here is confirmed yet. */
+export function readPageAuthorClaims(html: string, pageUrl: string): PageAuthorClaims {
   const creators: string[] = []
   let document: string | null = null
+  let publication: string | null = null
+  let object: string | null = null
+  let generator: string | null = null
   // Markup in a comment isn't the page's.
   for (const [tag, kind] of html.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<(meta|link)\s(?:"[^"]*"|'[^']*'|[^>"'])*>/gi)) {
     const attributes = attributesOf(tag)
     if (kind.toLowerCase() === 'link') {
-      if (attributes.get('rel')?.toLowerCase().split(/\s+/).includes('site.standard.document')) document ??= sanitizeText(attributes.get('href'))
+      const rels = attributes.get('rel')?.toLowerCase().split(/\s+/) ?? []
+      const href = sanitizeText(attributes.get('href'))
+      if (rels.includes(DOCUMENT)) document ??= href
+      if (rels.includes(PUBLICATION)) publication ??= href
+      if (rels.includes('alternate') && /^application\/(?:activity\+json|ld\+json\s*;.*activitystreams)/i.test(sanitizeText(attributes.get('type')) ?? '')) {
+        object ??= resolveRelativeUrl(href, pageUrl)
+      }
       continue
     }
+    if (attributes.get('name')?.toLowerCase() === 'generator') generator ??= sanitizeText(attributes.get('content'))
     if ((attributes.get('name') ?? attributes.get('property'))?.toLowerCase() !== 'fediverse:creator') continue
     const handle = sanitizeText(attributes.get('content'))?.replace(/^@/, '').toLowerCase()
     if (handle && creators.length < MAX_PAGE_AUTHORS && !creators.includes(handle)) creators.push(handle)
   }
-  return { creators, document }
+  if (!object && generator && ANSWERS_AS_OBJECT.test(generator)) object = pageUrl
+  return { creators, document, publication, object }
 }
 
 function readTitle(html: string): string | null {
@@ -188,6 +207,7 @@ async function fetchYouTubePreview(url: string): Promise<LinkPreviewResult | nul
   try {
     const { response } = await secureFetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, {
       timeoutMs: NETWORK_TIMEOUT_MS,
+      signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
       headers: { Accept: 'application/json' },
     })
     if (!response.ok) {
@@ -218,12 +238,12 @@ async function fetchYouTubePreview(url: string): Promise<LinkPreviewResult | nul
 
 /** The preview with its page's confirmed authors, or as it is when that takes too long. */
 async function withAuthors(url: string, preview: LinkPreviewResult, claims: PageAuthorClaims): Promise<LinkPreviewResult> {
-  if (!claims.creators.length && !claims.document) return keep(url, preview)
+  const claimed = claims.creators.length || claims.document || claims.publication || claims.object
   const confirmed = verifyPageAuthors(claims, preview.url)
     .then(authors => keep(url, authors.length ? { ...preview, authors } : preview))
     .catch(() => keep(url, preview))
   let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<LinkPreviewResult>(resolve => { timer = setTimeout(() => resolve(preview), AUTHORS_WAIT_MS) })
+  const late = new Promise<LinkPreviewResult>(resolve => { timer = setTimeout(() => resolve(preview), claimed ? AUTHORS_WAIT_MS : UNCLAIMED_WAIT_MS) })
   try {
     return await Promise.race([confirmed, late])
   } finally {
@@ -231,13 +251,23 @@ async function withAuthors(url: string, preview: LinkPreviewResult, claims: Page
   }
 }
 
-export async function fetchLinkPreview(inputUrl: string): Promise<LinkPreviewResult> {
+const reading = new Map<string, Promise<LinkPreviewResult>>()
+
+export async function fetchLinkPreview(inputUrl: string, read = readPreview): Promise<LinkPreviewResult> {
   const url = sanitizeHttpUrl(inputUrl)
   const cached = cache.get(url)
   if (cached && cached.expiresAt > Date.now()) {
     return cached.value
   }
+  // Many readers open the same post at once: the page and its authors are looked up once for all of them.
+  const already = reading.get(url)
+  if (already) return already
+  const request = read(url).finally(() => { reading.delete(url) })
+  reading.set(url, request)
+  return request
+}
 
+async function readPreview(url: string): Promise<LinkPreviewResult> {
   const video = await fetchYouTubePreview(url)
   if (video) return keep(url, video)
 
@@ -247,6 +277,7 @@ export async function fetchLinkPreview(inputUrl: string): Promise<LinkPreviewRes
   const { response, finalUrl } = await secureFetch(url, {
     method: 'GET',
     timeoutMs: NETWORK_TIMEOUT_MS,
+    signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
     headers: {
       Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
       'User-Agent': 'MemoryLinkPreviewBot/1.0 (+https://memory.local)'
@@ -287,7 +318,7 @@ export async function fetchLinkPreview(inputUrl: string): Promise<LinkPreviewRes
       facts: readPageFacts(html, finalUrl, meta),
     }
 
-    return await withAuthors(url, preview, readPageAuthorClaims(html))
+    return await withAuthors(url, preview, readPageAuthorClaims(html, finalUrl))
   } finally {
     // Drain any remaining body so the connection is released.
     try { await response.body?.cancel() } catch { /* ignore */ }

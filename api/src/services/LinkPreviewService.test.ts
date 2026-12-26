@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { readMetaTags, sanitizeHttpUrl } from './LinkPreviewService'
+import { fetchLinkPreview, readMetaTags, sanitizeHttpUrl } from './LinkPreviewService'
 
 describe('sanitizeHttpUrl', () => {
   test('accepts ordinary http(s) URLs', () => {
@@ -83,5 +83,21 @@ describe('readMetaTags', () => {
   test('decodes entities once, and keeps the first of two', () => {
     const tags = readMetaTags('<meta property="og:title" content="Caf&#xe9; &amp;amp; &#8217;s"><meta property="og:title" content="Second">')
     expect(tags.get('og:title')).toBe('Café &amp; ’s')
+  })
+})
+
+describe('fetchLinkPreview', () => {
+  test('reads a page once for readers who ask at the same time, and again after a failure', async () => {
+    let reads = 0
+    const read = async (url: string) => {
+      reads += 1
+      await Bun.sleep(5)
+      if (reads === 1) throw new Error('upstream returned status 503')
+      return { url, title: 'T', domain: 'a.example' }
+    }
+    const both = await Promise.allSettled([fetchLinkPreview('https://a.example/x', read), fetchLinkPreview('https://a.example/x', read)])
+    expect(both.map(({ status }) => status)).toEqual(['rejected', 'rejected'])
+    expect(reads).toBe(1)
+    expect((await fetchLinkPreview('https://a.example/x', read)).title).toBe('T')
   })
 })

@@ -55,7 +55,8 @@ const linkPreviewPlugin = new Elysia({ name: 'link-preview' })
         502: t.String(),
       },
       detail: { description: 'Fetches Open Graph metadata for a URL to power link previews. `authors` are the accounts the page names '
-          + '(fediverse:creator, site.standard.document) that confirm it from their side, with the reader\'s follow of each' },
+          + '(fediverse:creator, site.standard.document, its ActivityPub article or its site\'s Standard.site publication) and that '
+          + 'confirm it from their side, with the reader\'s follow of each' },
       ...signedIn,
     },
   )

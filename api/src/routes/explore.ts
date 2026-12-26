@@ -5,7 +5,7 @@ import { onboardingPreferences } from '../db/schema'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { tagsForInterests } from '../interests'
-import { CATEGORIES, MAX_POPULAR, MAX_TRENDS, maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, trending, type Viewer } from '../services/Explore'
+import { CATEGORIES, MAX_LINKS, MAX_POPULAR, MAX_TRENDS, maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, trending, trendingLinks, type Viewer } from '../services/Explore'
 import { highlightsFor, MAX_HIGHLIGHTS } from '../services/Highlights'
 import { MarkedAccounts } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
@@ -152,6 +152,21 @@ const explorePlugin = new Elysia({ name: 'explore' })
         + 'source, { platform, publishedAt, account: { id, handle } | null }, and item is null when no post shares them. '
         + 'item is a post that shares it, as in GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied (word filters of episodes without a post are the app\'s to apply); nothing that needs a warning is listed. '
         + 'A video a post carries has no url, title or site of its own. audio is an episode\'s sound file, when its page gives one. Renewed every 5 minutes. Errors: 503 TRY_AGAIN.',
+    },
+  })
+  .get('/explore/links', async ({ query, headers, set }: any) => {
+    try {
+      return { data: await trendingLinks(query.limit ?? 10, query.category, readerLanguages(headers['accept-language'])) }
+    } catch (error) {
+      return unavailable(set, headers, error, 'trending links')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_LINKS })), category: categoryQuery }),
+    detail: {
+      description: 'Web pages many people on the fediverse shared in the last day, best first, those in the languages of Accept-Language '
+        + 'before others: { data: [{ url, title, description, image, people, category }] }. people is the largest count of one server, not a sum. '
+        + 'GET /link-preview says who made a page. Errors: 503 TRY_AGAIN.',
     },
   })
   .get('/explore/suggested', async ({ user, headers, set }: any) => {

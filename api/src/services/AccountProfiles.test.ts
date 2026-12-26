@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'bun:test'
 import User from '../decorater/User'
-import { accountRelationships, AccountNotFound, accountProfile, follow, FollowBlocked, FollowSelf, forgetProfiles, NoAtprotoIdentity, plainText, publicProfile, unfollow, type ProfileSources } from './AccountProfiles'
+import { ACTOR_ACCEPT, accountRelationships, AccountNotFound, accountProfile, follow, FollowBlocked, FollowSelf, forgetProfiles, NoAtprotoIdentity, plainText, publicProfile, SOURCES, unfollow, type ProfileSources } from './AccountProfiles'
 
 const BOB = 'https://remote.example/users/bob'
 const DID = 'did:plc:abcdefghijklmnopqrstuvwx'
@@ -232,4 +232,28 @@ it('someone on both networks is followed by either address, and a slow server ho
   forgetProfiles()
   const slow = { fetchJson: () => new Promise<null>(() => {}), blueskyProfile: () => new Promise<null>(() => {}) }
   expect((await by([DID], slow, 20)).map(({ following }) => following)).toEqual([false, true])
+})
+
+describe('reading an actor from its server', () => {
+  // Addresses of public hosts by number: no name has to be resolved, and `fetch` never leaves this test.
+  const ACTOR = 'https://8.8.8.8/users/ana'
+  const answers = (target: string) => (async (url: any) => String(url) === ACTOR
+    ? new Response(null, { status: 302, headers: { location: target } })
+    : Response.json({ id: ACTOR, preferredUsername: 'ana' }, { headers: { 'content-type': 'application/activity+json' } })) as unknown as typeof fetch
+  const sidecar = ['FEDIFY_SIDECAR_URL', 'ACTIVITYPODS_SIDECAR_URL', 'GOOGLE_SAFE_BROWSING_API_KEY'] as const
+
+  it('takes no other server\'s word for it after a redirect', async () => {
+    const real = globalThis.fetch
+    const env = sidecar.map(name => [name, process.env[name]] as const)
+    for (const name of sidecar) delete process.env[name]
+    try {
+      globalThis.fetch = answers('https://1.1.1.1/fake')
+      expect(await SOURCES.fetchJson(ACTOR, ACTOR_ACCEPT)).toBeNull()
+      globalThis.fetch = answers('https://8.8.8.8/@ana.json')
+      expect((await SOURCES.fetchJson(ACTOR, ACTOR_ACCEPT))?.id).toBe(ACTOR)
+    } finally {
+      globalThis.fetch = real
+      for (const [name, value] of env) if (value !== undefined) process.env[name] = value
+    }
+  })
 })

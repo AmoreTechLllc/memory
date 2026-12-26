@@ -73,9 +73,18 @@ async function fetchJsonCapped(url: string, accept: string): Promise<Json | null
     // Redirects are allowed (a WebFinger on example.com often answers from social.example.com): each caller checks
     // the document is the one it asked for, by its id (an actor, a DID document) or by reading it again (WebFinger).
     // ActivityPub documents are read signed; WebFinger and DID documents are open to everyone.
-    const read = accept.includes('activity+json') ? signedFetch : secureFetch
-    const { response } = await read(url, { headers: { Accept: accept }, timeoutMs: FETCH_TIMEOUT_MS })
-    if (!response.ok) return null
+    const activityPub = accept.includes('activity+json')
+    const { response, finalUrl } = await (activityPub ? signedFetch : secureFetch)(url, {
+      headers: { Accept: accept }, timeoutMs: FETCH_TIMEOUT_MS,
+      // The time limit above ends with the headers; this one covers the body too.
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS * 2),
+    })
+    // A server speaks for its own addresses only. One that redirects anywhere it is told to would otherwise let
+    // another site answer for its accounts. The sidecar has the same rule; this is for reads without it.
+    if (!response.ok || (activityPub && new URL(finalUrl).origin !== new URL(url).origin)) {
+      await response.body?.cancel().catch(() => undefined)
+      return null
+    }
     return await readJsonBodyCapped(response, MAX_DOC_BYTES)
   } catch {
     return null
