@@ -133,6 +133,13 @@ integration('a post under a Bluesky post is changed in the account\'s repository
   expect(await refusal(editOwnPost(user, uri, { content: '' }))).toEqual([400, 'posts.editEmpty'])
 })
 
+integration('hashtags kept beside a Bluesky post\'s text still count after an edit', async () => {
+  const uri = await atPost('edit3', { $type: 'app.bsky.feed.post', text: 'Low tide', tags: ['Kent'], createdAt: '2026-12-26T01:00:00.000Z' })
+  await editOwnPost(user, uri, { content: 'Low tide #sea' })
+  const [row] = await db.select().from(atPosts).where(eq(atPosts.atUri, uri))
+  expect(row.hashtags?.toSorted()).toEqual(['#kent', '#sea'])
+})
+
 integration('a warning and a sensitive mark on a Bluesky post show at once', async () => {
   const uri = await atPost('edit2', { $type: 'app.bsky.feed.post', text: 'Pic', embed: { $type: 'app.bsky.embed.images', images: [] }, createdAt: '2026-12-26T01:00:00.000Z' })
   expect(await postSource(user, uri)).toMatchObject({ hasMedia: true, sensitive: false })

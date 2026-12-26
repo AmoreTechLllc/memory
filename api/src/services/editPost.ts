@@ -15,6 +15,7 @@ import { looksLikeMfm } from '../utils/mfm'
 import { mentionsIn, type TextFormat } from '../utils/noteHtml'
 import { keptLinks, noteSource, type NoteSource } from '../utils/noteSource'
 import ActivityPod from './ActivityPod'
+import { hashtagsOfRecord } from './AtBridgeIngestionService'
 import { atPostSource, AtPostTooLongError, editedAtPostRecord } from './atPostRecord'
 import { ownRecord } from './AtprotoRepoReader'
 import { parseAtRecordUri, updateAtRecord, type AtRecordUri } from './atprotoRecords'
@@ -208,7 +209,7 @@ async function editAtPost(user: User, uri: string, { content, summary, sensitive
   const selfLabels = selfLabelsFromAtRecord(record)
   const { cid } = await updateAtRecord(user, place, record)
   await db.transaction(async (tx) => {
-    await tx.update(atPosts).set({ content: record.text as string, cid, facets: record.facets ?? null, hashtags: mergeHashtags(words),
+    await tx.update(atPosts).set({ content: record.text as string, cid, facets: record.facets ?? null, hashtags: hashtagsOfRecord(record),
       contentWarning: atPostSource(record).contentWarning, selfLabels, sensitive: hasSensitiveSelfLabel(selfLabels) })
       .where(and(eq(atPosts.atUri, uri), eq(atPosts.authorDid, place.did)))
     await tx.update(atRecords).set({ record: { ...record, $type: POST }, cid }).where(and(eq(atRecords.atUri, uri), eq(atRecords.authorDid, place.did)))
