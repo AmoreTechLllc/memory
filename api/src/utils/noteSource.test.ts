@@ -38,6 +38,7 @@ test('words that lead somewhere keep doing so after an edit, while they are ther
   const html = noteHtml(edited, { tagHref: () => '', formats: [{ start: 24, end: 30, style: 'bold' }], links: keptLinks(source, edited) })
   expect(html).toBe('<p>Hi. the report? See <a href="https://example.org/report?a=1&amp;b=2" rel="nofollow noopener noreferrer" target="_blank">the <strong>report</strong></a> or this</p>')
   expect(keptLinks(source, 'See it or this')).toEqual([])
+  expect(noteSource('<a href="https://github.com/a/b">GitHub</a>')).toMatchObject({ content: 'GitHub', links: [{ start: 0, end: 6, href: 'https://github.com/a/b' }] })
   // An address that has grown around the words is a link of its own.
   expect(noteHtml('https://a.example/x', { tagHref: () => '', links: [{ start: 8, end: 17, href: 'https://b.example' }] })).toContain('href="https://a.example/x"')
 })

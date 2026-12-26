@@ -119,11 +119,11 @@ function fullMention(shown: string, href: string): string {
   }
 }
 
-/** Whether a link's words are its own address, whole or cut short. */
+/** Whether a link's words are its own address, whole or cut short; "github" on a link to github.com is only a word. */
 function isAddress(shown: string, href: string): boolean {
   const bare = (value: string) => value.trim().replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/(…|\.\.\.)$/, '').replace(/\/$/, '').toLowerCase()
   const text = bare(shown)
-  return text.length > 3 && bare(href).startsWith(text)
+  return text.length > 3 && /[./]/.test(text) && bare(href).startsWith(text)
 }
 
 /** Neighbouring runs of one style as one, in the order they come in the text. */
