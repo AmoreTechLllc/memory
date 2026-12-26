@@ -7,29 +7,50 @@ const BEN = 'https://social.example/users/ben'
 const DID = 'did:plc:abcdefghijklmnopqrstuvwx'
 const PLC = `https://plc.directory/${DID}`
 const DOC = `at://${DID}/site.standard.document/3k`
+const PUB = `at://${DID}/site.standard.publication/self`
 const PAGE = 'https://news.example.com/tides'
 
 const finger = (user: string) => `https://social.example/.well-known/webfinger?resource=${encodeURIComponent(`acct:${user}@social.example`)}`
 const self = (href: string) => ({ links: [{ rel: 'self', type: 'application/activity+json', href }] })
 const person = (id: string, user: string, extra: object = {}) => ({ id, type: 'Person', preferredUsername: user, name: user.toUpperCase(), attributionDomains: ['example.com'], ...extra })
 
-function sources(docs: Record<string, any>, records: Record<string, any> = {}, handle: string | null = 'ana.example'): PageAuthorSources {
+function sources(docs: Record<string, any>, records: Record<string, any> = {}, handle: string | null = 'ana.example',
+  site: { publication?: string, articles?: string[] } = {}): PageAuthorSources {
   return {
     fetchJson: async url => docs[url] ?? null,
     blueskyProfile: async did => handle ? { did, handle, displayName: 'Ana B' } : null,
     record: async (did, collection, rkey) => records[`at://${did}/${collection}/${rkey}`] ?? null,
+    async *documents(did) {
+      const prefix = `at://${did}/site.standard.document/`
+      // One a part, so that later parts are looked through too.
+      for (const [uri, value] of Object.entries(records)) if (uri.startsWith(prefix)) yield [{ rkey: uri.slice(prefix.length), value }]
+    },
+    sitePublication: async () => site.publication ?? null,
+    knownArticles: async () => site.articles ?? [],
   }
 }
 const fedi = (extra: object = {}) => ({ [finger('ana')]: self(ANA), [ANA]: person(ANA, 'ana', extra), [finger('ben')]: self(BEN), [BEN]: person(BEN, 'ben') })
-const claims = (creators: string[], document: string | null = null) => ({ creators, document })
+const claims = (creators: string[], document: string | null = null, more: { publication?: string, object?: string } = {}) =>
+  ({ creators, document, publication: null, object: null, ...more })
 
 describe('readPageAuthorClaims', () => {
   it('reads every creator once, at most three, and the document link', () => {
     expect(readPageAuthorClaims(`<meta name="fediverse:creator" content="@Ana@social.example"><META content='ana@social.example' property='fediverse:creator'/>
       <meta name="fediverse:creator" content="b@x.example"><meta name="fediverse:creator" content="c@x.example"><meta name="fediverse:creator" content="d@x.example">
-      <link rel="alternate site.standard.document" href="${DOC}"><!-- <meta name="fediverse:creator" content="z@x.example"> -->`))
-      .toEqual({ creators: ['ana@social.example', 'b@x.example', 'c@x.example'], document: DOC })
-    expect(readPageAuthorClaims('<meta name="author" content="Ana">')).toEqual({ creators: [], document: null })
+      <link rel="alternate site.standard.document" href="${DOC}"><!-- <meta name="fediverse:creator" content="z@x.example"> -->`, PAGE))
+      .toEqual(claims(['ana@social.example', 'b@x.example', 'c@x.example'], DOC))
+    expect(readPageAuthorClaims('<meta name="author" content="Ana">', PAGE)).toEqual(claims([]))
+  })
+
+  it('reads the page\'s own ActivityPub object and publication', () => {
+    expect(readPageAuthorClaims(`<link rel="alternate" type="application/rss+xml" href="/feed"><link rel="site.standard.publication" href="${PUB}">
+      <link rel="alternate" type="application/activity+json" href="/objects/1">`, PAGE))
+      .toEqual(claims([], null, { publication: PUB, object: 'https://news.example.com/objects/1' }))
+  })
+
+  it('takes the page\'s address for the object on blogs known to answer with it', () => {
+    expect(readPageAuthorClaims('<meta name="generator" content="WriteFreely">', PAGE).object).toBe(PAGE)
+    expect(readPageAuthorClaims('<meta name="generator" content="Hugo 0.140">', PAGE).object).toBeNull()
   })
 })
 
@@ -59,10 +80,9 @@ describe('ATmosphere authors', () => {
   })
 
   it('are given through their publication\'s address', async () => {
-    const pub = `at://${DID}/site.standard.publication/self`
-    expect(await at({ site: pub, path: '/tides' }, { [pub]: { url: 'https://news.example.com' } })).toHaveLength(1)
-    expect(await at({ site: pub, path: '/tides' }, { [pub]: { url: 'https://elsewhere.example' } })).toEqual([])
-    expect(await at({ site: pub, path: '/tides' })).toEqual([])
+    expect(await at({ site: PUB, path: '/tides' }, { [PUB]: { url: 'https://news.example.com' } })).toHaveLength(1)
+    expect(await at({ site: PUB, path: '/tides' }, { [PUB]: { url: 'https://elsewhere.example' } })).toEqual([])
+    expect(await at({ site: PUB, path: '/tides' })).toEqual([])
   })
 
   it('are left out when the record names another page or site, or is of another kind', async () => {
@@ -71,6 +91,65 @@ describe('ATmosphere authors', () => {
     expect(await at({ site: 'https://news.example.com', path: '/?p=1' }, {}, 'https://news.example.com/?p=2')).toEqual([])
     expect(await at({ path: '/tides' })).toEqual([])
     expect(await verifyPageAuthors(claims([], `at://${DID}/app.bsky.feed.post/3k`), PAGE, sources({}, {}))).toEqual([])
+  })
+})
+
+describe('ActivityPub articles', () => {
+  const WRITER = 'https://news.example.com/authors/ana'
+  const ARTICLE = 'https://news.example.com/objects/1'
+  const article = (extra: object = {}) => ({ id: ARTICLE, type: 'Article', url: PAGE, attributedTo: WRITER, ...extra })
+  const writer = (id = WRITER, extra: object = {}) => ({ [id]: person(id, 'ana', { attributionDomains: undefined, ...extra }) })
+  const at = (docs: object, object: string | undefined = ARTICLE, articles: string[] = []) =>
+    verifyPageAuthors(claims([], null, object ? { object } : {}), PAGE, sources(docs, {}, null, { articles }))
+
+  it('give their author when the article names the page', async () => {
+    expect(await at({ [ARTICLE]: article(), ...writer() })).toMatchObject([{ uri: WRITER, name: 'ANA' }])
+    expect(await at({ [ARTICLE]: article({ url: [{ type: 'Link', href: `${PAGE}/` }], attributedTo: [{ id: WRITER, type: 'Person' }] }), ...writer() })).toHaveLength(1)
+  })
+
+  it('are read again at their id when the page\'s address answers with them', async () => {
+    expect(await at({ [PAGE]: article(), [ARTICLE]: article(), ...writer() }, PAGE)).toHaveLength(1)
+    expect(await at({ [PAGE]: article(), ...writer() }, PAGE)).toEqual([])
+  })
+
+  it('give no author when the article is of another page', async () => {
+    expect(await at({ [ARTICLE]: article({ url: 'https://news.example.com/other' }), ...writer() })).toEqual([])
+  })
+
+  it('can\'t name an account of another server unless it lists the site', async () => {
+    expect(await at({ [ARTICLE]: article({ attributedTo: ANA }), ...writer(ANA) })).toEqual([])
+    expect(await at({ [ARTICLE]: article({ attributedTo: ANA }), ...writer(ANA, { attributionDomains: ['example.com'] }) })).toHaveLength(1)
+  })
+
+  it('that only Memory knows must be from the page\'s own site', async () => {
+    expect(await at({ [ARTICLE]: article(), ...writer() }, '', [ARTICLE])).toHaveLength(1)
+    const far = 'https://social.example/objects/1'
+    const copy = article({ id: far, attributedTo: ANA })
+    expect(await at({ [far]: copy, ...writer(ANA) }, '', [far])).toEqual([])
+    expect(await at({ [far]: copy, ...writer(ANA) }, far)).toHaveLength(1)
+  })
+
+  it('give way to the tag, which says who wrote a blog\'s article', async () => {
+    const found = await verifyPageAuthors(claims(['ben@social.example'], null, { object: ARTICLE }), PAGE, sources({ [ARTICLE]: article(), ...writer(), ...fedi() }))
+    expect(found.map(({ uri }) => uri)).toEqual([BEN])
+  })
+})
+
+describe('Standard.site articles whose page doesn\'t link them', () => {
+  const records = (url = 'https://news.example.com', path = '/tides') => ({
+    [PUB]: { url },
+    [`at://${DID}/site.standard.document/a`]: { site: PUB, path: '/other' },
+    [`at://${DID}/site.standard.document/b`]: { site: PUB, path },
+  })
+
+  it('are found in the publication the page or its site names', async () => {
+    expect(await verifyPageAuthors(claims([], null, { publication: PUB }), PAGE, sources({}, records()))).toMatchObject([{ did: DID }])
+    expect(await verifyPageAuthors(claims([]), PAGE, sources({}, records(), 'ana.example', { publication: PUB }))).toMatchObject([{ did: DID }])
+  })
+
+  it('are not guessed for another page, or by a publication of another site', async () => {
+    expect(await verifyPageAuthors(claims([], null, { publication: PUB }), PAGE, sources({}, records(undefined, '/new')))).toEqual([])
+    expect(await verifyPageAuthors(claims([], null, { publication: PUB }), PAGE, sources({}, records('https://elsewhere.example')))).toEqual([])
   })
 })
 

@@ -6,10 +6,19 @@
  *  - ATmosphere: `<link rel="site.standard.document" href="at://did/site.standard.document/rkey">`, the page's record
  *    in its author's own repository (standard.site).
  *
+ * An article often says it itself, without such a tag:
+ *  - ActivityPub: the page's own object (`<link rel="alternate" type="application/activity+json">`, the page's address
+ *    on blogs that answer with it, or the article as Memory has it) names its author in `attributedTo`;
+ *  - Standard.site: the site's publication (`<link rel="site.standard.publication">`, or the site's
+ *    `/.well-known/site.standard.publication`) has a document with this page's path.
+ *
  * Anyone can write someone else's name in a page, so an account is only given when it says the same from its side:
- * its actor lists the page's site in `attributionDomains`, or its record names this very page. A claim that isn't
- * confirmed gives nothing, not even the name in it.
+ * its actor lists the page's site in `attributionDomains`, or its record or article names this very page. A claim that
+ * isn't confirmed gives nothing, not even the name in it.
  */
+import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { db } from '../db/client'
+import { apRemotePosts } from '../db/atBridgeSchema'
 import type User from '../decorater/User'
 import { actorImageUrl } from '../utils/actorImages'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
@@ -22,12 +31,18 @@ import {
 } from './AccountProfiles'
 import { parseAtRecordUri } from './atprotoRecords'
 import { resolvePds } from './AtprotoRepoReader'
+import { DOCUMENT, isPageOf, isRecordOf, PUBLICATION, publicationRef } from './standardSite'
 
 export const MAX_PAGE_AUTHORS = 3
-const DOCUMENT = 'site.standard.document'
-const PUBLICATION = 'site.standard.publication'
 /** A document record can hold the article's whole text. */
 const MAX_RECORD_BYTES = 1_000_000
+/** A publication's newest documents are looked through for a page that doesn't name its own. */
+const DOCUMENTS_PER_PAGE = 50
+const MAX_DOCUMENT_PAGES = 4
+const MAX_DOCUMENTS_BYTES = 8_000_000
+const PUBLICATION_TTL_MS = 6 * 60 * 60 * 1000
+const MAX_KEPT_SITES = 5_000
+const WELL_KNOWN_TIMEOUT_MS = 2_500
 
 type Json = Record<string, unknown>
 
@@ -35,6 +50,10 @@ type Json = Record<string, unknown>
 export interface PageAuthorClaims {
   creators: string[]
   document: string | null
+  /** The page's publication (standard.site), by its at:// address. */
+  publication: string | null
+  /** The page's own ActivityPub object. */
+  object: string | null
 }
 
 interface AuthorAccount {
@@ -68,26 +87,84 @@ export interface PageAuthorView {
 export interface PageAuthorSources extends ProfileSources {
   /** A record's value, read from its account's own repository. */
   record(did: string, collection: string, rkey: string): Promise<Json | null>
+  /** An account's documents, newest first, a part at a time. */
+  documents(did: string): AsyncIterable<{ rkey: string, value: Json }[]>
+  /** The at:// address of the publication a site names as its own. */
+  sitePublication(origin: string): Promise<string | null>
+  /** Articles Memory has that give this page as their web address, by id. */
+  knownArticles(page: URL): Promise<string[]>
+}
+
+const isJson = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
+
+async function repoJson(did: string, method: string, params: Record<string, string>, maxBytes: number): Promise<Json | null> {
+  const pds = await resolvePds(did)
+  const { response } = await secureFetch(`${pds}/xrpc/${method}?${new URLSearchParams({ repo: did, ...params })}`, {
+    headers: { Accept: 'application/json' }, timeoutMs: 5_000,
+  })
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined)
+    return null
+  }
+  return readJsonBodyCapped(response, maxBytes)
+}
+
+const publications = new Map<string, { at: number, uri: string | null }>()
+
+async function readSitePublication(origin: string): Promise<string | null> {
+  const kept = publications.get(origin)
+  if (kept && Date.now() - kept.at < PUBLICATION_TTL_MS) return kept.uri
+  let uri: string | null = null
+  try {
+    const { response } = await secureFetch(`${origin}/.well-known/${PUBLICATION}`, {
+      headers: { Accept: 'text/plain' }, timeoutMs: WELL_KNOWN_TIMEOUT_MS,
+    })
+    // Many sites answer any address with a page: only a short text is read.
+    const short = response.ok && !/html/i.test(response.headers.get('content-type') ?? '') && Number(response.headers.get('content-length') ?? 0) <= 4_096
+    if (short) {
+      const first = await response.body?.getReader().read()
+      const text = first?.value ? new TextDecoder().decode(first.value.subarray(0, 4_096)).trim() : ''
+      uri = publicationRef(text) ? text : null
+    } else await response.body?.cancel().catch(() => undefined)
+  } catch { /* no answer: asked again later, like a site without one */ }
+  publications.delete(origin)
+  if (publications.size >= MAX_KEPT_SITES) publications.delete(publications.keys().next().value as string)
+  publications.set(origin, { at: Date.now(), uri })
+  return uri
 }
 
 export const PAGE_AUTHOR_SOURCES: PageAuthorSources = {
   ...SOURCES,
   record: async (did, collection, rkey) => {
     try {
-      const pds = await resolvePds(did)
-      const { response } = await secureFetch(
-        `${pds}/xrpc/com.atproto.repo.getRecord?${new URLSearchParams({ repo: did, collection, rkey })}`,
-        { headers: { Accept: 'application/json' }, timeoutMs: 5_000 },
-      )
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined)
-        return null
-      }
-      const value = (await readJsonBodyCapped(response, MAX_RECORD_BYTES))?.value
-      return value && typeof value === 'object' && !Array.isArray(value) ? value as Json : null
+      const value = (await repoJson(did, 'com.atproto.repo.getRecord', { collection, rkey }, MAX_RECORD_BYTES))?.value
+      return isJson(value) ? value : null
     } catch {
       return null
     }
+  },
+  async *documents(did) {
+    const prefix = `at://${did}/${DOCUMENT}/`
+    let cursor: string | null = null
+    for (let part = 0; part < MAX_DOCUMENT_PAGES; part += 1) {
+      const listed: Json | null = await repoJson(did, 'com.atproto.repo.listRecords', {
+        collection: DOCUMENT, limit: String(DOCUMENTS_PER_PAGE), ...(cursor ? { cursor } : {}),
+      }, MAX_DOCUMENTS_BYTES).catch(() => null)
+      const records = Array.isArray(listed?.records) ? listed.records.filter(isJson) : []
+      yield records.flatMap(({ uri, value }) =>
+        typeof uri === 'string' && uri.startsWith(prefix) && isJson(value) ? [{ rkey: uri.slice(prefix.length), value }] : [])
+      cursor = str(listed?.cursor)
+      if (!cursor || !records.length) return
+    }
+  },
+  sitePublication: readSitePublication,
+  knownArticles: async page => {
+    const bare = `${page.origin}${page.pathname.replace(/\/+$/, '')}`
+    const rows = await db.select({ id: apRemotePosts.objectUri }).from(apRemotePosts).where(and(
+      inArray(apRemotePosts.canonicalUrl, [...new Set([page.href, bare, `${bare}/`])]),
+      eq(apRemotePosts.postType, 'article'), eq(apRemotePosts.isPublic, true), isNull(apRemotePosts.deletedAt),
+    )).limit(3)
+    return rows.map(({ id }) => id)
   },
 }
 
@@ -113,29 +190,82 @@ function fromActor(uri: string, actor: Json, did: string | null): AuthorAccount 
   }
 }
 
-const trimmedPath = (path: string) => path.replace(/\/+$/, '')
+const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value])
+/** Addresses in an ActivityPub value: a string, a link, an object with an id, or a list of these. */
+const addressesOf = (value: unknown): string[] =>
+  listOf(value).flatMap(item => str(item) ?? (isJson(item) ? str(item.href) ?? str(item.id) : null) ?? [])
 
-/** Whether a document record is this page's: its site is the page's, and so is its path when it has one. */
-function isRecordOf(page: URL, site: string, path: string | null): boolean {
-  let base: URL
+const samePage = (address: string, page: URL): boolean => {
   try {
-    base = new URL(site)
+    const url = new URL(address)
+    // One site can answer with and without a closing slash, but a page's query may tell it from another.
+    return url.host === page.host && url.pathname.replace(/\/+$/, '') === page.pathname.replace(/\/+$/, '') && (!url.search || url.search === page.search)
   } catch {
     return false
   }
-  if ((base.protocol !== 'https:' && base.protocol !== 'http:') || base.host !== page.host) return false
-  const root = trimmedPath(base.pathname)
-  const here = trimmedPath(page.pathname)
-  if (!path) return here === root || here.startsWith(`${root}/`)
-  let named: URL
-  try {
-    named = new URL(`${base.origin}${root}/${path.replace(/^\/+/, '')}`)
-  } catch {
-    return false
+}
+
+/** An ActivityPub object as its own server gives it: an address that isn't its id is followed to the id once. */
+async function objectAt(address: string, sources: PageAuthorSources): Promise<Json | null> {
+  if (!isPublicHttpUrl(address)) return null
+  const found = await sources.fetchJson(address, ACTOR_ACCEPT)
+  const id = str(found?.id)
+  if (!found || !id || id === address) return id ? found : null
+  if (!isPublicHttpUrl(id)) return null
+  const own = await sources.fetchJson(id, ACTOR_ACCEPT)
+  return str(own?.id) === id ? own : null
+}
+
+/**
+ * The authors an ActivityPub article gives itself. The article must give this page as its own address. Its server
+ * speaks for the accounts it has, and its page's site for itself; an account elsewhere must list the site.
+ */
+async function articleAuthors(address: string, named: boolean, page: URL, sources: PageAuthorSources): Promise<PageAuthor[]> {
+  const object = await objectAt(address, sources)
+  const id = str(object?.id)
+  if (!object || !id || ![id, ...addressesOf(object.url)].some(url => samePage(url, page))) return []
+  const host = new URL(id).host
+  const found = await Promise.all(addressesOf(object.attributedTo).slice(0, MAX_PAGE_AUTHORS).map(async (uri): Promise<PageAuthor | null> => {
+    if (!isPublicHttpUrl(uri)) return null
+    const actor = await sources.fetchJson(uri, ACTOR_ACCEPT)
+    if (!actor || str(actor.id) !== uri) return null
+    // `named`: the page itself says which object is its own. Otherwise the article must be from the page's site.
+    const vouched = new URL(uri).host === host && (named || host === page.host)
+    if (!vouched && !coversSite(actor, page.hostname)) return null
+    return fromActor(uri, actor, await linkedDid(actor, uri, sources))
+  }).map(author => author.catch(() => null)))
+  return found.filter((author): author is PageAuthor => author !== null)
+}
+
+async function ownArticle(claims: PageAuthorClaims, page: URL, sources: PageAuthorSources): Promise<PageAuthor[]> {
+  if (claims.object) {
+    const authors = await articleAuthors(claims.object, true, page, sources).catch(() => [])
+    if (authors.length) return authors
   }
-  // Pages told apart only by their query (`/?p=12`) name it in the path; on any other page it is a tracking tag.
-  if (named.search && named.search !== page.search) return false
-  return trimmedPath(named.pathname) === here
+  for (const id of await sources.knownArticles(page).catch(() => [])) {
+    if (id === claims.object) continue
+    const authors = await articleAuthors(id, false, page, sources).catch(() => [])
+    if (authors.length) return authors
+  }
+  return []
+}
+
+/** The document of a page that doesn't name one, found in the site's publication by its path. */
+async function documentOf(claims: PageAuthorClaims, page: URL, sources: PageAuthorSources): Promise<string | null> {
+  const uri = claims.publication ?? await sources.sitePublication(page.origin)
+  const publication = publicationRef(uri)
+  if (!publication || !isDid(publication.did)) return null
+  const site = str((await sources.record(publication.did, PUBLICATION, publication.rkey))?.url)
+  if (!site || !isPageOf(page, site)) return null
+  for await (const documents of sources.documents(publication.did)) {
+    const own = documents.find(({ value }) => {
+      const path = str(value.path)
+      const at = str(value.site)
+      return !!path && !!at && isRecordOf(page, at === uri ? site : at, path)
+    })
+    if (own) return `at://${publication.did}/${DOCUMENT}/${own.rkey}`
+  }
+  return null
 }
 
 async function atmosphereAuthor(uri: string, page: URL, sources: PageAuthorSources): Promise<PageAuthor | null> {
@@ -145,8 +275,8 @@ async function atmosphereAuthor(uri: string, page: URL, sources: PageAuthorSourc
   let site = str(value?.site)
   if (!value || !site) return null
   if (site.startsWith('at://')) {
-    const publication = parseAtRecordUri(site)
-    if (!publication || publication.collection !== PUBLICATION || !isDid(publication.did)) return null
+    const publication = publicationRef(site)
+    if (!publication || !isDid(publication.did)) return null
     site = str((await sources.record(publication.did, PUBLICATION, publication.rkey))?.url)
   }
   if (!site || !isRecordOf(page, site, str(value.path))) return null
@@ -177,12 +307,15 @@ export async function verifyPageAuthors(
   sources: PageAuthorSources = PAGE_AUTHOR_SOURCES,
 ): Promise<PageAuthor[]> {
   const page = new URL(pageUrl)
-  const [writer, ...creators] = await Promise.all([
-    claims.document ? atmosphereAuthor(claims.document, page, sources).catch(() => null) : null,
+  const [writer, article, ...creators] = await Promise.all([
+    (claims.document ? Promise.resolve(claims.document) : documentOf(claims, page, sources))
+      .then(document => document ? atmosphereAuthor(document, page, sources) : null).catch(() => null),
+    ownArticle(claims, page, sources),
     ...claims.creators.slice(0, MAX_PAGE_AUTHORS).map(handle => fediverseAuthor(handle, page.hostname, sources).catch(() => null)),
   ])
   const authors: PageAuthor[] = []
-  for (const author of creators) if (author && !authors.some(known => samePerson(known, author))) authors.push(author)
+  // The tag comes first: a blog's article can be by the blog's own account, and the tag says who wrote it.
+  for (const author of creators.some(Boolean) ? creators : article) if (author && !authors.some(known => samePerson(known, author))) authors.push(author)
   if (writer && !authors.some(known => samePerson(known, writer))) {
     // A page has one record, its author's. With a fediverse account named too, both are most likely the one person.
     if (authors.length === 0) authors.push(writer)

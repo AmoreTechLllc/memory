@@ -172,7 +172,7 @@ export const atPosts = table('at_posts', {
 /**
  * Stores raw commits for all supported lexicons.
  * This allows Memory to support the same record families as Bluesky
- * (app.bsky.*) plus standard.site.* without losing non-post data.
+ * (app.bsky.*) plus site.standard.* without losing non-post data.
  */
 export const atRecords = table('at_records', {
   id: serial().primaryKey(),
@@ -180,7 +180,7 @@ export const atRecords = table('at_records', {
   /** ATProto DID of the author. */
   authorDid: varchar('author_did', { length: 2048 }).notNull(),
 
-  /** Collection NSID, e.g. app.bsky.feed.post, standard.site.article. */
+  /** Collection NSID, e.g. app.bsky.feed.post, site.standard.document. */
   collection: varchar('collection', { length: 512 }).notNull(),
 
   /** ATProto record key (rkey) for deduplication. */

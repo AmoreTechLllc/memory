@@ -87,6 +87,7 @@ import {
   sessionKey,
   viewerLabelSettings,
 } from '../services/labelPreferences'
+import { isStandardSite } from '../services/standardSite'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
 import { apiError } from '../errors'
 
@@ -2552,7 +2553,7 @@ export async function changeLike(user: User, target: string, desired: boolean, f
 
 function getLexiconFamily(collection: string): LexiconFamily {
   if (collection.startsWith('app.bsky.')) return 'bsky'
-  if (collection.startsWith('standard.site.')) return 'standard.site'
+  if (isStandardSite(collection)) return 'standard.site'
   return 'other'
 }
 
@@ -4441,7 +4442,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             conditions.push(sql`${atRecords.collection} LIKE 'app.bsky.%'`)
           }
           if (family === 'standard.site') {
-            conditions.push(sql`${atRecords.collection} LIKE 'standard.site.%'`)
+            conditions.push(sql`${atRecords.collection} LIKE 'site.standard.%'`)
           }
         }
 
