@@ -106,6 +106,11 @@ integration('what the edit leaves out stays, and only a post with media can lose
   expect((await postSource(user, note('five', { to: ['https://bob.example/bob'] }))).audience).toBe('mentioned')
 })
 
+integration('an article is read as the Markdown that its Pod has', async () => {
+  const source = await postSource(user, note('article', { type: 'Article', name: 'Title', content: '<p>New <b>text</b></p>', source: { content: 'New **text**', mediaType: 'text/markdown' } }))
+  expect(source).toMatchObject({ postType: 'article', content: 'New **text**', formats: [], name: 'Title' })
+})
+
 integration('a post under a Bluesky post is changed in the account\'s repository', async () => {
   const reply = { root: { uri: 'at://did:plc:x/app.bsky.feed.post/1', cid: 'c' }, parent: { uri: 'at://did:plc:x/app.bsky.feed.post/1', cid: 'c' } }
   const uri = await atPost('edit1', { $type: 'app.bsky.feed.post', text: 'CW: spiders\n\nOld', activitypodsContentWarning: 'spiders', reply, createdAt: '2026-12-26T01:00:00.000Z' })

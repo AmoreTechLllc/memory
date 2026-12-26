@@ -89,7 +89,7 @@ export function atPostSource(record: AtRecord): { text: string, contentWarning: 
 export function editedAtPostRecord(record: AtRecord, { sensitive, ...edit }: Pick<AtPostInput, 'text' | 'mentions' | 'contentWarning'> & { sensitive?: boolean | null }): AtRecord {
   const { text: words, facets: found = [], activitypodsContentWarning } = atPostRecord({ ...edit, createdAt: new Date(0) }) as
     { text: string, facets?: Facet[], activitypodsContentWarning?: string }
-  const facets = [...found]
+  let facets = [...found]
   const before = Buffer.from(text(record.text), 'utf8')
   const after = Buffer.from(words, 'utf8')
   let from = 0
@@ -100,7 +100,11 @@ export function editedAtPostRecord(record: AtRecord, { sensitive, ...edit }: Pic
     const at = after.indexOf(shown, from)
     if (at < 0) continue
     const end = at + bytes(shown)
-    if (facets.some(other => at < other.index.byteEnd && end > other.index.byteStart)) continue
+    // The same words lead where they led, also when they look like an address of their own ("https://a.example/lo...").
+    // Words that are now part of something longer, such as an address typed further, are what they became.
+    const over = facets.filter(other => at < other.index.byteEnd && end > other.index.byteStart)
+    if (over.some(other => other.index.byteStart < at || other.index.byteEnd > end)) continue
+    facets = facets.filter(other => !over.includes(other))
     facets.push({ ...facet, index: { ...facet.index, byteStart: at, byteEnd: end } })
     from = end
   }

@@ -85,9 +85,15 @@ function audienceOf(user: User, stored: JsonRecord): PostAudience {
   return reached.includes(`${user.getWebId()}/followers`) ? 'followers' : 'mentioned'
 }
 
-function noteWords(stored: JsonRecord): { content: string, formats: TextFormat[] } {
+/** What the post was written as, when that was Markdown (articles) or MFM: the Pod keeps it beside the HTML. */
+function markdownOf(stored: JsonRecord): string | null {
   const source = stored.source as { content?: unknown, mediaType?: unknown } | undefined
-  if (source?.mediaType === 'text/x.misskeymarkdown' && typeof source.content === 'string') return { content: source.content, formats: [] }
+  return (source?.mediaType === 'text/x.misskeymarkdown' || source?.mediaType === 'text/markdown') && typeof source.content === 'string' ? source.content : null
+}
+
+function noteWords(stored: JsonRecord): { content: string, formats: TextFormat[] } {
+  const marked = markdownOf(stored)
+  if (marked !== null) return { content: marked, formats: [] }
   const tags = (Array.isArray(stored.tag) ? stored.tag : [stored.tag]) as Array<JsonRecord | undefined>
   const mentions = new Map(tags.flatMap(tag => tag?.type === 'Mention' && typeof tag.href === 'string' && typeof tag.name === 'string' && /^@[^@]+@[^@]+$/.test(tag.name)
     ? [[tag.href, tag.name] as const] : []))
@@ -119,8 +125,10 @@ export async function postSource(user: User, uri: string): Promise<PostSource> {
   }
   try {
     const { stored, postType } = await storedNote(user, own)
-    // An article is written in Markdown, which only Memory's own row has.
-    const words = postType === 'article' ? { content: (await rowOf(user, own))?.content ?? noteWords(stored).content, formats: [] } : noteWords(stored)
+    // An article from before the Pod kept its Markdown has it only in Memory's own row.
+    const words = postType === 'article' && markdownOf(stored) === null
+      ? { content: (await rowOf(user, own))?.content ?? noteWords(stored).content, formats: [] }
+      : noteWords(stored)
     return {
       uri: own, network: 'activitypods', postType, ...words,
       name: typeof stored.name === 'string' ? stored.name : null,

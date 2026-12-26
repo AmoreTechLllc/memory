@@ -26,6 +26,16 @@ test('a shortened address and a mention stay links on the same words, wherever t
   expect(editedAtPostRecord(written(before, { facets: [{ index: { byteStart: 1, byteEnd: 9000 } }, null, 'x'] }), { text: 'fine' })).not.toHaveProperty('facets')
 })
 
+test('a link whose words look like an address keeps where it leads, until those words change', () => {
+  const link = { $type: 'app.bsky.richtext.facet#link', uri: 'https://example.org/short/and/long' }
+  const before = 'see https://example.org/short...'
+  const edit = (text: string) => editedAtPostRecord(written(before, { facets: [facet(before, 'https://example.org/short...', link)] }), { text }).facets
+  expect(edit('now see https://example.org/short... ok')).toEqual([facet('now see https://example.org/short... ok', 'https://example.org/short...', link)])
+  const plain = 'https://example.org/x'
+  const longer = editedAtPostRecord(written(plain, { facets: [facet(plain, plain, { ...link, uri: plain })] }), { text: `${plain}yz` })
+  expect(longer.facets).toEqual([facet(`${plain}yz`, `${plain}yz`, { ...link, uri: `${plain}yz` })])
+})
+
 test('a content warning reads back without its line, and can be changed or taken off', () => {
   const record = atPostRecord({ text: 'Body', createdAt: new Date(createdAt), contentWarning: 'spiders' })
   expect(atPostSource(record)).toEqual({ text: 'Body', contentWarning: 'spiders' })
