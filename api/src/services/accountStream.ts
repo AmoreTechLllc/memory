@@ -7,8 +7,8 @@
  * kept, never what happened or who did it.
  *
  * Reading: the signed-in account alone reads its own stream (GET /v1/streams/account), one `{"changed":"activity"}`,
- * or another of ACCOUNT_CHANGES, each time. Paper then reads its list again as always, where mutes, blocks and filters apply. The
- * stream is kept whether or not anybody is connected, so a device that was away goes on from its last offset.
+ * or another of ACCOUNT_CHANGES, each time. Paper then reads its list again as always, where mutes, blocks and filters
+ * apply. The stream is kept whether or not anybody is connected, so a device that was away goes on from its last offset.
  *
  * Storage: each account has streams of its own on the server, one segment per day (services/durableStreams), under a
  * keyed hash of its address, so the server's files don't name accounts. Each expires a day after it ended.

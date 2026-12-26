@@ -30,7 +30,9 @@ const expected = new WeakMap<Request, { account: string, what: AccountChange }>(
 /** Before a route runs, once its user is signed in. */
 export function expectOwnChange({ request, path, body, user }: any): void {
   const what = user?.userId ? changedBy(request.method, path, body) : null
-  if (what) expected.set(request, { account: user.getWebId(), what })
+  // Without an address the account has no stream; its request goes on as always.
+  const account = what && user.getWebId?.()
+  if (account) expected.set(request, { account, what })
 }
 
 /**
