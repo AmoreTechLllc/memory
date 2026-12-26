@@ -10,6 +10,7 @@ import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { atprotoFeedMedia, atprotoLinkCard } from './AtprotoMedia'
+import { popularPosts } from './Explore'
 import { fetchLinkPreview, type LinkPreviewResult } from './LinkPreviewService'
 import { kindOfAddress, PODCAST_HOSTS_PATTERN, type PageKind } from './pageKind'
 
@@ -25,7 +26,7 @@ const FRESH_MS = 5 * 60_000
 /** An older pool isn't shown while a new one is made: its readers wait for the new one. */
 const STALE_MS = 60 * 60_000
 /** How long the making of a pool waits for its pages. The rest are there for the next one. */
-const PAGES_WAIT_MS = 6_000
+const PAGES_WAIT_MS = 4_000
 const PAGE_KEPT_MS = 6 * HOUR_MS
 const PAGES_KEPT = 1_000
 const PAGES_AT_ONCE = 6
@@ -34,7 +35,7 @@ const PAGES_AHEAD: Record<HighlightKind, number> = { link: 24, podcast: 12, vide
 /** Entries tried for a reader, for some may be hidden for them, and posts tried for each. */
 const TRIED: Record<HighlightKind, number> = { link: 14, podcast: 8, video: 14 }
 const POSTS_TRIED = 3
-/** With fewer entries than this, ones that nobody has reacted to yet fill up. */
+/** With fewer entries than this, ones that nobody reacted to yet, or in a language the reader didn't ask for, fill up. */
 const FEWEST = 5
 
 /** A post as the pool needs it. */
@@ -207,6 +208,32 @@ async function sharedPosts(): Promise<SharedPost[]> {
   ]
 }
 
+/** What the most popular post counts for, in reactions; those after it a little less each. */
+const MOST_POPULAR = 50
+
+/**
+ * The same posts, with those popular on their own network counted as such: Memory sees few of the likes and reposts of
+ * a Bluesky post, where the sidecar ranks by all it reads (GET /explore/popular). Exported for tests.
+ */
+export function withPopularity(posts: SharedPost[], popular: readonly string[]): SharedPost[] {
+  const place = new Map(popular.map((uri, index) => [uri, index]))
+  return posts.map((post) => {
+    const at = place.get(post.uri)
+    return at === undefined ? post : { ...post, reactions: Math.max(post.reactions, MOST_POPULAR - at, 3) }
+  })
+}
+
+async function currentPosts(): Promise<SharedPost[]> {
+  const [posts, popular] = await Promise.all([
+    sharedPosts(),
+    popularPosts().catch((error) => {
+      console.warn('[highlights] popular posts unavailable:', error instanceof Error ? error.message : error)
+      return []
+    }),
+  ])
+  return withPopularity(posts, popular.map(({ uri }) => uri))
+}
+
 /** Posts put together by the page they lead to; a post with its own video stands for itself. Exported for tests. */
 export function entriesOf(posts: SharedPost[]): Entry[] {
   const entries = new Map<string, Entry>()
@@ -364,7 +391,7 @@ export interface Reader<Item> {
 
 export async function highlightsFor<Item extends FeedItem>(
   reader: Reader<Item>,
-  { load = sharedPosts, read = fetchLinkPreview }: { load?: () => Promise<SharedPost[]>, read?: ReadPage } = {},
+  { load = currentPosts, read = fetchLinkPreview }: { load?: () => Promise<SharedPost[]>, read?: ReadPage } = {},
 ): Promise<Highlight<Item>[]> {
   const { entries } = await currentPool(load, read)
   const now = Date.now()
@@ -381,7 +408,7 @@ export async function highlightsFor<Item extends FeedItem>(
     if (!whole) return []
     const language = whole.page?.facts?.language
     const readable = !language || !reader.languages.length || reader.languages.includes(language)
-    return [{ ...whole, followed, noticed: followed || noticed(entry), score: readable ? score : score / 4 }]
+    return [{ ...whole, followed, noticed: followed || (readable && noticed(entry)), score: readable ? score : score / 4 }]
   }).sort((a, b) => Number(b.noticed) - Number(a.noticed) || b.score - a.score)
 
   const tried = (['link', 'podcast', 'video'] as const).flatMap(kind => showable.filter(entry => entry.kind === kind).slice(0, TRIED[kind]))

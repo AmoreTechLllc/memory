@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from 'bun:test'
-import { entriesOf, firstPageIn, forgetHighlights, highlightsFor, mixKinds, pageKey, scoreOf, sharedPage, type SharedPost } from './Highlights'
+import { entriesOf, firstPageIn, forgetHighlights, highlightsFor, mixKinds, pageKey, scoreOf, sharedPage, withPopularity, type SharedPost } from './Highlights'
 import type { LinkPreviewResult } from './LinkPreviewService'
 
 beforeEach(forgetHighlights)
@@ -99,4 +99,9 @@ test('pages in a language the reader reads come first', async () => {
   const posts = [link('https://de.example/a', { reactions: 9 }), link('https://en.example/a', { reactions: 5 })]
   const read = async (url: string) => page(url, { facts: { language: url.slice(8, 10) } })
   expect((await show(posts, { read, languages: ['en'] })).map(({ site }) => site)).toEqual(['en.example', 'de.example'])
+})
+
+test('posts popular on their own network count as noticed', () => {
+  const [first, second, other] = [video({ reactions: 0 }), video({ reactions: 900 }), video({ reactions: 0 })]
+  expect(withPopularity([first!, second!, other!], [second!.uri, first!.uri]).map(({ reactions }) => reactions)).toEqual([49, 900, 0])
 })
