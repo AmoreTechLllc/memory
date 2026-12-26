@@ -72,6 +72,7 @@ import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
 import { FIRST_SCREEN } from '../services/Explore'
 import { attachOriginCounts } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
+import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
 import { repoFollows } from '../services/repoFollowing'
 import { contentSafetyOf, type ContentSafety } from '../services/contentSafety'
@@ -130,6 +131,8 @@ type UnifiedFeedRow = {
   viewerHasReposted?: boolean
   viewerHasLiked?: boolean
   feedSortAt?: Date | null
+  /** For You: the followed hashtag (without the #) this post is there for, when nobody the viewer follows brought it. */
+  viaHashtag?: string
 }
 
 type FeedItemType = 'post' | 'thread_summary'
@@ -173,7 +176,7 @@ type FeedPageResponse = {
   originUnread?: true
 }
 
-type TimelineMode = 'chronological' | 'balanced' | 'following'
+type TimelineMode = 'chronological' | 'balanced' | 'following' | 'foryou'
 
 type LexiconFamily = 'bsky' | 'standard.site' | 'other'
 
@@ -1439,8 +1442,8 @@ async function loadRepostCandidateRows(params: {
   return repostRows
 }
 
-/** Stored with this hashtag (`#tag`, as normalizeHashtag writes it): fediverse posts keep their tags without the #, the others with it. */
-const taggedWith = (hashtags: SQL, tag: string): SQL => sql`${hashtags} && ${sqlTextArray([tag, tag.slice(1)])}`
+/** Stored with one of these hashtags (`#tag`, as normalizeHashtag writes it): fediverse posts keep their tags without the #, the others with it. */
+const taggedWith = (hashtags: SQL, ...tags: string[]): SQL => sql`${hashtags} && ${sqlTextArray(tags.flatMap(tag => [tag, tag.slice(1)]))}`
 
 /**
  * Posts with this hashtag, also when only their text has it: the candidates view reads tags from a Bluesky post's
@@ -1452,19 +1455,51 @@ function hasHashtag(hashtags: SQL, content: SQL, tag: string): SQL {
 }
 
 /**
- * These posts as the viewer sees them in a feed (their blocks, mutes, filters, labels and settings applied), in the
- * order given. Posts Memory doesn't have are left out. Throws when the Pod can't say what the viewer hides; without
- * moderation access on the Pod only the blocks Memory knows of apply, as in the feeds.
+ * Whether the viewer reposted each of these posts, and how often it was reposted on ATProto as far as Memory knows. A
+ * repost made here has no index by post, so only the viewer's own is looked up, by the address it is stored under.
  */
-export async function feedPostsByUri(uris: readonly string[], user: any): Promise<UnifiedFeedResponseItem[]> {
+async function repostsOf(uris: readonly string[], viewerIds: ReadonlySet<string>): Promise<Map<string, { count: number, viewer: boolean }>> {
+  const viewers = [...viewerIds]
+  const madeHere = viewers.flatMap(id => uris.map(uri => canonicalEngagementUri('repost', id, uri)))
+  const { rows } = await db.execute(sql`
+    SELECT uri, COUNT(DISTINCT LOWER(author_did))::integer AS count,
+      BOOL_OR(LOWER(author_did) = ANY(${sqlTextArray(viewers.map(id => id.toLowerCase()))})) AS viewer
+    FROM (
+      SELECT record #>> '{subject,uri}' AS uri, author_did FROM at_records
+      WHERE (record #>> '{subject,uri}') = ANY(${sqlTextArray(uris)}) AND collection = 'app.bsky.feed.repost' AND is_active = true
+      UNION ALL
+      SELECT record #>> '{object,canonicalObjectId}', author_did FROM at_records
+      WHERE at_uri = ANY(${sqlTextArray(madeHere)}) AND collection = 'canonical.share' AND is_active = true
+    ) reposts
+    GROUP BY uri`)
+  return new Map((rows as { uri: string, count: number, viewer: boolean }[]).map(row => [row.uri, { count: Number(row.count), viewer: row.viewer === true }]))
+}
+
+/**
+ * These posts as the viewer sees them in a feed (their blocks, mutes, filters, labels and settings applied), in the
+ * order given. Posts Memory doesn't have are left out. Throws when the Pod can't say what the viewer hides, unless
+ * `lastKnown` allows what is known without it, as GET /at/feed does; without moderation access on the Pod only the
+ * blocks Memory knows of apply, as in the feeds. `context` is the view the viewer's filters are for.
+ */
+export async function feedPostsByUri(
+  uris: readonly string[],
+  user: any,
+  { context = 'public', lastKnown = false }: { context?: FilterContext, lastKnown?: boolean } = {},
+): Promise<UnifiedFeedResponseItem[]> {
   if (!uris.length) return []
-  const [moderationState, found] = await Promise.all([
-    resolveViewerModerationState(user).catch((error) => {
+  const viewerIds = extractCurrentUserIds(user)
+  const [moderationState, found, reposts] = await Promise.all([
+    lastKnown ? safeResolveViewerModerationState(user, 'feed') : resolveViewerModerationState(user).catch((error) => {
       if (error instanceof ViewerModerationLookupError && error.status === 403) return moderationWithoutPod(user)
       throw error
     }),
-    queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds: extractCurrentUserIds(user) }),
+    queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }),
+    repostsOf(uris, viewerIds),
   ])
+  for (const row of found) {
+    const known = reposts.get(feedRowUri(row) ?? '')
+    if (known) Object.assign(row, { repostCount: known.count, viewerHasReposted: known.viewer })
+  }
   const rows = dedupeFeedRows(found)
   const unnamed = [...new Set(rows.filter(row => row.authorName === row.authorWebId && row.authorWebId.startsWith('did:')).map(row => row.authorWebId))]
   if (unnamed.length) {
@@ -1472,13 +1507,13 @@ export async function feedPostsByUri(uris: readonly string[], user: any): Promis
     for (const row of rows) row.authorName = handles.get(row.authorWebId) ?? row.authorName
   }
 
-  const { visible, media } = await moderateFeedRows(rows, moderationState && { ...moderationState, filterContext: 'public' })
+  const { visible, media } = await moderateFeedRows(rows, moderationState && { ...moderationState, filterContext: context })
   const place = new Map(uris.map((uri, index) => [uri, index]))
   const ordered = visible.sort((a, b) => (place.get(feedRowUri(a) ?? '') ?? 0) - (place.get(feedRowUri(b) ?? '') ?? 0))
   const metrics = await loadViewerThreadMetricsByRootUri(
     ordered.map(getThreadRootUri).filter((value): value is string => !!value), moderationState,
   ).catch((error) => {
-    console.warn('[AT Bridge] Thread metrics unavailable for popular posts:', error)
+    console.warn('[AT Bridge] Thread metrics unavailable for listed posts:', error)
     return new Map<string, ViewerThreadMetrics>()
   })
   return withOriginCounts(await attachPostMedia(await withAuthorProfiles(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse)), media))
@@ -1493,6 +1528,8 @@ export async function queryFeedCandidates(params: {
   fetchLimit: number
   source?: string | null
   hashtag?: string | null
+  /** Posts with any of these hashtags (written as normalizeHashtag does); reposts of them are not added. */
+  anyHashtag?: readonly string[]
   sinceDate?: Date | null
   viewerIds?: ReadonlySet<string>
   followedAuthorIds?: readonly string[]
@@ -1500,10 +1537,13 @@ export async function queryFeedCandidates(params: {
   /** Only these posts, by object URI or at:// address; reposts of them are not added. */
   uris?: readonly string[]
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds, keysetCursor, uris } = params
+  const { fetchLimit, source, hashtag, anyHashtag, sinceDate, viewerIds, followedAuthorIds, keysetCursor, uris } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
+  // Not something that can be a hashtag: no post has it (and never every post, as with no filter).
+  if (hashtag && !normalizedTag) return []
+  const tags = normalizedTag ? [normalizedTag] : [...(anyHashtag ?? [])]
   const normalizedFollowed = followedAuthorIds
     ? [...new Set(followedAuthorIds.map(id => id.trim()).filter(id => id.length > 0))]
     : []
@@ -1515,11 +1555,11 @@ export async function queryFeedCandidates(params: {
     : sql`p.is_public = true`]
   const apRemoteFilters: SQL[] = [sql`apr.is_public = true`]
 
-  if (normalizedTag) {
+  if (tags.length) {
     // By the stored hashtags alone, which are indexed: a search through the text would read every post.
-    atFilters.push(taggedWith(sql`ap.hashtags`, normalizedTag))
-    apFilters.push(taggedWith(sql`p.hashtags`, normalizedTag))
-    apRemoteFilters.push(taggedWith(sql`apr.hashtags`, normalizedTag))
+    atFilters.push(taggedWith(sql`ap.hashtags`, ...tags))
+    apFilters.push(taggedWith(sql`p.hashtags`, ...tags))
+    apRemoteFilters.push(taggedWith(sql`apr.hashtags`, ...tags))
   }
   if (sinceDate) {
     atFilters.push(sql`ap.created_at > ${sinceDate}`)
@@ -1564,7 +1604,7 @@ export async function queryFeedCandidates(params: {
   const unionArms: SQL[] = []
   // A Bridgy Fed copy gives way to its original, and the second of a pair to the first, except in a view of one network or when asked for by address.
   const reach = includeAt && includeAp && !uris
-    ? { authorIds: normalizedFollowed, tagged: normalizedTag ? (hashtags: SQL) => taggedWith(hashtags, normalizedTag) : undefined }
+    ? { authorIds: normalizedFollowed, tagged: tags.length ? (hashtags: SQL) => taggedWith(hashtags, ...tags) : undefined }
     : null
 
   if (includeAt) {
@@ -1734,13 +1774,36 @@ export async function queryFeedCandidates(params: {
 
   const [result, repostRows] = await Promise.all([
     db.execute(fullQuery),
-    uris ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds }),
+    uris || anyHashtag ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds }),
   ])
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows
   const postRows = rows.map(mapDbRowToFeedRow)
-  if (uris) return postRows
+  if (uris || anyHashtag) return postRows
 
   return mergeRepostRows(postRows, repostRows, fetchLimit)
+}
+
+/**
+ * For You: posts by the people someone follows (and their own, and what those people reposted) together with public
+ * posts that have a hashtag they follow. A post there only for its hashtag says which one, in viaHashtag.
+ */
+async function queryForYouCandidates(
+  params: Omit<Parameters<typeof queryFeedCandidates>[0], 'followedAuthorIds' | 'hashtag' | 'anyHashtag' | 'uris'>,
+  followedIds: ReadonlySet<string>,
+  followedTags: ReadonlySet<string>,
+): Promise<UnifiedFeedRow[]> {
+  const tags = [...followedTags].map(normalizeHashtag).filter((tag): tag is string => !!tag)
+  const [byPeople, byTag] = await Promise.all([
+    followedIds.size ? queryFeedCandidates({ ...params, followedAuthorIds: [...followedIds] }) : [],
+    tags.length ? queryFeedCandidates({ ...params, anyHashtag: tags }) : [],
+  ])
+  const fromPeople = new Set(byPeople.map(canonicalFeedDedupeKey))
+  const wanted = new Set(tags)
+  return [...byPeople, ...byTag.map((row) => {
+    if (followedIds.has(row.authorWebId) || fromPeople.has(canonicalFeedDedupeKey(row))) return row
+    const tag = row.hashtags.map(normalizeHashtag).find(name => name && wanted.has(name))
+    return tag ? { ...row, viaHashtag: tag.slice(1) } : row
+  })].sort(compareFeedRowsNewestFirst)
 }
 
 async function loadViewerThreadMetricsByRootUri(
@@ -2286,7 +2349,7 @@ function stableEngagementId(actorId: string, subjectUri: string): string {
     .slice(0, 32)
 }
 
-function canonicalEngagementUri(kind: EngagementKind, actorId: string, subjectUri: string): string {
+export function canonicalEngagementUri(kind: EngagementKind, actorId: string, subjectUri: string): string {
   return `canonical://${ENGAGEMENT[kind].uriKind}/${stableEngagementId(actorId, subjectUri)}`
 }
 
@@ -2956,7 +3019,7 @@ const feedQuery = t.Object({
   cursor: t.Optional(t.String({ minLength: 1, maxLength: 512, description: '`start` for the first page, then the previous response\'s `nextCursor`' })),
   source: t.Optional(t.Union([t.Literal('activitypods'), t.Literal('atproto'), t.Literal('all')])),
   hashtag: t.Optional(t.String({ minLength: 2, maxLength: 65 })),
-  mode: t.Optional(t.Union([t.Literal('chronological'), t.Literal('balanced'), t.Literal('following')])),
+  mode: t.Optional(t.Union([t.Literal('chronological'), t.Literal('balanced'), t.Literal('following'), t.Literal('foryou')])),
   apWeight: t.Optional(t.Integer({ default: 50, minimum: 1, maximum: 99 })),
   atWeight: t.Optional(t.Integer({ default: 50, minimum: 1, maximum: 99 })),
   excludeViewed: t.Optional(t.Boolean({ default: false })),
@@ -3149,7 +3212,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const followsRead = resolveFollowedAuthorIds(user)
         // Awaited only when a post is a reply; a failure is thrown there.
         followsRead.catch(() => undefined)
-        const timelineMode: TimelineMode = authorIds.length ? 'chronological' : mode ?? 'balanced'
+        // One hashtag's posts are not a For You of their own.
+        const timelineMode: TimelineMode = authorIds.length ? 'chronological' : mode === 'foryou' && hashtag?.trim() ? 'balanced' : mode ?? 'balanced'
+        const tagsRead = timelineMode === 'foryou' ? followedHashtags(user) : null
         const normalizedApWeight = apWeight ?? 50
         const normalizedAtWeight = atWeight ?? 50
         // Keep the initial candidate window modest for local dev responsiveness.
@@ -3165,8 +3230,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
         const followedIds = authorIds.length
           ? new Set(authorIds)
-          : timelineMode === 'following'
-            // The person's own posts are in their Following too, as on Mastodon and Bluesky.
+          : timelineMode === 'following' || timelineMode === 'foryou'
+            // The person's own posts are in their Following and For You too, as on Mastodon and Bluesky.
             ? new Set([...withOriginalAccounts(await followsRead), ...extractCurrentUserIds(user)])
             : null
         if (timelineMode === 'following' && (!followedIds || followedIds.size === 0)) {
@@ -3175,15 +3240,23 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             : []
         }
 
-        const readCandidates = async () => dedupeFeedRows(await queryFeedCandidates({
-          fetchLimit,
-          source: source && source !== 'all' ? source : null,
-          hashtag: hashtag?.trim().length ? hashtag : null,
-          sinceDate,
-          viewerIds: extractCurrentUserIds(user),
-          followedAuthorIds: followedIds ? [...followedIds] : undefined,
-          keysetCursor,
-        }))
+        const followedTags = await tagsRead
+        const readCandidates = async () => {
+          const wanted = {
+            fetchLimit,
+            source: source && source !== 'all' ? source : null,
+            sinceDate,
+            viewerIds: extractCurrentUserIds(user),
+            keysetCursor,
+          }
+          return dedupeFeedRows(followedTags && followedIds
+            ? await queryForYouCandidates(wanted, followedIds, followedTags)
+            : await queryFeedCandidates({
+              ...wanted,
+              hashtag: hashtag?.trim().length ? hashtag : null,
+              followedAuthorIds: followedIds ? [...followedIds] : undefined,
+            }))
+        }
         const profile = authorIds.length && useCursorPaging
           ? await readAuthorRows({ uri: authorUri, did: authorDid, cursor: keysetCursor, read: readCandidates })
           : null
@@ -3337,6 +3410,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'with `limit` and `offset`, the response is a plain array; with `cursor=start` for the first page, ' +
           'the response is `{ items, nextCursor, hasMore }` and each next page passes `nextCursor` back as `cursor`. ' +
           'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
+          '`mode=following` is the people the account follows; `mode=foryou` adds posts with the hashtags it follows (GET /hashtags/follows), where `viaHashtag` names the hashtag a post is there for. ' +
           'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show.'
       },
       ...signedIn,

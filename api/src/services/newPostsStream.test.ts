@@ -39,6 +39,10 @@ test('each timeline hears of its own posts only', () => {
   const hears = (timeline: TimelineOf, signal = post) => signalMatcher(timeline)(signal)
   expect(hears({ feed: 'following', authorIds: new Set(['https://a.example/users/ada']) })).toBe(true)
   expect(hears({ feed: 'following', authorIds: new Set(['did:plc:other']) })).toBe(false)
+  const forYou = (author: string, ...tags: string[]): TimelineOf => ({ feed: 'foryou', authorIds: new Set([author]), tags: new Set(tags) })
+  expect(hears(forYou('https://a.example/users/ada'))).toBe(true)
+  expect(hears(forYou('did:plc:other', 'tides'))).toBe(true)
+  expect(hears(forYou('did:plc:other', 'tide'))).toBe(false)
   expect(hears({ feed: 'everything' })).toBe(true)
   expect(hears({ feed: 'fediverse' })).toBe(true)
   expect(hears({ feed: 'bluesky' })).toBe(false)
@@ -48,6 +52,7 @@ test('each timeline hears of its own posts only', () => {
   // A post from last week, read in late, isn't at the top of a feed, but it is in its author's list.
   const old = { ...post, at: Date.now() - 7 * 24 * HOUR }
   expect(hears({ feed: 'everything' }, old)).toBe(false)
+  expect(hears(forYou('did:plc:other', 'tides'), old)).toBe(false)
   expect(hears({ authorIds: new Set(['https://a.example/users/ada']) }, old)).toBe(true)
 })
 

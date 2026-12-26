@@ -7,6 +7,7 @@ import Elysia, { t } from 'elysia'
 import type User from '../decorater/User'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
+import { followedHashtags } from '../services/followedHashtags'
 import { headAccountStream, readAccountStream } from '../services/accountStream'
 import { StreamReadError, type StreamRequest } from '../services/durableStreams'
 import { headNewPosts, readNewPosts, type TimelineOf } from '../services/newPostsStream'
@@ -29,14 +30,15 @@ async function timelineOf(query: Record<string, string | undefined>, user: User)
   }
   if (hashtag) return { hashtag }
   if (threadUri) return { threadUri }
-  if (feed !== 'following') {
+  if (feed !== 'following' && feed !== 'foryou') {
     return feed ? { feed: feed as 'everything' | 'fediverse' | 'bluesky' } : { authorIds: new Set([authorUri, authorDid].filter((id): id is string => !!id)) }
   }
   // Read again at each reconnect, about every minute, so a new follow counts from then on. One's own posts are in
   // Following too.
-  const authorIds = withOriginalAccounts(await resolveFollowedAuthorIds(user))
+  const [followed, tags] = await Promise.all([resolveFollowedAuthorIds(user), feed === 'foryou' ? followedHashtags(user) : null])
+  const authorIds = withOriginalAccounts(followed)
   for (const own of [user.getWebId(), user.atprotoDid]) if (own) authorIds.add(own)
-  return { feed, authorIds }
+  return tags ? { feed: 'foryou', authorIds, tags } : { feed: 'following', authorIds }
 }
 
 function refuse(set: any, headers: any, error: unknown) {
@@ -117,7 +119,7 @@ const streamsPlugin = new Elysia({ name: 'streams' })
     ...signedIn,
     query: t.Object({
       ...READ,
-      feed: t.Optional(t.Union([t.Literal('following'), t.Literal('everything'), t.Literal('fediverse'), t.Literal('bluesky')])),
+      feed: t.Optional(t.Union([t.Literal('foryou'), t.Literal('following'), t.Literal('everything'), t.Literal('fediverse'), t.Literal('bluesky')])),
       hashtag: t.Optional(t.String({ minLength: 1, maxLength: 65 })),
       threadUri: t.Optional(t.String({ minLength: 6, maxLength: 3072 })),
       authorUri: t.Optional(t.String({ minLength: 9, maxLength: 2048, pattern: '^https://' })),
