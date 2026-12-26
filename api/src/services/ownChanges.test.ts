@@ -7,6 +7,7 @@ test('names what a request changed for the account\'s other apps', () => {
   expect(changedBy('DELETE', '/v1/at/moderation/filters')).toBe('settings')
   expect(changedBy('POST', '/v1/accounts/unfollow')).toBe('settings')
   expect(changedBy('POST', '/v1/follows')).toBe('settings')
+  expect(changedBy('POST', '/v1/hashtags/follows')).toBe('settings')
   expect(changedBy('PUT', '/v1/chat/e2ee/vault', { item: { kind: 'filters' } })).toBe('settings')
   expect(changedBy('DELETE', '/v1/bookmarks')).toBe('bookmarks')
 })
