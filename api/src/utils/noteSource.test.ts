@@ -46,6 +46,8 @@ test('words that lead somewhere keep doing so after an edit, while they are ther
 test('text that only looks like markup, and empty markup', () => {
   expect(noteSource('plain text &amp;lt;b&amp;gt; &#39;x&#39; &#x1F600; &bogus;').content).toBe("plain text &lt;b&gt; 'x' 😀 &bogus;")
   expect(noteSource('&copy; 2026&nbsp;&mdash; caf&eacute; &Eacute;t&eacute; &hellip; &frac12; &rarr; &euro;5 &AMP; &thetasym;').content).toBe('© 2026 — café Été … ½ → €5 & ϑ')
-  expect(noteSource('<p></p><br><p> </p>')).toEqual({ content: ' ', formats: [], links: [] })
+  expect(noteSource('<p>one</p>\n<p>two<br>\nthree</p>\n').content).toBe('one\n\ntwo\nthree')
+  expect(noteSource('<p></p><br><p> </p>')).toEqual({ content: '', formats: [], links: [] })
+  expect(noteSource('<p>Look:</p>\n<pre><code>if (a) {\n  b  = 1\r\n}\n</code></pre>\n<p>end  here</p>').content).toBe('Look:\n\nif (a) {\n  b  = 1\n}\n\nend here')
   expect(noteSource('<ul><li>one</li><li>two</li></ul><p>end</p>').content).toBe('one\ntwo\n\nend')
 })

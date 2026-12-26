@@ -33,13 +33,16 @@ export function noteSource(html: string, mentions: ReadonlyMap<string, string> =
   let link: { href: string, start: number, kind: 'mention' | 'tag' | 'url' } | null = null
   /** Line breaks wait for the text that follows them, so none are left at the end. */
   let breaks = 0
+  /** Inside <pre> every space and line break counts. */
+  let pre = 0
 
   const write = (text: string) => {
-    if (!text) return
+    // Space between two paragraphs or lines belongs to the markup.
+    if (!text || (breaks && !pre && !text.trim())) return
     if (breaks && content) {
-      content += '\n'.repeat(breaks)
+      content += '\n'.repeat(Math.max(0, breaks - /\n*$/.exec(content.slice(-2))![0].length))
       // Spaces around a tag that ends a line belong to the markup.
-      text = text.replace(/^[ \t]+/, '')
+      if (!pre) text = text.replace(/^[ \t]+/, '')
     }
     breaks = 0
     // A style or a link starts with its first words, after any line break before them.
@@ -53,14 +56,17 @@ export function noteSource(html: string, mentions: ReadonlyMap<string, string> =
     const tag = /^<(\/?)([a-z][a-z0-9]*)/i.exec(token)
     if (!tag) {
       // A line break in the markup is a space, as a browser shows it.
-      write(decodeEntities(token).replace(/[\t\n\r ]+/g, ' '))
+      write(pre ? decodeEntities(token.replace(/\r\n?/g, '\n')) : decodeEntities(token).replace(/[\t\n\r ]+/g, ' '))
       continue
     }
     const closing = tag[1] === '/'
     const name = tag[2]!.toLowerCase()
     if (name === 'br') breaks += 1
     else if (name === 'li') { if (!closing && content) breaks = Math.max(breaks, 1) }
-    else if (BLOCKS.has(name)) { if (content) breaks = Math.max(breaks, 2) }
+    else if (BLOCKS.has(name)) {
+      if (content) breaks = Math.max(breaks, 2)
+      if (name === 'pre') pre = Math.max(0, pre + (closing ? -1 : 1))
+    }
     else if (STYLE_OF[name]) {
       const style = STYLE_OF[name]
       if (!closing) open.push({ style, start: -1 })
