@@ -26,6 +26,7 @@ const post = (did: string, id: string, content = id) => ({
 const calls: { path: string, body: any }[] = []
 let sidecarStatus = 200
 let podStatus = 200
+let withSurf = true
 let page: Record<string, unknown> = {}
 const sidecar = Bun.serve({
   hostname: '127.0.0.1', port: 0,
@@ -35,7 +36,7 @@ const sidecar = Bun.serve({
     if (sidecarStatus !== 200) return Response.json({}, { status: sidecarStatus })
     if (path === 'feeds') {
       const feeds = [feed('maker'), feed('blocked'), feed('maker'), feed('muted'), { uri: 'nonsense' }]
-      return Response.json({ popular: feeds, trending: [], forTags: feeds, byPeople: feeds, paper: 'none', categories: [
+      return Response.json({ popular: feeds, trending: [], forTags: feeds, byPeople: feeds, paper: 'none', surf: withSurf ? feeds : undefined, categories: [
         { category: 'nature', feeds }, { category: 'astrology', feeds }, { category: 'music', feeds: [feed('blocked')] },
       ] })
     }
@@ -125,10 +126,14 @@ integration('feeds to explore leave out those by accounts the account blocks or 
   expect(uris(body.data.forYou)).toEqual([feedUri('maker')])
   expect(uris(body.data.fromFollows)).toEqual([feedUri('maker')])
   expect(body.data.paper).toEqual([])
+  expect(uris(body.data.surf)).toEqual([feedUri('maker')])
   expect(body.data.categories.map((entry: any) => [entry.category, uris(entry.feeds)])).toEqual([['nature', [feedUri('maker')]]])
   // Hashtags only: nobody is followed, and nothing says who is asking.
   expect(Object.keys(calls[0]!.body).sort()).toEqual(['limit', 'tags'])
   expect(calls[0]!.body.tags.slice(0, 3)).toEqual(['tides', 'photography', 'music'])
+  // A sidecar from before Surf's list.
+  withSurf = false
+  expect((await get('/feeds/explore')).body.data.surf).toEqual([])
 })
 
 integration('feeds are found by words and by address', async () => {
@@ -210,10 +215,12 @@ integration('posts that never come are counted, and the page does not wait for t
 
 integration('feeds turned off on the sidecar are empty lists; a sidecar that fails is an error', async () => {
   sidecarStatus = 503
-  expect((await get('/feeds/explore')).body.data).toEqual({ popular: [], trending: [], forYou: [], fromFollows: [], paper: [], categories: [] })
+  expect((await get('/feeds/explore')).body.data).toEqual({ popular: [], trending: [], forYou: [], fromFollows: [], paper: [], surf: [], categories: [] })
   expect((await get('/feeds/search?q=birds')).body).toEqual({ data: [], nextCursor: null })
   expect((await get(`/feeds/info?uri=${encodeURIComponent(feedUri('maker'))}`)).body).toEqual({ data: [] })
   expect((await read({})).body).toEqual({ status: 'unavailable', items: [], hasMore: false, nextCursor: null, arriving: 0 })
+  sidecarStatus = 400
+  expect((await read({})).body).toMatchObject({ status: 'gone', items: [], hasMore: false })
   sidecarStatus = 500
   const failed = await get('/feeds/explore')
   expect([failed.status, failed.body.error.code]).toEqual([503, 'TRY_AGAIN'])

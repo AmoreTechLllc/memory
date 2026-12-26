@@ -60,6 +60,8 @@ export interface FeedsToExplore {
   forYou: Feed[]
   fromFollows: Feed[]
   paper: Feed[]
+  /** Made with Surf (surf.social). */
+  surf: Feed[]
   categories: { category: Category, feeds: Feed[] }[]
 }
 
@@ -106,9 +108,11 @@ function feedsOf(raw: unknown, limit: number, hidden: ReadonlySet<string> = new 
   return [...feeds.values()]
 }
 
+const answered = (error: unknown): number | undefined =>
+  (error instanceof DiscoveryUnavailableError && error.cause instanceof HTTPError ? error.cause.response.status : undefined)
+
 /** Whether feeds are turned off on the sidecar, or there is no sidecar: nothing to show, rather than something broken. */
-const turnedOff = (error: unknown) => !discoveryConfigured()
-  || (error instanceof DiscoveryUnavailableError && error.cause instanceof HTTPError && error.cause.response.status === 503)
+const turnedOff = (error: unknown) => !discoveryConfigured() || answered(error) === 503
 
 /** Asks the sidecar; `off` when feeds are turned off there. Throws when it did not answer. */
 async function ask(path: string, json: Record<string, unknown>, timeout: number, off: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
@@ -160,6 +164,7 @@ export async function exploreFeeds(viewer: { hidden: ReadonlySet<string>, follow
     forYou: feeds(body.forTags),
     fromFollows: feeds(body.byPeople),
     paper: feeds(body.paper),
+    surf: feeds(body.surf),
     categories: [...categories].map(([category, found]) => ({ category, feeds: found })),
   }
 }
@@ -197,7 +202,11 @@ export interface FeedPage {
 /** A page of a feed. `viewer` tells the feed's operator who reads: only for a reader who asked for that. */
 export async function feedPosts(uri: string, options: { limit: number, cursor?: string, viewer?: string }): Promise<FeedPage> {
   const { limit, cursor, viewer } = options
-  const body = await ask('feed-posts', { uri, limit, ...(cursor ? { cursor } : {}), ...(viewer ? { viewer } : {}) }, 12_000)
+  const body = await ask('feed-posts', { uri, limit, ...(cursor ? { cursor } : {}), ...(viewer ? { viewer } : {}) }, 12_000).catch((error) => {
+    // An address the sidecar refuses is no feed: asking again would not help.
+    if (answered(error) === 400) return { status: 'gone' } as Record<string, unknown>
+    throw error
+  })
   const status = STATUSES.find(known => known === body.status) ?? 'unavailable'
   if (status !== 'ok') return { status, uris: [], cursor: null }
   const uris = [...new Set(list(body.uris).filter((post): post is string => typeof post === 'string' && POST.test(post)))].slice(0, limit)

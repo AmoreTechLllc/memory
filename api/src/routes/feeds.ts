@@ -67,8 +67,8 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
     ...signedIn,
     detail: {
       description: 'Custom feeds to try, without those by accounts the account blocks or mutes: { data: { popular, trending, forYou, '
-        + 'fromFollows, paper, categories: [{ category, feeds }] } }. forYou is by the account\'s followed hashtags and interests, '
-        + `fromFollows is made by people it follows, paper is served by Paper's own architecture. A feed is ${FEED_SHAPE}. personal: it only `
+        + 'fromFollows, paper, surf, categories: [{ category, feeds }] } }. forYou is by the account\'s followed hashtags and interests, '
+        + `fromFollows is made by people it follows, paper is served by Paper's own architecture, surf is made with Surf (surf.social). A feed is ${FEED_SHAPE}. personal: it only `
         + 'works when it knows who reads. The lists are empty where feeds are turned off. Errors: 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
   })
