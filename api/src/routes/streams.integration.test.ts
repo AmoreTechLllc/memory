@@ -38,7 +38,7 @@ let server: ReturnType<typeof Bun.serve> | undefined
 const pod = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   fetch: request => (new URL(request.url).pathname === '/api/dashboard/hashtags/follows'
-    ? Response.json({ data: { hashtags: [{ tag: 'vinyl' }] } })
+    ? Response.json({ data: { canonicalAccountId: `${new URL(request.url).origin}/${name}`, hashtags: [{ tag: 'vinyl' }] } })
     : Response.json({}, { status: 404 })),
 })
 const abort = new AbortController()

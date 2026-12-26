@@ -41,7 +41,7 @@ const pod = enabled ? Bun.serve({
     if (refused) return Response.json({ type: 'APP_CONSENT_REQUIRED' }, { status: 403 })
     if (request.method === 'POST') followed = [...new Set([...followed, body.data.tag])].sort()
     if (request.method === 'DELETE') followed = followed.filter(tag => tag !== body.data.tag)
-    return Response.json({ data: { hashtags: followed.map(tag => ({ tag, displayTag: `#${tag}`, notify: false })) } })
+    return Response.json({ data: { canonicalAccountId: `${new URL(request.url).origin}/${name}`, hashtags: followed.map(tag => ({ tag, displayTag: `#${tag}`, notify: false })) } })
   },
 }) : null
 

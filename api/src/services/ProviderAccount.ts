@@ -211,7 +211,20 @@ async function setSensitiveMediaPreference(user: User, value: string) {
 
 const FOLLOWED_HASHTAGS = '/api/dashboard/hashtags/follows'
 
-function followedHashtagsOf(result: { data?: { hashtags?: unknown } } | undefined): string[] {
+type FollowedHashtagsAnswer = { data?: { canonicalAccountId?: unknown, hashtags?: unknown } } | undefined
+
+/**
+ * Refuses a list that isn't this person's. A Pod from before activity-pods #770 keeps what an app follows under the
+ * app itself: one list for everybody who uses Memory, which would show people each other's hashtags.
+ */
+function requireOwnHashtags(user: User, result: FollowedHashtagsAnswer) {
+  const owner = result?.data?.canonicalAccountId
+  const plain = (webId: string) => webId.replace(/\/+$/, '')
+  if (typeof owner !== 'string' || plain(owner) !== plain(user.getWebId())) throw new ProviderAccountError(502, 'HASHTAGS_OF_ANOTHER_ACCOUNT')
+}
+
+function followedHashtagsOf(user: User, result: FollowedHashtagsAnswer): string[] {
+  requireOwnHashtags(user, result)
   const items = result?.data?.hashtags
   // Never an empty list for an answer that isn't one: the app would show every tag as unfollowed.
   if (!Array.isArray(items)) throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
@@ -223,12 +236,12 @@ function followedHashtagsOf(result: { data?: { hashtags?: unknown } } | undefine
 
 /** The hashtags the account follows on its Pod, the list the provider's own pages keep: lower case, without the #. */
 export async function getFollowedHashtags(user: User): Promise<string[]> {
-  return followedHashtagsOf(await call(user, 'get', FOLLOWED_HASHTAGS))
+  return followedHashtagsOf(user, await call(user, 'get', FOLLOWED_HASHTAGS))
 }
 
 /** Follows (without a notification for each post) or unfollows one hashtag; the whole list after it. */
 export async function changeFollowedHashtag(user: User, tag: string, follow: boolean): Promise<string[]> {
-  return followedHashtagsOf(follow
+  return followedHashtagsOf(user, follow
     ? await call(user, 'post', FOLLOWED_HASHTAGS, { data: { tag, options: { notify: false } } })
     : await call(user, 'delete', FOLLOWED_HASHTAGS, { data: { tag } }))
 }
@@ -238,7 +251,7 @@ export async function changeFollowedHashtag(user: User, tag: string, follow: boo
  * without a notification for each post; the person can turn one on later.
  */
 export async function importFollowedHashtags(user: User, tags: string[]): Promise<void> {
-  await call(user, 'post', `${FOLLOWED_HASHTAGS}/import`, { data: { tags, options: { notify: false } } })
+  requireOwnHashtags(user, await call(user, 'post', `${FOLLOWED_HASHTAGS}/import`, { data: { tags, options: { notify: false } } }))
 }
 
 /** One saved feed, as Bluesky keeps it (savedFeedsPrefV2): a feed generator, a list, or the Following timeline. */
