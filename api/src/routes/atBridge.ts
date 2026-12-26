@@ -1455,19 +1455,51 @@ function hasHashtag(hashtags: SQL, content: SQL, tag: string): SQL {
 }
 
 /**
- * These posts as the viewer sees them in a feed (their blocks, mutes, filters, labels and settings applied), in the
- * order given. Posts Memory doesn't have are left out. Throws when the Pod can't say what the viewer hides; without
- * moderation access on the Pod only the blocks Memory knows of apply, as in the feeds.
+ * Whether the viewer reposted each of these posts, and how often it was reposted on ATProto as far as Memory knows. A
+ * repost made here has no index by post, so only the viewer's own is looked up, by the address it is stored under.
  */
-export async function feedPostsByUri(uris: readonly string[], user: any): Promise<UnifiedFeedResponseItem[]> {
+async function repostsOf(uris: readonly string[], viewerIds: ReadonlySet<string>): Promise<Map<string, { count: number, viewer: boolean }>> {
+  const viewers = [...viewerIds]
+  const madeHere = viewers.flatMap(id => uris.map(uri => canonicalEngagementUri('repost', id, uri)))
+  const { rows } = await db.execute(sql`
+    SELECT uri, COUNT(DISTINCT LOWER(author_did))::integer AS count,
+      BOOL_OR(LOWER(author_did) = ANY(${sqlTextArray(viewers.map(id => id.toLowerCase()))})) AS viewer
+    FROM (
+      SELECT record #>> '{subject,uri}' AS uri, author_did FROM at_records
+      WHERE (record #>> '{subject,uri}') = ANY(${sqlTextArray(uris)}) AND collection = 'app.bsky.feed.repost' AND is_active = true
+      UNION ALL
+      SELECT record #>> '{object,canonicalObjectId}', author_did FROM at_records
+      WHERE at_uri = ANY(${sqlTextArray(madeHere)}) AND collection = 'canonical.share' AND is_active = true
+    ) reposts
+    GROUP BY uri`)
+  return new Map((rows as { uri: string, count: number, viewer: boolean }[]).map(row => [row.uri, { count: Number(row.count), viewer: row.viewer === true }]))
+}
+
+/**
+ * These posts as the viewer sees them in a feed (their blocks, mutes, filters, labels and settings applied), in the
+ * order given. Posts Memory doesn't have are left out. Throws when the Pod can't say what the viewer hides, unless
+ * `lastKnown` allows what is known without it, as GET /at/feed does; without moderation access on the Pod only the
+ * blocks Memory knows of apply, as in the feeds. `context` is the view the viewer's filters are for.
+ */
+export async function feedPostsByUri(
+  uris: readonly string[],
+  user: any,
+  { context = 'public', lastKnown = false }: { context?: FilterContext, lastKnown?: boolean } = {},
+): Promise<UnifiedFeedResponseItem[]> {
   if (!uris.length) return []
-  const [moderationState, found] = await Promise.all([
-    resolveViewerModerationState(user).catch((error) => {
+  const viewerIds = extractCurrentUserIds(user)
+  const [moderationState, found, reposts] = await Promise.all([
+    lastKnown ? safeResolveViewerModerationState(user, 'feed') : resolveViewerModerationState(user).catch((error) => {
       if (error instanceof ViewerModerationLookupError && error.status === 403) return moderationWithoutPod(user)
       throw error
     }),
-    queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds: extractCurrentUserIds(user) }),
+    queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }),
+    repostsOf(uris, viewerIds),
   ])
+  for (const row of found) {
+    const known = reposts.get(feedRowUri(row) ?? '')
+    if (known) Object.assign(row, { repostCount: known.count, viewerHasReposted: known.viewer })
+  }
   const rows = dedupeFeedRows(found)
   const unnamed = [...new Set(rows.filter(row => row.authorName === row.authorWebId && row.authorWebId.startsWith('did:')).map(row => row.authorWebId))]
   if (unnamed.length) {
@@ -1475,13 +1507,13 @@ export async function feedPostsByUri(uris: readonly string[], user: any): Promis
     for (const row of rows) row.authorName = handles.get(row.authorWebId) ?? row.authorName
   }
 
-  const { visible, media } = await moderateFeedRows(rows, moderationState && { ...moderationState, filterContext: 'public' })
+  const { visible, media } = await moderateFeedRows(rows, moderationState && { ...moderationState, filterContext: context })
   const place = new Map(uris.map((uri, index) => [uri, index]))
   const ordered = visible.sort((a, b) => (place.get(feedRowUri(a) ?? '') ?? 0) - (place.get(feedRowUri(b) ?? '') ?? 0))
   const metrics = await loadViewerThreadMetricsByRootUri(
     ordered.map(getThreadRootUri).filter((value): value is string => !!value), moderationState,
   ).catch((error) => {
-    console.warn('[AT Bridge] Thread metrics unavailable for popular posts:', error)
+    console.warn('[AT Bridge] Thread metrics unavailable for listed posts:', error)
     return new Map<string, ViewerThreadMetrics>()
   })
   return withOriginCounts(await attachPostMedia(await withAuthorProfiles(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse)), media))
@@ -2317,7 +2349,7 @@ function stableEngagementId(actorId: string, subjectUri: string): string {
     .slice(0, 32)
 }
 
-function canonicalEngagementUri(kind: EngagementKind, actorId: string, subjectUri: string): string {
+export function canonicalEngagementUri(kind: EngagementKind, actorId: string, subjectUri: string): string {
   return `canonical://${ENGAGEMENT[kind].uriKind}/${stableEngagementId(actorId, subjectUri)}`
 }
 

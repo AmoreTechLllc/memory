@@ -1,0 +1,60 @@
+import { expect, test } from 'bun:test'
+import { mayReadFeeds, openCursor, sealCursor, tagsForFeeds, toFeed, waitForPosts } from './Feeds'
+
+const uri = 'at://did:plc:maker/app.bsky.feed.generator/birds'
+const raw = { uri, protocol: 'at', name: ' Birds  ', creator: { did: 'did:plc:maker', handle: 'maker.example' }, likes: 7 }
+
+test('a feed from the sidecar is kept only when its address, creator and name are well formed', () => {
+  expect(toFeed(raw)).toEqual({
+    uri, protocol: 'at', madeWith: null, name: 'Birds', description: null, avatarUrl: null,
+    creator: { did: 'did:plc:maker', handle: 'maker.example', name: null, avatarUrl: null },
+    service: null, likes: 7, likesToday: null, category: null, video: false, personal: false, lastPostAt: null,
+  })
+  expect(toFeed({ ...raw, creator: { did: 'did:plc:other' } })).toBeNull()
+  expect(toFeed({ ...raw, creator: null })).toBeNull()
+  expect(toFeed({ ...raw, name: ' ' })).toBeNull()
+  expect(toFeed({ ...raw, uri: 'at://did:plc:maker/app.bsky.graph.list/birds' })).toBeNull()
+  expect(toFeed({ ...raw, protocol: 'ap', uri: 'https://a.example/feed' })).toBeNull()
+  expect(toFeed(null)).toBeNull()
+})
+
+test('what a feed says beyond that is checked field by field', () => {
+  expect(toFeed({ ...raw, madeWith: 'paper', avatarUrl: 'https://cdn.example/a.jpg', service: 'API.graze.social', likesToday: 2, category: 'nature', video: true, personal: true, lastPostAt: '2026-12-25T10:00:00Z' }))
+    .toMatchObject({ madeWith: 'paper', avatarUrl: 'https://cdn.example/a.jpg', service: 'api.graze.social', likesToday: 2, category: 'nature', video: true, personal: true, lastPostAt: '2026-12-25T10:00:00.000Z' })
+  expect(toFeed({ ...raw, madeWith: 'me', avatarUrl: 'javascript:alert(1)', service: 'a.example/x?y', likes: -3, likesToday: '9', category: 'astrology', video: 1, personal: 'yes', lastPostAt: 'soon' }))
+    .toMatchObject({ madeWith: null, avatarUrl: null, service: null, likes: 0, likesToday: null, category: null, video: false, personal: false, lastPostAt: null })
+})
+
+test('followed hashtags and interests take turns, the main hashtag of each interest first', () => {
+  expect(tagsForFeeds(['#Tides', 'tides', 'two words', 'हिन्दी'], [['art', 'mastoart'], ['music', 'newmusic']]))
+    .toEqual(['tides', 'art', 'music', 'हिन्दी', 'mastoart', 'newmusic'])
+  expect(tagsForFeeds(Array.from({ length: 90 }, (_, n) => `t${n}`), [['art']])).toHaveLength(50)
+  expect(tagsForFeeds([], [])).toEqual([])
+})
+
+test('a cursor opens only for the account, feed and way of reading it was made for', () => {
+  const owner = { userId: 1, uri, personal: false }
+  const sealed = sealCursor('next::page', owner)
+  expect(sealed).toMatch(/^[A-Za-z0-9_-]+$/)
+  expect(openCursor(sealed, owner)).toBe('next::page')
+  expect(openCursor(sealed, { ...owner, userId: 2 })).toBeNull()
+  expect(openCursor(sealed, { ...owner, uri: `${uri}2` })).toBeNull()
+  expect(openCursor(sealed, { ...owner, personal: true })).toBeNull()
+  expect(openCursor(`${sealed.slice(0, -3)}AAA`, owner)).toBeNull()
+  expect(openCursor('next::page', owner)).toBeNull()
+})
+
+test('a page waits for posts on their way, and says how many are still missing', async () => {
+  let asked = 0
+  expect(await waitForPosts(['a', 'b'], async () => (++asked < 3 ? ['b'] : []))).toBe(0)
+  expect(asked).toBe(3)
+  const started = Date.now()
+  expect(await waitForPosts(['a', 'b'], async () => ['b'])).toBe(1)
+  expect(Date.now() - started).toBeLessThan(3300)
+  expect(await waitForPosts([], async () => { throw new Error('not asked') })).toBe(0)
+})
+
+test('an account can read feeds 90 times a minute', () => {
+  expect(Array.from({ length: 91 }, () => mayReadFeeds(-1, 1000)).filter(Boolean)).toHaveLength(90)
+  expect(mayReadFeeds(-1, 61_000)).toBe(true)
+})
