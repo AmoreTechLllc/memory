@@ -145,6 +145,9 @@ const streamsPlugin = new Elysia({ name: 'streams' })
         'Live word that something of the signed-in account\'s own changed, as a Durable Stream (application/json; read it with any Durable Streams client). ' +
         '`{ "changed": "activity" }`: a notification came in or the read marker moved, so read GET /activity and GET /activity/unread again. ' +
         '`{ "changed": "chat" }`: an encrypted chat message came in or was sent from another device, so read GET /chat/e2ee/messages again. ' +
+        '`{ "changed": "settings" }`: what the account hides or marks (filters, labels, mutes, blocks, lists) or whom it follows changed, on this device or another, so read those and the timelines again. ' +
+        '`{ "changed": "bookmarks" }`: read GET /bookmarks again. ' +
+        'Pass over any other value: more may be added. ' +
         '`offset` is `now`, `-1` (up to two days back) or the last `Stream-Next-Offset`; `live` is `sse` or `long-poll`. ' +
         '410 STREAM_OFFSET_GONE: the offset is older than the stream keeps, so read everything and go on from `now`. ' +
         '503 STREAM_UNAVAILABLE: no live stream now, keep reading on a timer.',
