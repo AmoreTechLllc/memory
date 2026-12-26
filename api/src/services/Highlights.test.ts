@@ -1,0 +1,102 @@
+import { beforeEach, expect, test } from 'bun:test'
+import { entriesOf, firstPageIn, forgetHighlights, highlightsFor, mixKinds, pageKey, scoreOf, sharedPage, type SharedPost } from './Highlights'
+import type { LinkPreviewResult } from './LinkPreviewService'
+
+beforeEach(forgetHighlights)
+
+let made = 0
+const post = (extra: Partial<SharedPost> = {}): SharedPost => {
+  const id = ++made
+  return { uri: `https://a.example/${id}`, author: `https://a.example/users/${id}`, at: Date.now() - 3_600_000, reactions: 5, ...extra }
+}
+const link = (url: string, extra: Partial<SharedPost> = {}) => post({ link: { url }, ...extra })
+const video = (extra: Partial<SharedPost> = {}) => post({ video: { poster: 'https://a.example/still.jpg' }, ...extra })
+const page = (url: string, extra: Partial<LinkPreviewResult> = {}): LinkPreviewResult =>
+  ({ url, title: `Title of ${url}`, image: 'https://a.example/picture.jpg', domain: new URL(url).hostname, ...extra })
+
+const show = (posts: SharedPost[], options: { followed?: string[], hidden?: string[], languages?: string[], item?: object, read?: (url: string) => Promise<LinkPreviewResult> } = {}) => highlightsFor({
+  followed: new Set(options.followed ?? []), languages: options.languages ?? [], limit: 20,
+  posts: async uris => posts.filter(({ uri }) => uris.includes(uri) && !options.hidden?.includes(uri)).map(({ uri, author }) => ({ objectUri: uri, authorWebId: author, ...options.item })),
+}, { load: async () => posts, read: options.read ?? (async url => page(url)) })
+
+test('addresses are kept to the page: no tracking, no GIFs, no posts, profiles or hashtags', () => {
+  expect(sharedPage('https://news.example/a?utm_source=x&id=3&fbclid=1#top')).toBe('https://news.example/a?id=3')
+  for (const url of [
+    'https://media.tenor.com/abc/x.gif', 'https://mastodon.example/@ada/113', 'https://mastodon.example/users/ada/statuses/1', 'https://mastodon.example/tags/art',
+    'https://bsky.app/profile/ada.example/post/3k', 'http://127.0.0.1/', 'https://user:pass@a.example/', 'javascript:alert(1)', null,
+  ]) expect([url, sharedPage(url)]).toEqual([url, null])
+  expect(sharedPage('https://www.youtube.com/@channel')).not.toBeNull()
+})
+
+test('one page is one entry however its address is written', () => {
+  expect(pageKey('https://www.news.example/a/?b=2&a=1')).toBe(pageKey('https://news.example/a?a=1&b=2'))
+  expect(new Set(['https://youtu.be/abc123xyz', 'https://www.youtube.com/watch?v=abc123xyz&t=4', 'https://m.youtube.com/shorts/abc123xyz'].map(pageKey)).size).toBe(1)
+})
+
+test('the page a fediverse post leads to, past its mentions and hashtags', () => {
+  expect(firstPageIn('<p><a href="https://m.example/@bo" class="u-url mention">@bo</a> <a href="https://m.example/x" rel="tag">#x</a> '
+    + '<a href="https://news.example/a?b=1&amp;c=2" rel="nofollow">news</a></p>')).toBe('https://news.example/a?b=1&c=2')
+  expect(firstPageIn('Read https://news.example/a.')).toBe('https://news.example/a')
+  expect(firstPageIn('<p>Nothing</p>')).toBeNull()
+})
+
+test('people count once each, and age takes away', () => {
+  const now = Date.now()
+  const [one] = entriesOf([link('https://n.example/a', { author: 'x' }), link('https://n.example/a', { author: 'x' })])
+  const [two] = entriesOf([link('https://n.example/a'), link('https://n.example/a')])
+  expect(scoreOf(two!, now)).toBeGreaterThan(scoreOf(one!, now))
+  expect(scoreOf(two!, now + 86_400_000)).toBeLessThan(scoreOf(two!, now) / 2)
+})
+
+test('kinds take turns, the best first', () => {
+  const kinds = (['link', 'link', 'link', 'video', 'podcast', 'video'] as const).map((kind, n) => ({ kind, n }))
+  expect(mixKinds(kinds).map(({ n }) => n)).toEqual([0, 3, 4, 1, 5, 2])
+})
+
+test('videos, links and podcasts, each with a post the reader may see', async () => {
+  const shared = [link('https://news.example/a', { reactions: 50 }), link('https://www.news.example/a/')]
+  const episode = link('https://podcasts.apple.com/us/podcast/x/id1?i=2')
+  const clip = video()
+  const read = async (url: string) => page(url, url.includes('apple') ? { facts: { kind: 'podcast', show: 'X', audio: 'https://a.example/2.mp3', durationSeconds: 60 } } : { facts: { kind: 'article' } })
+  const found = await show([...shared, episode, clip], { read, hidden: [shared[0]!.uri] })
+  expect(found.map(({ kind, people, item }) => [kind, people, item.objectUri])).toEqual([['link', 2, shared[1]!.uri], ['podcast', 1, episode.uri], ['video', 1, clip.uri]])
+  expect(found[0]).toMatchObject({ url: 'https://news.example/a', site: 'news.example', article: true, audio: null })
+  expect(found[1]).toMatchObject({ show: 'X', audio: 'https://a.example/2.mp3', durationSeconds: 60 })
+  expect(found[2]).toMatchObject({ url: null, title: null, site: null, image: 'https://a.example/still.jpg' })
+  // All its posts hidden: the entry is too.
+  expect((await show([...shared, episode, clip], { read, hidden: shared.map(({ uri }) => uri) })).map(({ kind }) => kind)).toEqual(['podcast', 'video'])
+})
+
+test('nothing for adults, without a picture, or that needs a warning', async () => {
+  const posts = [link('https://adult.example/a'), link('https://bare.example/a'), link('https://down.example/a')]
+  const read = async (url: string) => {
+    if (url.includes('down')) throw new Error('refused')
+    return page(url, url.includes('adult') ? { facts: { adult: true } } : { image: undefined })
+  }
+  expect(await show(posts, { read })).toEqual([])
+  forgetHighlights()
+  expect(await show([video()], { item: { moderation: { action: 'cover' } } })).toEqual([])
+  expect(await show([video()], { item: { contentSafety: { sensitive: true } } })).toEqual([])
+})
+
+test('what people the reader follows shared goes first, and strangers\' unnoticed posts only fill up', async () => {
+  const unnoticed = Array.from({ length: 9 }, () => video({ reactions: 0 }))
+  const friend = video({ reactions: 0 })
+  const popular = video({ reactions: 20 })
+  const found = await show([...unnoticed, friend, popular], { followed: [friend.author] })
+  expect(found).toHaveLength(5)
+  expect(found.slice(0, 2).map(({ item }) => item.objectUri).sort()).toEqual([friend.uri, popular.uri].sort())
+  expect(found.find(({ item }) => item.objectUri === friend.uri)!.followed).toBe(true)
+})
+
+test('one entry for each person and two for each site', async () => {
+  const mine = [video({ author: 'x' }), video({ author: 'x' })]
+  const site = ['a', 'b', 'c'].map(path => link(`https://news.example/${path}`))
+  expect((await show([...mine, ...site])).map(({ kind }) => kind).sort()).toEqual(['link', 'link', 'video'])
+})
+
+test('pages in a language the reader reads come first', async () => {
+  const posts = [link('https://de.example/a', { reactions: 9 }), link('https://en.example/a', { reactions: 5 })]
+  const read = async (url: string) => page(url, { facts: { language: url.slice(8, 10) } })
+  expect((await show(posts, { read, languages: ['en'] })).map(({ site }) => site)).toEqual(['en.example', 'de.example'])
+})

@@ -1,5 +1,6 @@
 import { sanitizeHttpUrl as sharedSanitizeHttpUrl } from '../utils/urlGuards'
 import { secureFetch } from '../utils/secureFetch'
+import { readPageFacts, type PageFacts } from './pageKind'
 import { MAX_PAGE_AUTHORS, verifyPageAuthors, type PageAuthor, type PageAuthorClaims } from './pageAuthors'
 
 const PREVIEW_CACHE_TTL_MS = 15 * 60 * 1000
@@ -27,6 +28,8 @@ export interface LinkPreviewResult {
   authorUrl?: string
   /** The accounts that made the page, each confirmed from both sides. */
   authors?: PageAuthor[]
+  /** What the page is, for lists that mix kinds. GET /link-preview doesn't give it. */
+  facts?: PageFacts
 }
 
 type CacheEntry = {
@@ -202,6 +205,7 @@ async function fetchYouTubePreview(url: string): Promise<LinkPreviewResult | nul
       url,
       title,
       domain: hostname,
+      facts: { kind: 'video' },
       ...(image ? { image } : {}),
       ...(authorName ? { authorName } : {}),
       ...(authorUrl ? { authorUrl } : {}),
@@ -280,6 +284,7 @@ export async function fetchLinkPreview(inputUrl: string): Promise<LinkPreviewRes
       domain: inferDomain(finalUrl),
       ...(authorName ? { authorName } : {}),
       ...(authorUrl ? { authorUrl } : {}),
+      facts: readPageFacts(html, finalUrl, meta),
     }
 
     return await withAuthors(url, preview, readPageAuthorClaims(html))

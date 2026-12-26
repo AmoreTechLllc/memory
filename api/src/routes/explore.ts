@@ -6,6 +6,7 @@ import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { tagsForInterests } from '../interests'
 import { CATEGORIES, MAX_POPULAR, MAX_TRENDS, maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, trending, type Viewer } from '../services/Explore'
+import { highlightsFor, MAX_HIGHLIGHTS } from '../services/Highlights'
 import { MarkedAccounts } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
 import setupPlugin from './setup'
@@ -118,6 +119,31 @@ const explorePlugin = new Elysia({ name: 'explore' })
         + 'author, those in the languages of Accept-Language before others: { data: [{ item, category, networks }] }. '
         + 'item is a post as in GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied. networks has both '
         + 'when the post is bridged. Errors: 503 TRY_AGAIN.',
+    },
+  })
+  .get('/explore/highlights', async ({ user, query, headers, set }: any) => {
+    try {
+      const followed = await resolveFollowedAuthorIds(user).catch((error) => {
+        console.warn('[explore] follows unavailable:', error)
+        return new Set<string>()
+      })
+      return {
+        data: await highlightsFor({
+          followed, languages: readerLanguages(headers['accept-language']), limit: query.limit ?? 10, posts: uris => feedPostsByUri(uris, user),
+        }),
+      }
+    } catch (error) {
+      return unavailable(set, headers, error, 'highlights')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_HIGHLIGHTS })) }),
+    detail: {
+      description: 'What the carousel on Home shows, the kinds in turn: videos, links and podcasts from public posts of the last days '
+        + '(podcasts: the last week), by how many people shared them, reactions and age, with those by people the account follows first in weight: '
+        + '{ data: [{ kind: video | link | podcast, url, title, description, image, site, article, show, audio, durationSeconds, people, followed, item }] }. '
+        + 'item is a post that shares it, as in GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied; nothing that needs a warning is listed. '
+        + 'A video a post carries has no url, title or site of its own. audio is an episode\'s sound file, when its page gives one. Renewed every 5 minutes. Errors: 503 TRY_AGAIN.',
     },
   })
   .get('/explore/suggested', async ({ user, headers, set }: any) => {

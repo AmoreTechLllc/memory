@@ -1,0 +1,423 @@
+/**
+ * What the carousel at the top of Home shows: videos, links and podcasts from the posts Memory has, mixed.
+ *
+ * One pool is made for everyone, every few minutes: recent public posts that carry a video or lead to a web page,
+ * put together by what they share, with what each page says about itself. From it each reader gets their own choice:
+ * what people they follow shared counts for more, and every entry comes with a post they may see. One whose posts are
+ * all hidden for the reader (blocks, mutes, filters, labels) isn't there.
+ */
+import { sql } from 'drizzle-orm'
+import { db } from '../db/client'
+import { isPublicHttpUrl } from '../utils/urlGuards'
+import { atprotoFeedMedia, atprotoLinkCard } from './AtprotoMedia'
+import { fetchLinkPreview, type LinkPreviewResult } from './LinkPreviewService'
+import { kindOfAddress, PODCAST_HOSTS_PATTERN, type PageKind } from './pageKind'
+
+export const MAX_HIGHLIGHTS = 20
+export type HighlightKind = 'video' | 'link' | 'podcast'
+
+const HOUR_MS = 3_600_000
+const DAYS = 3
+/** Podcast episodes come out weekly and are shared less than news, so they are looked for further back. */
+const PODCAST_DAYS = 7
+const MAX_ROWS = 4_000
+const FRESH_MS = 5 * 60_000
+/** An older pool isn't shown while a new one is made: its readers wait for the new one. */
+const STALE_MS = 60 * 60_000
+/** How long the making of a pool waits for its pages. The rest are there for the next one. */
+const PAGES_WAIT_MS = 6_000
+const PAGE_KEPT_MS = 6 * HOUR_MS
+const PAGES_KEPT = 1_000
+const PAGES_AT_ONCE = 6
+/** Pages read ahead for a pool, of each kind the addresses tell. */
+const PAGES_AHEAD: Record<HighlightKind, number> = { link: 24, podcast: 12, video: 10 }
+/** Entries tried for a reader, for some may be hidden for them, and posts tried for each. */
+const TRIED: Record<HighlightKind, number> = { link: 14, podcast: 8, video: 14 }
+const POSTS_TRIED = 3
+/** With fewer entries than this, ones that nobody has reacted to yet fill up. */
+const FEWEST = 5
+
+/** A post as the pool needs it. */
+export interface SharedPost {
+  uri: string
+  author: string
+  at: number
+  /** Likes, reposts and replies, as far as Memory knows. */
+  reactions: number
+  /** The post's own video. */
+  video?: { poster: string }
+  /** The page it leads to, with what the post itself says about it. */
+  link?: { url: string, title?: string, description?: string, image?: string }
+}
+
+export interface Entry {
+  key: string
+  kind: HighlightKind
+  /** The page; null for a post's own video. */
+  url: string | null
+  title: string | null
+  description: string | null
+  image: string | null
+  posts: SharedPost[]
+}
+
+export interface Highlight<Item> {
+  kind: HighlightKind
+  url: string | null
+  title: string | null
+  description: string | null
+  image: string
+  /** The site's name for people: its host without www. */
+  site: string | null
+  article: boolean
+  show: string | null
+  audio: string | null
+  durationSeconds: number | null
+  /** Different people who shared it, of those Memory knows. */
+  people: number
+  /** Someone the reader follows posted it. */
+  followed: boolean
+  /** The post it is shown with, as in GET /at/feed. */
+  item: Item
+}
+
+// --- Links -----------------------------------------------------------------------------------------------------
+
+const TRACKING = /^(?:utm_\w+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|igsh|si|smid|cmpid|ref_src|ref_url)$/i
+/** Moving pictures from a GIF search, which Bluesky's app posts as links. */
+const GIF_HOSTS = /(?:^|\.)(?:tenor\.com|giphy\.com|klipy\.com)$/i
+/** Profiles, posts and hashtags on a social network: what they lead to isn't a page to read. */
+const SOCIAL_PATH = /^\/(?:@[^/]+(?:\/\d+)?|users\/[^/]+(?:\/statuses\/.*)?|tags?\/[^/]+|hashtag\/[^/]+|explore\/tags\/.*|notes\/[a-z0-9]+|objects\/.*|notice\/.*|profile\/[^/]+(?:\/post\/.*)?)\/?$/i
+/** Sites that use such addresses for what people make there. */
+const NOT_SOCIAL = /(?:^|\.)(?:youtube\.com|medium\.com|tiktok\.com|substack\.com|podlibre\.org)$/i
+
+/** The address without what only says who sent the reader; null for what the carousel doesn't show. */
+export function sharedPage(raw: unknown): string | null {
+  if (!isPublicHttpUrl(raw) || raw.length > 2048) return null
+  const url = new URL(raw)
+  if (url.username || url.password || GIF_HOSTS.test(url.hostname)) return null
+  if (SOCIAL_PATH.test(url.pathname) && !NOT_SOCIAL.test(url.hostname)) return null
+  for (const name of [...url.searchParams.keys()]) if (TRACKING.test(name)) url.searchParams.delete(name)
+  url.hash = ''
+  return url.href
+}
+
+/** The same page for everyone who shared it, however they wrote its address. */
+export function pageKey(address: string): string {
+  const url = new URL(address)
+  const host = url.hostname.replace(/^(?:www|m|amp)\./, '')
+  const video = host === 'youtu.be' ? url.pathname.slice(1) : host === 'youtube.com' ? url.searchParams.get('v') ?? /^\/(?:shorts|live)\/([\w-]+)/.exec(url.pathname)?.[1] : null
+  if (video) return `youtube:${video}`
+  url.searchParams.sort()
+  return `${host}${url.pathname.replace(/\/+$/, '')}${url.search}`
+}
+
+const unescape = (value: string) => value.replace(/&amp;/g, '&').replace(/&#0?38;/g, '&')
+
+/** The first web page a fediverse post's HTML leads to, past its mentions and hashtags. Exported for tests. */
+export function firstPageIn(html: string): string | null {
+  for (const [tag] of html.slice(0, 20_000).matchAll(/<a\s[^>]*>/gi)) {
+    if (/\bclass\s*=\s*["'][^"']*\b(?:mention|hashtag)\b/i.test(tag) || /\brel\s*=\s*["'][^"']*\btag\b/i.test(tag)) continue
+    const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag)
+    const page = sharedPage(unescape(href?.[1] ?? href?.[2] ?? ''))
+    if (page) return page
+  }
+  return html.includes('<') ? null : sharedPage(/https?:\/\/[^\s<>"')\]]+/.exec(html)?.[0]?.replace(/[.,;:!?]+$/, ''))
+}
+
+// --- The pool --------------------------------------------------------------------------------------------------
+
+type Row = Record<string, unknown>
+const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
+const time = (value: unknown) => new Date(value as string).getTime()
+
+/** Recent public posts that nobody marked sensitive or put behind a warning, with a video or a link. */
+async function sharedPosts(): Promise<SharedPost[]> {
+  // The candidates are found by when they came in, which is indexed, and only for those are the reactions counted.
+  const since = sql.raw(`now() - interval '${PODCAST_DAYS} days'`)
+  const recent = sql.raw(`now() - interval '${DAYS} days'`)
+  const embed = (path: string) => sql.raw(`(embeds ${path} IN ('app.bsky.embed.external', 'app.bsky.embed.video'))`)
+  const [bluesky, fediverse, own] = await db.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL statement_timeout = '10s'`)
+    return [
+      await tx.execute(sql`
+        WITH found AS MATERIALIZED (
+          SELECT at_uri, author_did, embeds, canonical_url, title, summary, post_type, created_at FROM at_posts
+          WHERE ingested_at > ${since} AND created_at > ${since} AND is_public AND reply_parent_uri IS NULL
+            AND NOT sensitive AND content_warning IS NULL AND cardinality(self_labels) = 0
+            AND (${embed(`->> '$type'`)} OR ${embed(`#>> '{media,$type}'`)} OR (post_type = 'article' AND canonical_url IS NOT NULL)
+              OR (jsonb_typeof(embeds) = 'array' AND embeds::text LIKE '%"video/%'))
+            AND (created_at > ${recent} OR COALESCE(embeds #>> '{external,uri}', embeds #>> '{media,external,uri}') ~* ${PODCAST_HOSTS_PATTERN})
+          ORDER BY ingested_at DESC LIMIT ${MAX_ROWS}
+        )
+        SELECT found.*,
+          (SELECT count(*) FROM at_records r WHERE r.record #>> '{subject,uri}' = found.at_uri AND r.is_active)::int
+          + (SELECT count(*) FROM at_posts reply WHERE reply.reply_root_uri = found.at_uri)::int AS reactions
+        FROM found`),
+      await tx.execute(sql`
+        SELECT object_uri, author_web_id, content, canonical_url, title, summary, post_type, created_at,
+          COALESCE(origin_like_count, 0) + COALESCE(origin_repost_count, 0) + COALESCE(origin_reply_count, 0) AS reactions
+        FROM ap_remote_posts
+        WHERE ingested_at > ${since} AND created_at > ${since} AND is_public AND deleted_at IS NULL AND reply_parent_uri IS NULL
+          AND NOT sensitive AND (post_type = 'article' OR summary IS NULL OR summary = '')
+          AND (post_type = 'article' OR content ~* 'https?://')
+          AND (created_at > ${recent} OR content ~* ${PODCAST_HOSTS_PATTERN})
+        ORDER BY ingested_at DESC LIMIT ${MAX_ROWS}`),
+      await tx.execute(sql`
+        SELECT p.object_uri, u.web_id, p.content, p.canonical_url, p.name AS title, p.summary, p.post_type, p.created_at,
+          (SELECT m.preview_url FROM media_attachments m WHERE m.post_id = p.id AND m.kind = 'video' AND m.state = 'ready' AND m.preview_url IS NOT NULL LIMIT 1) AS poster
+        FROM posts p JOIN users u ON u.id = p.author_id
+        WHERE p.created_at > ${since} AND p.is_public AND p.object_uri IS NOT NULL AND p.reply_parent_uri IS NULL
+          AND NOT p.sensitive AND (p.post_type = 'article' OR p.summary IS NULL OR p.summary = '')
+        ORDER BY p.created_at DESC LIMIT ${MAX_ROWS}`),
+    ]
+  }) as unknown as [{ rows: Row[] }, { rows: Row[] }, { rows: Row[] }]
+
+  const article = (row: Row) => {
+    const url = row.post_type === 'article' ? sharedPage(row.canonical_url) : null
+    return url ? { url, ...(text(row.title) ? { title: text(row.title) } : {}) } : undefined
+  }
+  return [
+    ...bluesky!.rows.map((row): SharedPost => {
+      const did = text(row.author_did)
+      const video = atprotoFeedMedia(did, row.embeds).find(media => media.type === 'video')
+      const card = atprotoLinkCard(did, row.embeds)
+      const url = sharedPage(card?.url)
+      return {
+        uri: text(row.at_uri), author: did, at: time(row.created_at), reactions: Number(row.reactions) || 0,
+        ...(video?.poster ? { video: { poster: video.poster } } : {}),
+        link: card && url ? { ...card, url } : article(row),
+      }
+    }),
+    ...fediverse!.rows.map((row): SharedPost => {
+      const url = row.post_type === 'article' ? null : firstPageIn(text(row.content))
+      return {
+        uri: text(row.object_uri), author: text(row.author_web_id), at: time(row.created_at), reactions: Number(row.reactions) || 0,
+        link: url ? { url } : article(row),
+      }
+    }),
+    ...own!.rows.map((row): SharedPost => {
+      const url = row.post_type === 'article' ? null : firstPageIn(text(row.content))
+      return {
+        uri: text(row.object_uri), author: text(row.web_id), at: time(row.created_at), reactions: 0,
+        ...(isPublicHttpUrl(row.poster) ? { video: { poster: row.poster } } : {}),
+        link: url ? { url } : article(row),
+      }
+    }),
+  ]
+}
+
+/** Posts put together by the page they lead to; a post with its own video stands for itself. Exported for tests. */
+export function entriesOf(posts: SharedPost[]): Entry[] {
+  const entries = new Map<string, Entry>()
+  for (const post of posts) {
+    if (!post.uri || !Number.isFinite(post.at)) continue
+    if (post.video) {
+      entries.set(post.uri, { key: post.uri, kind: 'video', url: null, title: null, description: null, image: post.video.poster, posts: [post] })
+      continue
+    }
+    if (!post.link) continue
+    const { url, title, description, image } = post.link
+    const key = pageKey(url)
+    const entry: Entry = entries.get(key) ?? { key, kind: kindOf(kindOfAddress(url)), url, title: null, description: null, image: null, posts: [] }
+    entry.title ??= title ?? null
+    entry.description ??= description ?? null
+    entry.image ??= image ?? null
+    entry.posts.push(post)
+    entries.set(key, entry)
+  }
+  return [...entries.values()]
+}
+
+const kindOf = (page: PageKind | undefined): HighlightKind => (page === 'podcast' || page === 'video' ? page : 'link')
+const peopleOf = (entry: Entry) => new Set(entry.posts.map(({ author }) => author)).size
+const reactionsTo = (entry: Entry) => entry.posts.reduce((sum, { reactions }) => sum + reactions, 0)
+
+/** More people and more reactions count for more, and less with each day; a page's own person counts once. Exported for tests. */
+export function scoreOf(entry: Entry, now: number, followed = false): number {
+  const newest = Math.max(...entry.posts.map(({ at }) => at))
+  const hours = Math.max(0, now - newest) / HOUR_MS
+  // An episode is worth hearing for longer than a news page is worth reading.
+  const pace = entry.kind === 'podcast' ? 72 : 18
+  return (3 * peopleOf(entry) + 2 * Math.log2(1 + reactionsTo(entry)) + (followed ? 6 : 0)) / (1 + hours / pace)
+}
+
+/** Whether anyone but its poster showed interest: what a stranger alone posted needs that to be on top of Home. */
+const noticed = (entry: Entry) => peopleOf(entry) > 1 || reactionsTo(entry) >= (entry.kind === 'podcast' ? 1 : 3)
+
+// --- Pages -----------------------------------------------------------------------------------------------------
+
+type ReadPage = (url: string) => Promise<LinkPreviewResult>
+const pages = new Map<string, { page: LinkPreviewResult | null, at: number }>()
+const reading = new Map<string, Promise<void>>()
+let queue: Array<() => void> = []
+
+function pageOf(entry: Entry): LinkPreviewResult | null | undefined {
+  const known = pages.get(entry.key)
+  return known && Date.now() - known.at < PAGE_KEPT_MS ? known.page : undefined
+}
+
+function readPage(entry: Entry, read: ReadPage): Promise<void> {
+  if (!entry.url || pageOf(entry) !== undefined) return Promise.resolve()
+  const already = reading.get(entry.key)
+  if (already) return already
+  const url = entry.url
+  const run = (async () => {
+    if (reading.size >= PAGES_AT_ONCE) await new Promise<void>(resolve => queue.push(resolve))
+    // One that can't be read is left alone as long as one that can: many sites refuse servers.
+    const page = await read(url).catch(() => null)
+    pages.delete(entry.key)
+    pages.set(entry.key, { page, at: Date.now() })
+    if (pages.size > PAGES_KEPT) pages.delete(pages.keys().next().value as string)
+  })().finally(() => {
+    reading.delete(entry.key)
+    queue.shift()?.()
+  })
+  reading.set(entry.key, run)
+  return run
+}
+
+async function readPages(entries: Entry[], read: ReadPage, waitMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    Promise.all(entries.map(entry => readPage(entry, read))),
+    new Promise(resolve => { timer = setTimeout(resolve, waitMs) }),
+  ])
+  clearTimeout(timer)
+}
+
+/** The entry with what its page says; null when it can't be shown: for adults only, or without a title or picture. */
+function complete(entry: Entry): (Entry & { page: LinkPreviewResult | null }) | null {
+  const page = pageOf(entry) ?? null
+  if (page?.facts?.adult) return null
+  const said = page?.facts?.kind
+  const title = page?.title && page.title !== page.domain ? page.title : entry.title
+  const image = [page?.image, entry.image].find(address => address?.startsWith('https://') && isPublicHttpUrl(address)) ?? null
+  if (!image || (entry.url && !title)) return null
+  return { ...entry, kind: said ? kindOf(said) : entry.kind, title, description: page?.description ?? entry.description, image, page }
+}
+
+// --- What a reader gets ----------------------------------------------------------------------------------------
+
+type Pool = { entries: Entry[], at: number }
+let pool: Pool | null = null
+let making: Promise<Pool> | null = null
+
+function makePool(load: () => Promise<SharedPost[]>, read: ReadPage): Promise<Pool> {
+  making ??= (async () => {
+    const entries = entriesOf(await load())
+    const now = Date.now()
+    entries.sort((a, b) => scoreOf(b, now) - scoreOf(a, now))
+    const ahead = (['link', 'podcast', 'video'] as const)
+      .flatMap(kind => entries.filter(entry => entry.kind === kind && entry.url).slice(0, PAGES_AHEAD[kind]))
+    await readPages(ahead, read, PAGES_WAIT_MS)
+    pool = { entries, at: Date.now() }
+    return pool
+  })().finally(() => { making = null })
+  return making
+}
+
+async function currentPool(load: () => Promise<SharedPost[]>, read: ReadPage): Promise<Pool> {
+  const age = pool ? Date.now() - pool.at : Infinity
+  if (pool && age < FRESH_MS) return pool
+  const next = makePool(load, read)
+  if (!pool || age > STALE_MS) return next
+  next.catch((error) => { console.warn('[highlights] could not be renewed:', error instanceof Error ? error.message : error) })
+  return pool
+}
+
+/** Exported for tests. */
+export function forgetHighlights(): void {
+  pool = null
+  pages.clear()
+}
+
+/** The kinds in turn, so that none buries the others; each kind keeps its own order. Exported for tests. */
+export function mixKinds<T extends { kind: HighlightKind }>(entries: T[]): T[] {
+  const waiting = new Map<HighlightKind, T[]>()
+  for (const entry of entries) waiting.set(entry.kind, [...waiting.get(entry.kind) ?? [], entry])
+  const mixed: T[] = []
+  // Map keeps the order kinds came in, so the kind of the best entry goes first.
+  while (mixed.length < entries.length) for (const list of waiting.values()) mixed.push(...list.splice(0, 1))
+  return mixed
+}
+
+interface FeedItem {
+  atUri?: string | null
+  objectUri?: string | null
+  authorWebId: string
+  contentSafety?: { sensitive?: boolean, contentWarning?: string | null } | null
+  moderation?: { action?: string } | null
+}
+
+/** A slide has no room for a warning or a cover, so a post that needs one is left to the feeds. */
+const plain = (item: FeedItem) => !item.contentSafety?.sensitive && !item.contentSafety?.contentWarning
+  && ['none', 'inform'].includes(item.moderation?.action ?? 'none')
+
+export interface Reader<Item> {
+  followed: ReadonlySet<string>
+  languages: string[]
+  limit: number
+  /** These posts as the reader may see them; those hidden for them are left out. */
+  posts: (uris: string[]) => Promise<Item[]>
+}
+
+export async function highlightsFor<Item extends FeedItem>(
+  reader: Reader<Item>,
+  { load = sharedPosts, read = fetchLinkPreview }: { load?: () => Promise<SharedPost[]>, read?: ReadPage } = {},
+): Promise<Highlight<Item>[]> {
+  const { entries } = await currentPool(load, read)
+  const now = Date.now()
+  const isFollowed = (post: SharedPost) => reader.followed.has(post.author)
+  const ranked = entries.map((entry) => {
+    const followed = entry.posts.some(isFollowed)
+    return { entry, followed, score: scoreOf(entry, now, followed) }
+  })
+  // Pages shared by people this reader follows weren't all read ahead: they are now, for the next time.
+  void readPages(ranked.filter(({ followed, entry }) => followed && entry.url).sort((a, b) => b.score - a.score).slice(0, PAGES_AT_ONCE).map(({ entry }) => entry), read, 0)
+
+  const showable = ranked.flatMap(({ entry, followed, score }) => {
+    const whole = complete(entry)
+    if (!whole) return []
+    const language = whole.page?.facts?.language
+    const readable = !language || !reader.languages.length || reader.languages.includes(language)
+    return [{ ...whole, followed, noticed: followed || noticed(entry), score: readable ? score : score / 4 }]
+  }).sort((a, b) => Number(b.noticed) - Number(a.noticed) || b.score - a.score)
+
+  const tried = (['link', 'podcast', 'video'] as const).flatMap(kind => showable.filter(entry => entry.kind === kind).slice(0, TRIED[kind]))
+  /** Those by people the reader follows first, then the ones with most reactions. */
+  const postsOf = (entry: Entry) => [...entry.posts].sort((a, b) => Number(isFollowed(b)) - Number(isFollowed(a)) || b.reactions - a.reactions || b.at - a.at).slice(0, POSTS_TRIED)
+  const visible = new Map((await reader.posts(tried.flatMap(entry => postsOf(entry).map(({ uri }) => uri)))).filter(plain)
+    .flatMap(item => [item.atUri, item.objectUri].flatMap(uri => (uri ? [[uri, item] as const] : []))))
+
+  // One entry for each person, so that nobody fills the carousel, and two for each site.
+  const authors = new Set<string>()
+  const sites = new Map<string, number>()
+  const chosen = tried.sort((a, b) => Number(b.noticed) - Number(a.noticed) || b.score - a.score).flatMap((entry) => {
+    const item = postsOf(entry).map(({ uri }) => visible.get(uri)).find(found => found && !authors.has(found.authorWebId))
+    if (!item) return []
+    const site = entry.url ? new URL(entry.page?.url ?? entry.url).hostname.replace(/^www\./, '') : null
+    if (site && (sites.get(site) ?? 0) >= 2) return []
+    authors.add(item.authorWebId)
+    if (site) sites.set(site, (sites.get(site) ?? 0) + 1)
+    const facts = entry.page?.facts
+    const highlight: Highlight<Item> = {
+      kind: entry.kind,
+      url: entry.url,
+      title: entry.title,
+      description: entry.description,
+      image: entry.image!,
+      site,
+      article: facts?.kind === 'article',
+      show: facts?.show ?? null,
+      audio: facts?.audio ?? null,
+      durationSeconds: facts?.durationSeconds ?? null,
+      people: peopleOf(entry),
+      followed: entry.followed,
+      item,
+    }
+    return [{ kind: entry.kind, noticed: entry.noticed, highlight }]
+  })
+  const enough = chosen.filter((entry, index) => entry.noticed || index < FEWEST)
+  return mixKinds(enough).slice(0, reader.limit).map(({ highlight }) => highlight)
+}
