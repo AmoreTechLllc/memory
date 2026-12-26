@@ -119,16 +119,28 @@ test('one account may search 40 times a minute', () => {
 
 describe('trending links', () => {
   test('are asked for by language and category, and only whole public ones are passed on', async () => {
-    const link = { url: 'https://news.example.com/tides', title: ' Tides ', description: '', image: 'https://files.example.com/k.jpg', people: 35, category: 'science', langs: ['en'] }
+    const link = { url: 'https://news.example.com/tides', title: ' Tides ', description: '', image: 'https://files.example.com/k.jpg', people: 35, category: 'science', networks: ['ap'], langs: ['en'] }
     answer = () => Response.json({ links: [
-      link, { ...link, url: 'http://127.0.0.1/x' }, { ...link, url: 'javascript:alert(1)' }, { ...link, title: '' }, { ...link, people: 0 }, null,
+      link, { ...link, url: 'http://127.0.0.1/x' }, { ...link, url: 'javascript:alert(1)' }, { ...link, people: 0 }, null,
       { ...link, url: 'https://news.example.com/two', image: 'http://127.0.0.1/k.jpg', category: 'nonsense' },
     ] })
     expect(await trendingLinks(10, 'science', ['en'])).toEqual([
-      { url: link.url, title: 'Tides', description: null, image: link.image, people: 35, category: 'science' },
-      { url: 'https://news.example.com/two', title: 'Tides', description: null, image: null, people: 35, category: null },
+      { url: link.url, title: 'Tides', description: null, image: link.image, people: 35, networks: ['ap'], category: 'science' },
+      { url: 'https://news.example.com/two', title: 'Tides', description: null, image: null, people: 35, networks: ['ap'], category: null },
     ])
     expect(asked).toMatchObject([{ path: '/internal/discovery/trending-links', auth: 'Bearer sidecar-token', body: { languages: ['en'], category: 'science' } }])
     expect(await trendingLinks(1)).toHaveLength(1)
+  })
+
+  test('counted on ATProto alone get their words from the page, and are left out when it gives none', async () => {
+    const link = (name: string) => ({ url: `https://news.example.com/${name}`, title: null, description: '', image: null, people: 20, networks: ['at'] })
+    answer = () => Response.json({ links: [link('named'), link('bare'), link('down')] })
+    const read = async (url: string) => {
+      if (url.endsWith('down')) throw new Error('HTTP 503')
+      return { url, title: url.endsWith('named') ? 'Tides' : 'news.example.com', domain: 'news.example.com', image: 'https://files.example.com/k.jpg' }
+    }
+    expect(await trendingLinks(10, undefined, [], read)).toEqual([
+      { url: 'https://news.example.com/named', title: 'Tides', description: null, image: 'https://files.example.com/k.jpg', people: 20, networks: ['at'], category: null },
+    ])
   })
 })

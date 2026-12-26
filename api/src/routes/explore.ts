@@ -5,7 +5,11 @@ import { onboardingPreferences } from '../db/schema'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { tagsForInterests } from '../interests'
-import { CATEGORIES, MAX_LINKS, MAX_POPULAR, MAX_TRENDS, maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, trending, trendingLinks, type Viewer } from '../services/Explore'
+import { CATEGORIES, MAX_LINKS, MAX_POPULAR, MAX_TRENDS, mayOpenLink, maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, trending, trendingLinks, type Viewer } from '../services/Explore'
+import { noteCredits } from '../services/authorArticles'
+import { conversationOrder, postsAbout, someMissing } from '../services/linkConversation'
+import { fetchLinkPreview } from '../services/LinkPreviewService'
+import { isPublicHttpUrl } from '../utils/urlGuards'
 import { MarkedAccounts } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
 import setupPlugin from './setup'
@@ -122,7 +126,9 @@ const explorePlugin = new Elysia({ name: 'explore' })
   })
   .get('/explore/links', async ({ query, headers, set }: any) => {
     try {
-      return { data: await trendingLinks(query.limit ?? 10, query.category, readerLanguages(headers['accept-language'])) }
+      const links = await trendingLinks(query.limit ?? 10, query.category, readerLanguages(headers['accept-language']))
+      for (const { url } of links) void noteCredits(url)
+      return { data: links }
     } catch (error) {
       return unavailable(set, headers, error, 'trending links')
     }
@@ -130,9 +136,42 @@ const explorePlugin = new Elysia({ name: 'explore' })
     ...signedIn,
     query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_LINKS })), category: categoryQuery }),
     detail: {
-      description: 'Web pages many people on the fediverse shared in the last day, best first, those in the languages of Accept-Language '
-        + 'before others: { data: [{ url, title, description, image, people, category }] }. people is the largest count of one server, not a sum. '
+      description: 'Web pages many people on the fediverse and ATProto shared in the last day, best first, those in the languages of Accept-Language '
+        + 'before others: { data: [{ url, title, description, image, people, networks, category }] }. people is the largest count of one fediverse server plus the count on ATProto. '
         + 'GET /link-preview says who made a page. Errors: 503 TRY_AGAIN.',
+    },
+  })
+  .get('/explore/link', async ({ user, query, headers, set }: any) => {
+    if (!isPublicHttpUrl(query.url)) {
+      set.status = 400
+      return apiError('NOT_A_PAGE', translate(localeFromHeaders(headers), 'explore.notAPage'))
+    }
+    if (!mayOpenLink(user.userId)) {
+      set.status = 429
+      set.headers['retry-after'] = '60'
+      return apiError('RATE_LIMITED', translate(localeFromHeaders(headers), 'explore.rateLimited'))
+    }
+    try {
+      const uris = await postsAbout(query.url)
+      const [items, waiting, followed, page] = await Promise.all([
+        feedPostsByUri(uris, user),
+        someMissing(uris),
+        resolveFollowedAuthorIds(user).catch(() => new Set<string>()),
+        uris.length ? fetchLinkPreview(query.url).catch(() => null) : null,
+      ])
+      if (items.length) void noteCredits(query.url)
+      return { data: { posts: conversationOrder(items, followed, page?.title ?? null), waiting } }
+    } catch (error) {
+      return unavailable(set, headers, error, 'link conversation')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ url: t.String({ minLength: 8, maxLength: 4096 }) }),
+    detail: {
+      description: 'Public posts on the fediverse and ATProto that link to a page, trending or not: { data: { posts: [{ item, followed }], waiting } }. '
+        + 'First those by people the account follows, then those that say something about the page, then bare links; one per author. item is a post as in '
+        + 'GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied. waiting is true while some posts are still on '
+        + 'their way: ask again in a few seconds. Errors: 400 NOT_A_PAGE, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
   })
   .get('/explore/suggested', async ({ user, headers, set }: any) => {
