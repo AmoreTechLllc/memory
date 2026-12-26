@@ -1,6 +1,7 @@
 import { beforeEach, expect, test } from 'bun:test'
-import { entriesOf, firstPageIn, forgetHighlights, highlightsFor, mixKinds, pageKey, scoreOf, sharedPage, withPopularity, type SharedPost } from './Highlights'
+import { entriesOf, firstPageIn, forgetHighlights, highlightsFor, mixKinds, pageKey, scoreOf, sharedPage, withEpisodes, withPopularity, type SharedPost } from './Highlights'
 import type { LinkPreviewResult } from './LinkPreviewService'
+import { toEpisode, type PlatformEpisode } from './Podcasts'
 
 beforeEach(forgetHighlights)
 
@@ -14,10 +15,11 @@ const video = (extra: Partial<SharedPost> = {}) => post({ video: { poster: 'http
 const page = (url: string, extra: Partial<LinkPreviewResult> = {}): LinkPreviewResult =>
   ({ url, title: `Title of ${url}`, image: 'https://a.example/picture.jpg', domain: new URL(url).hostname, ...extra })
 
-const show = (posts: SharedPost[], options: { followed?: string[], hidden?: string[], languages?: string[], item?: object, read?: (url: string) => Promise<LinkPreviewResult> } = {}) => highlightsFor({
+const show = (posts: SharedPost[], options: { followed?: string[], hidden?: string[], languages?: string[], item?: object, episodes?: PlatformEpisode[], unknownBlocks?: boolean, read?: (url: string) => Promise<LinkPreviewResult> } = {}) => highlightsFor({
   followed: new Set(options.followed ?? []), languages: options.languages ?? [], limit: 20,
+  hidden: options.unknownBlocks ? null : new Set(options.hidden ?? []),
   posts: async uris => posts.filter(({ uri }) => uris.includes(uri) && !options.hidden?.includes(uri)).map(({ uri, author }) => ({ objectUri: uri, authorWebId: author, ...options.item })),
-}, { load: async () => posts, read: options.read ?? (async url => page(url)) })
+}, { load: async () => posts, episodes: async () => options.episodes ?? [], read: options.read ?? (async url => page(url)) })
 
 test('addresses are kept to the page: no tracking, no GIFs, no posts, profiles or hashtags', () => {
   expect(sharedPage('https://news.example/a?utm_source=x&id=3&fbclid=1#top')).toBe('https://news.example/a?id=3')
@@ -59,7 +61,7 @@ test('videos, links and podcasts, each with a post the reader may see', async ()
   const clip = video()
   const read = async (url: string) => page(url, url.includes('apple') ? { facts: { kind: 'podcast', show: 'X', audio: 'https://a.example/2.mp3', durationSeconds: 60 } } : { facts: { kind: 'article' } })
   const found = await show([...shared, episode, clip], { read, hidden: [shared[0]!.uri] })
-  expect(found.map(({ kind, people, item }) => [kind, people, item.objectUri])).toEqual([['link', 2, shared[1]!.uri], ['podcast', 1, episode.uri], ['video', 1, clip.uri]])
+  expect(found.map(({ kind, people, item }) => [kind, people, item!.objectUri])).toEqual([['link', 2, shared[1]!.uri], ['podcast', 1, episode.uri], ['video', 1, clip.uri]])
   expect(found[0]).toMatchObject({ url: 'https://news.example/a', site: 'news.example', article: true, audio: null })
   expect(found[1]).toMatchObject({ show: 'X', audio: 'https://a.example/2.mp3', durationSeconds: 60 })
   expect(found[2]).toMatchObject({ url: null, title: null, site: null, image: 'https://a.example/still.jpg' })
@@ -85,8 +87,8 @@ test('what people the reader follows shared goes first, and strangers\' unnotice
   const popular = video({ reactions: 20 })
   const found = await show([...unnoticed, friend, popular], { followed: [friend.author] })
   expect(found).toHaveLength(5)
-  expect(found.slice(0, 2).map(({ item }) => item.objectUri).sort()).toEqual([friend.uri, popular.uri].sort())
-  expect(found.find(({ item }) => item.objectUri === friend.uri)!.followed).toBe(true)
+  expect(found.slice(0, 2).map(({ item }) => item!.objectUri).sort()).toEqual([friend.uri, popular.uri].sort())
+  expect(found.find(({ item }) => item!.objectUri === friend.uri)!.followed).toBe(true)
 })
 
 test('one entry for each person and two for each site', async () => {
@@ -104,4 +106,54 @@ test('pages in a language the reader reads come first', async () => {
 test('posts popular on their own network count as noticed', () => {
   const [first, second, other] = [video({ reactions: 0 }), video({ reactions: 900 }), video({ reactions: 0 })]
   expect(withPopularity([first!, second!, other!], [second!.uri, first!.uri]).map(({ reactions }) => reactions)).toEqual([49, 900, 0])
+})
+
+const episode = (name: string, extra: Partial<PlatformEpisode> = {}): PlatformEpisode => ({
+  platform: 'castopod', url: `https://pods.example/@${name}/episodes/1`, title: `${name} speaks`, description: null, image: 'https://pods.example/cover.jpg',
+  audio: 'https://pods.example/1.mp3', durationSeconds: 1800, publishedAt: '2026-12-20T08:00:00.000Z', show: name,
+  account: { id: `https://pods.example/@${name}`, handle: `@${name}@pods.example` }, langs: ['en'], ...extra,
+})
+
+test('episodes of the podcast platforms need no post, and no page of theirs is read', async () => {
+  const asked: string[] = []
+  const shown = await show([link('https://news.example/a')], { episodes: [episode('tides')], read: async (url) => { asked.push(url); return page(url) } })
+  expect(asked).toEqual(['https://news.example/a'])
+  expect(shown.find(({ kind }) => kind === 'podcast')).toMatchObject({
+    title: 'tides speaks', show: 'tides', audio: 'https://pods.example/1.mp3', durationSeconds: 1800, people: 0, followed: false, item: null,
+    source: { platform: 'castopod', account: { id: 'https://pods.example/@tides' } },
+  })
+})
+
+test('an episode someone shares too is one entry, with its post', async () => {
+  const both = withEpisodes(entriesOf([link('https://pods.example/@tides/episodes/1')]), [episode('tides'), episode('ebb')])
+  expect(both.map(({ title, posts }) => [title, posts.length])).toEqual([['tides speaks', 1], ['ebb speaks', 0]])
+  const [shown] = await show([link('https://pods.example/@tides/episodes/1')], { episodes: [episode('tides')] })
+  expect(shown).toMatchObject({ title: 'tides speaks', people: 1, source: { platform: 'castopod' } })
+  expect(shown!.item).not.toBeNull()
+})
+
+test('episodes keep the platforms\' order, in the reader\'s languages, one for each show and two for each site', async () => {
+  const episodes = [
+    episode('fr', { langs: ['fr'], url: 'https://fr.example/1' }), episode('a', { url: 'https://one.example/1' }), episode('b', { url: 'https://one.example/2' }),
+    episode('c', { url: 'https://one.example/3' }), episode('A', { url: 'https://two.example/1' }), episode('d', { url: 'https://two.example/2' }),
+  ]
+  expect((await show([], { languages: ['en'], episodes })).map(({ show }) => show)).toEqual(['a', 'b', 'd', 'fr'])
+})
+
+test('episodes of accounts the reader hides are left out, and of all accounts when that can\'t be told', async () => {
+  const episodes = [episode('a'), episode('b'), episode('c', { platform: 'truefans', account: null, url: 'https://truefans.fm/c/1' })]
+  expect((await show([], { episodes, hidden: ['https://pods.example/@a'] })).map(({ show }) => show)).toEqual(['b', 'c'])
+  expect((await show([], { episodes, unknownBlocks: true })).map(({ show }) => show)).toEqual(['c'])
+})
+
+test('without the podcast platforms the rest is still there', async () => {
+  const shown = await highlightsFor({ followed: new Set(), hidden: new Set(), languages: [], limit: 5, posts: async uris => uris.map(uri => ({ objectUri: uri, authorWebId: uri })) },
+    { load: async () => [link('https://news.example/a')], episodes: async () => { throw new Error('down') }, read: async url => page(url) })
+  expect(shown).toHaveLength(1)
+})
+
+test('an episode from the sidecar is kept only when it can be shown', () => {
+  expect(toEpisode(episode('a'))).toEqual(episode('a'))
+  for (const broken of [null, { ...episode('a'), url: 'http://127.0.0.1/' }, { ...episode('a'), image: null }, { ...episode('a'), platform: 'other' }, { ...episode('a'), publishedAt: 'soon' }]) expect(toEpisode(broken)).toBeNull()
+  expect(toEpisode({ ...episode('a'), audio: 'javascript:alert(1)', langs: ['en', 4] })).toMatchObject({ audio: null, langs: ['en'] })
 })

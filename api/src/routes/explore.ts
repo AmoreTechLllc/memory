@@ -123,13 +123,19 @@ const explorePlugin = new Elysia({ name: 'explore' })
   })
   .get('/explore/highlights', async ({ user, query, headers, set }: any) => {
     try {
-      const followed = await resolveFollowedAuthorIds(user).catch((error) => {
-        console.warn('[explore] follows unavailable:', error)
-        return new Set<string>()
-      })
+      const [followed, hidden] = await Promise.all([
+        resolveFollowedAuthorIds(user).catch((error) => {
+          console.warn('[explore] follows unavailable:', error)
+          return new Set<string>()
+        }),
+        resolveHiddenSubjects(user).then(known => known ?? new Set<string>(), (error) => {
+          console.warn('[explore] blocks unavailable:', error)
+          return null
+        }),
+      ])
       return {
         data: await highlightsFor({
-          followed, languages: readerLanguages(headers['accept-language']), limit: query.limit ?? 10, posts: uris => feedPostsByUri(uris, user),
+          followed, hidden, languages: readerLanguages(headers['accept-language']), limit: query.limit ?? 10, posts: uris => feedPostsByUri(uris, user),
         }),
       }
     } catch (error) {
@@ -141,8 +147,10 @@ const explorePlugin = new Elysia({ name: 'explore' })
     detail: {
       description: 'What the carousel on Home shows, the kinds in turn: videos, links and podcasts from public posts of the last days '
         + '(podcasts: the last week), by how many people shared them, reactions and age, with those by people the account follows first in weight: '
-        + '{ data: [{ kind: video | link | podcast, url, title, description, image, site, article, show, audio, durationSeconds, people, followed, item }] }. '
-        + 'item is a post that shares it, as in GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied; nothing that needs a warning is listed. '
+        + '{ data: [{ kind: video | link | podcast, url, title, description, image, site, article, show, audio, durationSeconds, people, followed, source, item }] }. '
+        + 'Podcasts also come from podcast platforms on both networks (Castopod, Funkwhale, PeerTube, TrueFans, VoxPort): popular episodes and new ones of popular shows. Those have a '
+        + 'source, { platform, publishedAt, account: { id, handle } | null }, and item is null when no post shares them. '
+        + 'item is a post that shares it, as in GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied (word filters of episodes without a post are the app\'s to apply); nothing that needs a warning is listed. '
         + 'A video a post carries has no url, title or site of its own. audio is an episode\'s sound file, when its page gives one. Renewed every 5 minutes. Errors: 503 TRY_AGAIN.',
     },
   })

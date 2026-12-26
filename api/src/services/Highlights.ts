@@ -5,6 +5,8 @@
  * put together by what they share, with what each page says about itself. From it each reader gets their own choice:
  * what people they follow shared counts for more, and every entry comes with a post they may see. One whose posts are
  * all hidden for the reader (blocks, mutes, filters, labels) isn't there.
+ *
+ * Podcast episodes come from podcast platforms on both networks too (Podcasts.ts). Those need no post.
  */
 import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
@@ -12,6 +14,7 @@ import { isPublicHttpUrl } from '../utils/urlGuards'
 import { atprotoFeedMedia, atprotoLinkCard } from './AtprotoMedia'
 import { popularPosts } from './Explore'
 import { fetchLinkPreview, type LinkPreviewResult } from './LinkPreviewService'
+import { platformEpisodes, type PlatformEpisode } from './Podcasts'
 import { kindOfAddress, PODCAST_HOSTS_PATTERN, type PageKind } from './pageKind'
 
 export const MAX_HIGHLIGHTS = 20
@@ -60,6 +63,8 @@ export interface Entry {
   description: string | null
   image: string | null
   posts: SharedPost[]
+  /** The same episode on a podcast platform, and its place among those (0 is the best). */
+  episode?: PlatformEpisode & { place: number }
 }
 
 export interface Highlight<Item> {
@@ -78,8 +83,10 @@ export interface Highlight<Item> {
   people: number
   /** Someone the reader follows posted it. */
   followed: boolean
-  /** The post it is shown with, as in GET /at/feed. */
-  item: Item
+  /** Where it was found, for an episode from a podcast platform. */
+  source: { platform: PlatformEpisode['platform'], publishedAt: string, account: PlatformEpisode['account'] } | null
+  /** The post it is shown with, as in GET /at/feed; null for an episode from a podcast platform that no post shares. */
+  item: Item | null
 }
 
 // --- Links -----------------------------------------------------------------------------------------------------
@@ -256,21 +263,39 @@ export function entriesOf(posts: SharedPost[]): Entry[] {
   return [...entries.values()]
 }
 
+/** Adds the platforms' episodes, best first, to what posts share. One that is shared too stays one entry. Exported for tests. */
+export function withEpisodes(entries: Entry[], episodes: PlatformEpisode[]): Entry[] {
+  const all = new Map(entries.map(entry => [entry.key, entry]))
+  episodes.forEach((episode, place) => {
+    const key = pageKey(episode.url)
+    const { url, title, description, image } = episode
+    // What the platform says is about this episode, where a shared page may only name the show.
+    if (!all.get(key)?.episode) all.set(key, { key, posts: all.get(key)?.posts ?? [], kind: 'podcast', url, title, description, image, episode: { ...episode, place } })
+  })
+  return [...all.values()]
+}
+
 const kindOf = (page: PageKind | undefined): HighlightKind => (page === 'podcast' || page === 'video' ? page : 'link')
 const peopleOf = (entry: Entry) => new Set(entry.posts.map(({ author }) => author)).size
 const reactionsTo = (entry: Entry) => entry.posts.reduce((sum, { reactions }) => sum + reactions, 0)
 
+/** What the best episode of the platforms counts for, near an episode that a few people here shared; the next a little less. */
+const BEST_EPISODE = 12
+const episodeScore = ({ episode }: Entry) => (episode ? BEST_EPISODE / (1 + episode.place / 10) : 0)
+
 /** More people and more reactions count for more, and less with each day; a page's own person counts once. Exported for tests. */
 export function scoreOf(entry: Entry, now: number, followed = false): number {
+  // The platforms' order already counts how old an episode is.
+  if (!entry.posts.length) return episodeScore(entry)
   const newest = Math.max(...entry.posts.map(({ at }) => at))
   const hours = Math.max(0, now - newest) / HOUR_MS
   // An episode is worth hearing for longer than a news page is worth reading.
   const pace = entry.kind === 'podcast' ? 72 : 18
-  return (3 * peopleOf(entry) + 2 * Math.log2(1 + reactionsTo(entry)) + (followed ? 6 : 0)) / (1 + hours / pace)
+  return (3 * peopleOf(entry) + 2 * Math.log2(1 + reactionsTo(entry)) + (followed ? 6 : 0)) / (1 + hours / pace) + episodeScore(entry)
 }
 
 /** Whether anyone but its poster showed interest: what a stranger alone posted needs that to be on top of Home. */
-const noticed = (entry: Entry) => peopleOf(entry) > 1 || reactionsTo(entry) >= (entry.kind === 'podcast' ? 1 : 3)
+const noticed = (entry: Entry) => Boolean(entry.episode) || peopleOf(entry) > 1 || reactionsTo(entry) >= (entry.kind === 'podcast' ? 1 : 3)
 
 // --- Pages -----------------------------------------------------------------------------------------------------
 
@@ -285,7 +310,8 @@ function pageOf(entry: Entry): LinkPreviewResult | null | undefined {
 }
 
 function readPage(entry: Entry, read: ReadPage): Promise<void> {
-  if (!entry.url || pageOf(entry) !== undefined) return Promise.resolve()
+  // A platform's episode comes with everything its slide needs.
+  if (!entry.url || entry.episode || pageOf(entry) !== undefined) return Promise.resolve()
   const already = reading.get(entry.key)
   if (already) return already
   const url = entry.url
@@ -317,6 +343,7 @@ async function readPages(entries: Entry[], read: ReadPage, waitMs: number): Prom
 function complete(entry: Entry): (Entry & { page: LinkPreviewResult | null }) | null {
   const page = pageOf(entry) ?? null
   if (page?.facts?.adult) return null
+  if (entry.episode) return { ...entry, page: null }
   const said = page?.facts?.kind
   const title = page?.title && page.title !== page.domain ? page.title : entry.title
   const image = [page?.image, entry.image].find(address => address?.startsWith('https://') && isPublicHttpUrl(address)) ?? null
@@ -330,9 +357,22 @@ type Pool = { entries: Entry[], at: number }
 let pool: Pool | null = null
 let making: Promise<Pool> | null = null
 
-function makePool(load: () => Promise<SharedPost[]>, read: ReadPage): Promise<Pool> {
+interface Sources {
+  load: () => Promise<SharedPost[]>
+  episodes: () => Promise<PlatformEpisode[]>
+  read: ReadPage
+}
+
+function makePool({ load, episodes, read }: Sources): Promise<Pool> {
   making ??= (async () => {
-    const entries = entriesOf(await load())
+    const [posts, found] = await Promise.all([
+      load(),
+      episodes().catch((error) => {
+        console.warn('[highlights] podcast platforms unavailable:', error instanceof Error ? error.message : error)
+        return []
+      }),
+    ])
+    const entries = withEpisodes(entriesOf(posts), found)
     const now = Date.now()
     entries.sort((a, b) => scoreOf(b, now) - scoreOf(a, now))
     const ahead = (['link', 'podcast', 'video'] as const)
@@ -344,10 +384,10 @@ function makePool(load: () => Promise<SharedPost[]>, read: ReadPage): Promise<Po
   return making
 }
 
-async function currentPool(load: () => Promise<SharedPost[]>, read: ReadPage): Promise<Pool> {
+async function currentPool(sources: Sources): Promise<Pool> {
   const age = pool ? Date.now() - pool.at : Infinity
   if (pool && age < FRESH_MS) return pool
-  const next = makePool(load, read)
+  const next = makePool(sources)
   if (!pool || age > STALE_MS) return next
   next.catch((error) => { console.warn('[highlights] could not be renewed:', error instanceof Error ? error.message : error) })
   return pool
@@ -387,13 +427,15 @@ export interface Reader<Item> {
   limit: number
   /** These posts as the reader may see them; those hidden for them are left out. */
   posts: (uris: string[]) => Promise<Item[]>
+  /** The accounts hidden for the reader; null when that can't be told now. */
+  hidden: ReadonlySet<string> | null
 }
 
 export async function highlightsFor<Item extends FeedItem>(
   reader: Reader<Item>,
-  { load = currentPosts, read = fetchLinkPreview }: { load?: () => Promise<SharedPost[]>, read?: ReadPage } = {},
+  { load = currentPosts, episodes = platformEpisodes, read = fetchLinkPreview }: Partial<Sources> = {},
 ): Promise<Highlight<Item>[]> {
-  const { entries } = await currentPool(load, read)
+  const { entries } = await currentPool({ load, episodes, read })
   const now = Date.now()
   const isFollowed = (post: SharedPost) => reader.followed.has(post.author)
   const ranked = entries.map((entry) => {
@@ -405,9 +447,10 @@ export async function highlightsFor<Item extends FeedItem>(
 
   const showable = ranked.flatMap(({ entry, followed, score }) => {
     const whole = complete(entry)
-    if (!whole) return []
-    const language = whole.page?.facts?.language
-    const readable = !language || !reader.languages.length || reader.languages.includes(language)
+    const publisher = entry.episode?.account?.id.toLowerCase()
+    if (!whole || (publisher && (!reader.hidden || reader.hidden.has(publisher)))) return []
+    const written = entry.episode?.langs ?? [whole.page?.facts?.language ?? []].flat()
+    const readable = !written.length || !reader.languages.length || written.some(language => reader.languages.includes(language))
     return [{ ...whole, followed, noticed: followed || (readable && noticed(entry)), score: readable ? score : score / 4 }]
   }).sort((a, b) => Number(b.noticed) - Number(a.noticed) || b.score - a.score)
 
@@ -417,17 +460,21 @@ export async function highlightsFor<Item extends FeedItem>(
   const visible = new Map((await reader.posts(tried.flatMap(entry => postsOf(entry).map(({ uri }) => uri)))).filter(plain)
     .flatMap(item => [item.atUri, item.objectUri].flatMap(uri => (uri ? [[uri, item] as const] : []))))
 
-  // One entry for each person, so that nobody fills the carousel, and two for each site.
+  // One entry for each person and each show, so that nobody fills the carousel, and two for each site.
   const authors = new Set<string>()
+  const shows = new Set<string>()
   const sites = new Map<string, number>()
   const chosen = tried.sort((a, b) => Number(b.noticed) - Number(a.noticed) || b.score - a.score).flatMap((entry) => {
-    const item = postsOf(entry).map(({ uri }) => visible.get(uri)).find(found => found && !authors.has(found.authorWebId))
-    if (!item) return []
+    const item = postsOf(entry).map(({ uri }) => visible.get(uri)).find(found => found && !authors.has(found.authorWebId)) ?? null
+    if (!item && !entry.episode) return []
     const site = entry.url ? new URL(entry.page?.url ?? entry.url).hostname.replace(/^www\./, '') : null
     if (site && (sites.get(site) ?? 0) >= 2) return []
-    authors.add(item.authorWebId)
-    if (site) sites.set(site, (sites.get(site) ?? 0) + 1)
     const facts = entry.page?.facts
+    const show = entry.episode?.show ?? facts?.show ?? null
+    if (show && shows.has(show.toLowerCase())) return []
+    if (show) shows.add(show.toLowerCase())
+    if (item) authors.add(item.authorWebId)
+    if (site) sites.set(site, (sites.get(site) ?? 0) + 1)
     const highlight: Highlight<Item> = {
       kind: entry.kind,
       url: entry.url,
@@ -436,11 +483,12 @@ export async function highlightsFor<Item extends FeedItem>(
       image: entry.image!,
       site,
       article: facts?.kind === 'article',
-      show: facts?.show ?? null,
-      audio: facts?.audio ?? null,
-      durationSeconds: facts?.durationSeconds ?? null,
+      show,
+      audio: entry.episode?.audio ?? facts?.audio ?? null,
+      durationSeconds: entry.episode?.durationSeconds ?? facts?.durationSeconds ?? null,
       people: peopleOf(entry),
-      followed: entry.followed,
+      followed: entry.followed && Boolean(item),
+      source: entry.episode ? { platform: entry.episode.platform, publishedAt: entry.episode.publishedAt, account: entry.episode.account } : null,
       item,
     }
     return [{ kind: entry.kind, noticed: entry.noticed, highlight }]
