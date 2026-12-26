@@ -14,7 +14,7 @@
  */
 import { and, eq, or, sql, type SQL } from 'drizzle-orm'
 import { db } from '../db/client'
-import { postPairs } from '../db/atBridgeSchema'
+import { postPairs, type unifiedFeedCandidatesView, type unifiedFeedView } from '../db/atBridgeSchema'
 
 const COPIED_POST = 'https://bsky.brid.gy/convert/ap/'
 const COPIED_ACCOUNT = 'https://bsky.brid.gy/ap/'
@@ -121,6 +121,15 @@ export const notCopyOfApPost = (reach: FeedReach): SQL => sql`(NOT (
     )
   )
 ))`
+
+/**
+ * For rows read straight from a feed view: not a post of Memory's own that also came back over ActivityPub. The two
+ * have the same address, and Memory's own row is the one its author can edit and delete.
+ */
+export const notEchoOfOwnPost = (view: typeof unifiedFeedView | typeof unifiedFeedCandidatesView): SQL => sql`(
+  ${view.authorId} IS NOT NULL OR ${view.objectUri} IS NULL
+  OR NOT EXISTS (SELECT 1 FROM posts own WHERE own.object_uri = ${view.objectUri} AND own.is_public = true)
+)`
 
 /** The originals Memory has of the copies among these posts, by the copy's address; of a pair, the one written first. */
 export async function originalsOfCopies(uris: readonly string[]): Promise<Map<string, string>> {

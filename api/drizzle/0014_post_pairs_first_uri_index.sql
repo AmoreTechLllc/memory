@@ -1,0 +1,1 @@
+CREATE INDEX "post_pairs_first_uri_idx" ON "post_pairs" USING hash ("first_uri");

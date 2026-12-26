@@ -32,6 +32,7 @@ import { atHandleOf } from '../utils/atHandles'
 import { contentSafetyFromCanonical, hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { db } from '../db/client'
 import { noteNewPost } from './newPostsStream'
+import { withdrawCopies } from './ownPostCopies'
 import { atPosts, atIdentities, atFirehoseCursors, atRecords, postPairs } from '../db/atBridgeSchema'
 import { mediaAttachments, posts, users } from '../db/schema'
 import User from '../decorater/User'
@@ -437,10 +438,17 @@ async function ownPostOf(did: string, atUri: string) {
 
 async function removeOwnPostOf(did: string, atUri: string): Promise<void> {
   const own = await ownPostOf(did, atUri)
-  if (!own) return
+  // Written in a Bluesky app, it has no row of its own here, but it may have come back over ActivityPub.
+  const author = own?.user ?? (await db.select({ user: users }).from(postPairs)
+    .innerJoin(users, eq(users.atprotoDid, did))
+    .where(eq(postPairs.firstUri, atUri)).limit(1))[0]?.user
+  if (!author) return
   await db.transaction(async (tx) => {
-    await tx.update(mediaAttachments).set({ postId: null, state: 'deleted', updatedAt: new Date() }).where(eq(mediaAttachments.postId, own.id))
-    await tx.delete(posts).where(eq(posts.id, own.id))
+    if (own) {
+      await tx.update(mediaAttachments).set({ postId: null, state: 'deleted', updatedAt: new Date() }).where(eq(mediaAttachments.postId, own.id))
+      await tx.delete(posts).where(eq(posts.id, own.id))
+    }
+    await withdrawCopies(tx, author, atUri)
   })
 }
 

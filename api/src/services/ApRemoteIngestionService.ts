@@ -380,7 +380,7 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
 
 // Tombstones retain only identity and ordering metadata. Keeping the unique
 // object URI makes deletion win over a concurrent Create or a delayed boost.
-async function withdrawObject(uri: string, author: string, revision: Date | null, published?: Date) {
+export async function withdrawObject(uri: string, author: string, revision: Date | null, published?: Date, on: Pick<typeof db, 'insert'> = db) {
   const now = new Date()
   const cleared = {
     isPublic: false, content: '', title: null, summary: null, canonicalUrl: null,
@@ -388,7 +388,7 @@ async function withdrawObject(uri: string, author: string, revision: Date | null
     authorName: '', authorDomain: null, sourceRelay: null, ingestedAt: now,
     deletedAt: revision ? null : now, revisedAt: revision,
   }
-  const rows = await db.insert(apRemotePosts).values({
+  const rows = await on.insert(apRemotePosts).values({
     ...cleared, objectUri: uri, authorWebId: author, createdAt: published ?? revision ?? now,
   }).onConflictDoUpdate({
     target: apRemotePosts.objectUri,
