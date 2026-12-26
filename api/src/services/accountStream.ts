@@ -1,12 +1,13 @@
 /**
- * Live word that something of an account's own changed, over the Durable Streams protocol: its notifications, or its
- * encrypted chat.
+ * Live word that something of an account's own changed, over the Durable Streams protocol: its notifications, its
+ * encrypted chat, or what its apps keep a copy of (its settings and follows, its bookmarks).
  *
- * Writing: the account's Pod says so to the fedify-sidecar, which passes it on (POST /at/webhook/account-events). Only
- * the account and the kind are kept, never what happened or who did it.
+ * Writing: the account's Pod says so of notifications and chat to the fedify-sidecar, which passes it on (POST
+ * /at/webhook/account-events); Memory itself notes the rest (services/ownChanges). Only the account and the kind are
+ * kept, never what happened or who did it.
  *
- * Reading: the signed-in account alone reads its own stream (GET /v1/streams/account), one `{"changed":"activity"}` or
- * `{"changed":"chat"}` each time. Paper then reads its list again as always, where mutes, blocks and filters apply. The
+ * Reading: the signed-in account alone reads its own stream (GET /v1/streams/account), one `{"changed":"activity"}`,
+ * or another of ACCOUNT_CHANGES, each time. Paper then reads its list again as always, where mutes, blocks and filters apply. The
  * stream is kept whether or not anybody is connected, so a device that was away goes on from its last offset.
  *
  * Storage: each account has streams of its own on the server, one segment per day (services/durableStreams), under a
@@ -19,7 +20,7 @@ import { headStream, readStream, SegmentedStream, streamSettings, StreamReadErro
 const DAY_MS = 24 * 3_600_000
 const AT_ONCE = 20
 
-export const ACCOUNT_CHANGES = ['activity', 'chat'] as const
+export const ACCOUNT_CHANGES = ['activity', 'chat', 'settings', 'bookmarks'] as const
 export type AccountChange = (typeof ACCOUNT_CHANGES)[number]
 export type AccountEvent = { account: string, what: AccountChange }
 

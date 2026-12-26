@@ -13,6 +13,7 @@ import { startAtBridgeRetentionService } from './services/AtBridgeRetentionServi
 import { startApRemoteReconciliationService, startSubjectResolution } from './services/ApRemoteIngestionService'
 import { startBlockSweep } from './services/blockSweep'
 import { startNewPostsStream } from './services/newPostsStream'
+import { expectOwnChange, handleNotingOwnChange } from './services/ownChanges'
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
 import { assertJwtSecretReadyForProduction } from './services/jwtSecret'
 import { signInFromHeaders } from './services/session'
@@ -38,8 +39,9 @@ const publicRoutes = new Elysia({ aot: false })
 const protectedRoutes = new Elysia({ aot: false })
   .use(setupPlugin)
   // Signs the user in when a valid token is sent; routes that require it use the isSignedIn macro from setupPlugin.
-  .onBeforeHandle(async ({ headers, jwt, user }: any) => {
-    await signInFromHeaders(headers, jwt, user)
+  .onBeforeHandle(async (context: any) => {
+    await signInFromHeaders(context.headers, context.jwt, context.user)
+    expectOwnChange(context)
   })
   .use(postsPlugin)
   .use(atBridgePlugin)
@@ -134,7 +136,7 @@ export async function handleRequest(incoming: Request): Promise<Response> {
     if (badJson) return badJson
     request = await withoutEmptyJsonBody(request)
   }
-  const response = await withApiPrefix(request, req => app.handle(req))
+  const response = await withApiPrefix(request, req => handleNotingOwnChange(req, asked => app.handle(asked)))
   return protocol ? response : normalizeErrorResponse(response)
 }
 
