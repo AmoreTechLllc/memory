@@ -13,6 +13,7 @@ import { startAtBridgeRetentionService } from './services/AtBridgeRetentionServi
 import { startApRemoteReconciliationService, startSubjectResolution } from './services/ApRemoteIngestionService'
 import { startBlockSweep } from './services/blockSweep'
 import { startNewPostsStream } from './services/newPostsStream'
+import { noteOwnChange } from './services/ownChanges'
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
 import { assertJwtSecretReadyForProduction } from './services/jwtSecret'
 import { signInFromHeaders } from './services/session'
@@ -41,6 +42,8 @@ const protectedRoutes = new Elysia({ aot: false })
   .onBeforeHandle(async ({ headers, jwt, user }: any) => {
     await signInFromHeaders(headers, jwt, user)
   })
+  // Settings, follows and bookmarks changed here: the account's other open apps are told to read them again.
+  .onAfterResponse(noteOwnChange)
   .use(postsPlugin)
   .use(atBridgePlugin)
   .use(atBridgeWebhookPlugin)
