@@ -1,4 +1,5 @@
-export async function readJsonBodyCapped(response: Response, maxBytes: number): Promise<Record<string, unknown> | null> {
+/** A body as text, or null when it is longer than `maxBytes`. */
+export async function readTextCapped(response: Response, maxBytes: number): Promise<string | null> {
   const contentLengthHeader = response.headers.get('content-length')
   if (contentLengthHeader) {
     const contentLength = Number.parseInt(contentLengthHeader, 10)
@@ -38,8 +39,13 @@ export async function readJsonBodyCapped(response: Response, maxBytes: number): 
     offset += chunk.byteLength
   }
 
+  return new TextDecoder().decode(merged)
+}
+
+export async function readJsonBodyCapped(response: Response, maxBytes: number): Promise<Record<string, unknown> | null> {
+  const raw = await readTextCapped(response, maxBytes)
+  if (raw === null) return null
   try {
-    const raw = new TextDecoder().decode(merged)
     const parsed = JSON.parse(raw)
     return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
       ? parsed as Record<string, unknown>

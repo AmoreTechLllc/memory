@@ -49,12 +49,17 @@ export function isPageOf(page: URL, site: string): boolean {
   return here === root || here.startsWith(`${root}/`)
 }
 
+/**
+ * Whether the query of a page's own address allows this page. Pages told apart only by their query (`/?p=12`) name it;
+ * on any other page a query is a tracking tag. A site's front page with one can be either, so there it must be the same.
+ */
+export const sameQuery = (named: URL, page: URL): boolean =>
+  named.search === page.search || (!named.search && trimmedPath(named.pathname) !== '')
+
 /** Whether a document record is this page's: its site is the page's, and so is its path when it has one. */
 export function isRecordOf(page: URL, site: string, path: string | null): boolean {
   if (!isPageOf(page, site)) return false
   if (!path) return true
   const named = documentPage(site, path)
-  // Pages told apart only by their query (`/?p=12`) name it in the path; on any other page it is a tracking tag.
-  if (!named || (named.search && named.search !== page.search)) return false
-  return trimmedPath(named.pathname) === trimmedPath(page.pathname)
+  return !!named && sameQuery(named, page) && trimmedPath(named.pathname) === trimmedPath(page.pathname)
 }

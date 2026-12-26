@@ -18,6 +18,8 @@ test('a Standard.site article is kept with its words and its page, a publication
   expect(shouldProjectToFeed('site.standard.publication', { name: 'News', url: 'https://news.example.com', description: 'x' })).toBe(false)
   expect(extractRecordContent(article)).toBe('All of it')
   expect(extractRecordContent({ title: 'Tides', site: article.site })).toBe('Tides')
+  const long = extractRecordContent({ ...article, textContent: 'é'.repeat(900_000) })!
+  expect([long.length, long.endsWith('…')]).toEqual([50_000, true])
   expect(extractRecordCanonicalUrl(article)).toBe('https://news.example.com/blog/tides')
   expect(extractRecordCanonicalUrl({ ...article, site: 'at://did:plc:abc/site.standard.publication/self' })).toBeNull()
 })

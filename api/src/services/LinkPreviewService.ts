@@ -7,6 +7,8 @@ const PREVIEW_CACHE_TTL_MS = 15 * 60 * 1000
 const MAX_CACHED = 2_000
 const MAX_HTML_BYTES = 512_000
 const NETWORK_TIMEOUT_MS = 4500
+/** For a page's whole answer, its body included. */
+const PAGE_TIMEOUT_MS = 9000
 /** How long a preview waits for its page's authors to be confirmed; later ones are there for the next reader. */
 const AUTHORS_WAIT_MS = 4000
 /** The same for a page that says nothing about its author, where one is only found now and then. */
@@ -202,6 +204,7 @@ async function fetchYouTubePreview(url: string): Promise<LinkPreviewResult | nul
   try {
     const { response } = await secureFetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, {
       timeoutMs: NETWORK_TIMEOUT_MS,
+      signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
       headers: { Accept: 'application/json' },
     })
     if (!response.ok) {
@@ -244,13 +247,23 @@ async function withAuthors(url: string, preview: LinkPreviewResult, claims: Page
   }
 }
 
-export async function fetchLinkPreview(inputUrl: string): Promise<LinkPreviewResult> {
+const reading = new Map<string, Promise<LinkPreviewResult>>()
+
+export async function fetchLinkPreview(inputUrl: string, read = readPreview): Promise<LinkPreviewResult> {
   const url = sanitizeHttpUrl(inputUrl)
   const cached = cache.get(url)
   if (cached && cached.expiresAt > Date.now()) {
     return cached.value
   }
+  // Many readers open the same post at once: the page and its authors are looked up once for all of them.
+  const already = reading.get(url)
+  if (already) return already
+  const request = read(url).finally(() => { reading.delete(url) })
+  reading.set(url, request)
+  return request
+}
 
+async function readPreview(url: string): Promise<LinkPreviewResult> {
   const video = await fetchYouTubePreview(url)
   if (video) return keep(url, video)
 
@@ -260,6 +273,7 @@ export async function fetchLinkPreview(inputUrl: string): Promise<LinkPreviewRes
   const { response, finalUrl } = await secureFetch(url, {
     method: 'GET',
     timeoutMs: NETWORK_TIMEOUT_MS,
+    signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
     headers: {
       Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
       'User-Agent': 'MemoryLinkPreviewBot/1.0 (+https://memory.local)'

@@ -237,8 +237,14 @@ function extractRecordCreatedAt(record: any): Date {
   return parsed > now ? now : parsed
 }
 
+/** An article's whole text goes into every feed that shows it: a longer one is cut here, and its page has the rest. */
+const MAX_ARTICLE_TEXT = 50_000
+const cutText = (text: unknown) => typeof text === 'string' && text.length > MAX_ARTICLE_TEXT
+  ? `${text.slice(0, MAX_ARTICLE_TEXT - 1).replace(/[\uD800-\uDBFF]$/, '')}…`
+  : text
+
 export function extractRecordContent(record: any): string | null {
-  const candidates = [record?.text, record?.content, record?.body, record?.textContent, record?.description, record?.title]
+  const candidates = [record?.text, record?.content, record?.body, cutText(record?.textContent), record?.description, record?.title]
   for (const value of candidates) {
     if (typeof value === 'string' && value.trim().length > 0) return value
   }

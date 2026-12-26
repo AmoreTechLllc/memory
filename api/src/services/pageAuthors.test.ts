@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { readPageAuthorClaims } from './LinkPreviewService'
-import { pageAuthorsFor, verifyPageAuthors, type PageAuthor, type PageAuthorSources } from './pageAuthors'
+import { pageAuthorsFor, readSitePublication, verifyPageAuthors, type PageAuthor, type PageAuthorSources } from './pageAuthors'
 
 const ANA = 'https://social.example/users/ana'
 const BEN = 'https://social.example/users/ben'
@@ -187,5 +187,38 @@ describe('pageAuthorsFor', () => {
   it('keeps the byline when follows can\'t be read', async () => {
     expect(await pageAuthorsFor([author], reader('https://pod.example/me'), { followed: async () => { throw new Error('down') } }))
       .toMatchObject([{ name: 'Ana', following: false }])
+  })
+})
+
+describe('a site\'s publication', () => {
+  it('is asked for once by everyone who wants it at the same time', async () => {
+    let asked = 0
+    const ask = async () => { asked += 1; await Bun.sleep(5); return PUB }
+    expect(await Promise.all([1, 2, 3].map(() => readSitePublication('https://once.example', ask)))).toEqual([PUB, PUB, PUB])
+    expect(await readSitePublication('https://once.example', ask)).toBe(PUB)
+    expect(asked).toBe(1)
+  })
+
+  it('is asked for again soon when the site didn\'t answer', async () => {
+    const now = Date.now
+    try {
+      expect(await readSitePublication('https://down.example', async () => { throw new Error('HTTP 503') })).toBeNull()
+      expect(await readSitePublication('https://down.example', async () => PUB)).toBeNull()
+      Date.now = () => now() + 11 * 60_000
+      expect(await readSitePublication('https://down.example', async () => PUB)).toBe(PUB)
+    } finally {
+      Date.now = now
+    }
+  })
+})
+
+describe('a front page told apart by its query', () => {
+  it('isn\'t taken for the front page itself', async () => {
+    const front = 'https://news.example.com/'
+    const WRITER = `${front}authors/ana`
+    const docs = { [front]: { id: front, url: front, attributedTo: WRITER }, [WRITER]: person(WRITER, 'ana') }
+    const at = (page: string) => verifyPageAuthors(claims([], null, { object: front }), page, sources(docs, {}, null))
+    expect(await at(front)).toHaveLength(1)
+    expect(await at(`${front}?p=12`)).toEqual([])
   })
 })

@@ -21,7 +21,7 @@ import { db } from '../db/client'
 import { apRemotePosts } from '../db/atBridgeSchema'
 import type User from '../decorater/User'
 import { actorImageUrl } from '../utils/actorImages'
-import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
+import { readJsonBodyCapped, readTextCapped } from '../utils/readJsonBodyCapped'
 import { secureFetch } from '../utils/secureFetch'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { coversSite } from '../profileAuthorAttribution'
@@ -31,7 +31,7 @@ import {
 } from './AccountProfiles'
 import { parseAtRecordUri } from './atprotoRecords'
 import { resolvePds } from './AtprotoRepoReader'
-import { DOCUMENT, isPageOf, isRecordOf, PUBLICATION, publicationRef } from './standardSite'
+import { DOCUMENT, isPageOf, isRecordOf, PUBLICATION, publicationRef, sameQuery } from './standardSite'
 
 export const MAX_PAGE_AUTHORS = 3
 /** A document record can hold the article's whole text. */
@@ -39,10 +39,15 @@ const MAX_RECORD_BYTES = 1_000_000
 /** A publication's newest documents are looked through for a page that doesn't name its own. */
 const DOCUMENTS_PER_PAGE = 50
 const MAX_DOCUMENT_PAGES = 4
-const MAX_DOCUMENTS_BYTES = 8_000_000
+const MAX_DOCUMENTS_BYTES = 4_000_000
 const PUBLICATION_TTL_MS = 6 * 60 * 60 * 1000
+/** A site that didn't answer may just be down. */
+const PUBLICATION_RETRY_MS = 10 * 60 * 1000
 const MAX_KEPT_SITES = 5_000
+const MAX_WELL_KNOWN_BYTES = 4_096
 const WELL_KNOWN_TIMEOUT_MS = 2_500
+/** For one answer from an account's repository, its body included. */
+const REPO_TIMEOUT_MS = 8_000
 
 type Json = Record<string, unknown>
 
@@ -100,7 +105,7 @@ const isJson = (value: unknown): value is Json => !!value && typeof value === 'o
 async function repoJson(did: string, method: string, params: Record<string, string>, maxBytes: number): Promise<Json | null> {
   const pds = await resolvePds(did)
   const { response } = await secureFetch(`${pds}/xrpc/${method}?${new URLSearchParams({ repo: did, ...params })}`, {
-    headers: { Accept: 'application/json' }, timeoutMs: 5_000,
+    headers: { Accept: 'application/json' }, timeoutMs: 5_000, signal: AbortSignal.timeout(REPO_TIMEOUT_MS),
   })
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined)
@@ -109,28 +114,36 @@ async function repoJson(did: string, method: string, params: Record<string, stri
   return readJsonBodyCapped(response, maxBytes)
 }
 
-const publications = new Map<string, { at: number, uri: string | null }>()
+const publications = new Map<string, { until: number, uri: Promise<string | null> }>()
 
-async function readSitePublication(origin: string): Promise<string | null> {
+/** The publication a site names; throws when the site doesn't answer. */
+async function askSitePublication(origin: string): Promise<string | null> {
+  const { response } = await secureFetch(`${origin}/.well-known/${PUBLICATION}`, {
+    headers: { Accept: 'text/plain' }, timeoutMs: WELL_KNOWN_TIMEOUT_MS, signal: AbortSignal.timeout(WELL_KNOWN_TIMEOUT_MS * 2),
+  })
+  // Many sites answer any address with a page: only a short text is read.
+  if (!response.ok || /html/i.test(response.headers.get('content-type') ?? '')) {
+    await response.body?.cancel().catch(() => undefined)
+    if (response.status === 429 || response.status >= 500) throw new Error(`HTTP ${response.status}`)
+    return null
+  }
+  const text = (await readTextCapped(response, MAX_WELL_KNOWN_BYTES))?.trim() ?? null
+  return publicationRef(text) ? text : null
+}
+
+/** The same, asked once for everyone who wants it and kept for a while. */
+export function readSitePublication(origin: string, ask = askSitePublication): Promise<string | null> {
   const kept = publications.get(origin)
-  if (kept && Date.now() - kept.at < PUBLICATION_TTL_MS) return kept.uri
-  let uri: string | null = null
-  try {
-    const { response } = await secureFetch(`${origin}/.well-known/${PUBLICATION}`, {
-      headers: { Accept: 'text/plain' }, timeoutMs: WELL_KNOWN_TIMEOUT_MS,
-    })
-    // Many sites answer any address with a page: only a short text is read.
-    const short = response.ok && !/html/i.test(response.headers.get('content-type') ?? '') && Number(response.headers.get('content-length') ?? 0) <= 4_096
-    if (short) {
-      const first = await response.body?.getReader().read()
-      const text = first?.value ? new TextDecoder().decode(first.value.subarray(0, 4_096)).trim() : ''
-      uri = publicationRef(text) ? text : null
-    } else await response.body?.cancel().catch(() => undefined)
-  } catch { /* no answer: asked again later, like a site without one */ }
+  if (kept && Date.now() < kept.until) return kept.uri
+  const entry = { until: Date.now() + PUBLICATION_TTL_MS, uri: Promise.resolve<string | null>(null) }
+  entry.uri = ask(origin).catch(() => {
+    entry.until = Date.now() + PUBLICATION_RETRY_MS
+    return null
+  })
   publications.delete(origin)
   if (publications.size >= MAX_KEPT_SITES) publications.delete(publications.keys().next().value as string)
-  publications.set(origin, { at: Date.now(), uri })
-  return uri
+  publications.set(origin, entry)
+  return entry.uri
 }
 
 export const PAGE_AUTHOR_SOURCES: PageAuthorSources = {
@@ -157,7 +170,7 @@ export const PAGE_AUTHOR_SOURCES: PageAuthorSources = {
       if (!cursor || !records.length) return
     }
   },
-  sitePublication: readSitePublication,
+  sitePublication: origin => readSitePublication(origin),
   knownArticles: async page => {
     const bare = `${page.origin}${page.pathname.replace(/\/+$/, '')}`
     const rows = await db.select({ id: apRemotePosts.objectUri }).from(apRemotePosts).where(and(
@@ -199,7 +212,7 @@ const samePage = (address: string, page: URL): boolean => {
   try {
     const url = new URL(address)
     // One site can answer with and without a closing slash, but a page's query may tell it from another.
-    return url.host === page.host && url.pathname.replace(/\/+$/, '') === page.pathname.replace(/\/+$/, '') && (!url.search || url.search === page.search)
+    return url.host === page.host && url.pathname.replace(/\/+$/, '') === page.pathname.replace(/\/+$/, '') && sameQuery(url, page)
   } catch {
     return false
   }

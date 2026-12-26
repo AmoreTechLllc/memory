@@ -8,7 +8,11 @@
 import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { atIdentities } from '../db/atBridgeSchema'
+import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { secureFetch } from '../utils/secureFetch'
+
+/** A page of records, each at most 1 MB and most far smaller. */
+const MAX_JSON_BYTES = 16_000_000
 
 export type JsonFetch = (url: string) => Promise<unknown>
 
@@ -63,9 +67,16 @@ export function didDocumentUrl(did: string, plcDirectory = 'https://plc.director
 }
 
 export async function publicJson(url: string): Promise<unknown> {
-  const { response } = await secureFetch(url, { headers: { Accept: 'application/json' }, timeoutMs: 8_000 })
-  if (!response.ok) throw new AtprotoRepoError('UPSTREAM', `HTTP ${response.status}`)
-  return response.json()
+  const { response } = await secureFetch(url, {
+    headers: { Accept: 'application/json' }, timeoutMs: 8_000, signal: AbortSignal.timeout(16_000),
+  })
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined)
+    throw new AtprotoRepoError('UPSTREAM', `HTTP ${response.status}`)
+  }
+  const body = await readJsonBodyCapped(response, MAX_JSON_BYTES)
+  if (!body) throw new AtprotoRepoError('UPSTREAM', 'The answer is not a JSON object, or too long')
+  return body
 }
 
 async function cachedDidDocument(did: string): Promise<unknown> {
