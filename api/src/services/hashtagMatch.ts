@@ -4,7 +4,8 @@
  *
  * Being found by a hashtag needs no permission: the author wrote it to be found. Being found by any word of a post
  * does on the fediverse, so a post from there only matches by its text when its author's account asks to be
- * searchable (Mastodon's `indexable`, FEP-268d's `searchableBy`) and the post doesn't say otherwise.
+ * searchable (Mastodon's `indexable`, FEP-268d's `searchableBy`) and the post doesn't say otherwise. That is read again daily for the authors a timeline shows,
+ * and no longer counts after 30 days.
  */
 import { sql, type SQL } from 'drizzle-orm'
 import { postText } from '../db/postText'
@@ -63,8 +64,9 @@ export function matchesHashtag(table: PostTable, alias: SQL, { tags, words, view
   const author = table === 'posts'
     ? sql`(SELECT writer.web_id FROM users writer WHERE writer.id = ${alias}.author_id)`
     : sql`${alias}.author_web_id`
-  const searchable = sql`EXISTS (SELECT 1 FROM ap_actor_cache actor WHERE actor.actor_uri = ${author} AND actor.searchable)`
+  const searchable = sql`EXISTS (SELECT 1 FROM ap_actor_cache actor WHERE actor.actor_uri = ${author} AND actor.searchable
+    AND actor.cached_at > now() - interval '30 days')`
   const own = viewerIds?.size ? sql`${author} = ANY(${textArray([...viewerIds])})` : sql`false`
   const unrefused = sql`NOT COALESCE(${taggedWith(hashtags, ...OPT_OUT_TAGS.map(tag => `#${tag}`))}, false)`
-  return sql`(${tagged} OR (${word} AND ${unrefused}${table === 'ap_remote_posts' ? sql` AND NOT ${alias}.search_refused` : sql``} AND (${searchable} OR ${own})))`
+  return sql`(${tagged} OR (${word} AND ${unrefused}${table === 'ap_remote_posts' ? sql` AND ${alias}.searchable` : sql``} AND (${searchable} OR ${own})))`
 }

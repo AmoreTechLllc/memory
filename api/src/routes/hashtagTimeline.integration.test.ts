@@ -5,7 +5,7 @@ import { db } from '../db/client'
 import { apActorCache, apRemotePosts, atPosts } from '../db/atBridgeSchema'
 import { posts, users } from '../db/schema'
 import User from '../decorater/User'
-import { ingestApRemoteActivities } from '../services/ApRemoteIngestionService'
+import { ingestApRemoteActivities, rereadApActor } from '../services/ApRemoteIngestionService'
 import { hashtagActivity } from '../services/hashtagActivity'
 import { getTokenObject } from '../services/jwt'
 import atBridgePlugin, { queryFeedCandidates } from './atBridge'
@@ -36,7 +36,7 @@ const app = new Elysia({ aot: false })
 
 const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000)
 const remote = (id: string, author: string, content: string, more: object = {}) =>
-  ({ objectUri: `${host}/${id}`, authorWebId: `${host}/${author}`, authorName: author, authorDomain: `${run}.example`, content, createdAt: ago(1), ...more })
+  ({ objectUri: `${host}/${id}`, authorWebId: `${host}/${author}`, authorName: author, authorDomain: `${run}.example`, content, createdAt: ago(1), searchable: true, ...more })
 const bluesky = (name: string, content: string, more: object = {}) =>
   ({ authorDid: did(name), rkey: '1', atUri: at(name), content, createdAt: ago(1), ...more })
 
@@ -50,6 +50,7 @@ beforeAll(async () => {
   viewerId = me!.id
   await db.insert(apActorCache).values([
     { actorUri: `${host}/open`, searchable: true }, { actorUri: `${host}/closed`, searchable: false }, { actorUri: `${host}/unread` },
+    { actorUri: `${host}/long-ago`, searchable: true, cachedAt: ago(24 * 31) },
   ])
   await db.insert(apRemotePosts).values([
     remote('tagged', 'closed', '<p>Kickoff</p>', { hashtags: [word] }),
@@ -58,7 +59,8 @@ beforeAll(async () => {
     remote('link', 'open', `<p><a href="https://x.example/${word}/a">a page</a></p>`),
     remote('closed-word', 'closed', `<p>${word}</p>`),
     remote('unread-word', 'unread', `<p>${word}</p>`),
-    remote('refused-word', 'open', `<p>${word}</p>`, { searchRefused: true }),
+    remote('refused-word', 'open', `<p>${word}</p>`, { searchable: false }),
+    remote('long-ago-word', 'long-ago', `<p>${word}</p>`),
     remote('nobots-word', 'open', `<p>${word} #NoBots</p>`, { hashtags: ['nobots'] }),
     remote('private-word', 'open', `<p>${word}</p>`, { isPublic: false }),
     remote('old-word', 'open', `<p>${word}</p>`, { createdAt: ago(24 * 9) }),
@@ -132,6 +134,12 @@ integration('a post that keeps the public from searching it is stored that way',
     object: { type: 'Note', id: `${host}/${id}`, attributedTo: `${host}/open`, to: [PUBLIC], content: `<p>${id}</p>`, ...more },
   })
   await ingestApRemoteActivities([note('plain', {}), note('followers-search', { searchableBy: [`${host}/open/followers`] }), note('public-search', { searchableBy: PUBLIC })])
-  const refused = async (id: string) => (await db.select({ refused: apRemotePosts.searchRefused }).from(apRemotePosts).where(eq(apRemotePosts.objectUri, `${host}/${id}`)))[0]?.refused
-  expect([await refused('plain'), await refused('followers-search'), await refused('public-search')]).toEqual([false, true, false])
+  const allowed = async (id: string) => (await db.select({ allowed: apRemotePosts.searchable }).from(apRemotePosts).where(eq(apRemotePosts.objectUri, `${host}/${id}`)))[0]?.allowed
+  expect([await allowed('plain'), await allowed('followers-search'), await allowed('public-search')]).toEqual([true, false, true])
+})
+
+integration('a changed profile no longer lets posts be found by their words until it is read again', async () => {
+  await rereadApActor(`${host}/open`)
+  expect(await found(word, word)).not.toContain(`${host}/word`)
+  expect(await found(word, word)).toContain(`${host}/tagged`)
 })

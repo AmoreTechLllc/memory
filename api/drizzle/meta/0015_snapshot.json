@@ -1,5 +1,5 @@
 {
-  "id": "0c54666a-1676-48b6-ad4f-99a0cb6b63ec",
+  "id": "66330a93-3bcf-4059-8f89-4dbfea37d8ba",
   "prevId": "7a6c35c9-3841-42f8-bde2-0b908632a29c",
   "version": "7",
   "dialect": "postgresql",
@@ -1741,8 +1741,8 @@
           "primaryKey": false,
           "notNull": false
         },
-        "search_refused": {
-          "name": "search_refused",
+        "searchable": {
+          "name": "searchable",
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,

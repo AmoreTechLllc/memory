@@ -3,6 +3,7 @@ import ky, { HTTPError, type Options as KyOptions } from 'ky'
 import type { NoteCreateRequest, PodProviderSignInResponse } from '../types'
 import type User from '../decorater/User'
 import { readAsAccount } from './podRead'
+import { rereadApActor } from './ApRemoteIngestionService'
 
 // ---------------------------------------------------------------------------
 // Retry / backoff helpers
@@ -492,6 +493,9 @@ export default abstract class ActivityPod {
       body: JSON.stringify(actor),
       timeout: DEFAULT_TIMEOUT
     })
+
+    // It may have changed whether others find the person's posts by their text.
+    await rereadApActor(user.getWebId())
 
     const text = await response.text()
     if (!text) return null

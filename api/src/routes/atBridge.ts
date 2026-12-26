@@ -20,6 +20,7 @@
 
 import Elysia, { t } from 'elysia'
 import { blockersOf, blockOwnerOf, markBlocks, markedBy, type BlockedListMembers, type BlockOwner } from '../services/blockMarks'
+import { cacheApActorIfStale } from '../services/ApRemoteIngestionService'
 import { matchesHashtag, taggedWith, type HashtagMatch, type PostTable } from '../services/hashtagMatch'
 import { notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
@@ -3370,6 +3371,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         } catch (error) {
           console.warn('[AT Bridge] Thread metrics unavailable for feed response:', error)
         }
+
+        // Authors found by their words may have changed their mind about that: their profiles are kept a day.
+        if (words) for (const author of new Set(output.filter(row => row.objectUri).map(row => row.authorWebId))) void cacheApActorIfStale(author)
 
         const finalOutput = await withOriginCounts(await attachPostMedia(
           await withAuthorProfiles(applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse)),

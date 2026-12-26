@@ -312,8 +312,11 @@ export const apRemotePosts = table('ap_remote_posts', {
   originReplyCount: integer('origin_reply_count'),
   originCountsAt: timestamp('origin_counts_at', { withTimezone: true }),
 
-  /** The post's own `searchableBy` leaves the public out: it isn't found by its text, whatever its author's account says. */
-  searchRefused: boolean('search_refused').notNull().default(false),
+  /**
+   * Whether the post itself allows being found by its text, if its author's account does: false when its own
+   * `searchableBy` leaves the public out, and for posts stored before that was read.
+   */
+  searchable: boolean('searchable').notNull().default(false),
 }, t => [
   // A fediverse account's latest post: the name Memory shows for a reposter it has no cached profile for.
   index('ap_remote_posts_author_created_at_idx').on(t.authorWebId, t.createdAt),

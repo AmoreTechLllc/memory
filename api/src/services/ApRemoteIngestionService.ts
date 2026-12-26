@@ -394,6 +394,16 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
   }
 }
 
+/** An account's profile was just changed here: what it said about search no longer counts, and is read again. Never throws. */
+export async function rereadApActor(actorUri: string): Promise<void> {
+  try {
+    await db.update(apActorCache).set({ searchable: null }).where(eq(apActorCache.actorUri, actorUri))
+  } catch (error) {
+    console.warn('[actor cache] a changed profile could not be marked:', error instanceof Error ? error.message : error)
+  }
+  void cacheApActorIfStale(actorUri)
+}
+
 // ---------------------------------------------------------------------------
 // Main ingestion logic
 // ---------------------------------------------------------------------------
@@ -542,7 +552,7 @@ async function ingestSingleActivity(
 
   const fields = {
     content, postType, title, summary, canonicalUrl, hashtags, replyParentUri, sensitive, hasMedia,
-    replyRootUri: null, quotedPostUri, isPublic: true, searchRefused: refusesPublicSearch(noteObject),
+    replyRootUri: null, quotedPostUri, isPublic: true, searchable: !refusesPublicSearch(noteObject),
     revisedAt, ingestedAt: new Date(), sourceRelay: sourceRelayUri ?? null,
   }
   const insert = db.insert(apRemotePosts).values({
