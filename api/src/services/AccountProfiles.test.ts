@@ -206,7 +206,7 @@ it('a list of people is checked at once, and only open fediverse follows are ask
   const answers = await accountRelationships(me, ['https://a.example/ann', 'did:plc:bob', 'https://c.example/cat', 'did:plc:dee', 'https://pod.example/me', 'https://a.example/ann', 'https://bsky.brid.gy/ap/did:plc:bob'], {
     followed: async () => new Set(['https://a.example/ann', 'did:plc:bob']),
     requested: async (_user, id) => { asked.push(id); return true },
-  })
+  }, sources({}))
   expect(answers).toEqual([
     { id: 'https://a.example/ann', following: true, requested: false, isSelf: false },
     { id: 'did:plc:bob', following: true, requested: false, isSelf: false },
@@ -216,4 +216,20 @@ it('a list of people is checked at once, and only open fediverse follows are ask
     { id: 'https://bsky.brid.gy/ap/did:plc:bob', following: true, requested: false, isSelf: false },
   ])
   expect(asked).toEqual(['https://c.example/cat'])
+})
+
+it('someone on both networks is followed by either address, and a slow server holds nobody up', async () => {
+  const me: any = { atprotoDid: 'did:plc:me', getWebId: () => 'https://pod.example/me' }
+  const linked = sources({
+    [BOB]: bobActor({ alsoKnownAs: [`at://${DID}`] }),
+    [`https://plc.directory/${DID}`]: { id: DID, alsoKnownAs: ['at://bob.example', BOB] },
+  }, { [DID]: { did: DID, handle: 'bob.example' } })
+  const by = (followed: string[], from = linked, wait?: number) =>
+    accountRelationships(me, [BOB, DID], { followed: async () => new Set(followed), requested: async () => false }, from, wait)
+  expect((await by([DID])).map(({ following }) => following)).toEqual([true, true])
+  expect((await by([BOB])).map(({ following }) => following)).toEqual([true, true])
+  expect((await by([])).map(({ following }) => following)).toEqual([false, false])
+  forgetProfiles()
+  const slow = { fetchJson: () => new Promise<null>(() => {}), blueskyProfile: () => new Promise<null>(() => {}) }
+  expect((await by([DID], slow, 20)).map(({ following }) => following)).toEqual([false, true])
 })
