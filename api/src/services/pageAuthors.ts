@@ -147,7 +147,9 @@ export function readSitePublication(origin: string, ask = askSitePublication): P
 }
 
 export const PAGE_AUTHOR_SOURCES: PageAuthorSources = {
-  ...SOURCES,
+  // Looked up when used: AccountProfiles and this file can be loaded in either order.
+  fetchJson: (url, accept) => SOURCES.fetchJson(url, accept),
+  blueskyProfile: actor => SOURCES.blueskyProfile(actor),
   record: async (did, collection, rkey) => {
     try {
       const value = (await repoJson(did, 'com.atproto.repo.getRecord', { collection, rkey }, MAX_RECORD_BYTES))?.value
