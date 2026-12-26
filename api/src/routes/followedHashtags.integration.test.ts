@@ -161,6 +161,9 @@ integration('a followed hashtag is kept on the Pod and its posts are in For You,
   expect(await feed('mode=foryou')).toEqual(sorted([...people, [uri('bob-jazz'), jazz], [blueskyPost, jazz]]))
   expect(await feed('mode=foryou&source=atproto')).toEqual([[blueskyPost, jazz]])
   expect(await feed('mode=following')).toEqual(people)
+  // Without a cursor too, a hashtag's post sits between people's posts by time.
+  const plain = await app.handle(new Request('http://localhost/at/feed?limit=3&mode=foryou&source=activitypods', { headers }))
+  expect((await plain.json() as any).map((item: any) => item.objectUri)).toEqual([uri('ada'), uri('bob-jazz'), uri('ada-jazz')])
 
   // A tag in a script that writes vowels with marks.
   expect((await (await change(hindi, true)).json() as any).data.hashtags).toContain(hindi)
