@@ -97,7 +97,7 @@ export async function takeInAuthorPosts(account: { actorUri: string } | { did: s
   }
 }
 
-function httpsUrl(value: unknown): string | null {
+export function httpsUrl(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 2048) return null
   try {
     const url = new URL(value)
@@ -109,7 +109,7 @@ function httpsUrl(value: unknown): string | null {
   }
 }
 
-function text(value: unknown, max = MAX_TEXT): string | null {
+export function text(value: unknown, max = MAX_TEXT): string | null {
   if (typeof value !== 'string') return null
   const clean = value.replace(/\s+/g, ' ').trim()
   return clean ? clean.slice(0, max) : null
@@ -181,7 +181,7 @@ export interface PackSuggestion {
 const AT_PACK = /^at:\/\/did:(plc|web):[a-zA-Z0-9._:%-]{1,2000}\/app\.bsky\.graph\.starterpack\/[A-Za-z0-9._:~-]{1,512}$/
 const DID = /^did:(plc|web):[a-zA-Z0-9._:%-]{1,2000}$/
 
-function count(value: unknown): number | null {
+export function count(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null
 }
 
