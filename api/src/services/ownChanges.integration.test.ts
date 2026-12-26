@@ -9,7 +9,7 @@ import bookmarksPlugin from '../routes/bookmarks'
 import setupPlugin from '../routes/setup'
 import streamsPlugin from '../routes/streams'
 import { getTokenObject } from './jwt'
-import { noteOwnChange } from './ownChanges'
+import { expectOwnChange, handleNotingOwnChange } from './ownChanges'
 import { signInFromHeaders } from './session'
 import { encryptToken } from './TokenVault'
 
@@ -17,7 +17,15 @@ import { encryptToken } from './TokenVault'
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true' || !process.env.DURABLE_STREAMS_TEST_URL)
 const name = `own-changes-${crypto.randomUUID().slice(0, 8)}`
 
-// The hooks as src/index.ts has them.
+// Nested, as src/index.ts has them.
+const routes = new Elysia({ aot: false })
+  .use(setupPlugin)
+  .onBeforeHandle(async (context: any) => {
+    await signInFromHeaders(context.headers, context.jwt, context.user)
+    expectOwnChange(context)
+  })
+  .use(bookmarksPlugin)
+  .use(streamsPlugin)
 const app = new Elysia({ aot: false })
   .use(setupPlugin)
   .get('/token', ({ jwt, query }: any) => {
@@ -27,10 +35,7 @@ const app = new Elysia({ aot: false })
     user.webId = `http://127.0.0.1:9/${name}`
     return jwt.sign(getTokenObject(user))
   })
-  .onBeforeHandle(async ({ headers, jwt, user }: any) => { await signInFromHeaders(headers, jwt, user) })
-  .onAfterResponse(noteOwnChange)
-  .use(bookmarksPlugin)
-  .use(streamsPlugin)
+  .use(new Elysia({ aot: false, prefix: '/v1' }).use(routes))
 
 let userId = 0
 let server: ReturnType<typeof Bun.serve> | undefined
@@ -53,15 +58,15 @@ integration('a bookmark made on one device is heard on the account\'s other one;
     podToken: encryptToken('pod-token'), role: 'user',
   }).returning()
   userId = row!.id
-  server = Bun.serve({ port: 0, idleTimeout: 30, fetch: request => app.handle(request) })
+  server = Bun.serve({ port: 0, idleTimeout: 30, fetch: request => handleNotingOwnChange(request, asked => app.handle(asked)) })
   const token = await (await fetch(`${server.url}token?id=${userId}`)).text()
   const headers = { Authorization: `Bearer ${token}` }
   const heard: unknown[] = []
-  const reading = await stream({ url: `${server.url}streams/account`, headers, offset: 'now', live: 'sse', json: true, signal: abort.signal, warnOnHttp: false })
+  const reading = await stream({ url: `${server.url}v1/streams/account`, headers, offset: 'now', live: 'sse', json: true, signal: abort.signal, warnOnHttp: false })
   reading.subscribeJson(async (batch) => { heard.push(...batch.items) })
   await Bun.sleep(300)
 
-  const save = (body: unknown, as: Record<string, string> = headers) => fetch(`${server!.url}bookmarks`, { method: 'POST', headers: { ...as, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const save = (body: unknown, as: Record<string, string> = headers) => fetch(`${server!.url}v1/bookmarks`, { method: 'POST', headers: { ...as, 'content-type': 'application/json' }, body: JSON.stringify(body) })
   expect((await save({ source: 'atproto' })).status).toBe(400)
   expect((await save({ source: 'atproto', atUri: 'at://did:plc:ada/app.bsky.feed.post/1' }, {})).status).toBe(401)
   await Bun.sleep(300)

@@ -24,12 +24,28 @@ export function changedBy(method: string, path: string, body?: unknown): Account
 
 let failing = false
 
-/** After a response: tells the account's open apps what it changed. Without the word they find out when they next read. */
-export function noteOwnChange({ request, path, body, set, user }: any): void {
-  const what = changedBy(request.method, path, body)
-  if (!what || !user?.userId || Number(set.status ?? 200) >= 400) return
-  noteAccountChanges([{ account: user.getWebId(), what }]).then(() => { failing = false }, (error) => {
-    if (!failing) console.warn('[ownChanges] Could not tell the account\'s open apps:', error instanceof Error ? error.message : error)
-    failing = true
-  })
+/** Signed-in requests under way that change something if they go through. */
+const expected = new WeakMap<Request, { account: string, what: AccountChange }>()
+
+/** Before a route runs, once its user is signed in. */
+export function expectOwnChange({ request, path, body, user }: any): void {
+  const what = user?.userId ? changedBy(request.method, path, body) : null
+  if (what) expected.set(request, { account: user.getWebId(), what })
+}
+
+/**
+ * Answers a request, and tells the account's open apps what it changed if it went through; without the word they find
+ * out when they next read. Around the whole app, because Elysia runs an after-response hook of a nested app for none of
+ * its routes when it is not compiled ahead of time.
+ */
+export async function handleNotingOwnChange(request: Request, handle: (request: Request) => Response | Promise<Response>): Promise<Response> {
+  const response = await handle(request)
+  const change = expected.get(request)
+  if (change && response.ok) {
+    noteAccountChanges([change]).then(() => { failing = false }, (error) => {
+      if (!failing) console.warn('[ownChanges] Could not tell the account\'s open apps:', error instanceof Error ? error.message : error)
+      failing = true
+    })
+  }
+  return response
 }
