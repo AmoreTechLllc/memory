@@ -215,7 +215,8 @@ const profilePlugin = new Elysia({ name: 'profile' })
       }
 
       try {
-        const current = await ActivityPod.getProfile(user)
+        // The Pod takes a whole profile, so the change is made to what it has now.
+        const current = await ActivityPod.getProfile(user, { fresh: true })
         await ActivityPod.updateProfile(user, withProfileImage(current, params.kind, uploaded.url, uploaded.mediaType))
         return await ActivityPod.getProfile(user)
       } catch (error) {

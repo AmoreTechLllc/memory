@@ -1,0 +1,200 @@
+/**
+ * Edits one of the account's own posts, on both networks. Like publishing, the edit is made where the post was
+ * written: the Pod's note through its outbox, or a post under a Bluesky post (or written in a Bluesky app) in the
+ * account's own repository. The account's server changes the other network's version with it.
+ */
+import { and, eq, isNull } from 'drizzle-orm'
+import { HTTPError } from 'ky'
+import { db } from '../db/client'
+import { apRemotePosts, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
+import { posts } from '../db/schema'
+import type User from '../decorater/User'
+import { publishedNoteHtml, publishedSensitive, type MemoryPostType, type PostAudience } from '../postPayload'
+import { mergeHashtags } from '../utils/hashtags'
+import { looksLikeMfm } from '../utils/mfm'
+import { mentionsIn, type TextFormat } from '../utils/noteHtml'
+import { noteSource } from '../utils/noteSource'
+import ActivityPod from './ActivityPod'
+import { atPostSource, AtPostTooLongError, editedAtPostRecord } from './atPostRecord'
+import { ownRecord } from './AtprotoRepoReader'
+import { parseAtRecordUri, updateAtRecord, type AtRecordUri } from './atprotoRecords'
+import { apObjectHasMedia, contentSafetyFromApObject } from './contentSafety'
+import { lookUpMentions } from './mentions'
+import { assertEditable, buildPostEditUpdate, PostEditError } from './postEdit'
+import { cleaned, isAt, mentionsOf, podSignInEnded, PublishError } from './publishPost'
+
+type JsonRecord = Record<string, unknown>
+
+/** A post as it can be edited again. */
+export interface PostSource {
+  /** The post the edit is made to: the one that was written, when the address given is its version on the other network. */
+  uri: string
+  network: 'activitypods' | 'atproto'
+  postType: MemoryPostType
+  content: string
+  formats: TextFormat[]
+  name: string | null
+  /** A note's content warning, an article's teaser. */
+  summary: string | null
+  sensitive: boolean
+  audience: PostAudience
+  hasMedia: boolean
+}
+
+export interface PostEdit {
+  content: string
+  formats?: readonly TextFormat[]
+  hashtags?: string[] | null
+  /** Left out, these stay as they are; null takes them off. */
+  name?: string | null
+  summary?: string | null
+  sensitive?: boolean | null
+}
+
+const POST = 'app.bsky.feed.post'
+
+const isOwn = (user: User, uri: string): boolean => {
+  const place = parseAtRecordUri(uri)
+  if (place) return place.did === user.atprotoDid && place.collection === POST
+  return uri.startsWith(`${user.getWebId().replace(/\/$/, '')}/`)
+}
+
+/** The account's own post at this address, or the one it is the other network's version of. */
+async function ownPostUri(user: User, uri: string): Promise<string> {
+  if (!isOwn(user, uri)) throw new PublishError(403, 'posts.editForbidden')
+  const [pair] = await db.select({ first: postPairs.firstUri }).from(postPairs).where(eq(postPairs.secondUri, uri)).limit(1)
+  return pair && isOwn(user, pair.first) ? pair.first : uri
+}
+
+const rowOf = async (user: User, uri: string) =>
+  (await db.select().from(posts).where(and(eq(posts.objectUri, uri), eq(posts.authorId, user.userId))).limit(1))[0] ?? null
+
+/** The note as the Pod has it, with what kind of post it is. */
+async function storedNote(user: User, uri: string): Promise<{ stored: JsonRecord, postType: MemoryPostType }> {
+  const stored = await ActivityPod.getOwnObject(user, uri)
+  if (stored.type === 'Tombstone') throw new PublishError(404, 'posts.editNotFound')
+  return { stored, postType: assertEditable(user, uri, stored) }
+}
+
+const idsOf = (value: unknown): string[] => (Array.isArray(value) ? value : [value])
+  .flatMap(entry => typeof entry === 'string' ? [entry] : typeof entry?.id === 'string' ? [entry.id] : [])
+
+function audienceOf(user: User, stored: JsonRecord): PostAudience {
+  const reached = [...idsOf(stored.to), ...idsOf(stored.cc)]
+  if (reached.some(id => ['https://www.w3.org/ns/activitystreams#Public', 'as:Public', 'Public'].includes(id))) return 'public'
+  return reached.includes(`${user.getWebId()}/followers`) ? 'followers' : 'mentioned'
+}
+
+function noteWords(stored: JsonRecord): { content: string, formats: TextFormat[] } {
+  const source = stored.source as { content?: unknown, mediaType?: unknown } | undefined
+  if (source?.mediaType === 'text/x.misskeymarkdown' && typeof source.content === 'string') return { content: source.content, formats: [] }
+  const tags = (Array.isArray(stored.tag) ? stored.tag : [stored.tag]) as Array<JsonRecord | undefined>
+  const mentions = new Map(tags.flatMap(tag => tag?.type === 'Mention' && typeof tag.href === 'string' && typeof tag.name === 'string' && /^@[^@]+@[^@]+$/.test(tag.name)
+    ? [[tag.href, tag.name] as const] : []))
+  return noteSource(typeof stored.content === 'string' ? stored.content : '', mentions)
+}
+
+/** The record as the account's repository has it; as Memory last saw it while that can't be read. */
+async function storedRecord(place: AtRecordUri): Promise<JsonRecord> {
+  try {
+    return await ownRecord(place.did, place.collection, place.rkey)
+  } catch (error) {
+    const [row] = await db.select({ record: atRecords.record }).from(atRecords)
+      .where(and(eq(atRecords.atUri, `at://${place.did}/${place.collection}/${place.rkey}`), eq(atRecords.isActive, true))).limit(1)
+    if (row?.record && typeof row.record === 'object') return row.record as JsonRecord
+    console.error('[edit] Bluesky post not read', { did: place.did, rkey: place.rkey, error: error instanceof Error ? error.message : String(error) })
+    throw new PublishError(502, 'posts.editFailed')
+  }
+}
+
+export async function postSource(user: User, uri: string): Promise<PostSource> {
+  const own = await ownPostUri(user, uri)
+  if (isAt(own)) {
+    const record = await storedRecord(parseAtRecordUri(own)!)
+    const { text, contentWarning } = atPostSource(record)
+    return {
+      uri: own, network: 'atproto', postType: 'note', content: text, formats: [], name: null, summary: contentWarning,
+      sensitive: false, audience: 'public', hasMedia: Boolean(record.embed),
+    }
+  }
+  try {
+    const { stored, postType } = await storedNote(user, own)
+    // An article is written in Markdown, which only Memory's own row has.
+    const words = postType === 'article' ? { content: (await rowOf(user, own))?.content ?? noteWords(stored).content, formats: [] } : noteWords(stored)
+    return {
+      uri: own, network: 'activitypods', postType, ...words,
+      name: typeof stored.name === 'string' ? stored.name : null,
+      summary: typeof stored.summary === 'string' && stored.summary ? noteSource(stored.summary).content : null,
+      sensitive: contentSafetyFromApObject(stored, postType).sensitive,
+      audience: audienceOf(user, stored),
+      hasMedia: apObjectHasMedia(stored),
+    }
+  } catch (error) {
+    throw refusal(user, own, error)
+  }
+}
+
+export async function editOwnPost(user: User, uri: string, input: PostEdit): Promise<{ uri: string }> {
+  const own = await ownPostUri(user, uri)
+  const edit = { ...input, content: cleaned(input.content) }
+  try {
+    if (isAt(own)) await editAtPost(user, own, edit)
+    else await editNote(user, own, edit)
+  } catch (error) {
+    throw refusal(user, own, error)
+  }
+  return { uri: own }
+}
+
+async function editNote(user: User, uri: string, { content, formats, ...edit }: PostEdit): Promise<void> {
+  const [{ stored, postType }, row] = await Promise.all([storedNote(user, uri), rowOf(user, uri)])
+  if (!content.trim() && !apObjectHasMedia(stored)) throw new PublishError(400, 'posts.editEmpty')
+  const held = (value: unknown) => (typeof value === 'string' && value ? value : null)
+  const name = postType === 'article' ? edit.name === undefined ? row?.name ?? held(stored.name) : edit.name : null
+  // A note's summary is its content warning: kept unless the edit changes it (null removes it).
+  const summary = edit.summary === undefined ? row ? row.summary : held(stored.summary) : edit.summary
+  // A note that keeps or gains a warning is sensitive. Left out, the flag stays, also when the warning goes.
+  const asked = edit.sensitive ?? (row ? row.sensitive : contentSafetyFromApObject(stored, postType).sensitive)
+  const sensitive = publishedSensitive({ postType, summary, sensitive: asked })
+  const hashtags = mergeHashtags(content, edit.hashtags)
+  const mentions = postType === 'note' ? await mentionsOf(user, content, audienceOf(user, stored)) : []
+
+  await ActivityPod.publishUpdate(user, buildPostEditUpdate(user, stored, { content, mentions, formats, hashtags, name, summary, sensitive }, postType))
+
+  // The Pod holds the edit now; what Memory shows of the post follows. The copy that comes back says the same later.
+  const html = postType === 'note' && !looksLikeMfm(content) ? publishedNoteHtml(user, content, { mentions, formats }) : content
+  const shown = { content: html, hashtags, summary, sensitive }
+  await db.transaction(async (tx) => {
+    if (row) await tx.update(posts).set({ ...shown, name }).where(eq(posts.id, row.id))
+    await tx.update(apRemotePosts).set({ ...shown, title: name })
+      .where(and(eq(apRemotePosts.objectUri, uri), eq(apRemotePosts.authorWebId, user.getWebId()), isNull(apRemotePosts.deletedAt)))
+  })
+}
+
+async function editAtPost(user: User, uri: string, { content, summary }: PostEdit): Promise<void> {
+  const place = parseAtRecordUri(uri)!
+  const stored = await storedRecord(place)
+  const words = content.trim()
+  if (!words && !stored.embed) throw new PublishError(400, 'posts.editEmpty')
+  const record = editedAtPostRecord(stored, {
+    text: words,
+    mentions: mentionsIn(words).length ? (await lookUpMentions(words, user)).found : [],
+    contentWarning: summary === undefined ? atPostSource(stored).contentWarning : summary,
+  })
+  const { cid } = await updateAtRecord(user, place, record)
+  await db.transaction(async (tx) => {
+    await tx.update(atPosts).set({ content: record.text as string, cid, facets: record.facets ?? null, hashtags: mergeHashtags(words) })
+      .where(and(eq(atPosts.atUri, uri), eq(atPosts.authorDid, place.did)))
+    await tx.update(atRecords).set({ record: { ...record, $type: POST }, cid }).where(and(eq(atRecords.atUri, uri), eq(atRecords.authorDid, place.did)))
+  })
+}
+
+/** Why the edit didn't go through, as the person can be told it. */
+function refusal(user: User, uri: string, error: unknown): PublishError | PostEditError {
+  if (error instanceof PublishError || error instanceof PostEditError) return error
+  if (error instanceof AtPostTooLongError) return new PublishError(400, 'reply.atTooLong')
+  if (podSignInEnded(error)) return new PublishError(403, 'posts.podSignInEnded')
+  if (error instanceof HTTPError && [404, 410].includes(error.response.status)) return new PublishError(404, 'posts.editNotFound')
+  console.error('[edit] post not edited', { userId: user.userId, uri, error: error instanceof Error ? error.message : String(error) })
+  return new PublishError(502, 'posts.editFailed')
+}

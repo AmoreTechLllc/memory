@@ -17,6 +17,7 @@ import { alertFor } from './PodAlerts'
 import { podSentFollowRequest } from './ProviderAccount'
 import { secureFetch } from '../utils/secureFetch'
 import { signedFetch } from './signedFetch'
+import { originalAccountId } from './bridgedCopies'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { actorImageUrl } from '../utils/actorImages'
@@ -351,6 +352,25 @@ export async function accountProfile(
     ? await (relationships.requested ?? sentFollowRequest)(user, profile.uri)
     : false
   return { ...profile, isSelf: self, following, requested, alerts }
+}
+
+export interface AccountRelationship { id: string, following: boolean, requested: boolean, isSelf: boolean }
+
+/** Whether the account follows each of these, or has asked to: for a list of people, without reading their profiles. */
+export async function accountRelationships(user: User, ids: readonly string[], relationships: Relationships): Promise<AccountRelationship[]> {
+  const followed = await relationships.followed(user)
+  const self = [user.getWebId().replace(/\/$/, ''), user.atprotoDid]
+  const answers = [...new Set(ids)].map((id): AccountRelationship => ({
+    id, isSelf: self.includes(id.replace(/\/$/, '')), following: followed.has(id) || followed.has(originalAccountId(id)), requested: false,
+  }))
+  // Only an ActivityPub follow can wait for approval. The Pod answers for one account at a time.
+  const open = answers.filter(({ id, following, isSelf }) => !following && !isSelf && !id.startsWith('did:'))
+  for (let at = 0; at < open.length; at += 5) {
+    await Promise.all(open.slice(at, at + 5).map(async (answer) => {
+      answer.requested = await (relationships.requested ?? sentFollowRequest)(user, answer.id)
+    }))
+  }
+  return answers
 }
 
 export class FollowSelf extends Error {}

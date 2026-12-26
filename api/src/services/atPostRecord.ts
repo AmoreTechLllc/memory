@@ -68,3 +68,45 @@ export function atPostRecord({ text: typed, createdAt, mentions, contentWarning,
     createdAt: createdAt.toISOString(),
   }
 }
+
+type AtRecord = Record<string, unknown>
+const text = (value: unknown): string => (typeof value === 'string' ? value : '')
+
+/** An app.bsky.feed.post's own words, and its content warning when it was written with one. */
+export function atPostSource(record: AtRecord): { text: string, contentWarning: string | null } {
+  const contentWarning = text(record.activitypodsContentWarning) || null
+  const line = warningLine(contentWarning)
+  const written = text(record.text)
+  return { text: line && written.startsWith(line) ? written.slice(line.length) : written, contentWarning }
+}
+
+/**
+ * The record with new words: everything else in it (what it answers, its pictures or quote, its languages and labels)
+ * stays. Links and mentions that the words alone don't give, such as a Bluesky app's shortened address, are kept on
+ * the same words.
+ */
+export function editedAtPostRecord(record: AtRecord, edit: Pick<AtPostInput, 'text' | 'mentions' | 'contentWarning'>): AtRecord {
+  const { text: words, facets: found = [], activitypodsContentWarning } = atPostRecord({ ...edit, createdAt: new Date(0) }) as
+    { text: string, facets?: Facet[], activitypodsContentWarning?: string }
+  const facets = [...found]
+  const before = Buffer.from(text(record.text), 'utf8')
+  const after = Buffer.from(words, 'utf8')
+  let from = 0
+  for (const facet of (Array.isArray(record.facets) ? record.facets as Facet[] : []).toSorted((a, b) => (a?.index?.byteStart ?? 0) - (b?.index?.byteStart ?? 0))) {
+    const { byteStart, byteEnd } = facet?.index ?? {}
+    if (!Number.isInteger(byteStart) || !Number.isInteger(byteEnd) || byteStart! < 0 || byteEnd! <= byteStart! || byteEnd! > before.length) continue
+    const shown = before.subarray(byteStart, byteEnd).toString('utf8')
+    const at = after.indexOf(shown, from)
+    if (at < 0) continue
+    const end = at + bytes(shown)
+    if (facets.some(other => at < other.index.byteEnd && end > other.index.byteStart)) continue
+    facets.push({ ...facet, index: { ...facet.index, byteStart: at, byteEnd: end } })
+    from = end
+  }
+  const next: AtRecord = { ...record, text: words }
+  for (const field of ['facets', 'entities', 'activitypodsContentWarning']) delete next[field]
+  if (facets.length) next.facets = facets.toSorted((a, b) => a.index.byteStart - b.index.byteStart)
+  if (activitypodsContentWarning) next.activitypodsContentWarning = activitypodsContentWarning
+  return next
+}
+interface Facet { index: { byteStart: number, byteEnd: number }, features?: unknown }

@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'bun:test'
 import User from '../decorater/User'
-import { AccountNotFound, accountProfile, follow, FollowBlocked, FollowSelf, forgetProfiles, NoAtprotoIdentity, plainText, publicProfile, unfollow, type ProfileSources } from './AccountProfiles'
+import { accountRelationships, AccountNotFound, accountProfile, follow, FollowBlocked, FollowSelf, forgetProfiles, NoAtprotoIdentity, plainText, publicProfile, unfollow, type ProfileSources } from './AccountProfiles'
 
 const BOB = 'https://remote.example/users/bob'
 const DID = 'did:plc:abcdefghijklmnopqrstuvwx'
@@ -198,4 +198,22 @@ describe('follow and unfollow by one path', () => {
       'did:plc:aliceaaaaaaaaaaaaaaaaaaa': { did: 'did:plc:aliceaaaaaaaaaaaaaaaaaaa', handle: 'alice.example' },
     }))).rejects.toBeInstanceOf(FollowSelf)
   })
+})
+
+it('a list of people is checked at once, and only open fediverse follows are asked about', async () => {
+  const me: any = { atprotoDid: 'did:plc:me', getWebId: () => 'https://pod.example/me' }
+  const asked: string[] = []
+  const answers = await accountRelationships(me, ['https://a.example/ann', 'did:plc:bob', 'https://c.example/cat', 'did:plc:dee', 'https://pod.example/me', 'https://a.example/ann', 'https://bsky.brid.gy/ap/did:plc:bob'], {
+    followed: async () => new Set(['https://a.example/ann', 'did:plc:bob']),
+    requested: async (_user, id) => { asked.push(id); return true },
+  })
+  expect(answers).toEqual([
+    { id: 'https://a.example/ann', following: true, requested: false, isSelf: false },
+    { id: 'did:plc:bob', following: true, requested: false, isSelf: false },
+    { id: 'https://c.example/cat', following: false, requested: true, isSelf: false },
+    { id: 'did:plc:dee', following: false, requested: false, isSelf: false },
+    { id: 'https://pod.example/me', following: false, requested: false, isSelf: true },
+    { id: 'https://bsky.brid.gy/ap/did:plc:bob', following: true, requested: false, isSelf: false },
+  ])
+  expect(asked).toEqual(['https://c.example/cat'])
 })
