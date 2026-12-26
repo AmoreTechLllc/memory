@@ -3,9 +3,11 @@
  * account's own repository. The content warning and the sensitive mark take the same form as the sidecar gives posts
  * that began on the Pod (protocol-bridge/canonical/CanonicalContentSafety.ts), so both read back the same.
  */
+import { hasSensitiveSelfLabel, selfLabelsFromAtRecord, SENSITIVE_SELF_LABELS } from './contentSafety'
 import { normalizeHashtag } from '../utils/hashtags'
 import { textEntities } from '../utils/noteHtml'
 import { graphemeCount } from './atprotoRecords'
+import { placeAfterEdit } from '../utils/textMove'
 import type { MentionedAccount } from './mentions'
 
 export const AT_POST_MAX_GRAPHEMES = 300
@@ -68,3 +70,63 @@ export function atPostRecord({ text: typed, createdAt, mentions, contentWarning,
     createdAt: createdAt.toISOString(),
   }
 }
+
+type AtRecord = Record<string, unknown>
+const text = (value: unknown): string => (typeof value === 'string' ? value : '')
+
+/** An app.bsky.feed.post's own words, and its content warning when it was written with one. */
+export function atPostSource(record: AtRecord): { text: string, contentWarning: string | null } {
+  const contentWarning = text(record.activitypodsContentWarning) || null
+  const line = warningLine(contentWarning)
+  const written = text(record.text)
+  return { text: line && written.startsWith(line) ? written.slice(line.length) : written, contentWarning }
+}
+
+/**
+ * The record with new words: everything else in it (what it answers, its pictures or quote, its languages and labels)
+ * stays. Links and mentions that the words alone don't give, such as a Bluesky app's shortened address, are kept on
+ * the same words. `sensitive` left out keeps the labels as they are.
+ */
+export function editedAtPostRecord(record: AtRecord, { sensitive, ...edit }: Pick<AtPostInput, 'text' | 'mentions' | 'contentWarning'> & { sensitive?: boolean | null }): AtRecord {
+  const { text: words, facets: found = [], activitypodsContentWarning } = atPostRecord({ ...edit, createdAt: new Date(0) }) as
+    { text: string, facets?: Facet[], activitypodsContentWarning?: string }
+  let facets = [...found]
+  const old = text(record.text)
+  const before = Buffer.from(old, 'utf8')
+  let from = 0
+  for (const facet of (Array.isArray(record.facets) ? record.facets as Facet[] : []).toSorted((a, b) => (a?.index?.byteStart ?? 0) - (b?.index?.byteStart ?? 0))) {
+    const { byteStart, byteEnd } = facet?.index ?? {}
+    if (!Number.isInteger(byteStart) || !Number.isInteger(byteEnd) || byteStart! < 0 || byteEnd! <= byteStart! || byteEnd! > before.length) continue
+    const start = before.subarray(0, byteStart).toString('utf8').length
+    const shown = before.subarray(byteStart, byteEnd).toString('utf8')
+    const place = placeAfterEdit(old, words, start, start + shown.length, from)
+    if (place === null) continue
+    const at = bytes(words.slice(0, place))
+    const end = at + bytes(shown)
+    // The same words lead where they led, also when they look like an address of their own ("https://a.example/lo...").
+    // Words that are now part of something longer, such as an address typed further, are what they became.
+    const over = facets.filter(other => at < other.index.byteEnd && end > other.index.byteStart)
+    if (over.some(other => other.index.byteStart < at || other.index.byteEnd > end)) continue
+    facets = facets.filter(other => !over.includes(other))
+    facets.push({ ...facet, index: { ...facet.index, byteStart: at, byteEnd: end } })
+    from = place + shown.length
+  }
+  const next: AtRecord = { ...record, text: words }
+  for (const field of ['facets', 'entities', 'activitypodsContentWarning']) delete next[field]
+  if (facets.length) next.facets = facets.toSorted((a, b) => a.index.byteStart - b.index.byteStart)
+  if (activitypodsContentWarning) next.activitypodsContentWarning = activitypodsContentWarning
+  return sensitive === undefined || sensitive === null ? next : marked(next, sensitive)
+}
+
+/**
+ * The record marked sensitive or not, by its self-labels: "graphic-media" where it has none that says so, as the
+ * sidecar marks a sensitive post with media. Labels that say something else stay.
+ */
+function marked(record: AtRecord, sensitive: boolean): AtRecord {
+  const labels = selfLabelsFromAtRecord(record)
+  if (hasSensitiveSelfLabel(labels) === sensitive) return record
+  const values = sensitive ? [...labels, 'graphic-media'] : labels.filter(label => !SENSITIVE_SELF_LABELS.has(label))
+  const { labels: _, ...rest } = record
+  return values.length ? { ...rest, labels: { $type: 'com.atproto.label.defs#selfLabels', values: values.map(val => ({ val })) } } : rest
+}
+interface Facet { index: { byteStart: number, byteEnd: number }, features?: unknown }

@@ -81,6 +81,8 @@ The API has 59 frontend paths, grouped below; `/docs` has each one's fields. Eve
 | Home feed | `GET /at/feed`, `POST /at/feed/viewed`, `GET /at/thread` | One feed across ActivityPub and Bluesky |
 | Custom feeds | `GET /feeds/explore`, `GET /feeds/search`, `GET /feeds/info`, `GET /feeds/posts`, `GET /feeds/saved`, `POST /feeds/saved` | ATProto feeds. Posts keep the feed's own order. When `arriving` is above 0, ask for the same page again a few seconds later, a few times at most. Send `personal=1` only when the person chose to let the feed know who reads |
 | Posting | `POST /posts`, `GET /posts`, `POST /replies`, `POST /replies/resolve` | `POST /posts` takes an `idempotencyKey`, so a retry never posts twice |
+| Edit your own post | `GET /posts/source?uri=`, `POST /posts/edit` | The source gives the text and its styles as they were written; the edit takes them back with `summary` and `sensitive`. Works on both networks; media, audience and what a post answers stay |
+| Whom you follow, in a list | `POST /accounts/relationships` | Body is `ids` (actor URIs or DIDs, at most 20); answers `following`, `requested` and `isSelf` for each |
 | Likes and reposts | `POST /at/likes`, `POST /at/likes/remove`, `POST /at/reposts`, `POST /at/reposts/remove` | Body is `objectUri` (ActivityPub) or `atUri` (Bluesky) |
 | Following | `POST /follows`, `POST /follows/resolve` |  |
 | Profile | `GET /profile`, `PUT /profile` | The signed-in user's ActivityPub profile |

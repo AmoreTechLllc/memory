@@ -2,19 +2,30 @@ import Elysia, { t } from 'elysia'
 import { SUPPORTED_ATTACHMENT_MEDIA_TYPES } from '../utils/mediaTypes'
 import { signedIn } from './elysiaCompat'
 import { posts, postsView } from '../db/schema'
-import ActivityPod from '../services/ActivityPod'
 import { selectQueryObject, type SelectPost } from '../types'
 import { db } from '../db/client'
 import setupPlugin from './setup'
-import { and, eq, ilike, or, sql } from 'drizzle-orm'
+import { eq, ilike, or, sql } from 'drizzle-orm'
 import { localeFromHeaders, translate } from '../i18n'
-import { publishedNoteHtml, publishedSensitive } from '../postPayload'
-import { mergeHashtags, normalizeHashtag } from '../utils/hashtags'
-import { looksLikeMfm } from '../utils/mfm'
+import { normalizeHashtag } from '../utils/hashtags'
 import { MediaAttachmentError } from '../services/MediaAttachments'
 import { MAX_ALT_TEXT_LENGTH } from '../services/altText'
-import { deleteOwnPost, mentionsOf, PublishError, publishPost, type Published } from '../services/publishPost'
-import { assertEditable, buildPostEditUpdate, PostEditError } from '../services/postEdit'
+import { editOwnPost, postSource } from '../services/editPost'
+import { deleteOwnPost, PublishError, publishPost, type Published } from '../services/publishPost'
+import { PostEditError } from '../services/postEdit'
+
+const EDIT = {
+  content: t.String({ minLength: 0, maxLength: 100_000 }),
+  hashtags: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 65 }), { maxItems: 50 })),
+  name: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 160 }), t.Null()])),
+  summary: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 500 }), t.Null()])),
+  sensitive: t.Optional(t.Union([t.Boolean(), t.Null()])),
+  formats: t.Optional(t.Array(t.Object({
+    start: t.Integer({ minimum: 0 }),
+    end: t.Integer({ minimum: 1 }),
+    style: t.Union([t.Literal('bold'), t.Literal('italic'), t.Literal('underline')]),
+  }), { maxItems: 200 })),
+}
 
 const postsRoutes = new Elysia({ name: 'posts' })
   .use(setupPlugin)
@@ -83,21 +94,45 @@ const postsRoutes = new Elysia({ name: 'posts' })
       ...signedIn,
     }
   )
+  .get(
+    '/posts/source',
+    async ({ set, query, user, headers }) => {
+      try {
+        return await postSource(user, query.uri)
+      } catch (error) {
+        return publishRefusal(error, set, headers)
+      }
+    },
+    {
+      query: t.Object({ uri: t.String({ minLength: 6, maxLength: 3072 }) }),
+      detail: { description: 'One of your own posts as you can edit it again, read from your Pod or your ATProto repository: { uri, network, postType, content, formats, name, summary, sensitive, audience, hasMedia }. `uri` is the post to send the edit to.' },
+      ...signedIn,
+    }
+  )
+  .post(
+    '/posts/edit',
+    async ({ set, body, user, headers }) => {
+      try {
+        const { uri, ...edit } = body
+        return { edited: true, ...await editOwnPost(user, uri, edit) }
+      } catch (error) {
+        return publishRefusal(error, set, headers)
+      }
+    },
+    {
+      body: t.Object({ uri: t.String({ minLength: 6, maxLength: 3072 }), ...EDIT }),
+      detail: { description: 'Edits one of your own posts, by its https:// or at:// address, on both networks. Its pictures, audience and what it answers stay. summary is a note\'s content warning (an article\'s teaser); null removes it. sensitive marks the post sensitive (a note with a warning always is); left out, both stay as they are.' },
+      ...signedIn,
+    }
+  )
   .patch(
     '/posts/:id',
     async ({ set, body, user, headers, params }) => {
       const locale = localeFromHeaders(headers)
       const postId = Number(params.id)
-      const { content, hashtags, name, summary, sensitive, formats } = body
-      if (content.trim().length === 0) {
-        set.status = 400
-        return translate(locale, 'posts.editEmpty')
-      }
-
-      const [row] = Number.isSafeInteger(postId) && postId > 0
-        ? await db.select().from(posts).where(eq(posts.id, postId)).limit(1)
-        : []
-      if (!row || !row.objectUri) {
+      const find = async () => (await db.select().from(posts).where(eq(posts.id, postId)).limit(1))[0]
+      const row = Number.isSafeInteger(postId) && postId > 0 ? await find() : undefined
+      if (!row?.objectUri) {
         set.status = 404
         return translate(locale, 'posts.editNotFound')
       }
@@ -105,71 +140,16 @@ const postsRoutes = new Elysia({ name: 'posts' })
         set.status = 403
         return translate(locale, 'posts.editForbidden')
       }
-
-      const normalizedHashtags = mergeHashtags(content, hashtags)
-      const isArticle = row.postType === 'article'
-      const nextName = isArticle ? (name === undefined ? row.name : name) : null
-      // A note's summary is its content warning: kept unless the edit changes it (null removes it).
-      const nextSummary = summary === undefined ? row.summary : summary
-      // As published: a note that keeps or gains a warning is sensitive. Left out, the stored flag stays (a post
-      // whose warning is removed stays sensitive unless the edit sends sensitive: false).
-      const askedSensitive = sensitive === undefined || sensitive === null ? row.sensitive : sensitive
-      let nextSensitive = publishedSensitive({ postType: isArticle ? 'article' : 'note', summary: nextSummary, sensitive: askedSensitive })
-
-      let storedContent = content
       try {
-        const stored = await ActivityPod.getOwnObject(user, row.objectUri)
-        const postType = assertEditable(user, row.objectUri, stored)
-        // The Pod's type decides how the edit is published; keep the stored flag to what goes out.
-        nextSensitive = publishedSensitive({ postType, summary: nextSummary, sensitive: askedSensitive })
-        const mentions = postType === 'note' ? await mentionsOf(user, content, row.isPublic ? 'public' : 'followers') : []
-        if (postType === 'note' && !looksLikeMfm(content)) storedContent = publishedNoteHtml(user, content, { mentions, formats })
-        const update = buildPostEditUpdate(user, stored, {
-          content,
-          mentions,
-          formats,
-          hashtags: normalizedHashtags,
-          name: nextName,
-          summary: nextSummary,
-          sensitive: nextSensitive,
-        }, postType)
-        await ActivityPod.publishUpdate(user, update)
+        await editOwnPost(user, row.objectUri, body)
       } catch (error) {
-        if (error instanceof PostEditError) {
-          set.status = error.status
-          return translate(locale, error.translationKey)
-        }
-        console.error('[posts] pod-post-edit-failed', {
-          userId: user.userId,
-          objectUri: row.objectUri,
-          error: error instanceof Error ? error.message : String(error),
-        })
-        set.status = 502
-        return translate(locale, 'posts.editFailed')
+        return publishRefusal(error, set, headers)
       }
-
-      // The Pod holds the edit now; keep Memory's copy in step.
-      const [updated] = await db
-        .update(posts)
-        .set({ content: storedContent, hashtags: normalizedHashtags, name: nextName, summary: nextSummary, sensitive: nextSensitive })
-        .where(and(eq(posts.id, row.id), eq(posts.authorId, user.userId)))
-        .returning()
-      return toSelectPost(updated ?? { ...row, content: storedContent, hashtags: normalizedHashtags, name: nextName, summary: nextSummary, sensitive: nextSensitive }, user)
+      return toSelectPost(await find() ?? row, user)
     },
     {
       params: t.Object({ id: t.String({ pattern: '^[0-9]{1,12}$' }) }),
-      body: t.Object({
-        content: t.String({ minLength: 0, maxLength: 100_000 }),
-        hashtags: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 65 }), { maxItems: 50 })),
-        name: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 160 }), t.Null()])),
-        summary: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 500 }), t.Null()])),
-        sensitive: t.Optional(t.Union([t.Boolean(), t.Null()])),
-        formats: t.Optional(t.Array(t.Object({
-          start: t.Integer({ minimum: 0 }),
-          end: t.Integer({ minimum: 1 }),
-          style: t.Union([t.Literal('bold'), t.Literal('italic'), t.Literal('underline')]),
-        }), { maxItems: 200 })),
-      }),
+      body: t.Object(EDIT),
       detail: { description: 'Edits one of your own posts on your Pod. summary is a note\'s content warning (an article\'s teaser); null removes it. sensitive marks the post sensitive (a note with a warning always is); left out, both stay as they are, so removing a warning keeps the post sensitive unless sensitive: false is sent.' },
       ...signedIn,
     }
@@ -239,7 +219,7 @@ function publishedAnswer(published: Published, user: any) {
 
 /** Why a post didn't go out, with the status to answer; anything unforeseen is thrown on. */
 export function publishRefusal(error: unknown, set: { status?: number | string }, headers: Record<string, string | undefined>): string {
-  if (!(error instanceof PublishError) && !(error instanceof MediaAttachmentError)) throw error
+  if (!(error instanceof PublishError) && !(error instanceof MediaAttachmentError) && !(error instanceof PostEditError)) throw error
   set.status = error.status
   const message = translate(localeFromHeaders(headers), error.translationKey)
   return error instanceof PublishError && error.detail ? `${message}: ${error.detail}` : message

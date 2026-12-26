@@ -3,7 +3,7 @@ import type { MediaAttachmentInput, NoteCreateRequest } from './types'
 import { attachmentTypeOf, SUPPORTED_ATTACHMENT_MEDIA_TYPES } from './utils/mediaTypes'
 import { mergeHashtags, toActivityPubHashtagTags } from './utils/hashtags'
 import { FEP_C16B_CONTEXT, looksLikeMfm, renderMfmToHtml } from './utils/mfm'
-import { noteHtml, type TextFormat } from './utils/noteHtml'
+import { noteHtml, type TextFormat, type TextLink } from './utils/noteHtml'
 import { normalizeContentWarning } from './services/contentSafety'
 import { MAX_ALT_TEXT_LENGTH } from './services/altText'
 
@@ -37,6 +37,8 @@ export interface BuildOutboxPostInput {
   audience?: PostAudience
   mentions?: readonly PostMention[]
   formats?: readonly TextFormat[]
+  /** Words that lead somewhere, kept from before an edit. */
+  links?: readonly TextLink[]
   /** The post being answered, its author, and whether the author first has to let the reply in. */
   reply?: { uri: string, author: { uri: string, name: string } | null, needsApproval?: boolean } | null
   /** The post being quoted. */
@@ -205,12 +207,13 @@ function normalizeMediaUrl(rawUrl: string): { url: string; mediaType: string } |
 export function publishedNoteHtml(
   user: User,
   content: string,
-  { mentions = [], formats }: { mentions?: readonly PostMention[], formats?: readonly TextFormat[] } = {},
+  { mentions = [], formats, links }: { mentions?: readonly PostMention[], formats?: readonly TextFormat[], links?: readonly TextLink[] } = {},
 ): string {
   return noteHtml(content, {
     tagHref: tag => toActivityPubHashtagTags([tag], user.endpoint)[0]?.href ?? '',
     mentions: new Map(mentions.map(({ name, href }) => [name, href])),
     formats,
+    links,
   })
 }
 
@@ -246,6 +249,7 @@ export function buildOutboxPost({
   audience = isPublic ? 'public' : 'followers',
   mentions = [],
   formats,
+  links,
   reply,
   quote,
 }: BuildOutboxPostInput): NoteCreateRequest {
@@ -287,7 +291,7 @@ export function buildOutboxPost({
     '@context': contextFor(hasMfm, isSensitive, Boolean(quote)),
     type: 'https://www.w3.org/ns/activitystreams#Note',
     attributedTo: `${user.endpoint}/${user.userName}`,
-    content: hasMfm ? renderMfmToHtml(content) : publishedNoteHtml(user, content, { mentions, formats }),
+    content: hasMfm ? renderMfmToHtml(content) : publishedNoteHtml(user, content, { mentions, formats, links }),
     to: addressats,
     ...(cc.length > 0 ? { cc } : {}),
     ...(tags.length > 0 ? { tag: tags } : {}),
