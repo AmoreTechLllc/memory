@@ -1,6 +1,6 @@
 import type User from '../decorater/User'
 import { buildOutboxPost, type MemoryPostType, type PostMention } from '../postPayload'
-import type { TextFormat } from '../utils/noteHtml'
+import type { TextFormat, TextLink } from '../utils/noteHtml'
 
 /**
  * Editing a post that Memory published on the user's Pod.
@@ -24,6 +24,8 @@ export interface PostEditInput {
   /** The accounts the new text mentions: each is linked, told, and added to who the post reaches. */
   mentions?: readonly PostMention[]
   formats?: readonly TextFormat[]
+  /** Words of the earlier text that lead somewhere and are still there. */
+  links?: readonly TextLink[]
 }
 
 export class PostEditError extends Error {
@@ -129,6 +131,7 @@ export function buildPostEditUpdate(user: User, stored: JsonRecord, edit: PostEd
     sensitive: edit.sensitive,
     mentions: edit.mentions,
     formats: edit.formats,
+    links: edit.links,
     attachments: null,
   }) as unknown as JsonRecord
 

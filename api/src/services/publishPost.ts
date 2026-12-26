@@ -61,14 +61,14 @@ export type Published =
   | { network: 'atproto', atUri: string, cid: string, content: string, createdAt: Date, replyParentUri: string | null, replyRootUri: string | null }
 
 // eslint-disable-next-line no-control-regex
-const cleaned = (text: string) => text.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, '')
+export const cleaned = (text: string) => text.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, '')
 
 /** The Pod no longer takes the app's sign-in: only signing in again helps, and what was written stays in the app. */
-function podSignInEnded(error: unknown): boolean {
+export function podSignInEnded(error: unknown): boolean {
   return error instanceof HTTPError && error.response.status === 401
 }
 
-const isAt = (uri: string | null | undefined): uri is string => typeof uri === 'string' && uri.startsWith('at://')
+export const isAt = (uri: string | null | undefined): uri is string => typeof uri === 'string' && uri.startsWith('at://')
 
 /** A fediverse post's address: https, or any address on the account's own provider (http://localhost in development). */
 function fediverseUri(user: User, value: string): string {

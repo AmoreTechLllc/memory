@@ -110,6 +110,15 @@ export async function listOwnRecords(did: string, options: { collection?: string
   return { pds, collections, collection, items, cursor }
 }
 
+/** One of the account's own records as its repository has it now (com.atproto.repo.getRecord, public). */
+export async function ownRecord(did: string, collection: string, rkey: string,
+  fetchJson: JsonFetch = publicJson, cached?: (did: string) => Promise<unknown>): Promise<Record<string, unknown>> {
+  const pds = await resolvePds(did, fetchJson, cached)
+  const answer = await fetchJson(`${pds}/xrpc/com.atproto.repo.getRecord?${new URLSearchParams({ repo: did, collection, rkey })}`) as { value?: unknown }
+  if (!answer?.value || typeof answer.value !== 'object' || Array.isArray(answer.value)) throw new AtprotoRepoError('UPSTREAM', 'The PDS did not give the record')
+  return answer.value as Record<string, unknown>
+}
+
 const SUBJECT_SCAN_PAGES = 20
 
 /**

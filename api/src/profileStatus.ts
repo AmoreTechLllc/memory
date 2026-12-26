@@ -186,9 +186,10 @@ export function normalizeProfileActorUpdate(
   const existingActor = asActorRecord(options.existingActor)
   const nextActor: ActorRecord = {
     ...actor,
-    id: options.actorId,
-    '@id': options.actorId
+    id: options.actorId
   }
+  // "id" is "@id" in an actor's context: with both, the Pod refuses the profile as having two addresses.
+  delete nextActor['@id']
 
   preserveStatusHistory(nextActor, existingActor)
 

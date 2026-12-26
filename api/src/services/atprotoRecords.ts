@@ -62,14 +62,19 @@ export async function postRef(atUri: string, find: typeof appView.getPost = uri 
 // The Pod's route for an app writing the signed-in account's own ATProto records
 // (activity-pods: services/app-atproto-records-api.service.mts). The Pod writes to the account's
 // own repo, whatever DID the app names, so the answer is checked against the URI expected here.
-function recordsUrl(user: User, action: 'create' | 'delete'): string {
+function recordsUrl(user: User, action: 'create' | 'update' | 'delete'): string {
   const base = user.endpoint.replace(/\/$/, '')
-  return `${base}/api/atproto/records${action === 'delete' ? '/delete' : ''}`
+  return `${base}/api/atproto/records${action === 'create' ? '' : `/${action}`}`
 }
 
 // Creates the record under the caller-chosen key, so a retry can never add a second copy.
-export async function createAtRecord(user: User, target: AtRecordUri, record: Record<string, unknown>): Promise<StrongRef> {
-  const response = await ky.post(recordsUrl(user, 'create'), {
+export const createAtRecord = (user: User, target: AtRecordUri, record: Record<string, unknown>) => writeAtRecord(user, 'create', target, record)
+
+/** Puts the record in place of the one there. Only a post can be changed; the Pod answers 404 RecordNotFound when it is gone. */
+export const updateAtRecord = (user: User, target: AtRecordUri, record: Record<string, unknown>) => writeAtRecord(user, 'update', target, record)
+
+async function writeAtRecord(user: User, action: 'create' | 'update', target: AtRecordUri, record: Record<string, unknown>): Promise<StrongRef> {
+  const response = await ky.post(recordsUrl(user, action), {
     headers: { Authorization: `Bearer ${user.token}` },
     json: { collection: target.collection, rkey: target.rkey, record: { ...record, $type: target.collection } },
     timeout: TIMEOUT_MS,

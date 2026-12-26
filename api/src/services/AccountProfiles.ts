@@ -17,6 +17,7 @@ import { alertFor } from './PodAlerts'
 import { podSentFollowRequest } from './ProviderAccount'
 import { secureFetch } from '../utils/secureFetch'
 import { signedFetch } from './signedFetch'
+import { originalAccountId } from './bridgedCopies'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { actorImageUrl } from '../utils/actorImages'
@@ -351,6 +352,44 @@ export async function accountProfile(
     ? await (relationships.requested ?? sentFollowRequest)(user, profile.uri)
     : false
   return { ...profile, isSelf: self, following, requested, alerts }
+}
+
+export interface AccountRelationship { id: string, following: boolean, requested: boolean, isSelf: boolean }
+
+/** How long a list waits for people's servers to tell their other address. What comes later is kept for the next time. */
+const LINK_WAIT_MS = 3_000
+
+/**
+ * Whether the account follows each of these, or has asked to. Someone on both networks can be followed by either
+ * address, so a person not followed by the one asked about is looked up; when that takes long or fails, the address
+ * asked about decides alone.
+ */
+export async function accountRelationships(
+  user: User, ids: readonly string[], relationships: Relationships, sources: ProfileSources = SOURCES, waitMs = LINK_WAIT_MS,
+): Promise<AccountRelationship[]> {
+  const followed = await relationships.followed(user)
+  const follows = (id: string | null) => !!id && (followed.has(id) || followed.has(originalAccountId(id)))
+  const self = [user.getWebId().replace(/\/$/, ''), user.atprotoDid]
+  const answers = [...new Set(ids)].map((id): AccountRelationship => ({
+    id, isSelf: self.includes(id.replace(/\/$/, '')), following: follows(id), requested: false,
+  }))
+  const open = answers.filter(({ following, isSelf }) => !following && !isSelf)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((resolve) => { timer = setTimeout(resolve, waitMs, null) })
+  for (let at = 0; at < open.length; at += 5) {
+    await Promise.all(open.slice(at, at + 5).map(async (answer) => {
+      const profile = await Promise.race([publicProfile(answer.id, sources).catch(() => null), late])
+      if (profile && isSelf(user, profile)) answer.isSelf = true
+      else if (follows(profile?.uri ?? null) || follows(profile?.did ?? null)) answer.following = true
+      else {
+        // Only an ActivityPub follow can wait for approval, and only when the account approves its followers.
+        const actorUri = profile ? profile.locked && profile.uri : !answer.id.startsWith('did:') && answer.id
+        if (actorUri) answer.requested = await (relationships.requested ?? sentFollowRequest)(user, actorUri)
+      }
+    }))
+  }
+  clearTimeout(timer)
+  return answers
 }
 
 export class FollowSelf extends Error {}
