@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import User from '../decorater/User'
 import { db } from '../db/client'
 import { podSessions, users } from '../db/schema'
@@ -28,7 +28,8 @@ async function opportunisticallyReencryptPodToken(userId: number, storedToken: s
     await db
       .update(users)
       .set({ podToken: encryptToken(plainToken) })
-      .where(eq(users.id, userId))
+      // Only the token as read: a sign-in or a renewal may have put a new one in its place.
+      .where(and(eq(users.id, userId), eq(users.podToken, storedToken)))
   } catch (error) {
     console.warn('[PodTokenService] Unable to re-encrypt legacy Pod token', {
       userId,

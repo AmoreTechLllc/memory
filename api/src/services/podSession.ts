@@ -16,8 +16,8 @@ import { decryptToken, encryptToken } from './TokenVault'
  */
 
 const REFRESH_TIMEOUT_MS = 10_000
-/** A renewal belongs to one server at a time. A server that stopped halfway loses it after this long. */
-const LEASE_MS = 20_000
+/** A renewal belongs to one server at a time, for longer than its two tries can take. A server that stopped halfway loses it then. */
+const LEASE_MS = 30_000
 const WAIT_STEP_MS = 200
 /** Renewed while a request waits, this close to the end; behind the scenes a little earlier. */
 const RENEW_NOW_MS = 30_000
