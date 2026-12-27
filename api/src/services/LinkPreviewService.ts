@@ -2,11 +2,15 @@ import { sanitizeHttpUrl as sharedSanitizeHttpUrl } from '../utils/urlGuards'
 import { secureFetch } from '../utils/secureFetch'
 import { readPageFacts, type PageFacts } from './pageKind'
 import { MAX_PAGE_AUTHORS, verifyPageAuthors, type PageAuthor, type PageAuthorClaims } from './pageAuthors'
+import { fediversePlayer, type FediversePlayer } from './fediversePlayers'
+import { askOembed, oembedOf } from './oembed'
 import { DOCUMENT, PUBLICATION } from './standardSite'
 
 const PREVIEW_CACHE_TTL_MS = 15 * 60 * 1000
 const MAX_CACHED = 2_000
 const MAX_HTML_BYTES = 512_000
+/** YouTube writes its tags after some 900 KB of script (measured on channel and playlist pages, 2026-12-27). */
+const MAX_YOUTUBE_BYTES = 1_500_000
 const NETWORK_TIMEOUT_MS = 4500
 /** For a page's whole answer, its body included. */
 const PAGE_TIMEOUT_MS = 9000
@@ -33,6 +37,8 @@ export interface LinkPreviewResult {
   authorUrl?: string
   /** The accounts that made the page, each confirmed from both sides. */
   authors?: PageAuthor[]
+  /** What plays the page inside a post, for fediverse programs whose address doesn't say it. */
+  player?: FediversePlayer
   /** What the page is, for lists that mix kinds. GET /link-preview doesn't give it. */
   facts?: PageFacts
 }
@@ -198,42 +204,42 @@ async function readCappedTextBody(response: Response, maxBytes: number): Promise
   return text
 }
 
-const YOUTUBE_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'])
+/** The post's own words in the HTML that X gives for it: its first paragraph. */
+function quotedText(html: string): string | null {
+  const paragraph = /<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(html)?.[1]
+  return sanitizeText(paragraph?.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, ''))
+}
 
-/** YouTube's page says little to a server that isn't a browser; its oEmbed answer has the title, channel and still. */
-async function fetchYouTubePreview(url: string): Promise<LinkPreviewResult | null> {
-  const { hostname } = new URL(url)
-  if (!YOUTUBE_HOSTS.has(hostname)) return null
-  try {
-    const { response } = await secureFetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, {
-      timeoutMs: NETWORK_TIMEOUT_MS,
-      signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
-      headers: { Accept: 'application/json' },
-    })
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined)
-      return null
-    }
-    const found = JSON.parse(await readCappedTextBody(response, 64_000)) as Record<string, unknown>
-    const said = (key: string) => sanitizeText(typeof found?.[key] === 'string' ? found[key] : null)
-    const title = said('title')
-    if (!title) return null
-    const image = resolveRelativeUrl(said('thumbnail_url'), url)
-    const authorName = said('author_name')
-    const authorUrl = resolveRelativeUrl(said('author_url'), url)
-    return {
-      url,
-      title,
-      domain: hostname,
-      facts: { kind: 'video' },
-      ...(image ? { image } : {}),
-      ...(authorName ? { authorName } : {}),
-      ...(authorUrl ? { authorUrl } : {}),
-    }
-  } catch {
-    // Not a video, or no answer: the page itself is read instead.
-    return null
+/** What a site's oEmbed answer says, as a preview; null when it says too little. */
+export function previewOfOembed(url: string, found: Record<string, unknown>, kind?: 'video'): LinkPreviewResult | null {
+  const said = (key: string) => sanitizeText(typeof found[key] === 'string' ? found[key] : null)
+  const { hostname, pathname } = new URL(url)
+  // TikTok leaves out both for some videos; the address always has the account.
+  const authorName = said('author_name') ?? (/(?:^|\.)tiktok\.com$/.test(hostname) ? /^\/(@[\w.]+)\//.exec(pathname)?.[1] : undefined)
+  const provider = said('provider_name')
+  const quoted = provider === 'X' || provider === 'Twitter' ? quotedText(typeof found.html === 'string' ? found.html : '') : null
+  const title = said('title') ?? (authorName && provider ? `${authorName} on ${provider}` : null)
+  if (!title) return null
+  const image = resolveRelativeUrl(said('thumbnail_url'), url)
+  const authorUrl = resolveRelativeUrl(said('author_url'), url)
+  const description = quoted ?? (provider === 'reddit' ? /reddit\.com(\/r\/\w+)\//.exec(url)?.[1]?.slice(1) : null)
+  return {
+    url,
+    title,
+    domain: hostname,
+    ...(kind ? { facts: { kind } } : {}),
+    ...(description ? { description } : {}),
+    ...(image ? { image } : {}),
+    ...(authorName ? { authorName } : {}),
+    ...(authorUrl ? { authorUrl } : {}),
   }
+}
+
+/** The preview of a page whose site is better asked than read; null for any other page, and without an answer. */
+async function askedPreview(url: string): Promise<LinkPreviewResult | null> {
+  const site = oembedOf(url)
+  const answer = site && await askOembed(site.ask)
+  return answer ? previewOfOembed(url, answer, site.kind) : null
 }
 
 /** The preview with its page's confirmed authors, or as it is when that takes too long. */
@@ -268,8 +274,8 @@ export async function fetchLinkPreview(inputUrl: string, read = readPreview): Pr
 }
 
 async function readPreview(url: string): Promise<LinkPreviewResult> {
-  const video = await fetchYouTubePreview(url)
-  if (video) return keep(url, video)
+  const asked = await askedPreview(url)
+  if (asked) return keep(url, asked)
 
   // `secureFetch` runs sanitize → DNS-public-resolution → Safe Browsing on
   // the initial URL and on every redirect hop, so we don't repeat those
@@ -285,6 +291,10 @@ async function readPreview(url: string): Promise<LinkPreviewResult> {
   })
 
   try {
+    // A short address (vm.tiktok.com, redd.it) only now says whose page it is.
+    const led = finalUrl === url ? null : await askedPreview(finalUrl)
+    if (led) return keep(url, led)
+
     if (!response.ok) {
       throw new Error(`upstream returned status ${response.status}`)
     }
@@ -294,7 +304,8 @@ async function readPreview(url: string): Promise<LinkPreviewResult> {
       return keep(url, fallbackPreview(finalUrl))
     }
 
-    const html = await readCappedTextBody(response, MAX_HTML_BYTES)
+    const html = await readCappedTextBody(response, /(?:^|\.)youtube\.com$/.test(inferDomain(finalUrl)) ? MAX_YOUTUBE_BYTES : MAX_HTML_BYTES)
+    const playing = fediversePlayer(finalUrl)
 
     const meta = readMetaTags(html)
     const title = meta.get('og:title') || meta.get('twitter:title') || readTitle(html) || inferDomain(finalUrl)
@@ -318,7 +329,8 @@ async function readPreview(url: string): Promise<LinkPreviewResult> {
       facts: readPageFacts(html, finalUrl, meta),
     }
 
-    return await withAuthors(url, preview, readPageAuthorClaims(html, finalUrl))
+    const player = await playing
+    return await withAuthors(url, player ? { ...preview, player } : preview, readPageAuthorClaims(html, finalUrl))
   } finally {
     // Drain any remaining body so the connection is released.
     try { await response.body?.cancel() } catch { /* ignore */ }
