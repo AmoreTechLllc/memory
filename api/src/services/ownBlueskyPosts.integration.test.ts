@@ -1,10 +1,13 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { eq } from 'drizzle-orm'
+import { eq, like } from 'drizzle-orm'
 import { apRemotePosts, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
 import { atBridgeIngestionService } from './AtBridgeIngestionService'
+import { withdrawObject } from './ApRemoteIngestionService'
+import { savePostPairs } from './bridgedCopies'
+import { removeDeletedPairs, removePostDeletedElsewhere, removeRowsDeletedElsewhere } from './ownPostCopies'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 
@@ -62,5 +65,91 @@ integration('what an account does in a Bluesky app reaches its posts here, and n
     await db.delete(apRemotePosts).where(eq(apRemotePosts.authorWebId, user.webId))
     await db.delete(posts).where(eq(posts.authorId, user.id))
     await db.delete(users).where(eq(users.id, user.id))
+  }
+})
+
+integration('a post deleted before Memory knew its other version, or before that arrived, stays gone', async () => {
+  const id = crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+  const did = `did:plc:late${id}`
+  const webId = `https://pod.example/late-${id}`
+  const at = (key: string) => `at://${did}/app.bsky.feed.post/${key}`
+  const ap = (key: string) => `${webId}/data/${key}`
+  const event = (operation: 'create' | 'delete', key: string, source = 'own-repository') =>
+    atBridgeIngestionService.processBridgeEvent({
+      seq: 0, did, eventType: '#commit', verifiedAt: new Date().toISOString(), source,
+      commit: { rev: '1', operation, collection: 'app.bsky.feed.post', rkey: key, cid: 'bafy',
+        record: operation === 'create' ? { text: key, createdAt: new Date().toISOString() } : null, signatureValid: true },
+    })
+  const arrives = (key: string, author = webId) => db.insert(apRemotePosts)
+    .values({ objectUri: `${author}/data/${key}`, authorWebId: author, authorName: 'x', content: key, createdAt: new Date() })
+    .onConflictDoNothing({ target: apRemotePosts.objectUri })
+  const shownOnFediverse = async (uri: string) => (await db.select().from(apRemotePosts).where(eq(apRemotePosts.objectUri, uri)))[0]?.isPublic
+  const shownOnBluesky = async (key: string) => (await db.select().from(atPosts).where(eq(atPosts.atUri, at(key))))[0]?.isPublic
+  const [user] = await db.insert(users).values({ name: `late-${id}`, webId, email: `${id}@example.org`, providerEndpoint: 'https://pod.example', atprotoDid: did }).returning()
+  try {
+    // Deleted, then the pair, then the version on the fediverse.
+    await event('create', 'one')
+    await event('delete', 'one')
+    await savePostPairs([{ first: at('one'), second: ap('one') }])
+    await arrives('one')
+    assert.equal(await shownOnFediverse(ap('one')), false)
+
+    // Deleted, then the version on the fediverse, then the pair. Memory never saw the post itself.
+    await event('delete', 'two')
+    await arrives('two')
+    assert.equal(await shownOnFediverse(ap('two')), true)
+    await savePostPairs([{ first: at('two'), second: ap('two') }])
+    assert.equal(await shownOnFediverse(ap('two')), false)
+
+    // Left from before: only a look over all pairs finds it.
+    await event('delete', 'three')
+    await arrives('three')
+    await db.insert(postPairs).values({ firstUri: at('three'), secondUri: ap('three') })
+    // Someone else's post in a wrong pair stays, and so does a post that is deleted nowhere.
+    const other = `${webId}x`
+    await arrives('three', other)
+    await db.insert(postPairs).values({ firstUri: at('three'), secondUri: `${other}/data/three` })
+    await event('create', 'four')
+    await arrives('four')
+    await savePostPairs([{ first: at('four'), second: ap('four') }])
+    assert.ok(await removeDeletedPairs() >= 1)
+    assert.equal(await shownOnFediverse(ap('three')), false)
+    assert.equal(await shownOnFediverse(`${other}/data/three`), true)
+    assert.equal(await shownOnFediverse(ap('four')), true)
+    assert.equal(await shownOnBluesky('four'), true)
+
+    // The other way: deleted on the fediverse, its post on ATProto goes too.
+    await db.insert(posts).values({ authorId: user.id, content: 'four', objectUri: ap('four'), isPublic: true })
+    await removePostDeletedElsewhere(`${webId}x`, ap('four'))
+    assert.equal(await shownOnBluesky('four'), true)
+    await removePostDeletedElsewhere(webId, ap('four'))
+    assert.equal(await shownOnBluesky('four'), false)
+    assert.deepEqual(await db.select().from(posts).where(eq(posts.authorId, user.id)), [])
+    // And when the pair is learned only after that delete.
+    await event('create', 'six')
+    await withdrawObject(ap('six'), webId, null)
+    await savePostPairs([{ first: at('six'), second: ap('six') }])
+    assert.equal(await shownOnBluesky('six'), false)
+    // And when the post itself comes last.
+    await withdrawObject(ap('seven'), webId, null)
+    await savePostPairs([{ first: at('seven'), second: ap('seven') }])
+    await event('create', 'seven')
+    assert.equal(await shownOnBluesky('seven'), false)
+    // Memory's own row, left from before.
+    await db.insert(posts).values(['eight', 'nine'].map(key => ({ authorId: user.id, content: key, objectUri: ap(key), isPublic: true })))
+    await withdrawObject(ap('nine'), webId, null)
+    assert.equal(await removeRowsDeletedElsewhere(), 1)
+    assert.deepEqual((await db.select().from(posts).where(eq(posts.authorId, user.id))).map(row => row.content), ['eight'])
+    // An outside account's delete of a post Memory never had leaves no note.
+    await event('delete', 'five', 'wss://relay.example')
+    assert.equal((await db.select().from(atRecords).where(eq(atRecords.atUri, at('five')))).length, 0)
+    assert.equal(await removeDeletedPairs(), 0)
+  } finally {
+    await db.delete(atPosts).where(eq(atPosts.authorDid, did))
+    await db.delete(atRecords).where(eq(atRecords.authorDid, did))
+    await db.delete(postPairs).where(like(postPairs.firstUri, `at://${did}/%`))
+    await db.delete(posts).where(eq(posts.authorId, user.id))
+    await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `${webId}%`))
+    await db.delete(users).where(eq(users.webId, webId))
   }
 })

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { didDocumentUrl, isNsid, listOwnRecords, ownRecordsOfSubject, pdsFromDidDocument, resolvePds } from './AtprotoRepoReader'
+import { didDocumentUrl, isNsid, listOwnRecords, ownRecordsOfSubject, pdsFromDidDocument, repoRefusal, resolvePds } from './AtprotoRepoReader'
 
 const did = 'did:plc:abcdefghijklmnopqrstuvwx'
 const doc = (endpoint: string, id = '#atproto_pds') => ({ service: [{ id, type: 'AtprotoPersonalDataServer', serviceEndpoint: endpoint }] })
@@ -67,6 +67,15 @@ describe('AtprotoRepoReader', () => {
     expect((await listOwnRecords(did, { limit: 10 }, empty, noCache)).items).toEqual([])
     const failing = async (url: string) => { if (url.includes('plc.directory')) return doc('https://pds.example'); throw new Error('down') }
     await expect(listOwnRecords(did, { limit: 10 }, failing, noCache)).rejects.toMatchObject({ code: 'UPSTREAM' })
+  })
+
+  test('a record is gone only when the server says so itself', async () => {
+    const code = async (response: Response) => (await repoRefusal(response)).code
+    expect(await code(Response.json({ error: 'RecordNotFound' }, { status: 404 }))).toBe('RECORD_NOT_FOUND')
+    expect(await code(Response.json({ error: 'RecordNotFound' }, { status: 400 }))).toBe('RECORD_NOT_FOUND')
+    expect(await code(Response.json({ error: 'RepoNotFound' }, { status: 400 }))).toBe('UPSTREAM')
+    expect(await code(new Response('Not found', { status: 404 }))).toBe('UPSTREAM')
+    expect(await code(new Response(null, { status: 502 }))).toBe('UPSTREAM')
   })
 
   test('accepts NSIDs and refuses anything else as a collection', () => {
