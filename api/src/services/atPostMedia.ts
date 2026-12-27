@@ -8,6 +8,7 @@
 import ky, { HTTPError } from 'ky'
 import type User from '../decorater/User'
 import { namingMissingRight } from './appRights'
+import { isKlipyGif } from './klipy'
 
 /** What the sidecar gives a fediverse post's pictures on Bluesky too (projectors/atproto/post-shared.ts). */
 export const AT_MAX_PICTURES = 10
@@ -15,7 +16,7 @@ const AT_MAX_IMAGES_EMBED = 4
 /** The Pod answers within 170 seconds: a phone's video may have to be converted. */
 const TIMEOUT_MS = 180_000
 
-export interface AtPostFile { url: string, mediaType: string, alt: string | null }
+export interface AtPostFile { url: string, mediaType: string, alt: string | null, width?: number | null, height?: number | null }
 interface Prepared { blob: { mimeType: string }, width?: number, height?: number, presentation?: 'gif' }
 type Embed = Record<string, unknown>
 
@@ -49,6 +50,19 @@ async function prepare(user: User, url: string): Promise<Prepared> {
 const shape = ({ width, height }: Prepared) => (width && height ? { aspectRatio: { width, height } } : {})
 const isVideo = ({ blob }: Prepared) => blob.mimeType.startsWith('video/')
 
+/** A GIF of Klipy's goes out as a link to it, which is how Bluesky's own app posts one (as the sidecar does too). */
+function linkedGif({ url, alt, width, height }: AtPostFile): Embed {
+  const uri = new URL(url)
+  if (width && height) {
+    uri.searchParams.set('hh', String(height))
+    uri.searchParams.set('ww', String(width))
+  }
+  return {
+    $type: 'app.bsky.embed.external',
+    external: { uri: uri.href, title: alt?.slice(0, 300) || 'GIF', description: alt ? `Alt: ${alt.slice(0, 1000)}` : '' },
+  }
+}
+
 /** The embed for a post's files, or null when Bluesky has a place for none of them. */
 export async function atMediaEmbed(user: User, files: readonly AtPostFile[], make: typeof prepare = prepare): Promise<Embed | null> {
   const video = (file: AtPostFile, made: Prepared): Embed => ({
@@ -57,6 +71,8 @@ export async function atMediaEmbed(user: User, files: readonly AtPostFile[], mak
   })
   const first = files.find(file => file.mediaType.startsWith('video/'))
   if (first) return video(first, await make(user, first.url))
+  const linked = files.find(file => isKlipyGif(file.url))
+  if (linked) return linkedGif(linked)
 
   const pictures: Array<{ file: AtPostFile, made: Prepared }> = []
   // A GIF first: when it moves, it is the video, and the others need no work.

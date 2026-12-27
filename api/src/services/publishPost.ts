@@ -200,7 +200,7 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
 /** The embed for the files uploaded for a Bluesky post. */
 async function atMediaOf(user: User, attachmentIds: string[]): Promise<Record<string, unknown>> {
   const rows = await resolveAttachableMediaAttachments(user.userId, normalizeMediaAttachmentIds(attachmentIds))
-  const files = rows.filter(row => isAtMedia(row.sourceMediaType)).map(row => ({ url: row.sourceUrl!, mediaType: row.sourceMediaType, alt: row.altText }))
+  const files = rows.filter(row => isAtMedia(row.sourceMediaType)).map(row => ({ url: row.sourceUrl!, mediaType: row.sourceMediaType, alt: row.altText, width: row.width, height: row.height }))
   if (files.length === 0) throw new PublishError(422, 'posts.atAudioUnsupported')
   try {
     const embed = await atMediaEmbed(user, files)

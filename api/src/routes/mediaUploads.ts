@@ -1,4 +1,4 @@
-import Elysia from 'elysia'
+import Elysia, { t } from 'elysia'
 import { signedIn } from './elysiaCompat'
 import setupPlugin from './setup'
 import { stripLocationInFile } from '../services/stripLocation'
@@ -8,6 +8,8 @@ import { SUPPORTED_ATTACHMENT_MEDIA_TYPES } from '../utils/mediaTypes'
 import { convertHeicToJpeg } from '../services/heic'
 import { findVideoProblem } from '../services/videoLimits'
 import ActivityPod from '../services/ActivityPod'
+import { attachKlipyGif } from '../services/klipy'
+import { MAX_ALT_TEXT_LENGTH } from '../services/altText'
 import { localeFromHeaders, translate } from '../i18n'
 import {
   buildPrivateMediaSlug,
@@ -130,6 +132,29 @@ const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
       // The handler reads the body itself, straight to disk; Elysia would hold all of it in memory.
       type: 'none',
       detail: { description: 'Uploads image, video or audio media into the signed-in user pod' },
+      ...signedIn,
+    }
+  )
+  .post(
+    '/media/gifs',
+    async ({ body, set, user, headers }) => {
+      await cleanupExpiredMediaAttachments(user.userId)
+      const attachment = await attachKlipyGif(user.userId, body)
+      if (!attachment) {
+        set.status = 422
+        return { error: translate(localeFromHeaders(headers), 'media.upload.unsupportedType') }
+      }
+      return { id: attachment.id, media: toPublicMediaAttachment(attachment) }
+    },
+    {
+      body: t.Object({
+        url: t.String({ minLength: 1, maxLength: 2_048 }),
+        still: t.Optional(t.String({ minLength: 1, maxLength: 2_048 })),
+        alt: t.Optional(t.String({ maxLength: MAX_ALT_TEXT_LENGTH })),
+        width: t.Optional(t.Integer({ minimum: 1, maximum: 10_000 })),
+        height: t.Optional(t.Integer({ minimum: 1, maximum: 10_000 })),
+      }),
+      detail: { description: 'Attaches a GIF from Klipy by its address, for a post. The file stays on Klipy' },
       ...signedIn,
     }
   )

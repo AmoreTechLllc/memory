@@ -179,6 +179,7 @@ function normalizeExplicitMediaAttachment(attachment: MediaAttachmentInput): Non
       mediaType,
       url: parsed.toString(),
       ...(typeof attachment.name === 'string' && attachment.name.trim() ? { name: attachment.name.trim().slice(0, MAX_ALT_TEXT_LENGTH) } : {}),
+      ...(attachment.width && attachment.height ? { width: attachment.width, height: attachment.height } : {}),
     }
   } catch {
     return null

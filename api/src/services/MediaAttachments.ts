@@ -490,6 +490,7 @@ export function toActivityPubMediaAttachment(row: MediaAttachmentRow): MediaAtta
     mediaType: row.sourceMediaType,
     url,
     ...(row.altText ? { name: row.altText } : {}),
+    ...(row.width && row.height ? { width: row.width, height: row.height } : {}),
   }
 }
 
