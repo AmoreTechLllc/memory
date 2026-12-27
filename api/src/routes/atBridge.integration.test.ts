@@ -34,8 +34,11 @@ function mockDbForFeed(rows: Record<string, unknown>[]) {
   let lastExecuteDebug = ''
 
   dbLike.execute = async (...args: unknown[]) => {
+    const query = inspect(args[0], { depth: 8 })
+    // The posts' counts on their networks are read with queries of their own (bothNetworks.ts).
+    if (!query.includes('LEFT JOIN like_counts')) return { rows: [] }
     executeCalls += 1
-    lastExecuteDebug = inspect(args[0], { depth: 8 })
+    lastExecuteDebug = query
     return { rows }
   }
 

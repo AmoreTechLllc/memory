@@ -81,22 +81,33 @@ const refusal = async (work: Promise<unknown>) => {
 }
 
 integration('a note reads back as it was written, and its edit reaches the Pod and every row Memory has of it', async () => {
-  const uri = note('one', { summary: 'spiders', sensitive: true })
+  const uri = note('one', { summary: 'spiders', sensitive: true, contentMap: { es: '<p>First <strong>words</strong></p>' } })
   await db.insert(posts).values({ authorId: user.userId, objectUri: uri, content: 'x', isPublic: true, summary: 'spiders', sensitive: true })
   await db.insert(apRemotePosts).values({ objectUri: uri, authorWebId: user.webId!, authorName: 'x', content: 'x', createdAt: new Date() })
   expect(await postSource(user, uri)).toEqual({
     uri, network: 'activitypods', postType: 'note', content: 'First words', formats: [{ start: 6, end: 11, style: 'bold' }],
-    name: null, summary: 'spiders', sensitive: true, audience: 'public', hasMedia: false, media: [],
+    name: null, summary: 'spiders', sensitive: true, language: 'es', audience: 'public', hasMedia: false, media: [],
   })
   await editOwnPost(user, uri, { content: 'Second #words', formats: [{ start: 0, end: 6, style: 'italic' }], summary: null, sensitive: false })
   const html = outbox[0].object.content
   expect(html).toContain('<em>Second</em>')
   expect(outbox[0]).toMatchObject({ type: 'Update', actor: user.webId, object: { id: uri, published: '2026-12-26T01:00:00Z' } })
   expect(outbox[0].object).not.toHaveProperty('summary')
+  // Under the language it had, with the new words: other servers show what is under it.
+  expect(outbox[0].object.contentMap).toEqual({ es: html })
   for (const table of [posts, apRemotePosts]) {
     const [row] = await db.select().from(table).where(eq(table.objectUri, uri))
-    expect(row).toMatchObject({ content: html, summary: null, sensitive: false, hashtags: ['#words'] })
+    expect(row).toMatchObject({ content: html, summary: null, sensitive: false, hashtags: ['#words'], language: 'es' })
   }
+})
+
+integration('an edit can change the language or take it off, on both networks', async () => {
+  const uri = note('lang', { contentMap: { es: '<p>First <strong>words</strong></p>' } })
+  await editOwnPost(user, uri, { content: 'Olá', language: 'pt-br' })
+  expect(outbox[0].object.contentMap).toEqual({ 'pt-BR': outbox[0].object.content })
+  await editOwnPost(user, uri, { content: 'Olá', language: null })
+  expect(outbox[1].object).not.toHaveProperty('contentMap')
+  expect(await refusal(editOwnPost(user, uri, { content: 'Olá', language: 'not a language' }))).toEqual([400, 'posts.languageInvalid'])
 })
 
 integration('what the edit leaves out stays, and only a post with media can lose its words', async () => {

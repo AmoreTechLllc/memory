@@ -6,6 +6,7 @@ import { FEP_C16B_CONTEXT, looksLikeMfm, renderMfmToHtml } from './utils/mfm'
 import { noteHtml, type TextFormat, type TextLink } from './utils/noteHtml'
 import { normalizeContentWarning } from './services/contentSafety'
 import { MAX_ALT_TEXT_LENGTH } from './services/altText'
+import { CAPTIONS_CONTEXT } from './services/captions'
 
 export type MemoryPostType = 'note' | 'article'
 
@@ -33,6 +34,8 @@ export interface BuildOutboxPostInput {
   /** The post (its media) is sensitive: ActivityPub `sensitive`, as Mastodon sends it. */
   sensitive?: boolean | null
   attachments?: MediaAttachmentInput[] | null
+  /** The language of the content, as a BCP 47 tag. */
+  language?: string | null
   /** Left out, `isPublic` says it. */
   audience?: PostAudience
   mentions?: readonly PostMention[]
@@ -56,11 +59,12 @@ export const QUOTE_CONTEXT = {
   _misskey_quote: 'https://misskey-hub.net/ns/#_misskey_quote',
 } as const
 
-function contextFor(hasMfm: boolean, sensitive: boolean, quotes = false): NoteCreateRequest['@context'] {
+function contextFor(hasMfm: boolean, sensitive: boolean, quotes = false, captions = false): NoteCreateRequest['@context'] {
   const extras: Array<Record<string, unknown>> = []
   if (quotes) extras.push(QUOTE_CONTEXT)
   if (sensitive) extras.push(SENSITIVE_CONTEXT)
   if (hasMfm) extras.push(FEP_C16B_CONTEXT)
+  if (captions) extras.push(CAPTIONS_CONTEXT)
   return extras.length > 0 ? ['https://www.w3.org/ns/activitystreams', ...extras] : 'https://www.w3.org/ns/activitystreams'
 }
 
@@ -81,7 +85,7 @@ export function publishedSensitive({ postType = 'note', summary, sensitive }: {
   return sensitive === true || (postType === 'note' && publishedContentWarning(summary) !== null)
 }
 
-const MAX_MEDIA_ATTACHMENTS = 8
+const MAX_MEDIA_ATTACHMENTS = 10
 
 const MEDIA_EXTENSION_MIME_TYPES: Record<string, string> = {
   avif: 'image/avif',
@@ -179,6 +183,8 @@ function normalizeExplicitMediaAttachment(attachment: MediaAttachmentInput): Non
       mediaType,
       url: parsed.toString(),
       ...(typeof attachment.name === 'string' && attachment.name.trim() ? { name: attachment.name.trim().slice(0, MAX_ALT_TEXT_LENGTH) } : {}),
+      ...(attachment.width && attachment.height ? { width: attachment.width, height: attachment.height } : {}),
+      ...(attachment.subtitleLanguage?.length ? { subtitleLanguage: attachment.subtitleLanguage } : {}),
     }
   } catch {
     return null
@@ -236,6 +242,9 @@ function mentionTags(mentions: readonly PostMention[], author: { uri: string, na
   return [...names].map(([href, name]) => ({ type: 'Mention' as const, href, name }))
 }
 
+const inLanguage = (content: string, language: string | null | undefined) =>
+  (language && content ? { contentMap: { [language]: content } } : {})
+
 export function buildOutboxPost({
   user,
   content,
@@ -252,6 +261,7 @@ export function buildOutboxPost({
   links,
   reply,
   quote,
+  language,
 }: BuildOutboxPostInput): NoteCreateRequest {
   const { to: addressats, cc } = recipients(user, audience, mentions, reply ?? null)
 
@@ -262,13 +272,15 @@ export function buildOutboxPost({
   const activityPubTags = toActivityPubHashtagTags(normalizedHashtags, user.endpoint)
   const mediaAttachments = mergeMediaAttachments(content, attachments)
   const isSensitive = publishedSensitive({ postType, summary, sensitive })
+  const hasCaptions = mediaAttachments?.some(attachment => attachment.subtitleLanguage?.length) ?? false
 
   if (postType === 'article') {
     const post: NoteCreateRequest = {
-      '@context': contextFor(hasMfm, isSensitive),
+      '@context': contextFor(hasMfm, isSensitive, false, hasCaptions),
       type: 'https://www.w3.org/ns/activitystreams#Article',
       attributedTo: `${user.endpoint}/${user.userName}`,
       content,
+      ...inLanguage(content, language),
       to: addressats,
       ...(cc.length > 0 ? { cc } : {}),
       ...(activityPubTags.length > 0 ? { tag: activityPubTags } : {}),
@@ -287,11 +299,13 @@ export function buildOutboxPost({
   }
 
   const tags = [...activityPubTags, ...mentionTags(mentions, reply?.author ?? null)]
+  const html = hasMfm ? renderMfmToHtml(content) : publishedNoteHtml(user, content, { mentions, formats, links })
   const post: NoteCreateRequest = {
-    '@context': contextFor(hasMfm, isSensitive, Boolean(quote)),
+    '@context': contextFor(hasMfm, isSensitive, Boolean(quote), hasCaptions),
     type: 'https://www.w3.org/ns/activitystreams#Note',
     attributedTo: `${user.endpoint}/${user.userName}`,
-    content: hasMfm ? renderMfmToHtml(content) : publishedNoteHtml(user, content, { mentions, formats, links }),
+    content: html,
+    ...inLanguage(html, language),
     to: addressats,
     ...(cc.length > 0 ? { cc } : {}),
     ...(tags.length > 0 ? { tag: tags } : {}),

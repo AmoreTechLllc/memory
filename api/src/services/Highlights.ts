@@ -12,6 +12,8 @@ import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { atprotoFeedMedia, atprotoLinkCard, fullSize, GIF_HOSTS } from './AtprotoMedia'
+import { combinedCounts, readPostReadings } from './bothNetworks'
+import { originalsOfCopies } from './bridgedCopies'
 import { popularPosts } from './Explore'
 import { fetchLinkPreview, type LinkPreviewResult } from './LinkPreviewService'
 import { platformEpisodes, type PlatformEpisode } from './Podcasts'
@@ -148,7 +150,8 @@ export async function sharedPosts(): Promise<SharedPost[]> {
     return [
       await tx.execute(sql`
         WITH found AS MATERIALIZED (
-          SELECT at_uri, author_did, embeds, canonical_url, title, summary, post_type, created_at FROM at_posts
+          SELECT at_uri, author_did, embeds, canonical_url, title, summary, post_type, created_at,
+            COALESCE(origin_like_count, 0) + COALESCE(origin_repost_count, 0) + COALESCE(origin_reply_count, 0) AS stated FROM at_posts
           WHERE ingested_at > ${since} AND created_at > ${since} AND is_public AND reply_parent_uri IS NULL
             AND NOT sensitive AND content_warning IS NULL AND cardinality(self_labels) = 0
             AND (${embed(`->> '$type'`)} OR ${embed(`#>> '{media,$type}'`)} OR (post_type = 'article' AND canonical_url IS NOT NULL)
@@ -157,8 +160,8 @@ export async function sharedPosts(): Promise<SharedPost[]> {
           ORDER BY ingested_at DESC LIMIT ${MAX_ROWS}
         )
         SELECT found.*,
-          (SELECT count(*) FROM at_records r WHERE r.record #>> '{subject,uri}' = found.at_uri AND r.is_active)::int
-          + (SELECT count(*) FROM at_posts reply WHERE reply.reply_root_uri = found.at_uri)::int AS reactions
+          GREATEST(stated, (SELECT count(*) FROM at_records r WHERE r.record #>> '{subject,uri}' = found.at_uri AND r.is_active)::int
+          + (SELECT count(*) FROM at_posts reply WHERE reply.reply_root_uri = found.at_uri)::int) AS reactions
         FROM found`),
       await tx.execute(sql`
         SELECT object_uri, author_web_id, content, canonical_url, title, summary, post_type, created_at,
@@ -171,6 +174,7 @@ export async function sharedPosts(): Promise<SharedPost[]> {
         ORDER BY ingested_at DESC LIMIT ${MAX_ROWS}`),
       await tx.execute(sql`
         SELECT p.object_uri, u.web_id, p.content, p.canonical_url, p.name AS title, p.summary, p.post_type, p.created_at,
+          COALESCE(p.origin_like_count, 0) + COALESCE(p.origin_repost_count, 0) + COALESCE(p.origin_reply_count, 0) AS reactions,
           (SELECT m.preview_url FROM media_attachments m WHERE m.post_id = p.id AND m.kind = 'video' AND m.state = 'ready' AND m.preview_url IS NOT NULL LIMIT 1) AS poster
         FROM posts p JOIN users u ON u.id = p.author_id
         WHERE p.created_at > ${since} AND p.is_public AND p.object_uri IS NOT NULL AND p.reply_parent_uri IS NULL
@@ -184,7 +188,7 @@ export async function sharedPosts(): Promise<SharedPost[]> {
     const url = row.post_type === 'article' ? sharedPage(row.canonical_url) : null
     return url ? { url, ...(text(row.title) ? { title: text(row.title) } : {}) } : undefined
   }
-  return [
+  const shared = [
     ...bluesky!.rows.map((row): SharedPost => {
       const did = text(row.author_did)
       const video = atprotoFeedMedia(did, row.embeds).find(media => media.type === 'video')
@@ -206,12 +210,37 @@ export async function sharedPosts(): Promise<SharedPost[]> {
     ...own!.rows.map((row): SharedPost => {
       const url = row.post_type === 'article' ? null : firstPageIn(text(row.content))
       return {
-        uri: text(row.object_uri), author: text(row.web_id), at: time(row.created_at), reactions: 0,
+        uri: text(row.object_uri), author: text(row.web_id), at: time(row.created_at), reactions: Number(row.reactions) || 0,
         ...(isPublicHttpUrl(row.poster) ? { video: { poster: row.poster } } : {}),
         link: url ? { url } : article(row),
       }
     }),
-  ]
+  ].filter(post => post.video || post.link)
+  return withBothNetworks(shared, new Set(own!.rows.map(row => text(row.object_uri))))
+}
+
+/** Each post once, with what it collected on both networks. Without that, the posts stay as they are. */
+async function withBothNetworks(shared: SharedPost[], own: ReadonlySet<string>): Promise<SharedPost[]> {
+  const uris = shared.map(({ uri }) => uri)
+  try {
+    const [originals, readings] = await Promise.all([
+      originalsOfCopies(uris),
+      readPostReadings({
+        own: uris.filter(uri => own.has(uri)),
+        remote: uris.filter(uri => !own.has(uri) && !uri.startsWith('at://')),
+        bluesky: uris.filter(uri => uri.startsWith('at://')),
+      }),
+    ])
+    const present = new Set(uris)
+    return shared.filter(({ uri }) => !present.has(originals.get(uri) ?? '')).map((post) => {
+      const known = readings.get(post.uri)
+      const { like, repost, reply } = known ? combinedCounts(known) : {}
+      return { ...post, reactions: Math.max(post.reactions, (like ?? 0) + (repost ?? 0) + (reply ?? 0)) }
+    })
+  } catch (error) {
+    console.warn('[highlights] counts of both networks unavailable:', error instanceof Error ? error.message : error)
+    return shared
+  }
 }
 
 /** What the most popular post counts for, in reactions; those after it a little less each. */

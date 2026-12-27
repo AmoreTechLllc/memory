@@ -18,8 +18,8 @@ import type { PostTable } from './hashtagMatch'
 import { removeDeletedPairs } from './ownPostCopies'
 import { postPairs, type unifiedFeedCandidatesView, type unifiedFeedView } from '../db/atBridgeSchema'
 
-const COPIED_POST = 'https://bsky.brid.gy/convert/ap/'
-const COPIED_ACCOUNT = 'https://bsky.brid.gy/ap/'
+export const COPIED_POST = 'https://bsky.brid.gy/convert/ap/'
+export const COPIED_ACCOUNT = 'https://bsky.brid.gy/ap/'
 const BRIDGED_HANDLE = '.ap.brid.gy'
 const DID = /^did:(plc|web):[a-zA-Z0-9._:%-]{1,2000}$/
 
@@ -58,13 +58,13 @@ export const withOriginalAccounts = (ids: Iterable<string>): Set<string> =>
 export const withCopiesOf = (keys: Iterable<string>): Set<string> =>
   new Set([...keys].flatMap(key => DID.test(key) ? [key, `${COPIED_ACCOUNT}${key}`] : [key, originalAccountId(key)]))
 
-const textArray = (values: readonly string[]) => sql`ARRAY[${sql.join(values.map(value => sql`${value}`), sql`, `)}]::text[]`
+export const textArray = (values: readonly string[]) => sql`ARRAY[${sql.join(values.map(value => sql`${value}`), sql`, `)}]::text[]`
 
 /** The original's at:// address, from the address of its fediverse copy. */
 const copiedAtUri = (objectUri: SQL) => sql`substr(${objectUri}, ${sql.raw(String(COPIED_POST.length + 1))})`
 
 /** The author's handle is the one the bridge gives accounts of this server. */
-const handleFromServer = (handle: SQL, domain: SQL) =>
+export const handleFromServer = (handle: SQL, domain: SQL) =>
   sql`right(lower(${handle}), length(${domain}) + ${sql.raw(String(BRIDGED_HANDLE.length + 1))}) = '.' || lower(${domain}) || ${sql.raw(`'${BRIDGED_HANDLE}'`)}`
 
 const isBridgedHandle = (handle: SQL) => sql`lower(${handle}) LIKE ${sql.raw(`'%${BRIDGED_HANDLE}'`)}`

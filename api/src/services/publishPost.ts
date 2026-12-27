@@ -20,11 +20,14 @@ import { mergeHashtags } from '../utils/hashtags'
 import { looksLikeMfm } from '../utils/mfm'
 import type { TextFormat } from '../utils/noteHtml'
 import ActivityPod from './ActivityPod'
-import { atPostRecord, AtPostTooLongError } from './atPostRecord'
+import { AtMediaError, atMediaEmbed, isAtMedia } from './atPostMedia'
+import { atPostRecord, AtPostTooLongError, atTextIsTooLong } from './atPostRecord'
+import { languageTag } from '../utils/postLanguage'
+import { hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { createAtRecord, deleteAtRecord, newTid, parseAtRecordUri, postRef } from './atprotoRecords'
 import {
   hashPostRequest, markMediaAttachmentsAttached, normalizeIdempotencyKey, normalizeMediaAttachmentIds,
-  resolveAttachableMediaAttachments, toActivityPubMediaAttachment,
+  resolveAttachableMediaAttachments, saveCaptions, toActivityPubMediaAttachment, type MediaAttachmentRow,
 } from './MediaAttachments'
 import { lookUpMentions, mentionHref, type MentionedAccount } from './mentions'
 import { noteNewPost } from './newPostsStream'
@@ -54,6 +57,8 @@ export interface PublishInput {
   replyTo?: string | null
   /** The post being quoted, the same way. */
   quoteOf?: string | null
+  /** The language it is written in. */
+  language?: string | null
   idempotencyKey?: string | null
 }
 
@@ -133,9 +138,11 @@ export async function publishPost(user: User, input: PublishInput): Promise<Publ
   if (replyTo && quoteOf) throw new PublishError(400, 'posts.replyOrQuote')
   const hasMedia = Boolean(input.attachments?.length || input.attachmentIds?.length)
   if (content.trim().length === 0 && !hasMedia) throw new PublishError(400, 'posts.contentOrAttachmentRequired')
+  const language = input.language ? languageTag(input.language) : null
+  if (input.language && !language) throw new PublishError(400, 'posts.languageInvalid')
   return isAt(replyTo) || isAt(quoteOf)
-    ? publishAtPost(user, { ...input, content }, hasMedia)
-    : publishNote(user, { ...input, content })
+    ? publishAtPost(user, { ...input, content, language }, hasMedia)
+    : publishNote(user, { ...input, content, language })
 }
 
 /** The post as an app.bsky.feed.post in the account's repository, kept here so threads show it at once. */
@@ -143,7 +150,8 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
   const did = user.atprotoDid
   if (!did) throw new PublishError(422, 'reply.atIdentityMissing')
   if (input.audience !== 'public') throw new PublishError(422, 'posts.atPublicOnly')
-  if (hasMedia) throw new PublishError(422, 'posts.atMediaUnsupported')
+  // Only files uploaded to the account's own Pod can be made ready for Bluesky.
+  if (input.attachments?.length) throw new PublishError(422, 'posts.atMediaUnsupported')
 
   const key = normalizeIdempotencyKey(input.idempotencyKey)
   const target = await postRef((input.replyTo ?? input.quoteOf)!)
@@ -152,12 +160,16 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
 
   const content = input.content.trim()
   const createdAt = new Date()
+  const contentWarning = publishedContentWarning(input.summary)
+  const mentions = await mentionsFor(user, content, 'public')
+  // Before the files are prepared, which can take a while: words that are too long would be refused after it.
+  if (atTextIsTooLong(content, contentWarning)) throw new PublishError(400, 'reply.atTooLong')
+  const media = hasMedia ? await atMediaOf(user, input.attachmentIds ?? []) : null
   let record: Record<string, unknown>
   try {
     record = atPostRecord({
-      text: content, createdAt,
-      mentions: await mentionsFor(user, content, 'public'),
-      contentWarning: publishedContentWarning(input.summary),
+      text: content, createdAt, mentions, contentWarning, media, language: input.language,
+      sensitive: publishedSensitive({ summary: input.summary, sensitive: input.sensitive }),
       reply: input.replyTo ? { root, parent: target } : null,
       quote: input.quoteOf ? target : null,
     })
@@ -180,13 +192,31 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
   const replyRootUri = input.replyTo ? root.uri : null
   await db.insert(atPosts).values({
     authorDid: did, rkey: place.rkey, atUri: created.uri, cid: created.cid, content: text, hashtags, isPublic: true,
-    facets: record.facets ?? null, embeds: record.embed ?? null, replyParentUri, replyRootUri, createdAt, sourceRelay: 'memory:ui',
+    facets: record.facets ?? null, embeds: record.embed ?? null, contentWarning, selfLabels: selfLabelsFromAtRecord(record),
+    sensitive: hasSensitiveSelfLabel(selfLabelsFromAtRecord(record)), replyParentUri, replyRootUri, createdAt, sourceRelay: 'memory:ui',
+    language: input.language,
   }).onConflictDoNothing({ target: atPosts.atUri })
   noteNewPost({
     network: 'atproto', authors: [did, user.getWebId()], hashtags, createdAt,
     uris: [created.uri, ...(replyParentUri ? [replyParentUri] : []), ...(replyRootUri ? [replyRootUri] : [])],
   })
   return { network: 'atproto', atUri: created.uri, cid: created.cid, content: text, createdAt, replyParentUri, replyRootUri }
+}
+
+/** The embed for the files uploaded for a Bluesky post. */
+async function atMediaOf(user: User, attachmentIds: string[]): Promise<Record<string, unknown>> {
+  const rows = await resolveAttachableMediaAttachments(user.userId, normalizeMediaAttachmentIds(attachmentIds))
+  const files = rows.filter(row => isAtMedia(row.sourceMediaType)).map(row => ({ url: row.sourceUrl!, mediaType: row.sourceMediaType, alt: row.altText, width: row.width, height: row.height, captions: row.captions }))
+  if (files.length === 0) throw new PublishError(422, 'posts.atAudioUnsupported')
+  try {
+    const embed = await atMediaEmbed(user, files)
+    if (embed) return embed
+  } catch (error) {
+    if (error instanceof AtMediaError && error.refused) throw new PublishError(422, 'posts.atMediaRefused')
+    if (podSignInEnded(error)) throw new PublishError(403, 'posts.podSignInEnded')
+    console.error('[publish] media for a Bluesky post not prepared', { userId: user.userId, error: error instanceof Error ? error.message : String(error) })
+  }
+  throw new PublishError(502, 'posts.atMediaFailed')
 }
 
 const retriedTids = new Map<string, string>()
@@ -201,9 +231,25 @@ function tidOf(user: User, key: string): string {
   return tid
 }
 
+/** The uploads with their captions as files on the Pod, for the post to name. */
+async function withCaptionFiles(user: User, rows: MediaAttachmentRow[]): Promise<MediaAttachmentRow[]> {
+  return Promise.all(rows.map(async row => {
+    // A retry of a post finds the file of the first try.
+    if (!row.captions || row.captions.url) return row
+    try {
+      const { url } = await ActivityPod.uploadMedia(user, new Blob([row.captions.vtt], { type: 'text/vtt' }), `${crypto.randomUUID()}.vtt`)
+      return await saveCaptions(user.userId, row.id, { ...row.captions, url }) ?? { ...row, captions: { ...row.captions, url } }
+    } catch (error) {
+      const status = (error as { response?: { status?: number } }).response?.status
+      console.error('[publish] captions not saved on the Pod', { userId: user.userId, error: error instanceof Error ? error.message : String(error) })
+      throw status === 401 || status === 403 ? new PublishError(403, 'posts.podSignInEnded') : new PublishError(502, 'posts.captionsFailed')
+    }
+  }))
+}
+
 /** The post as a Note (or Article) in the account's outbox, kept here for the feeds. */
 async function publishNote(user: User, input: PublishInput): Promise<Published> {
-  const { content, audience, postType = 'note', name = null, summary = null, attachments, formats } = input
+  const { content, audience, postType = 'note', name = null, summary = null, attachments, formats, language = null } = input
   const isPublic = audience === 'public'
   const hashtags = mergeHashtags(content, input.hashtags)
   const attachmentIds = normalizeMediaAttachmentIds(input.attachmentIds ?? [])
@@ -217,6 +263,7 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
         ...(audience === 'mentioned' ? { audience } : {}),
         ...(formats?.length ? { formats } : {}),
         ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+        ...(input.language ? { language: input.language } : {}),
         ...(input.quoteOf ? { quoteOf: input.quoteOf } : {}),
       })
     : null
@@ -231,14 +278,14 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
   const published = await already()
   if (published) return answer(published)
 
-  const media = await resolveAttachableMediaAttachments(user.userId, attachmentIds)
+  const media = await withCaptionFiles(user, await resolveAttachableMediaAttachments(user.userId, attachmentIds))
   const reply = input.replyTo ? await replyContext(user, fediverseUri(user, input.replyTo)) : null
   const quote = input.quoteOf ? fediverseUri(user, input.quoteOf) : null
   const mentions = postType === 'note' ? await mentionsOf(user, content, audience) : []
   if (audience === 'mentioned' && mentions.length === 0 && !reply?.author) throw new PublishError(422, 'posts.mentionRequired')
 
   const note = buildOutboxPost({
-    user, content, hashtags, isPublic, audience, postType, name, summary, sensitive, mentions, formats, reply, quote,
+    user, content, hashtags, isPublic, audience, postType, name, summary, sensitive, mentions, formats, reply, quote, language,
     attachments: [...media.map(toActivityPubMediaAttachment), ...(attachments ?? [])],
   })
   let objectUri: string | null = null
@@ -255,7 +302,7 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
       isPublic: isPublic && !reply?.needsApproval,
       objectUri,
       canonicalUrl: postType === 'article' ? deriveArticleCanonicalUrl(objectUri) : null,
-      postType, name, summary, sensitive,
+      postType, name, summary, sensitive, language,
       replyParentUri: reply?.uri ?? null,
       replyRootUri: reply?.rootUri ?? null,
       quotedPostUri: quote,

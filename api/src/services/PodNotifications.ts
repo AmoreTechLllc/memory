@@ -5,10 +5,11 @@ import { atPosts } from '../db/atBridgeSchema'
 import { blockedAmong } from './blockMarks'
 import { blueskyPageAccount } from './bridgedCopies'
 import { profilesOf } from './profileDirectory'
+import { placesOf, type StatusPlace } from './replyTargets'
 import { atHandleOf } from '../utils/atHandles'
 import type User from '../decorater/User'
 import { notificationFilterMatch, type ViewerModerationFilter } from '../routes/atBridgeViewerProjection'
-import { normalizeViewerFilter } from '../routes/atBridge'
+import { normalizeViewerFilter, visibleReplyTargets } from '../routes/atBridge'
 import {
   keywordFilters,
   podNotificationGroups,
@@ -56,6 +57,8 @@ export interface ActivityItem {
   post: { uri: string, text: string | null } | null
   /** Their post, to open (a reply, a mention, a quote). */
   statusUri: string | null
+  /** Their post's mentions and whom it answers, so that an app can leave out the names a conversation carries along. */
+  place?: StatusPlace
   /** A warn keyword filter matched their words: the filter's title. */
   warning: string | null
 }
@@ -225,6 +228,7 @@ export interface ActivityLookups {
   postTexts: (uris: string[]) => Promise<Map<string, string>>
   /** Those with a block between them and the account: the Pod only knows the account's own side. */
   blocked?: (ids: Array<string | null>) => Promise<Set<string>>
+  places?: (uris: string[]) => Promise<Map<string, StatusPlace>>
 }
 const LOOKUPS: ActivityLookups = { people: peopleFor, postTexts: ownPostTexts }
 
@@ -243,10 +247,13 @@ export async function listActivity(
 
   const accounts = groups.flatMap(group => (Array.isArray(group.sample_accounts) ? group.sample_accounts as PodAccount[] : []))
   const subjects = groups.map(group => str(group.subject?.uri) ?? str(group.subject?.at_uri)).filter((v): v is string => !!v)
-  const [people, postTexts, blocked] = await Promise.all([
+  // Only words that start with a name have one to leave out.
+  const naming = groups.flatMap(({ type, status }) => (WORDED.has(KIND[String(type)]) && str(status?.excerpt)?.trimStart().startsWith('@') && str(status?.uri)) || [])
+  const [people, postTexts, blocked, places] = await Promise.all([
     lookups.people(accounts),
     lookups.postTexts([...new Set(subjects)]),
     (lookups.blocked ?? (ids => blockedAmong(user, ids)))(accounts.flatMap(a => [str(a.uri), str(a.did)])),
+    (lookups.places ?? (uris => placesOf(uris, parents => visibleReplyTargets(user, parents))))(naming),
   ])
   const isBlocked = (a: PodAccount) => [str(a.uri), str(a.did)].some(id => id !== null && blocked.has(id))
 
@@ -263,6 +270,7 @@ export async function listActivity(
     const everyone = Array.isArray(group.sample_accounts) ? group.sample_accounts as PodAccount[] : []
     const sample = everyone.filter(a => !isBlocked(a))
     if (everyone.length && !sample.length) continue
+    const place = places.get(str(group.status?.uri) ?? '')
     items.push({
       id,
       kind,
@@ -275,6 +283,7 @@ export async function listActivity(
       text: WORDED.has(kind) ? text : null,
       post: subject ? { uri: subject, text: postTexts.get(subject) ?? null } : null,
       statusUri: WORDED.has(kind) ? str(group.status?.uri) : null,
+      ...(place ? { place } : {}),
       warning: match?.action === 'warn' ? match.title : null,
     })
   }

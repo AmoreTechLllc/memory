@@ -1,5 +1,6 @@
 import { relations, eq, sql } from 'drizzle-orm'
 import { boolean, text, serial, pgTable as table, timestamp, integer, pgView, varchar, jsonb, index, uniqueIndex, uuid, check } from 'drizzle-orm/pg-core'
+import type { SavedCaptions } from '../services/captions'
 import { postWords } from './postText'
 
 export const users = table('users', {
@@ -85,6 +86,8 @@ export const posts = table('posts', {
   summary: text('summary'),
   /** The author marked the post (its media) sensitive, as ActivityPub `sensitive`. */
   sensitive: boolean('sensitive').notNull().default(false),
+  /** The language its author declared, as a BCP 47 tag. NULL when none was. */
+  language: varchar('language', { length: 35 }),
   clientPostKey: varchar('client_post_key', { length: 128 }),
   clientPostRequestHash: varchar('client_post_request_hash', { length: 64 }),
   /**
@@ -94,6 +97,18 @@ export const posts = table('posts', {
    * to federate the wall context, following Friendica's implementation pattern.
    */
   wallTargetUserId: integer('wall_target_user_id').references(() => users.id),
+  /**
+   * Likes, boosts and replies the author's Pod holds for the post, as the sidecar last read them: also those from
+   * other apps on a Pod and from other servers, which Memory may not see. NULL until a reading arrives.
+   */
+  originLikeCount: integer('origin_like_count'),
+  originRepostCount: integer('origin_repost_count'),
+  originReplyCount: integer('origin_reply_count'),
+  originCountsAt: timestamp('origin_counts_at', { withTimezone: true }),
+  /** Of those, the ones by accounts of other servers, which can't also be on the post's Bluesky copy as an echo. */
+  originOutsideLikeCount: integer('origin_outside_like_count'),
+  originOutsideRepostCount: integer('origin_outside_repost_count'),
+  originOutsideReplyCount: integer('origin_outside_reply_count'),
 }, t => [
   uniqueIndex('posts_author_client_key_unique_idx').on(t.authorId, t.clientPostKey).where(sql`${t.clientPostKey} IS NOT NULL`),
   index('posts_wall_target_user_id_idx').on(t.wallTargetUserId),
@@ -121,6 +136,8 @@ export const mediaAttachments = table('media_attachments', {
   sourceSize: integer('source_size').notNull(),
   originalFilename: text('original_filename'),
   altText: text('alt_text'),
+  /** What the author saved as captions, and once a post has them, their file on the Pod. */
+  captions: jsonb('captions').$type<SavedCaptions>(),
   focusX: integer('focus_x'),
   focusY: integer('focus_y'),
   blurhash: varchar('blurhash', { length: 128 }),

@@ -1,3 +1,5 @@
+import type { SubtitleLanguage } from '../services/captions'
+
 export interface PodProviderSignInResponse {
   token: string
   webId: string
@@ -10,6 +12,9 @@ export interface MediaAttachmentInput {
   mediaType: string
   url: string
   name?: string
+  width?: number
+  height?: number
+  subtitleLanguage?: SubtitleLanguage[]
   previewUrl?: string
   state?: 'uploading' | 'uploaded' | 'processing' | 'ready' | 'failed' | 'expired' | 'deleted'
 }
@@ -46,6 +51,8 @@ export interface NoteCreateRequest {
   type: string
   attributedTo: string
   content: string
+  /** The same content under its language: how ActivityPub names it. */
+  contentMap?: Record<string, string>
   tag?: Array<
     | { type: 'Hashtag'; name: string; href: string }
     | { type: 'Mention'; href: string; name?: string }
@@ -55,6 +62,9 @@ export interface NoteCreateRequest {
     mediaType?: string
     url: string
     name?: string
+    width?: number
+    height?: number
+    subtitleLanguage?: SubtitleLanguage[]
   }>
   inReplyTo?: string
   name?: string

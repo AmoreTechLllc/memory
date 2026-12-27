@@ -83,7 +83,7 @@ const activityPlugin = new Elysia({ name: 'activity' })
   }, {
     ...signedIn,
     query: t.Object({ maxId: t.Optional(ID) }),
-    detail: { description: 'The account\'s activity, newest first, from the notification list its Pod keeps for both protocols, with its mutes and blocks applied there and its notification keyword filters here. items: [{ id, kind: react|reply|follow|accepted|quote|repost|mention, count, unreadCount, latestAt, latestId, people: [{ id, name, handle, avatarUrl, protocol }], emoji, text, post: { uri, text }, statusUri, warning }]; pass nextMaxId back as maxId for the next page. 404 POD_NOTIFICATIONS_UNAVAILABLE: the Pod keeps no notification list.' },
+    detail: { description: 'The account\'s activity, newest first, from the notification list its Pod keeps for both protocols, with its mutes and blocks applied there and its notification keyword filters here. items: [{ id, kind: react|reply|follow|accepted|quote|repost|mention, count, unreadCount, latestAt, latestId, people: [{ id, name, handle, avatarUrl, protocol }], emoji, text, post: { uri, text }, statusUri, place: { mentions: [{ text, href }], replyTo } when their post starts with a name and Memory has it, warning }]; pass nextMaxId back as maxId for the next page. 404 POD_NOTIFICATIONS_UNAVAILABLE: the Pod keeps no notification list.' },
   })
   .get('/activity/unread', async ({ user, set, headers }: any) => {
     try {
@@ -230,7 +230,7 @@ const activityPlugin = new Elysia({ name: 'activity' })
     }
   }, {
     ...signedIn,
-    detail: { description: 'Stories: the last day\'s new posts from the people the account gets alerts from, newest person first: [{ subject, person, unseen, items: [{ id, statusUri, text, warning, createdAt, unseen }] }]. Keyword filters for notifications apply.' },
+    detail: { description: 'Stories: the last day\'s new posts from the people the account gets alerts from, newest person first: [{ subject, person, unseen, items: [{ id, statusUri, text, place (as in /activity), warning, createdAt, unseen }] }]. Keyword filters for notifications apply.' },
   })
   .post('/activity/stories/seen', async ({ user, set, headers, body }: any) => {
     try {

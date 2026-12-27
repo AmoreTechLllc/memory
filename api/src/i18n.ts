@@ -1,11 +1,16 @@
-export const supportedLocales = ['en', 'es'] as const
+import { fr } from './messages/fr'
+import { ja } from './messages/ja'
+import { pt } from './messages/pt'
+
+export const supportedLocales = ['en', 'es', 'fr', 'pt', 'ja'] as const
 
 export type ApiLocale = (typeof supportedLocales)[number]
 export type HeaderBag = Record<string, string | string[] | undefined>
 
 const defaultLocale: ApiLocale = 'en'
 
-const messages: Record<ApiLocale, Record<string, string>> = {
+/** Exported for the test that keeps every language complete. */
+export const messages: Record<ApiLocale, Record<string, string>> = {
   en: {
     'common.mustBeSignedIn': 'You must be signed in to do that',
     'common.forbidden': 'Your account does not have access to that',
@@ -19,6 +24,16 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'media.upload.failed': 'Could not upload media to your pod',
     'media.attachments.tooMany': 'You can attach up to 8 media files',
     'media.attachments.invalid': 'One of those media attachments is invalid',
+    'media.captions.invalid': 'These captions can\'t be saved. Check that each line has words and a time',
+    'media.captions.posted': 'This post is already out, so its captions can\'t change',
+    'media.captions.notFound': 'Captions not found',
+    'media.captions.noSound': 'There is no sound to make captions from',
+    'media.captions.tooLong': 'This is too long for automatic captions',
+    'media.captions.unusable': 'Captions can\'t be made from this file',
+    'media.captions.busy': 'Many captions are being made right now. Try again in a few minutes',
+    'media.captions.tooOften': 'You\'ve asked for a lot of captions this hour. Try again later',
+    'media.captions.gone': 'These captions are no longer there. Make them again',
+    'media.captions.unavailable': 'Captions can\'t be made right now. Your post can still go out',
     'media.attachments.notFound': 'Media attachment not found',
     'media.attachments.notAttachable': 'That media attachment is not ready to post',
     'common.userNotFound': 'User not found',
@@ -111,6 +126,7 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'activitypods.webhooks.invalidPayload': 'Invalid notification payload',
     'posts.createFailed': 'Error while creating the post',
     'posts.contentOrAttachmentRequired': 'Add text or media before posting',
+    'posts.languageInvalid': 'That language is not known',
     'posts.editNotFound': 'That post was not found',
     'posts.editForbidden': 'You can only edit your own posts',
     'posts.editUnsupported': 'This post can\'t be edited',
@@ -129,7 +145,11 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'posts.audienceRequired': 'Say who the post is for',
     'posts.replyOrQuote': 'A post can answer a post or quote one, not both',
     'posts.atPublicOnly': 'Replies to and quotes of Bluesky posts are always public',
-    'posts.atMediaUnsupported': 'Pictures and videos can\'t be added to a reply to or quote of a Bluesky post yet',
+    'posts.atMediaUnsupported': 'Only files uploaded with the post can be added to a reply to or quote of a Bluesky post',
+    'posts.atAudioUnsupported': 'Bluesky posts can\'t carry audio',
+    'posts.atMediaRefused': 'Bluesky can\'t take one of these files. Try a smaller one',
+    'posts.captionsFailed': 'The captions couldn\'t be saved on your Pod. Try again in a moment',
+    'posts.atMediaFailed': 'The pictures or video couldn\'t be prepared for Bluesky. Try again in a moment',
     'posts.quoteUnknown': 'This Bluesky post is not known here yet, so it can\'t be quoted',
     'posts.mentionUnknown': 'A post for mentioned people only needs everyone to be found, and these accounts were not',
     'posts.mentionRequired': 'Mention at least one person for a post that only mentioned people can see',
@@ -172,6 +192,19 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'starterPacks.busy': 'This starter pack is being changed. Try again in a moment',
     'starterPacks.rateLimited': 'Too many starter pack changes for now. Try again later',
     'starterPacks.tryAgain': 'This starter pack cannot be loaded right now. Try again in a moment',
+    'translation.invalid': 'That could not be translated',
+    'translation.off': 'Your Pod has no translation service',
+    'translation.ownOff': 'Your Pod does not take personal translation keys',
+    'translation.tooLong': 'This is too long to translate',
+    'translation.languageUnsupported': 'The translation service does not know one of these languages',
+    'translation.accountLimit': 'You have reached today’s translation limit',
+    'translation.providerLimit': 'Your Pod has reached its translation limit for today',
+    'translation.busy': 'The translation service is busy. Try again in a moment',
+    'translation.keyRefused': 'The translation service did not accept your key',
+    'translation.keyUsedUp': 'The credit of your translation key is used up',
+    'translation.keyLost': 'Your Pod can no longer read your translation key. Enter it again in Settings',
+    'translation.serverFailed': 'Your LibreTranslate server did not answer, or it needs a key',
+    'translation.failed': 'The translation failed. Try again in a moment',
     'savedFeeds.invalid': 'That is not a feed that can be pinned',
     'savedFeeds.noAtprotoAccount': 'Pinned feeds need the Bluesky side of your account, which is not set up yet',
     'savedFeeds.tryAgain': 'Your pinned feeds cannot be changed right now. Try again in a moment',
@@ -200,6 +233,16 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'media.upload.failed': 'No se pudo subir el contenido multimedia a tu pod',
     'media.attachments.tooMany': 'Puedes adjuntar hasta 8 archivos multimedia',
     'media.attachments.invalid': 'Uno de esos adjuntos multimedia no es válido',
+    'media.captions.invalid': 'Estos subtítulos no se pueden guardar. Comprueba que cada línea tenga texto y tiempo',
+    'media.captions.posted': 'Esta publicación ya se envió y sus subtítulos no se pueden cambiar',
+    'media.captions.notFound': 'No se encontraron los subtítulos',
+    'media.captions.noSound': 'No hay sonido para crear subtítulos',
+    'media.captions.tooLong': 'Es demasiado largo para los subtítulos automáticos',
+    'media.captions.unusable': 'No se pueden crear subtítulos de este archivo',
+    'media.captions.busy': 'Ahora se están creando muchos subtítulos. Inténtalo de nuevo en unos minutos',
+    'media.captions.tooOften': 'Has pedido muchos subtítulos en esta hora. Inténtalo más tarde',
+    'media.captions.gone': 'Estos subtítulos ya no están. Vuelve a crearlos',
+    'media.captions.unavailable': 'Ahora no se pueden crear subtítulos. Tu publicación puede salir igualmente',
     'media.attachments.notFound': 'No se encontró el adjunto multimedia',
     'media.attachments.notAttachable': 'Ese adjunto multimedia no está listo para publicarse',
     'common.userNotFound': 'Usuario no encontrado',
@@ -292,6 +335,7 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'activitypods.webhooks.invalidPayload': 'La carga útil de la notificación no es válida',
     'posts.createFailed': 'Se produjo un error al crear la publicación',
     'posts.contentOrAttachmentRequired': 'Agrega texto o contenido multimedia antes de publicar',
+    'posts.languageInvalid': 'Ese idioma no se reconoce',
     'posts.editNotFound': 'No se encontró esa publicación',
     'posts.editForbidden': 'Solo puedes editar tus propias publicaciones',
     'posts.editUnsupported': 'Esta publicación no se puede editar',
@@ -310,7 +354,11 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'posts.audienceRequired': 'Indica para quién es la publicación',
     'posts.replyOrQuote': 'Una publicación puede responder a otra o citarla, no ambas cosas',
     'posts.atPublicOnly': 'Las respuestas y citas de publicaciones de Bluesky siempre son públicas',
-    'posts.atMediaUnsupported': 'Todavía no se pueden añadir fotos ni vídeos a una respuesta o cita de una publicación de Bluesky',
+    'posts.atMediaUnsupported': 'Solo se pueden añadir archivos subidos con la publicación a una respuesta o cita de Bluesky',
+    'posts.atAudioUnsupported': 'Las publicaciones de Bluesky no pueden llevar audio',
+    'posts.atMediaRefused': 'Bluesky no admite uno de estos archivos. Prueba con uno más pequeño',
+    'posts.captionsFailed': 'No se pudieron guardar los subtítulos en tu Pod. Inténtalo de nuevo en un momento',
+    'posts.atMediaFailed': 'No se pudieron preparar las fotos o el vídeo para Bluesky. Inténtalo de nuevo en un momento',
     'posts.quoteUnknown': 'Esta publicación de Bluesky aún no se conoce aquí, así que no se puede citar',
     'posts.mentionUnknown': 'Una publicación solo para personas mencionadas necesita encontrarlas a todas, y estas cuentas no se encontraron',
     'posts.mentionRequired': 'Menciona al menos a una persona en una publicación que solo verán las personas mencionadas',
@@ -353,6 +401,19 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'starterPacks.busy': 'Este paquete de inicio se está cambiando. Inténtalo en un momento',
     'starterPacks.rateLimited': 'Demasiados cambios en paquetes de inicio por ahora. Inténtalo más tarde',
     'starterPacks.tryAgain': 'Este paquete de inicio no se puede cargar ahora. Inténtalo en un momento',
+    'translation.invalid': 'No se pudo traducir',
+    'translation.off': 'Tu Pod no tiene servicio de traducción',
+    'translation.ownOff': 'Tu Pod no admite claves de traducción personales',
+    'translation.tooLong': 'Es demasiado largo para traducirlo',
+    'translation.languageUnsupported': 'El servicio de traducción no conoce uno de estos idiomas',
+    'translation.accountLimit': 'Has alcanzado el límite de traducción de hoy',
+    'translation.providerLimit': 'Tu Pod ha alcanzado su límite de traducción de hoy',
+    'translation.busy': 'El servicio de traducción está ocupado. Inténtalo en un momento',
+    'translation.keyRefused': 'El servicio de traducción no aceptó tu clave',
+    'translation.keyUsedUp': 'El crédito de tu clave de traducción se ha agotado',
+    'translation.keyLost': 'Tu Pod ya no puede leer tu clave de traducción. Vuelve a introducirla en Ajustes',
+    'translation.serverFailed': 'Tu servidor de LibreTranslate no respondió o necesita una clave',
+    'translation.failed': 'La traducción falló. Inténtalo en un momento',
     'savedFeeds.invalid': 'Ese no es un feed que se pueda fijar',
     'savedFeeds.noAtprotoAccount': 'Los feeds fijados necesitan la parte de Bluesky de tu cuenta, que aún no está lista',
     'savedFeeds.tryAgain': 'Tus feeds fijados no se pueden cambiar ahora. Inténtalo en un momento',
@@ -368,6 +429,9 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'chat.blueskyRefused': 'El chat de Bluesky no lo aceptó',
     'chat.noBlueskyAccount': 'Tu cuenta no tiene identidad de Bluesky aquí, así que el chat de Bluesky no está disponible',
   },
+  fr,
+  pt,
+  ja,
 }
 
 export function resolveLocale(headerValue: string | null | undefined): ApiLocale {
