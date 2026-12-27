@@ -196,6 +196,37 @@ integration('a feed\'s posts keep its order, with the reader\'s blocks, mutes an
   expect(addresses((await read({})).body)).toEqual([order[0], order[2], order[6]])
 })
 
+integration('posts have the counts of both networks together, and say whose author the reader follows', async () => {
+  const friend = `did:plc:friend${name.slice(6)}`
+  const by = (did: string, id: string) => ({ ...post('x', id), atUri: `at://${did}/app.bsky.feed.post/${name}-${id}`, authorDid: did })
+  const rows = [by('did:plc:idol', 'h'), by(friend, 'i'), by('did:plc:stranger', 'j')]
+  await db.insert(atPosts).values(rows as any)
+  // The friend's account is here too, and is followed by its web address alone.
+  await db.update(users).set({ atprotoDid: friend }).where(eq(users.id, people[1]!.id))
+  await db.insert(atRecords).values(['did:plc:idol', people[1]!.webId].map((id, n) => ({
+    atUri: `https://a.example/${name}-follow-${n}`, authorDid: people[0]!.webId, collection: 'canonical.follow', rkey: `${name}-follow-${n}`,
+    record: { sourceAccountRef: { canonicalAccountId: people[0]!.webId }, subject: { canonicalAccountId: id } },
+  })))
+  const uris = rows.map(row => row.atUri)
+  // Two who like the first post here: one has no Bluesky identity, the friend has one and is in Bluesky's count already.
+  await db.insert(atRecords).values(people.map(({ webId }, n) => ({
+    atUri: `https://a.example/${name}-like-${n}`, authorDid: webId, collection: 'canonical.reaction', rkey: `${name}-like-${n}`,
+    record: { subject: { uri: uris[0] }, reactionType: 'like', _ingestContract: 'MemoryLike' },
+  })))
+  page = { status: 'ok', uris, cursor: null, counts: { [uris[0]!]: { likes: 40, reposts: 3, replies: 7 }, [uris[1]!]: { likes: 'many', reposts: -1 }, [postUri('x', 'other')]: { likes: 1 } } }
+  const { items } = (await read({})).body
+  expect(items[0]).toMatchObject({ likeCount: 41, repostCount: 3, threadReplyCount: 7, type: 'thread_summary', viewerFollowsAuthor: true, viewerHasLiked: true })
+  expect(items[1]).toMatchObject({ viewerFollowsAuthor: true })
+  expect(items[1].likeCount ?? 0).toBe(0)
+  expect(items[2]).not.toHaveProperty('viewerFollowsAuthor')
+  // Someone who follows nobody, and a sidecar from before the counts.
+  delete page.counts
+  const other = (await read({}, 1)).body.items
+  expect(other).toHaveLength(3)
+  expect(other.some((item: any) => 'viewerFollowsAuthor' in item)).toBe(false)
+  expect(other[0].likeCount).toBeLessThan(3)
+})
+
 integration('the feed is told who reads only when the reader asked for that', async () => {
   page = { status: 'sign-in', uris: [postUri('ada', 'a')], cursor: 'x' }
   expect((await read({})).body).toEqual({ status: 'sign-in', items: [], hasMore: false, nextCursor: null, arriving: 0 })
@@ -203,8 +234,50 @@ integration('the feed is told who reads only when the reader asked for that', as
   page = { status: 'ok', uris: [], cursor: null }
   await read({ personal: '1' })
   expect(calls[1]!.body.viewer).toBe(people[0]!.webId)
+  // What a feed wants back with feedback reaches only a reader it knows.
+  const own = postUri('ada', 'k')
+  await db.insert(atPosts).values(post('ada', 'k') as any)
+  page = { status: 'ok', uris: [own], cursor: null, tokens: { [own]: 'back-to-feed' } }
+  expect((await read({ personal: '1' })).body.items[0].feedToken).toBe('back-to-feed')
+  expect((await read({})).body.items[0]).not.toHaveProperty('feedToken')
+  page.tokens = { [own]: 'x'.repeat(9001) }
+  expect((await read({ personal: '1' })).body.items[0]).not.toHaveProperty('feedToken')
   expect((await read({ personal: 'true' })).status).toBe(422)
   expect((await get('/feeds/posts?uri=https%3A%2F%2Fa.example')).status).toBe(422)
+})
+
+integration('a post says which feed it shares, unless the reader hides the feed\'s maker', async () => {
+  const sharing = (id: string, maker: string) => ({ ...post('ada', id), embeds: { $type: 'app.bsky.embed.record', record: { uri: feedUri(maker), cid: 'x' } } })
+  await db.insert(atPosts).values([sharing('l', 'maker'), sharing('m', 'blocked'), sharing('n', 'muted')] as any)
+  page = { status: 'ok', uris: ['l', 'm', 'n'].map(id => postUri('ada', id)), cursor: null }
+  const { items } = (await read({})).body
+  expect(items.map((item: any) => item.sharedFeedUri)).toEqual([feedUri('maker'), undefined, undefined])
+  expect(items[0]).not.toHaveProperty('quoted')
+})
+
+integration('feedback goes to the feed once, as the account itself', async () => {
+  const send = async (body: object, who = 0) => {
+    const response = await app.handle(new Request('http://localhost/feeds/feedback', {
+      method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...(people[who] ? { authorization: `Bearer ${people[who]!.token}` } : {}) },
+    }))
+    return { status: response.status, body: await response.json().catch(() => null) as any }
+  }
+  const said = { uri: feedUri('maker'), post: postUri('ada', 'a'), event: 'less', token: 'back-to-feed' }
+  page = { status: 'sent' }
+  expect(await send(said)).toEqual({ status: 200, body: { status: 'sent' } })
+  expect(calls).toEqual([{ path: 'feed-feedback', body: { ...said, viewer: people[0]!.webId } }])
+  for (const wrong of [{ viewer: 'https://a.example/someone-else' }, { event: 'hide' }, { post: said.uri }, { uri: said.post }, { token: 'x'.repeat(9001) }]) expect((await send({ ...said, ...wrong })).status).toBe(422)
+  expect((await send(said, 9)).status).toBe(401)
+  expect(calls).toHaveLength(1)
+  page = { status: 'whatever' }
+  expect((await send(said)).body).toEqual({ status: 'unavailable' })
+  // A sidecar that fails is not asked again: the feed may have been told already.
+  for (const [status, answer] of [[500, 'unavailable'], [404, 'unavailable'], [503, 'unavailable'], [400, 'refused']] as const) {
+    calls.length = 0
+    sidecarStatus = status
+    expect((await send(said)).body).toEqual({ status: answer })
+    expect(calls).toHaveLength(1)
+  }
 })
 
 integration('posts that never come are counted, and the page does not wait for them long', async () => {
