@@ -151,7 +151,11 @@ Bun.serve({
   // Unified feed aggregation can exceed Bun's short default request timeout
   // during local cold-start and large replay windows.
   idleTimeout: 30,
-  fetch: handleRequest
+  fetch: (request, server) => {
+    // A translation service may take longer to answer, and trying an own key asks it twice.
+    if (/\/translation(\/|$)/.test(new URL(request.url).pathname)) server.timeout(request, 80)
+    return handleRequest(request)
+  }
 })
 
 console.info(`Listening on port ${port}`)
