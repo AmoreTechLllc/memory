@@ -163,15 +163,16 @@ integration('a feed\'s posts keep its order, with the reader\'s blocks, mutes an
     { atUri: repost, authorDid: viewer, collection: 'canonical.share', rkey: `${name}-2`, record: { object: { canonicalObjectId: postUri('ada', 'b') } } },
   ])
   const order = ['a', 'c', 'f', 'd', 'e', 'g', 'b'].map(id => postUri(({ c: 'blocked', d: 'muted' } as Record<string, string>)[id] ?? 'ada', id))
-  page = { status: 'ok', uris: [...order, order[0], 'https://a.example/not-a-post', postUri('ada', 'late')], cursor: 'page-2' }
+  // One of the first screen is still on its way, so the page waits for it.
+  page = { status: 'ok', uris: [order[0], postUri('ada', 'late'), ...order.slice(1), order[0], 'https://a.example/not-a-post'], cursor: 'page-2' }
   setTimeout(() => { void db.insert(atPosts).values(post('ada', 'late') as any).execute() }, 400)
 
   const first = await read({ limit: '10' })
   expect(first.status).toBe(200)
-  expect(addresses(first.body)).toEqual([order[0], order[2], order[6], postUri('ada', 'late')])
+  expect(addresses(first.body)).toEqual([order[0], postUri('ada', 'late'), order[2], order[6]])
   expect(first.body).toMatchObject({ status: 'ok', hasMore: true, arriving: 0 })
-  expect(first.body.items[2]).toMatchObject({ source: 'atproto', repostCount: 2, viewerHasReposted: true, viewerHasLiked: false })
-  expect(first.body.items[2].repostGroup ?? null).toBeNull()
+  expect(first.body.items[3]).toMatchObject({ source: 'atproto', repostCount: 2, viewerHasReposted: true, viewerHasLiked: false })
+  expect(first.body.items[3].repostGroup ?? null).toBeNull()
   expect(first.headers.get('cache-control')).toBe('private, no-store')
   expect(calls[0]).toEqual({ path: 'feed-posts', body: { uri: feedUri('maker'), limit: 10 } })
   // Another reader's own state.
