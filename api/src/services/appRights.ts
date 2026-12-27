@@ -35,8 +35,7 @@ export const rightMissingAnswer = t.Object({
 })
 
 /**
- * 403 APP_RIGHT_MISSING: the app can send the person to their Pod's approval page (GET /activitypods/notifications/status,
- * authorizeUrl). Never a 401: the sign-in is fine.
+ * 403 APP_RIGHT_MISSING: the app can send the person to the page on their Pod for it (GET /activitypods/rights-page). Never a 401: the sign-in is fine.
  */
 export function appRightMissing(set: { status?: number | string }, locale: ApiLocale, right: string) {
   set.status = 403
