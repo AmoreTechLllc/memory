@@ -1989,15 +1989,18 @@ async function loadViewerThreadMetricsByRootUri(
     return metricsByRootUri
   }
 
-  const named = [...new Set([...uniqueRootUris, ...(tree?.roots ?? [])])]
+  // Opened at an answer, a thread's first post is outside the tree, and still counts everything under it.
+  const inTree = new Set([...(tree?.roots ?? []), ...(tree?.answers ?? [])])
+  const elsewhere = uniqueRootUris.filter(uri => !inTree.has(uri))
   const foundRows = (await db
     .select()
     .from(unifiedFeedCandidatesView)
     .where(
       and(
-        tree ? inThreadTree(tree) : or(
-          inArray(unifiedFeedCandidatesView.replyRootUri, named),
-          inArray(unifiedFeedCandidatesView.replyParentUri, named),
+        or(
+          tree && inThreadTree(tree),
+          elsewhere.length ? inArray(unifiedFeedCandidatesView.replyRootUri, elsewhere) : undefined,
+          elsewhere.length ? inArray(unifiedFeedCandidatesView.replyParentUri, elsewhere) : undefined,
         ),
         eq(unifiedFeedCandidatesView.isPublic, true),
         notEchoOfOwnPost(unifiedFeedCandidatesView),
@@ -2018,6 +2021,14 @@ async function loadViewerThreadMetricsByRootUri(
   const visibleRows = preparedReplyRows.filter(row => !rowHiddenForViewer(row, moderationState))
   for (const [uri, rows] of groupRepliesByPost(visibleRows, uniqueRootUris)) {
     metricsByRootUri.set(uri, buildViewerThreadMetrics(rows))
+  }
+  // The opened post counts what is listed under it, also an answer to one that is hidden from this viewer.
+  if (tree?.answers) {
+    const answers = new Set(tree.answers)
+    const opened = tree.roots[0]!
+    const counted = new Set(groupRepliesByPost(visibleRows, [opened]).get(opened))
+    for (const row of visibleRows) if (answers.has(getPostUri(row) ?? '')) counted.add(row)
+    metricsByRootUri.set(opened, buildViewerThreadMetrics([...counted]))
   }
 
   return metricsByRootUri

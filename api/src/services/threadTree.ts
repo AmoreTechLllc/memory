@@ -56,7 +56,7 @@ export async function joinThread(uri: string): Promise<string | null> {
  * replies to posts that never come can't hold up the others. Returns how many were joined to a thread.
  */
 export async function joinWaitingThreads(): Promise<number> {
-  let joined = 0
+  let joined = await moveFromAnswers()
   for (let step = 0; step < DEEPEST; step++) {
     const { rowCount } = await db.execute(sql`
       UPDATE ap_remote_posts a SET reply_root_uri = COALESCE(s.root, s.uri) FROM ${SERVED} s
@@ -65,12 +65,25 @@ export async function joinWaitingThreads(): Promise<number> {
     if (!rowCount) break
     joined += rowCount
   }
-  // A reply written here to a fediverse reply used to be kept as if that reply were the first post.
-  const { rowCount } = await db.execute(sql`
-    UPDATE posts p SET reply_root_uri = a.reply_root_uri FROM ap_remote_posts a
-    WHERE p.reply_root_uri = p.reply_parent_uri AND a.object_uri = p.reply_parent_uri
-      AND a.is_public AND a.reply_root_uri IS NOT NULL AND a.reply_root_uri <> p.reply_root_uri`)
-  return joined + (rowCount ?? 0)
+  return joined + await moveFromAnswers()
+}
+
+/**
+ * A reply written here to a fediverse reply is kept as if that reply were the first post while the posts above it are
+ * missing. Once they are known, it moves to the thread's real first post, and so does everything that joined it there.
+ */
+async function moveFromAnswers(): Promise<number> {
+  const moves = await rowsOf(sql`
+    SELECT DISTINCT a.object_uri AS answer, a.reply_root_uri AS root FROM posts p JOIN ap_remote_posts a ON a.object_uri = p.reply_root_uri
+    WHERE a.is_public AND a.reply_root_uri IS NOT NULL AND a.reply_root_uri <> a.object_uri`)
+  let moved = 0
+  for (const { answer, root } of moves) {
+    for (const table of ['ap_remote_posts', 'posts']) {
+      const { rowCount } = await db.execute(sql`UPDATE ${sql.identifier(table)} SET reply_root_uri = ${root} WHERE reply_root_uri = ${answer}`)
+      moved += rowCount ?? 0
+    }
+  }
+  return moved
 }
 
 /** The addresses of the same post on both networks, `uri` first. */
@@ -131,9 +144,41 @@ export async function readThreadTree(uri: string): Promise<ThreadTree> {
   const found = [...new Set(rows.map(row => String(row.uri)))].filter(address => !roots.includes(address))
   const shownAs = new Map<string, string>(roots.slice(1).map(address => [address, uri]))
   if (rows.length > MOST_ANSWERS) return { roots, answers: null, shownAs }
-  if (found.length) for (const [copy, original] of await originalsOfCopies(found)) if (!shownAs.has(original)) shownAs.set(copy, original)
+  const originals = new Map<string, string>()
+  // What a copy was made from can be a copy itself, found under another address or not at all.
+  for (let step = 0, asked = found; asked.length && step < 3; step++) {
+    const next = await originalsOfCopies(asked)
+    for (const [copy, original] of next) originals.set(copy, original)
+    asked = [...new Set(next.values())].filter(address => !originals.has(address) && !found.includes(address))
+  }
+  for (const copy of originals.keys()) {
+    // A copy can have been copied again. Should they name each other, the same one of them stands for all.
+    const way = [copy]
+    for (let next = originals.get(copy); next && !roots.includes(way.at(-1)!); next = originals.get(next)) {
+      if (way.includes(next)) {
+        way.push(way.slice(way.indexOf(next)).sort()[0]!)
+        break
+      }
+      way.push(next)
+    }
+    const original = roots.includes(way.at(-1)!) ? uri : way.at(-1)!
+    if (original !== copy && !shownAs.has(copy)) shownAs.set(copy, original)
+  }
   // The original of a copy may itself have been found under the copy's address only.
   const answers = [...new Set(found.map(address => shownAs.get(address) ?? address))].filter(address => address !== uri)
+  // An answer's other addresses, which others may have answered it at, whether or not Memory has a post there.
+  const listed = new Set(answers)
+  const other = (address: string, answer: string) => { if (address !== uri && !listed.has(address) && !shownAs.has(address)) shownAs.set(address, answer) }
+  if (answers.length) {
+    const pairs = await rowsOf(sql`
+      SELECT first_uri::text AS a, second_uri::text AS b FROM post_pairs
+      WHERE first_uri = ANY(${textArray(answers)}) OR second_uri = ANY(${textArray(answers)})`)
+    for (const { a, b } of pairs as { a: string, b: string }[]) {
+      if (listed.has(a)) other(b, a)
+      else other(a, b)
+    }
+  }
+  for (const address of [...answers, ...shownAs.keys()]) if (address.startsWith('at://')) other(`${COPIED_POST}${address}`, shownAs.get(address) ?? address)
   return { roots, answers, shownAs }
 }
 

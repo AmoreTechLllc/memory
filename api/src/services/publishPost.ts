@@ -125,7 +125,9 @@ async function replyContext(user: User, uri: string) {
     throw podSignInEnded(error) ? new PublishError(403, 'posts.podSignInEnded') : new PublishError(502, 'reply.resolveFailed')
   }
   if (policy.mayReply === false) throw new PublishError(403, 'reply.notAllowed')
+  // One for fewer people than everyone is in no public thread, but a reply written here says which it answers.
   const root = await joinThread(uri).catch(() => null)
+    ?? (await db.select({ root: posts.replyRootUri }).from(posts).where(eq(posts.objectUri, uri)).limit(1))[0]?.root
   const author = policy.authorityUri ? { uri: policy.authorityUri, name: await handleOf(policy.authorityUri) } : null
   return {
     uri, author, needsApproval: policy.requiresApproval === true,

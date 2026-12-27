@@ -110,3 +110,43 @@ integration('a post on both networks has the answers of both, each once and unde
       .toEqual([[at('only'), ap('b'), opened], [ap('b'), opened, opened]])
   }
 })
+
+integration('answers to an address Memory has no post at are under the answer all the same', async () => {
+  await skeet('a', null)
+  await skeet('b', at('a'))
+  await came('r', `https://bsky.brid.gy/convert/ap/${at('b')}`)
+  await came('q', ap('unseen'))
+  await db.insert(postPairs).values([{ firstUri: ap('unseen'), secondUri: at('b') }])
+  const tree = await readThreadTree(at('a'))
+  expect(tree.answers?.sort()).toEqual([at('b'), ap('r'), ap('q')].sort())
+  const row = (id: string, parent: string) => ({ atUri: null, objectUri: ap(id), replyParentUri: parent, replyRootUri: null })
+  expect(asShown([row('r', `https://bsky.brid.gy/convert/ap/${at('b')}`), row('q', ap('unseen'))], tree).map(({ replyParentUri }) => replyParentUri))
+    .toEqual([at('b'), at('b')])
+})
+
+integration('an answer whose copy was copied again is listed once', async () => {
+  const again = `https://bsky.brid.gy/convert/ap/${at('b')}`
+  await came('a', null)
+  await came('b', ap('a'))
+  await skeet('b', at('a'))
+  await db.insert(apRemotePosts).values({ objectUri: again, authorWebId: `${host}/bob`, authorName: 'bob', content: 'b', createdAt, replyParentUri: ap('a') })
+  await db.insert(postPairs).values([{ firstUri: ap('b'), secondUri: at('b') }])
+  try {
+    const { answers, shownAs } = await readThreadTree(ap('a'))
+    expect(answers).toEqual([ap('b')])
+    expect(shownAs.get(again)).toBe(ap('b'))
+  } finally {
+    await db.delete(apRemotePosts).where(eq(apRemotePosts.objectUri, again))
+  }
+})
+
+integration('what joined a thread at an answer moves to its first post once that is known', async () => {
+  await came('b', ap('a'))
+  await own('mine', ap('b'), ap('b'))
+  await came('c', ap('mine'))
+  expect(await joinThread(ap('c'))).toBe(ap('b'))
+  await came('a', null)
+  await joinWaitingThreads()
+  expect([await rootOf('b'), await rootOf('c')]).toEqual([ap('a'), ap('a')])
+  expect((await db.select({ root: posts.replyRootUri }).from(posts).where(eq(posts.objectUri, ap('mine'))))[0]?.root).toBe(ap('a'))
+})
