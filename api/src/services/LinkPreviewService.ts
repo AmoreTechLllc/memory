@@ -142,6 +142,18 @@ function readTitle(html: string): string | null {
   return sanitizeText(match?.[1])
 }
 
+const letters = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+
+/** A title without the site's own name at its end ("… | Netflix Official Site"): the card names the site already. */
+export function withoutSiteName(title: string, url: string, siteName?: string): string {
+  const cut = title.lastIndexOf(' | ')
+  if (cut < 1) return title
+  const end = letters(title.slice(cut + 3))
+  const host = letters(inferDomain(url).split('.').at(-2) ?? '')
+  const names = [host, letters(siteName ?? '')].filter(name => name.length > 2)
+  return end && names.some(name => end.startsWith(name) || (end.length > 4 && name.startsWith(end))) ? title.slice(0, cut).trim() : title
+}
+
 function resolveRelativeUrl(candidate: string | null, base: string): string | null {
   if (!candidate) return null
   try {
@@ -308,7 +320,7 @@ async function readPreview(url: string): Promise<LinkPreviewResult> {
     const playing = fediversePlayer(finalUrl)
 
     const meta = readMetaTags(html)
-    const title = meta.get('og:title') || meta.get('twitter:title') || readTitle(html) || inferDomain(finalUrl)
+    const title = withoutSiteName(meta.get('og:title') || meta.get('twitter:title') || readTitle(html) || inferDomain(finalUrl), finalUrl, meta.get('og:site_name'))
     const description = meta.get('og:description') || meta.get('twitter:description') || meta.get('description')
     const image = resolveRelativeUrl(
       meta.get('og:image:secure_url') || meta.get('og:image') || meta.get('twitter:image') || meta.get('twitter:image:src') || null,

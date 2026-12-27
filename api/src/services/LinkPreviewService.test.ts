@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { fetchLinkPreview, previewOfOembed, readMetaTags, sanitizeHttpUrl } from './LinkPreviewService'
+import { fetchLinkPreview, previewOfOembed, readMetaTags, sanitizeHttpUrl, withoutSiteName } from './LinkPreviewService'
 
 describe('sanitizeHttpUrl', () => {
   test('accepts ordinary http(s) URLs', () => {
@@ -127,4 +127,12 @@ describe('previewOfOembed', () => {
     expect(previewOfOembed('https://a.example/', {})).toBeNull()
     expect(previewOfOembed('https://a.example/', { title: 'T', thumbnail_url: 'javascript:alert(1)' })).toEqual({ url: 'https://a.example/', domain: 'a.example', title: 'T' })
   })
+})
+
+test('withoutSiteName drops only the site itself from the end of a title', () => {
+  expect(withoutSiteName('Watch Stranger Things | Netflix Official Site', 'https://www.netflix.com/title/1')).toBe('Watch Stranger Things')
+  expect(withoutSiteName('The Mandalorian | Watch Full Episodes | Disney+', 'https://www.disneyplus.com/x')).toBe('The Mandalorian | Watch Full Episodes')
+  expect(withoutSiteName('Budget passes | The Paper', 'https://news.example.org/1', 'The Paper')).toBe('Budget passes')
+  expect(withoutSiteName('Budget passes | Politics', 'https://news.example.org/1', 'The Paper')).toBe('Budget passes | Politics')
+  expect(withoutSiteName('Netflix', 'https://www.netflix.com/')).toBe('Netflix')
 })
