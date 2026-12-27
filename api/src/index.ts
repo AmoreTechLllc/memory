@@ -4,7 +4,7 @@ installConsoleRedaction()
 import { Elysia } from 'elysia'
 import { swagger } from '@elysiajs/swagger'
 import { _createPost, _selectUsers } from './types'
-import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin, adminPlugin, myDataPlugin, onboardingPlugin, starterPacksPlugin, savedFeedsPlugin, feedsPlugin, followedHashtagsPlugin, encryptedChatPlugin, activityPlugin, accountsPlugin, explorePlugin, streamsPlugin } from './routes'
+import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin, adminPlugin, myDataPlugin, onboardingPlugin, starterPacksPlugin, savedFeedsPlugin, feedsPlugin, followedHashtagsPlugin, encryptedChatPlugin, activityPlugin, accountsPlugin, explorePlugin, streamsPlugin, translationPlugin } from './routes'
 import atBridgeWebhookPlugin from './routes/atBridgeWebhook'
 import { xrpcFeedPlugin } from './routes/atBridge'
 import apBridgeWebhookPlugin from './routes/apBridgeWebhook'
@@ -66,6 +66,7 @@ const protectedRoutes = new Elysia({ aot: false })
   .use(onboardingPlugin)
   .use(starterPacksPlugin)
   .use(savedFeedsPlugin)
+  .use(translationPlugin)
   .use(feedsPlugin)
   .use(followedHashtagsPlugin)
   .use(encryptedChatPlugin)
@@ -150,7 +151,11 @@ Bun.serve({
   // Unified feed aggregation can exceed Bun's short default request timeout
   // during local cold-start and large replay windows.
   idleTimeout: 30,
-  fetch: handleRequest
+  fetch: (request, server) => {
+    // A translation service may take longer to answer, and trying an own key asks it twice.
+    if (/\/translation(\/|$)/.test(new URL(request.url).pathname)) server.timeout(request, 80)
+    return handleRequest(request)
+  }
 })
 
 console.info(`Listening on port ${port}`)
