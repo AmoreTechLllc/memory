@@ -2,7 +2,7 @@ import Elysia, { t } from 'elysia'
 import { HTTPError } from 'ky'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
-import { AccountNotFound, accountProfile, accountRelationships, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, sentFollowRequest, unfollow } from '../services/AccountProfiles'
+import { AccountNotFound, accountProfile, accountRelationships, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, sentFollowRequest, unfollow, verifiedLinks } from '../services/AccountProfiles'
 import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
 import { resolveFollowedAuthorIds } from './atBridge'
 import { COLLECTION_KINDS, CollectionsUnavailable, profileCollections } from '../services/ProfileCollections'
@@ -54,8 +54,24 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
     query: t.Object({ id: ACCOUNT_ID }),
     detail: {
       description: 'Another account\'s profile by actor URI, @user@host, DID or Bluesky handle: name, handle, pictures, bio, '
+        + 'links and facts (the profile\'s fields; /accounts/verified-links says which links are the person\'s), joinedAt, '
         + 'counts, protocol (activitypub, atproto or both, both sides of the link checked), locked, following, requested, the bell '
         + '(alerts) and who may turn it on (alertsAllow). 404 ACCOUNT_NOT_FOUND.',
+    },
+  })
+  .get('/accounts/verified-links', async ({ set, headers, query }: any) => {
+    try {
+      return { data: await verifiedLinks(query.id) }
+    } catch (error) {
+      return failWith(set, headers, error, 'verified links')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ id: ACCOUNT_ID }),
+    detail: {
+      description: 'Which links on this account\'s profile are its own: [{ url, verified, by, checkedAt }]. Checked by reading each page: '
+        + 'by "back-link" when it links to the profile with rel="me", "handle" when it is the site of the account\'s Bluesky handle. '
+        + 'Reading the pages can take some seconds, so ask after the profile is on screen. 404 ACCOUNT_NOT_FOUND.',
     },
   })
   .post('/accounts/relationships', async ({ user, set, headers, body }: any) => {

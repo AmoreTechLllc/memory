@@ -8,7 +8,8 @@ import { normalizeProfileActorUpdate, ProfileStatusValidationError } from '../pr
 import { attributionDomainsOf, normalizeProfileAuthorAttribution, ProfileAuthorAttributionValidationError } from '../profileAuthorAttribution'
 import { normalizeProfileDiscovery, ProfileDiscoveryValidationError } from '../profileDiscovery'
 import { apiError } from '../errors'
-import { fediHandle } from '../services/AccountProfiles'
+import { fediHandle, forgetProfile } from '../services/AccountProfiles'
+import { actorDetails, MAX_LINKS, ProfileLinkInvalid, withLinks } from '../services/profileLinks'
 import { buildPrivateMediaSlug, chooseMediaType, normalizeMediaType, sniffMediaType } from '../services/MediaAttachments'
 import { isProfileImageKind, parseProfileImageLimit, PROFILE_IMAGE_MEDIA_TYPES, withProfileImage } from '../profileImages'
 
@@ -188,6 +189,50 @@ const profilePlugin = new Elysia({ name: 'profile' })
     {
       body: t.Object({ domains: t.Array(t.String({ maxLength: 2048 }), { maxItems: 50 }) }),
       detail: { description: 'Replaces the sites whose pages may credit this account; the rest of the profile stays as it is. 400 INVALID_DOMAINS. ' + PERMISSION_NEEDED_NOTE }
+    }
+  )
+  .get(
+    '/profile/links',
+    async ({ set, user, headers }: any) => {
+      const locale = localeFromHeaders(headers)
+      applyLocaleHeaders(set, locale)
+      try {
+        return { data: actorDetails(await ActivityPod.getProfile(user)) }
+      } catch (error) {
+        console.error('Error while reading profile links:', error)
+        set.status = 502
+        return apiError('PROFILE_UNAVAILABLE', translate(locale, 'profile.fetchFailed'))
+      }
+    },
+    { detail: { description: 'The links and other fields (facts) on this account\'s own profile, as its Pod has them.' } }
+  )
+  .put(
+    '/profile/links',
+    async ({ set, body, user, headers }: any) => {
+      const locale = localeFromHeaders(headers)
+      applyLocaleHeaders(set, locale)
+      try {
+        // The Pod takes a whole profile, so the change is made to what it has now.
+        const actor = withLinks(await ActivityPod.getProfile(user, { fresh: true }), body.links)
+        await ActivityPod.updateProfile(user, actor)
+        forgetProfile(user.getWebId())
+        return { data: actorDetails(actor) }
+      } catch (error) {
+        if (error instanceof ProfileLinkInvalid) {
+          set.status = 400
+          return apiError('INVALID_LINK', translate(locale, 'profile.linkInvalid'))
+        }
+        if (error instanceof ProfileWriteRefusedError) return profilePermissionNeeded(set, locale)
+        console.error('Error while saving profile links:', error)
+        set.status = 502
+        return apiError('PROFILE_UPDATE_FAILED', translate(locale, 'profile.updateFailed'))
+      }
+    },
+    {
+      body: t.Object({
+        links: t.Array(t.Object({ title: t.String({ maxLength: 255 }), url: t.String({ minLength: 1, maxLength: 2048 }) }), { maxItems: MAX_LINKS }),
+      }),
+      detail: { description: 'Replaces the links on this account\'s profile, in this order; its other fields and the rest of the profile stay. An empty title becomes the site\'s name. 400 INVALID_LINK. ' + PERMISSION_NEEDED_NOTE }
     }
   )
   .post(
