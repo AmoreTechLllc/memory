@@ -26,6 +26,7 @@ let accepted = new Set<string>()
 let refreshes: { token: string; jkt: string | null }[] = []
 let refresh: (request: { refreshToken: string; jkt: string | null }) => Response | Promise<Response>
 let issuer = ''
+let unavailable = false
 const idToken = (jkt: string | null, claims: object = {}) => `${part({ alg: 'RS256' })}.${part({
   jti: String(++issued), webid: `${issuer}/${name}`, azp: CLIENT, iat: now(), exp: now() + 3600, ...(jkt ? { cnf: { jkt } } : {}), ...claims,
 })}.c2ln`
@@ -40,6 +41,7 @@ const pod = Bun.serve({
       refreshes.push({ token: form.get('refresh_token')!, jkt })
       return refresh({ refreshToken: form.get('refresh_token')!, jkt })
     }
+    if (unavailable) return new Response(null, { status: 503 })
     const token = request.headers.get('authorization')?.slice(7) ?? ''
     return new Response(await request.text(), { status: accepted.has(token) ? 200 : 401 })
   },
@@ -95,6 +97,31 @@ integration('a token about to end is renewed once, whoever asks, and stored with
   expect(decryptToken(session.refreshToken)).toBe(`refresh-${issued}`)
   expect(session.renewingUntil).toBeNull()
   // A request that still holds the old token goes out with the new one.
+  expect((await ask(token)).status).toBe(200)
+  expect(refreshes).toHaveLength(1)
+})
+
+integration('a long-lasting token is renewed behind the scenes once it is an hour old, and not before', async () => {
+  const year = 365 * 86_400
+  await signIn({ iat: now() - 3000, exp: now() + year })
+  expect((await ask((await decryptPodTokenForUser(await load()))!)).status).toBe(200)
+  expect(refreshes).toHaveLength(0)
+
+  const before = await signIn({ iat: now() - 3700, exp: now() + year })
+  let answerNow = () => {}
+  refresh = async request => {
+    await new Promise<void>(resolve => { answerNow = resolve })
+    const answer = renews(request)
+    accepted.add(before)
+    return answer
+  }
+  const token = (await decryptPodTokenForUser(await load()))!
+  // The request does not wait for the renewal.
+  expect((await ask(token)).status).toBe(200)
+  while (refreshes.length === 0) await Bun.sleep(5)
+  expect(decryptToken((await load()).podToken)).toBe(before)
+  answerNow()
+  while (decryptToken((await load()).podToken) === before) await Bun.sleep(5)
   expect((await ask(token)).status).toBe(200)
   expect(refreshes).toHaveLength(1)
 })
@@ -194,6 +221,56 @@ integration('a provider that refuses the proof is asked without one', async () =
   expect(refreshes.map(({ jkt }) => jkt === null)).toEqual([false, true])
 })
 
+integration('a refresh token tied to the key outlasts a Pod that cannot check proofs for a while', async () => {
+  await signIn({ iat: now() - 3595, exp: now() + 5 })
+  let token = (await decryptPodTokenForUser(await load()))!
+  refresh = ({ jkt }) => Response.json({ error: jkt ? 'invalid_dpop_proof' : 'invalid_grant' }, { status: 400 })
+  expect((await ask(token)).status).toBe(200)
+  expect(decryptToken((await stored()).refreshToken)).toBe('refresh-0')
+  forgetPodSessions()
+  token = (await decryptPodTokenForUser(await load()))!
+  refresh = renews
+  expect((await ask(token)).status).toBe(200)
+  expect(decryptToken((await stored()).refreshToken)).toBe(`refresh-${issued}`)
+})
+
+integration('a Pod in an outage (503) keeps the sign-in, and is not asked for a renewal over it', async () => {
+  await signIn({ iat: now() - 3595, exp: now() + 5 })
+  const token = (await decryptPodTokenForUser(await load()))!
+  refresh = () => Response.json({ error: 'temporarily_unavailable' }, { status: 503 })
+  expect((await ask(token)).status).toBe(200)
+  expect(refreshes).toHaveLength(1)
+  expect(await stored()).toMatchObject({ renewingUntil: null })
+  expect(decryptToken((await stored()).refreshToken)).toBe('refresh-0')
+  // The Pod itself answering 503 to a request is no reason to renew.
+  await signIn({ iat: now() - 600 })
+  unavailable = true
+  try {
+    expect((await ask((await decryptPodTokenForUser(await load()))!)).status).toBe(503)
+  } finally {
+    unavailable = false
+  }
+  expect(refreshes).toHaveLength(1)
+})
+
+integration('a renewal that could not be stored at first is stored on the next try', async () => {
+  await signIn({ iat: now() - 3595, exp: now() + 5 })
+  const token = (await decryptPodTokenForUser(await load()))!
+  const transaction = db.transaction
+  let failures = 2
+  db.transaction = ((...args: Parameters<typeof transaction>) =>
+    failures-- > 0 ? Promise.reject(new Error('the database is away')) : transaction.apply(db, args)) as typeof transaction
+  try {
+    expect((await ask(token)).status).toBe(200)
+  } finally {
+    db.transaction = transaction
+  }
+  expect(failures).toBe(-1)
+  expect(refreshes).toHaveLength(1)
+  expect(decryptToken((await stored()).refreshToken)).toBe(`refresh-${issued}`)
+  expect(accepted.has(decryptToken((await load()).podToken)!)).toBe(true)
+})
+
 integration('signing in at the Pod stores the key and refresh token, encrypted, and shows neither', async () => {
   // The one provider every deployment allows; nothing listens there, so its answers are given here.
   const provider = 'http://localhost:3000'
@@ -224,5 +301,26 @@ integration('signing in at the Pod stores the key and refresh token, encrypted, 
   } finally {
     globalThis.fetch = realFetch
     if (encryptionKey === undefined) delete process.env.MEMORY_TOKEN_ENCRYPTION_KEY
+  }
+})
+
+test('the Pod is asked for a sign-in that can be renewed', async () => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async () => Response.json({ authorization_endpoint: 'http://localhost:3000/.oidc/auth/auth' })) as unknown as typeof fetch
+  try {
+    const { default: oidcAuthPlugin } = await import('../routes/oidcAuth')
+    const app = new Elysia({ aot: false }).use(oidcAuthPlugin)
+    const asked = async (signup?: boolean) => {
+      const response = await app.handle(new Request('http://localhost/oidc-auth/callback', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ providerEndpoint: 'http://localhost:3000', redirectUri: 'https://paper.example/cb', state: 's', codeChallenge: 'c', signup }),
+      }))
+      const { searchParams } = new URL((await response.json() as { authorizationUrl: string }).authorizationUrl)
+      return [searchParams.get('scope'), searchParams.get('prompt'), searchParams.get('is_signup')]
+    }
+    expect(await asked()).toEqual(['openid profile webid offline_access', 'consent', null])
+    expect(await asked(true)).toEqual(['openid profile webid offline_access', 'login consent', 'true'])
+  } finally {
+    globalThis.fetch = realFetch
   }
 })

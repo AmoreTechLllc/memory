@@ -86,3 +86,21 @@ integration('posts from before are read again from their server, and only what i
   await readMissingAttachments(posts.filter(entry => entry.objectUri === busy), fetcher)
   expect(asked).toBe(4)
 }))
+
+integration('a PeerTube video and a Funkwhale track come in as posts of their account', () => withAuthor(async (actor, rowOf, uriOf) => {
+  const [video, track] = ['video', 'track'].map(uriOf)
+  const page = (href: string) => ({ type: 'Link', mediaType: 'text/html', href })
+  const create = (object: { id: string }) => ({ id: `${object.id}/create`, type: 'Create', actor, to, object: { to, published: new Date().toISOString(), ...object } })
+  const words = 'word '.repeat(300)
+  await ingestApRemoteActivities([
+    create({ id: video, type: 'Video', name: 'A film', mediaType: 'text/markdown', content: words, duration: 'PT90S',
+      attributedTo: [{ type: 'Person', id: actor }, { type: 'Group', id: `${actor}/channel` }],
+      url: [page(`${actor}/w/1`), { type: 'Link', mediaType: 'video/mp4', href: 'https://files.example/v.mp4', height: 720, width: 1280, size: 1000 }] } as never),
+    create({ id: track, type: 'Audio', name: 'A song', attributedTo: actor, url: [page(`${actor}/t/1`), { type: 'Link', mediaType: 'audio/mpeg', href: 'https://files.example/a.mp3' }] } as never),
+  ])
+  const film = await rowOf(video)
+  expect(film).toMatchObject({ authorWebId: actor, postType: 'article', title: 'A film', canonicalUrl: `${actor}/w/1`, hasMedia: true, attachments: [{ type: 'video', url: 'https://files.example/v.mp4', width: 1280, height: 720 }] })
+  expect(film.content.length).toBeLessThanOrEqual(501)
+  expect(film.content.endsWith('word…')).toBe(true)
+  expect(await rowOf(track)).toMatchObject({ title: 'A song', canonicalUrl: `${actor}/t/1`, attachments: [{ type: 'audio', url: 'https://files.example/a.mp3', alt: 'A song' }] })
+}))

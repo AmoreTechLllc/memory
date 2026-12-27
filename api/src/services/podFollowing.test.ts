@@ -57,6 +57,54 @@ describe('podFollowedActorIds', () => {
   })
 })
 
+describe('podFollowedActorIds right after a follow or unfollow', () => {
+  const SAM = 'https://masto.example/users/sam'
+  const KIM = 'https://masto.example/users/kim'
+  const realNow = Date.now
+  const alice = () => `${origin}/alice`
+  // Lets a read running behind the answer finish.
+  const settle = () => Bun.sleep(50)
+
+  test('a change counts at once, and the Pod decides once it has had time to settle', async () => {
+    let offset = 0
+    Date.now = () => realNow() + offset
+    try {
+      forgetPodFollowing(alice(), { uri: SAM, following: true })
+      forgetPodFollowing(alice(), { uri: KIM, following: false })
+      // The Pod's list does not hold either change yet.
+      let ids = await podFollowedActorIds(user())
+      expect(ids.has(SAM)).toBe(true)
+      expect(ids.has(KIM)).toBe(false)
+      expect(ids.has('https://flipboard.example/users/damon_')).toBe(true)
+
+      // That early read is kept for a short time only; the changes still count while the next one runs.
+      const before = followingReads
+      offset = 11_000
+      ids = await podFollowedActorIds(user())
+      expect(ids.has(SAM)).toBe(true)
+      await settle()
+      expect(followingReads).toBe(before + 1)
+
+      // The settled read is the Pod's word: it never got Sam's acceptance, and still has Kim.
+      ids = await podFollowedActorIds(user())
+      expect(ids.has(SAM)).toBe(false)
+      expect(ids.has(KIM)).toBe(true)
+      expect(followingReads).toBe(before + 1)
+    } finally {
+      Date.now = realNow
+      forgetPodFollowing(alice())
+    }
+  })
+
+  test('a follow still counts when the Pod can not be read', async () => {
+    forgetPodFollowing(alice(), { uri: SAM, following: true })
+    expect([...await podFollowedActorIds(user('wrong'))]).toEqual([SAM])
+    forgetPodFollowing(alice(), { uri: SAM, following: false })
+    expect((await podFollowedActorIds(user('wrong'))).size).toBe(0)
+    forgetPodFollowing(alice())
+  })
+})
+
 describe('podFollowCounts', () => {
   test('reads the totals of the Pod collections, counting items where a total is missing', async () => {
     expect(await podFollowCounts(user())).toEqual({ posts: 5, followers: 2, following: 3 })

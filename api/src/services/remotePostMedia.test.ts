@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test'
-import { attachmentsOf, attachRemotePostMedia, forgetRemoteMediaForTests, type RemoteAttachment } from './remotePostMedia'
+import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test'
+import { attachmentsOf, attachRemotePostMedia, forgetRemoteMediaForTests, pageOf, type RemoteAttachment } from './remotePostMedia'
 
 const AUTHOR = 'https://social.example/users/ana'
 const POST = 'https://social.example/users/ana/statuses/1'
@@ -9,7 +9,7 @@ const stored = (attachments: RemoteAttachment[] | null, warning: { sensitive?: b
   uris.map(objectUri => ({ objectUri, author: AUTHOR, attachments, postType: 'note', sensitive: false, summary: null, ...warning }))
 
 function sidecar(answer?: (url: string) => string | null) {
-  const calls: Array<{ url: string, items: Array<{ url: string, account: string }>, token: string | null }> = []
+  const calls: Array<{ url: string, items: Array<{ url: string, account: string, kind?: string }>, token: string | null }> = []
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const { items } = JSON.parse(String(init.body))
     calls.push({ url, items, token: new Headers(init.headers).get('authorization') })
@@ -78,7 +78,7 @@ test('shows the pipeline’s links, signed for the author, and asks once for eac
   ] } as never)
   expect(calls).toEqual([{
     url: 'http://sidecar.test/internal/media/links', token: 'Bearer token',
-    items: [{ url: 'https://files.example/a.jpg', account: AUTHOR }, { url: 'https://files.example/b.mp4', account: AUTHOR }],
+    items: [{ url: 'https://files.example/a.jpg', account: AUTHOR }, { url: 'https://files.example/b.mp4', account: AUTHOR, kind: 'video' }],
   }])
   await attachRemotePostMedia([post()], { read, fetchImpl })
   expect(calls).toHaveLength(1)
@@ -125,4 +125,74 @@ test('media whose warning came after the page read them waits for the next load'
   expect(await mediaOf({ sensitive: true }, { ...safety, sensitive: true })).toBe(1)
   expect(await mediaOf({ summary: 'Spiders' }, { ...safety, contentWarning: 'Spiders' })).toBe(1)
   expect(await mediaOf({}, safety)).toBe(1)
+})
+
+test('a video another server made from a GIF is shown as one, once the pipeline has fetched it', async () => {
+  const now = Date.now()
+  let presentation: string | undefined
+  let asked = 0
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    asked++
+    const { items } = JSON.parse(String(init.body))
+    return Response.json({ items: items.map((item: object) => ({ ...item, link: 'https://media.example/media/proxy/sig/v', ...(presentation ? { presentation } : {}) })) })
+  }) as unknown as typeof fetch
+  const read = stored([{ type: 'video', url: 'https://files.example/loop.mp4' }])
+  const shown = async () => ((await attachRemotePostMedia([post()], { read, fetchImpl }))[0] as { media?: Array<Record<string, unknown>> }).media?.[0]
+  try {
+    expect(await shown()).not.toHaveProperty('presentation')
+    presentation = 'gif'
+    // Not asked again on every page.
+    expect(await shown()).not.toHaveProperty('presentation')
+    expect(asked).toBe(1)
+    setSystemTime(now + 61_000)
+    expect(await shown()).toMatchObject({ type: 'video', presentation: 'gif' })
+    setSystemTime(now + 600_000)
+    expect(await shown()).toMatchObject({ presentation: 'gif' })
+    expect(asked).toBe(2)
+  } finally {
+    setSystemTime()
+  }
+})
+
+const tube = 'https://tube.example'
+const file = (height: number, extra: object = {}) => ({ type: 'Link', mediaType: 'video/mp4', href: `${tube}/f/${height}.mp4`, height, width: Math.round(height * 16 / 9), size: height * 10_000, fps: 30, ...extra })
+const codecs = (...values: string[]) => ({ attachment: values.map(value => ({ type: 'PropertyValue', name: 'ffprobe_codec_type', value })) })
+const video = (url: unknown[], extra: object = {}) => ({
+  type: 'Video', duration: 'PT120S', url: [{ type: 'Link', mediaType: 'text/html', href: `${tube}/videos/watch/1` }, ...url],
+  icon: [{ type: 'Image', url: `${tube}/s.jpg`, mediaType: 'image/jpeg', width: 280 }, { type: 'Image', url: `${tube}/l.jpg`, mediaType: 'image/jpeg', width: 850 }], ...extra,
+})
+const playlist = (...tag: object[]) => ({ type: 'Link', mediaType: 'application/x-mpegURL', href: `${tube}/master.m3u8`, tag: [{ type: 'Infohash', name: 'x' }, ...tag] })
+
+test('a PeerTube video: its best file our pipeline takes, wherever it lists them, with its still', () => {
+  const best = { type: 'video', url: `${tube}/f/1080.mp4`, poster: `${tube}/l.jpg`, width: 1920, height: 1080 }
+  expect(attachmentsOf(video([file(480), file(2160), file(1080)]))).toEqual([best] as never)
+  expect(attachmentsOf(video([playlist(file(1080), file(720))]))).toEqual([best] as never)
+  // Upright: the shorter side counts.
+  expect(attachmentsOf(video([file(1920, { width: 1080 })]))[0]).toMatchObject({ width: 1080, height: 1920 })
+  // Too big a file gives way to a smaller one.
+  expect(attachmentsOf(video([file(1080, { size: 200_000_000 }), file(720)]))[0]).toMatchObject({ height: 720 })
+  expect(pageOf(video([file(480)]))).toBe(`${tube}/videos/watch/1`)
+})
+
+test('a PeerTube video is left to its own page when no file would play right', () => {
+  // Picture and sound apart: the picture alone would play silent.
+  expect(attachmentsOf(video([playlist(file(720, codecs('video')), file(0, { width: 0, ...codecs('audio') }))]))).toEqual([])
+  expect(attachmentsOf(video([playlist(file(720, codecs('video', 'audio')), file(0, { width: 0, ...codecs('audio') }))]))).toHaveLength(1)
+  // A video that has no sound at all still plays.
+  expect(attachmentsOf(video([file(720, codecs('video'))]))).toHaveLength(1)
+  expect(attachmentsOf(video([file(720)], { duration: 'PT6299S' }))).toEqual([])
+  expect(attachmentsOf(video([{ ...file(720), href: 'http://127.0.0.1/a.mp4' }]))).toEqual([])
+  expect(attachmentsOf(video([]))).toEqual([])
+})
+
+test('a Funkwhale track is an audio post, named by its title', () => {
+  const track = (extra: object = {}) => ({ type: 'Audio', name: 'Morning', duration: 'PT3M20S', url: [
+    { type: 'Link', mediaType: 'text/html', href: 'https://audio.example/library/tracks/1' },
+    { type: 'Link', mediaType: 'audio/mpeg', href: 'https://audio.example/listen/1.mp3' },
+  ], ...extra })
+  expect(attachmentsOf(track())).toEqual([{ type: 'audio', url: 'https://audio.example/listen/1.mp3', alt: 'Morning' }])
+  expect(attachmentsOf(track({ duration: 'PT5H' }))).toEqual([])
+  expect(pageOf(track())).toBe('https://audio.example/library/tracks/1')
+  expect(pageOf({ url: 'https://social.example/@ana/1' })).toBe('https://social.example/@ana/1')
+  expect(pageOf({ url: [{ type: 'Link', mediaType: 'text/html', href: 'javascript:alert(1)' }] })).toBeNull()
 })
