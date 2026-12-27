@@ -20,6 +20,7 @@
  */
 
 import { index, primaryKey, text, serial, pgTable as table, timestamp, boolean, integer, varchar, jsonb, pgView } from 'drizzle-orm/pg-core'
+import type { RemoteAttachment } from '../services/remotePostMedia'
 import { sql } from 'drizzle-orm'
 import { users } from './schema'
 import { postWords } from './postText'
@@ -270,8 +271,14 @@ export const apRemotePosts = table('ap_remote_posts', {
   /** The post (its media, without a summary) is marked sensitive: ActivityPub `sensitive`, or Misskey's `nsfw`. */
   sensitive: boolean('sensitive').notNull().default(false),
 
-  /** The post carries image, video or audio attachments (they are not stored here). */
+  /** The post carries image, video or audio attachments. */
   hasMedia: boolean('has_media').notNull().default(false),
+
+  /**
+   * Those attachments, by their addresses on the post's own server (services/remotePostMedia.ts). NULL on a post
+   * taken in before they were kept: read again from its server when it is next shown.
+   */
+  attachments: jsonb('attachments').$type<RemoteAttachment[]>(),
 
   /** Optional canonical URL for long-form content. */
   canonicalUrl: varchar('canonical_url', { length: 3072 }),

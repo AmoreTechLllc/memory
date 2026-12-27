@@ -1,6 +1,6 @@
 {
-  "id": "2a0e7dd1-c2ed-4b93-815e-9958801fc7ea",
-  "prevId": "850a268e-5a7f-4702-9195-0b4a1db5a2b5",
+  "id": "f6e926da-8da0-4f93-adc3-3c9d687a6f0d",
+  "prevId": "153fcfb8-8949-4de6-bc3e-9f85482d249c",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1660,6 +1660,12 @@
           "notNull": true,
           "default": false
         },
+        "attachments": {
+          "name": "attachments",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "canonical_url": {
           "name": "canonical_url",
           "type": "varchar(3072)",
@@ -2674,64 +2680,6 @@
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.site_accounts": {
-      "name": "site_accounts",
-      "schema": "",
-      "columns": {
-        "item": {
-          "name": "item",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "host": {
-          "name": "host",
-          "type": "varchar(253)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "kinds": {
-          "name": "kinds",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "bluesky": {
-          "name": "bluesky",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "mastodon": {
-          "name": "mastodon",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "read_at": {
-          "name": "read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "site_accounts_host_item_pk": {
-          "name": "site_accounts_host_item_pk",
-          "columns": [
-            "host",
-            "item"
-          ]
-        }
-      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
