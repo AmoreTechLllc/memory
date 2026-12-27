@@ -99,6 +99,31 @@ integration('a token about to end is renewed once, whoever asks, and stored with
   expect(refreshes).toHaveLength(1)
 })
 
+integration('a long-lasting token is renewed behind the scenes once it is an hour old, and not before', async () => {
+  const year = 365 * 86_400
+  await signIn({ iat: now() - 3000, exp: now() + year })
+  expect((await ask((await decryptPodTokenForUser(await load()))!)).status).toBe(200)
+  expect(refreshes).toHaveLength(0)
+
+  const before = await signIn({ iat: now() - 3700, exp: now() + year })
+  let answerNow = () => {}
+  refresh = async request => {
+    await new Promise<void>(resolve => { answerNow = resolve })
+    const answer = renews(request)
+    accepted.add(before)
+    return answer
+  }
+  const token = (await decryptPodTokenForUser(await load()))!
+  // The request does not wait for the renewal.
+  expect((await ask(token)).status).toBe(200)
+  while (refreshes.length === 0) await Bun.sleep(5)
+  expect(decryptToken((await load()).podToken)).toBe(before)
+  answerNow()
+  while (decryptToken((await load()).podToken) === before) await Bun.sleep(5)
+  expect((await ask(token)).status).toBe(200)
+  expect(refreshes).toHaveLength(1)
+})
+
 integration('a 401 brings one renewal and one more try, with the same body', async () => {
   await signIn({ iat: now() - 600 })
   accepted = new Set()
@@ -224,5 +249,26 @@ integration('signing in at the Pod stores the key and refresh token, encrypted, 
   } finally {
     globalThis.fetch = realFetch
     if (encryptionKey === undefined) delete process.env.MEMORY_TOKEN_ENCRYPTION_KEY
+  }
+})
+
+test('the Pod is asked for a sign-in that can be renewed', async () => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async () => Response.json({ authorization_endpoint: 'http://localhost:3000/.oidc/auth/auth' })) as unknown as typeof fetch
+  try {
+    const { default: oidcAuthPlugin } = await import('../routes/oidcAuth')
+    const app = new Elysia({ aot: false }).use(oidcAuthPlugin)
+    const asked = async (signup?: boolean) => {
+      const response = await app.handle(new Request('http://localhost/oidc-auth/callback', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ providerEndpoint: 'http://localhost:3000', redirectUri: 'https://paper.example/cb', state: 's', codeChallenge: 'c', signup }),
+      }))
+      const { searchParams } = new URL((await response.json() as { authorizationUrl: string }).authorizationUrl)
+      return [searchParams.get('scope'), searchParams.get('prompt'), searchParams.get('is_signup')]
+    }
+    expect(await asked()).toEqual(['openid profile webid offline_access', 'consent', null])
+    expect(await asked(true)).toEqual(['openid profile webid offline_access', 'login consent', 'true'])
+  } finally {
+    globalThis.fetch = realFetch
   }
 })
