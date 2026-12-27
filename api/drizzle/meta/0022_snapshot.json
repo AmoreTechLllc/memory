@@ -1,5 +1,5 @@
 {
-  "id": "a4f18c2b-0477-491d-b799-0d6c4ab2f3e2",
+  "id": "46b4389f-4856-44ef-9df5-572bb52f826b",
   "prevId": "b3fd52c2-b9a6-426b-848b-481daf7b06e1",
   "version": "7",
   "dialect": "postgresql",
@@ -347,6 +347,12 @@
         "alt_text": {
           "name": "alt_text",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "captions": {
+          "name": "captions",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -1050,12 +1056,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
-        },
-        "language": {
-          "name": "language",
-          "type": "varchar(35)",
-          "primaryKey": false,
-          "notNull": false
         },
         "client_post_key": {
           "name": "client_post_key",
@@ -1765,12 +1765,6 @@
           "notNull": true,
           "default": false
         },
-        "language": {
-          "name": "language",
-          "type": "varchar(35)",
-          "primaryKey": false,
-          "notNull": false
-        },
         "has_media": {
           "name": "has_media",
           "type": "boolean",
@@ -2363,12 +2357,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
-        },
-        "language": {
-          "name": "language",
-          "type": "varchar(35)",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {

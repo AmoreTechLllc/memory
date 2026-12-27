@@ -10,6 +10,7 @@ import { db } from '../db/client'
 import { mediaAttachments, users } from '../db/schema'
 import User from '../decorater/User'
 import ActivityPod from './ActivityPod'
+import { shownSaved, type ShownCaptions } from './captions'
 import { isKlipyGif } from './klipy'
 import { updateMediaAttachmentProcessed, type MediaAttachmentProcessedUpdate } from './MediaAttachments'
 import { decryptPodTokenForUser } from './PodTokenService'
@@ -24,6 +25,8 @@ export type FeedMediaItem = {
   width?: number
   height?: number
   blurhash?: string
+  /** WebVTT for each language, at a path on this API. */
+  captions?: ShownCaptions[]
 }
 
 const SHOWN_STATES = ['uploaded', 'processing', 'ready'] as const
@@ -62,6 +65,7 @@ export function toFeedMediaItem(row: typeof mediaAttachments.$inferSelect): Feed
   if (row.width) item.width = row.width
   if (row.height) item.height = row.height
   if (row.blurhash) item.blurhash = row.blurhash
+  if (row.captions) item.captions = shownSaved(row.id, row.captions)
   return item
 }
 
