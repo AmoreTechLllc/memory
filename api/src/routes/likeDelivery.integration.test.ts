@@ -12,12 +12,13 @@ const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 // A Pod outbox that records each activity, answers with a Location receipt and can reject Undo.
 function fakePod() {
   const calls: { type: string, object: string }[] = []
-  const state = { rejectUndo: false }
+  const state = { rejectUndo: false, missingRight: null as string | null }
   const server = Bun.serve({
     hostname: '127.0.0.1', port: 0,
     async fetch(request) {
       const body = await request.json() as { type: string, object: string }
       calls.push(body)
+      if (state.missingRight) return Response.json({ name: 'ForbiddenError', code: 403, type: 'APP_RIGHT_MISSING', data: { missingRight: state.missingRight } }, { status: 403 })
       if (body.type === 'Undo' && state.rejectUndo) return new Response(null, { status: 503 })
       return new Response(null, { status: 201, headers: { Location: `/alice/activities/${calls.length}` } })
     },
@@ -69,6 +70,41 @@ integration('concurrent likes send one Like; a rejected Undo keeps the like unti
   } finally {
     pod.server.stop(true)
     if (uri) await db.delete(atRecords).where(eq(atRecords.atUri, uri))
+  }
+})
+
+integration('a like the Pod refuses for want of a right does not look made, and goes out once it is given', async () => {
+  const pod = fakePod()
+  const target = 'https://social.example/posts/' + crypto.randomUUID()
+  const uris: string[] = []
+  try {
+    await insertRemotePost(target)
+    const viewer = pod.user.getWebId()
+    pod.state.missingRight = 'apods:Interact'
+    assert.deepEqual(await changeLike(pod.user, target, true), { missingRight: 'apods:Interact' })
+    assert.deepEqual(await changeRepost(pod.user, target, true), { missingRight: 'apods:Interact' })
+    let row = await feedRow(target, viewer)
+    assert.equal(row?.viewerHasLiked, false)
+    assert.equal(row?.likeCount, 0)
+
+    pod.state.missingRight = null
+    const like = await changeLike(pod.user, target, true)
+    const repost = await changeRepost(pod.user, target, true)
+    assert.ok('result' in like && like.result.nativeDelivered && 'result' in repost && repost.result.nativeAnnounced)
+    uris.push(like.result.likeUri, repost.result.repostUri)
+
+    // Taken away again: the like is still out there, so it stays liked.
+    pod.state.missingRight = 'apods:Interact'
+    assert.deepEqual(await changeLike(pod.user, target, false), { missingRight: 'apods:Interact' })
+    row = await feedRow(target, viewer)
+    assert.equal(row?.viewerHasLiked, true)
+    pod.state.missingRight = null
+    const removed = await changeLike(pod.user, target, false)
+    assert.ok('result' in removed && !removed.result.liked)
+  } finally {
+    pod.server.stop(true)
+    if (uris.length) await db.delete(atRecords).where(inArray(atRecords.atUri, uris))
+    await db.delete(apRemotePosts).where(eq(apRemotePosts.objectUri, target))
   }
 })
 

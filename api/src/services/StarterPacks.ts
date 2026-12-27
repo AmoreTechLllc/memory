@@ -11,6 +11,7 @@ import { HTTPError } from 'ky'
 import { podKy as ky } from './podRequest'
 import type User from '../decorater/User'
 import { providerOrigin } from './ProviderAccount'
+import { missingRightIn } from './appRights'
 
 const TIMEOUT_MS = 15_000
 const PROFILES_TIMEOUT_MS = 10_000
@@ -38,6 +39,9 @@ export class StarterPacksError extends Error {
 const PASSED_ON = new Set([400, 404, 409, 413, 429, 503])
 
 async function asError(error: unknown): Promise<never> {
+  // Following a pack's people needs a right of its own: a refusal for that is not an ended sign-in.
+  const missing = await missingRightIn(error)
+  if (missing) throw missing
   if (error instanceof HTTPError) {
     const status = error.response.status
     const body = await error.response.clone().json().catch(() => null) as

@@ -5,6 +5,7 @@ import type { NoteCreateRequest, PodProviderSignInResponse } from '../types'
 import type User from '../decorater/User'
 import { readAsAccount } from './podRead'
 import { rereadApActor } from './ApRemoteIngestionService'
+import { namingMissingRight } from './appRights'
 
 // ---------------------------------------------------------------------------
 // Retry / backoff helpers
@@ -488,13 +489,13 @@ export default abstract class ActivityPod {
     const actor = user.getWebId()
     const base = `${user.endpoint}/${user.userName}`
     const outbox = `${base}/outbox`
-    const response = await ky.post(outbox, {
+    const response = await namingMissingRight(() => ky.post(outbox, {
       headers: { Authorization: `Bearer ${user.token}` },
       json: engagementActivity(kind, actor, `${base}/followers`, target, activityToUndo, author),
       timeout: DEFAULT_TIMEOUT,
       retry: 0,
       redirect: 'error',
-    })
+    }))
     if (activityToUndo) return activityToUndo
     return activityReceipt(response, outbox, target, actor, kind)
   }
@@ -587,7 +588,7 @@ export default abstract class ActivityPod {
   static async undoFollow(user: User, actorUri: string) {
     const actor = user.getWebId()
     const outbox = `${user.endpoint}/${user.userName}/outbox`
-    await ky.post(outbox, {
+    await namingMissingRight(() => ky.post(outbox, {
       headers: { Authorization: `Bearer ${user.token}` },
       json: {
         '@context': 'https://www.w3.org/ns/activitystreams',
@@ -599,7 +600,7 @@ export default abstract class ActivityPod {
       timeout: DEFAULT_TIMEOUT,
       retry: 0,
       redirect: 'error',
-    })
+    }))
   }
 
   static async resolveFollowTarget(user: User, objectUri: string) {
@@ -618,7 +619,7 @@ export default abstract class ActivityPod {
   }
 
   static async followObject(user: User, objectUri: string) {
-    const response = await ky
+    return namingMissingRight(() => ky
       .post(`${user.endpoint}/api/followable/follow`, {
         headers: { Authorization: `Bearer ${user.token}` },
         json: {
@@ -628,8 +629,7 @@ export default abstract class ActivityPod {
         },
         timeout: DEFAULT_TIMEOUT
       })
-      .json()
-    return response
+      .json())
   }
 
   /**
