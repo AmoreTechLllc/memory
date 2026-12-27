@@ -86,6 +86,8 @@ export const posts = table('posts', {
   summary: text('summary'),
   /** The author marked the post (its media) sensitive, as ActivityPub `sensitive`. */
   sensitive: boolean('sensitive').notNull().default(false),
+  /** The language its author declared, as a BCP 47 tag. NULL when none was. */
+  language: varchar('language', { length: 35 }),
   clientPostKey: varchar('client_post_key', { length: 128 }),
   clientPostRequestHash: varchar('client_post_request_hash', { length: 64 }),
   /**

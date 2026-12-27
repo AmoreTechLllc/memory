@@ -31,6 +31,8 @@ export interface AtPostInput {
   media?: Record<string, unknown> | null
   /** Marks its pictures or video sensitive. */
   sensitive?: boolean
+  /** Its language, as a BCP 47 tag. */
+  language?: string | null
 }
 interface StrongRef { uri: string, cid: string }
 
@@ -65,7 +67,7 @@ export function atTextIsTooLong(typed: string, contentWarning?: string | null): 
   return graphemeCount(text) > AT_POST_MAX_GRAPHEMES || bytes(text) > AT_POST_MAX_BYTES
 }
 
-export function atPostRecord({ text: typed, createdAt, mentions, contentWarning, reply, quote, media, sensitive }: AtPostInput): Record<string, unknown> {
+export function atPostRecord({ text: typed, createdAt, mentions, contentWarning, reply, quote, media, sensitive, language }: AtPostInput): Record<string, unknown> {
   const text = `${warningLine(contentWarning)}${typed}`
   const over = graphemeCount(text) - AT_POST_MAX_GRAPHEMES
   if (over > 0 || bytes(text) > AT_POST_MAX_BYTES) throw new AtPostTooLongError(Math.max(over, 1))
@@ -81,6 +83,7 @@ export function atPostRecord({ text: typed, createdAt, mentions, contentWarning,
     ...(embed ? { embed } : {}),
     // As the sidecar marks a sensitive post with media: the label covers the pictures, not the words.
     ...(media && sensitive ? { labels: { $type: 'com.atproto.label.defs#selfLabels', values: [{ val: 'graphic-media' }] } } : {}),
+    ...(language ? { langs: [language] } : {}),
     createdAt: createdAt.toISOString(),
   }
 }
@@ -99,9 +102,9 @@ export function atPostSource(record: AtRecord): { text: string, contentWarning: 
 /**
  * The record with new words: everything else in it (what it answers, its pictures or quote, its languages and labels)
  * stays. Links and mentions that the words alone don't give, such as a Bluesky app's shortened address, are kept on
- * the same words. `sensitive` left out keeps the labels as they are.
+ * the same words. `sensitive` or `language` left out keeps what is there; a null language takes it off.
  */
-export function editedAtPostRecord(record: AtRecord, { sensitive, ...edit }: Pick<AtPostInput, 'text' | 'mentions' | 'contentWarning'> & { sensitive?: boolean | null }): AtRecord {
+export function editedAtPostRecord(record: AtRecord, { sensitive, language, ...edit }: Pick<AtPostInput, 'text' | 'mentions' | 'contentWarning' | 'language'> & { sensitive?: boolean | null }): AtRecord {
   const { text: words, facets: found = [], activitypodsContentWarning } = atPostRecord({ ...edit, createdAt: new Date(0) }) as
     { text: string, facets?: Facet[], activitypodsContentWarning?: string }
   let facets = [...found]
@@ -129,6 +132,8 @@ export function editedAtPostRecord(record: AtRecord, { sensitive, ...edit }: Pic
   for (const field of ['facets', 'entities', 'activitypodsContentWarning']) delete next[field]
   if (facets.length) next.facets = facets.toSorted((a, b) => a.index.byteStart - b.index.byteStart)
   if (activitypodsContentWarning) next.activitypodsContentWarning = activitypodsContentWarning
+  if (language) next.langs = [language]
+  else if (language === null) delete next.langs
   return sensitive === undefined || sensitive === null ? next : marked(next, sensitive)
 }
 

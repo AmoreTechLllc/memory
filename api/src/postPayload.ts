@@ -34,6 +34,8 @@ export interface BuildOutboxPostInput {
   /** The post (its media) is sensitive: ActivityPub `sensitive`, as Mastodon sends it. */
   sensitive?: boolean | null
   attachments?: MediaAttachmentInput[] | null
+  /** The language of the content, as a BCP 47 tag. */
+  language?: string | null
   /** Left out, `isPublic` says it. */
   audience?: PostAudience
   mentions?: readonly PostMention[]
@@ -240,6 +242,9 @@ function mentionTags(mentions: readonly PostMention[], author: { uri: string, na
   return [...names].map(([href, name]) => ({ type: 'Mention' as const, href, name }))
 }
 
+const inLanguage = (content: string, language: string | null | undefined) =>
+  (language && content ? { contentMap: { [language]: content } } : {})
+
 export function buildOutboxPost({
   user,
   content,
@@ -256,6 +261,7 @@ export function buildOutboxPost({
   links,
   reply,
   quote,
+  language,
 }: BuildOutboxPostInput): NoteCreateRequest {
   const { to: addressats, cc } = recipients(user, audience, mentions, reply ?? null)
 
@@ -274,6 +280,7 @@ export function buildOutboxPost({
       type: 'https://www.w3.org/ns/activitystreams#Article',
       attributedTo: `${user.endpoint}/${user.userName}`,
       content,
+      ...inLanguage(content, language),
       to: addressats,
       ...(cc.length > 0 ? { cc } : {}),
       ...(activityPubTags.length > 0 ? { tag: activityPubTags } : {}),
@@ -292,11 +299,13 @@ export function buildOutboxPost({
   }
 
   const tags = [...activityPubTags, ...mentionTags(mentions, reply?.author ?? null)]
+  const html = hasMfm ? renderMfmToHtml(content) : publishedNoteHtml(user, content, { mentions, formats, links })
   const post: NoteCreateRequest = {
     '@context': contextFor(hasMfm, isSensitive, Boolean(quote), hasCaptions),
     type: 'https://www.w3.org/ns/activitystreams#Note',
     attributedTo: `${user.endpoint}/${user.userName}`,
-    content: hasMfm ? renderMfmToHtml(content) : publishedNoteHtml(user, content, { mentions, formats, links }),
+    content: html,
+    ...inLanguage(html, language),
     to: addressats,
     ...(cc.length > 0 ? { cc } : {}),
     ...(tags.length > 0 ? { tag: tags } : {}),
