@@ -44,7 +44,9 @@ import {
   applyViewerWarningFlags as applyViewerWarningFlagsUnprepared,
   buildViewerThreadMetrics,
   filterViewerModeratedRows as filterViewerModeratedRowsUnprepared,
+  getPostUri,
   getThreadRootUri,
+  groupRepliesByPost,
   isRowHiddenForViewer as isRowHiddenForViewerUnprepared,
   rowAuthorDid,
   type ModerationVisibilityAction,
@@ -126,6 +128,8 @@ type UnifiedFeedRow = {
   threadParentAuthorId?: string | null
   threadRootAuthorId?: string | null
   threadReplyCount?: number | null
+  /** What opening this very post lists (a reply's own answers); threadReplyCount is its whole thread's. */
+  replyCount?: number | null
   threadParticipantCount?: number | null
   threadLastActivityAt?: Date | null
   repostGroup?: RepostGroup | null
@@ -1118,7 +1122,7 @@ async function handlesOf(dids: string[]): Promise<Map<string, string>> {
 }
 
 function canonicalFeedDedupeKey(row: UnifiedFeedRow): string {
-  const uri = feedRowUri(row)
+  const uri = getPostUri(row)
   return uri ?? `${row.source}:${row.id}`
 }
 
@@ -1232,10 +1236,6 @@ function mapDbRowToFeedRow(row: Record<string, unknown>): UnifiedFeedRow {
   }
 }
 
-function feedRowUri(row: UnifiedFeedRow): string | null {
-  return normalizeString(row.atUri) ?? normalizeString(row.objectUri) ?? normalizeString(row.candidateUri)
-}
-
 /** A name that is only the account's address (an actor URL or a DID): something to replace with its real name. */
 export function isAddressOnlyName(name: string, actorId: string) {
   return !name || name === actorId || /^https?:\/\//i.test(name) || name.startsWith('did:')
@@ -1325,14 +1325,14 @@ function mergeRepostRows(baseRows: UnifiedFeedRow[], repostRows: UnifiedFeedRow[
   const fallbackRows: UnifiedFeedRow[] = []
 
   for (const row of baseRows) {
-    const uri = feedRowUri(row)
+    const uri = getPostUri(row)
     const normalized = { ...row, feedSortAt: row.feedSortAt ?? row.createdAt }
     if (uri) byUri.set(uri, normalized)
     else fallbackRows.push(normalized)
   }
 
   for (const row of repostRows) {
-    const uri = feedRowUri(row)
+    const uri = getPostUri(row)
     if (!uri) {
       fallbackRows.push(row)
       continue
@@ -1431,7 +1431,7 @@ async function loadRepostCandidateRows(params: {
 
   const repostRows: UnifiedFeedRow[] = []
   for (const row of rows) {
-    const uri = feedRowUri(row)
+    const uri = getPostUri(row)
     const repostGroup = uri ? repostGroups.get(uri) : null
     if (!repostGroup) continue
     repostRows.push({
@@ -1498,7 +1498,7 @@ export async function feedPostsByUri(
     repostsOf(uris, viewerIds),
   ])
   for (const row of found) {
-    const known = reposts.get(feedRowUri(row) ?? '')
+    const known = reposts.get(getPostUri(row) ?? '')
     if (known) Object.assign(row, { repostCount: known.count, viewerHasReposted: known.viewer })
   }
   const rows = dedupeFeedRows(found)
@@ -1510,9 +1510,9 @@ export async function feedPostsByUri(
 
   const { visible, media } = await moderateFeedRows(rows, moderationState && { ...moderationState, filterContext: context })
   const place = new Map(uris.map((uri, index) => [uri, index]))
-  const ordered = visible.sort((a, b) => (place.get(feedRowUri(a) ?? '') ?? 0) - (place.get(feedRowUri(b) ?? '') ?? 0))
+  const ordered = visible.sort((a, b) => (place.get(getPostUri(a) ?? '') ?? 0) - (place.get(getPostUri(b) ?? '') ?? 0))
   const metrics = await loadViewerThreadMetricsByRootUri(
-    ordered.map(getThreadRootUri).filter((value): value is string => !!value), moderationState,
+    countedUris(ordered), moderationState,
   ).catch((error) => {
     console.warn('[AT Bridge] Thread metrics unavailable for listed posts:', error)
     return new Map<string, ViewerThreadMetrics>()
@@ -1810,6 +1810,11 @@ async function queryForYouCandidates(
   })].sort(compareFeedRowsNewestFirst)
 }
 
+/** What the rows' reply counts are read for: each post itself, and the one its thread starts with. */
+function countedUris(rows: UnifiedFeedRow[]): string[] {
+  return rows.flatMap(row => [getThreadRootUri(row), getPostUri(row)]).filter((value): value is string => !!value)
+}
+
 async function loadViewerThreadMetricsByRootUri(
   rootUris: string[],
   moderationState: ViewerModerationState | null,
@@ -1845,23 +1850,9 @@ async function loadViewerThreadMetricsByRootUri(
   if (labelsIncomplete) {
     console.warn('[AT Bridge] Thread metrics counted some replies without labels', { replies: replyRows.length, cap: MAX_METRIC_LABEL_ROWS })
   }
-  const visibleRowsByRootUri = new Map<string, UnifiedFeedRow[]>()
-
-  for (const row of preparedReplyRows) {
-    const rootUri = normalizeString(row.replyRootUri) ?? normalizeString(row.replyParentUri)
-    if (!rootUri) continue
-    if (rowHiddenForViewer(row, moderationState)) continue
-
-    const existing = visibleRowsByRootUri.get(rootUri)
-    if (existing) {
-      existing.push(row)
-    } else {
-      visibleRowsByRootUri.set(rootUri, [row])
-    }
-  }
-
-  for (const rootUri of uniqueRootUris) {
-    metricsByRootUri.set(rootUri, buildViewerThreadMetrics(visibleRowsByRootUri.get(rootUri) ?? []))
+  const visibleRows = preparedReplyRows.filter(row => !rowHiddenForViewer(row, moderationState))
+  for (const [uri, rows] of groupRepliesByPost(visibleRows, uniqueRootUris)) {
+    metricsByRootUri.set(uri, buildViewerThreadMetrics(rows))
   }
 
   return metricsByRootUri
@@ -2892,16 +2883,16 @@ async function readAuthorRows(options: {
   read: () => Promise<UnifiedFeedRow[]>
 }): Promise<{ rows: UnifiedFeedRow[], more: boolean, unread: boolean }> {
   const { uri, did, cursor, read } = options
-  // Posts made here are all here.
-  const [local] = uri ? await db.select({ id: users.id }).from(users).where(eq(users.webId, uri)).limit(1) : []
-  if (local) return { rows: await read(), more: false, unread: false }
+  // Memory has what a member posted with it, but not what they posted with another app or before they came: that is
+  // listed on their Pod like anyone's. When it can't be, what Memory has is still their own posts, nothing to warn of.
+  const [member] = uri ? await db.select({ id: users.id }).from(users).where(eq(users.webId, uri)).limit(1) : []
   let before = cursor?.createdAt
   // An account on both networks has the same posts on each: its fediverse side, or the other when that can't be read.
   const list = async () => (uri ? await takeInAuthorPosts({ actorUri: uri }, before) : null)
     ?? (did ? await takeInAuthorPosts({ did }, before) : null)
   for (let asked = 1; ; asked++) {
     const listing = await list()
-    if (!listing) return { rows: await read(), more: false, unread: true }
+    if (!listing) return { rows: await read(), more: false, unread: !member }
     const started = Date.now()
     let rows = await read()
     for (;;) {
@@ -3364,9 +3355,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         let metricsByRootUri = new Map<string, ViewerThreadMetrics>()
         try {
           metricsByRootUri = await loadViewerThreadMetricsByRootUri(
-            output
-              .map(getThreadRootUri)
-              .filter((value): value is string => !!value),
+            countedUris(output),
             moderationState,
           )
         } catch (error) {
@@ -3549,17 +3538,18 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
         // Warn and blur filters (and media preferences) flag the root and the replies, as they do in feeds; their
         // media (Memory's own posts, Bluesky embeds) was read before the hide decision, so blur filters see it too.
+        const markedReplies = { rows: visiblePage, media: replyMedia }
+
+        const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri, ...countedUris(visiblePage)], moderationState)
+        const threadMetrics = metricsByRootUri.get(normalizedRootUri) ?? buildViewerThreadMetrics([])
+
         // Opened directly, the root is never left out for a label: it stays reachable, behind a cover.
         if (preparedRoot && !moderationState?.labelIndex) await attachPageLabels([preparedRoot], moderationState)
         const visibleRoot = preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
           ? (await withOriginCounts(await attachPostMedia(await withAuthorProfiles([
-              mapFeedItemForResponse(flagRowsForViewer([preparedRoot], moderationState, 'view')[0]),
+              mapFeedItemForResponse({ ...flagRowsForViewer([preparedRoot], moderationState, 'view')[0], replyCount: threadMetrics.replyCount }),
             ]), rootPrepared.media)))[0]
           : null
-        const markedReplies = { rows: visiblePage, media: replyMedia }
-
-        const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri], moderationState)
-        const threadMetrics = metricsByRootUri.get(normalizedRootUri) ?? buildViewerThreadMetrics([])
 
         const response: ThreadContextResponse = {
           rootUri: normalizedRootUri,
@@ -3571,9 +3561,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           nextCursor,
           hasMore,
           // A remote root's origin may know more replies than Memory has: the larger total stands.
-          replyCount: visibleRoot && visibleRoot.authorId == null && typeof visibleRoot.threadReplyCount === 'number'
-            ? Math.max(threadMetrics.replyCount, visibleRoot.threadReplyCount)
-            : threadMetrics.replyCount,
+          replyCount: visibleRoot?.replyCount ?? threadMetrics.replyCount,
           participantCount: threadMetrics.participantCount,
           lastActivityAt: threadMetrics.lastActivityAt,
         }
