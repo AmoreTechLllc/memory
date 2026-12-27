@@ -5,7 +5,7 @@ import { db } from '../db/client'
 import { apRemotePosts, atPosts, postPairs } from '../db/atBridgeSchema'
 import { mediaAttachments, posts, users } from '../db/schema'
 import User from '../decorater/User'
-import { createUploadingMediaAttachment, markMediaAttachmentUploaded } from './MediaAttachments'
+import { createUploadingMediaAttachment, getOwnedMediaAttachment, markMediaAttachmentUploaded, saveCaptions, savedCaptionsOf } from './MediaAttachments'
 import { deleteOwnPost, publishPost, PublishError, type PublishInput } from './publishPost'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
@@ -18,6 +18,7 @@ const stored = new Map<string, any>()
 /** What the Pod's media route answers for a file, and the files asked for. */
 const files = new Map<string, object>()
 const prepared: string[] = []
+const captionFiles: { type: string | null, text: string }[] = []
 const policy: { value: Record<string, unknown> } = { value: {} }
 let server: ReturnType<typeof Bun.serve>
 let user: User
@@ -31,7 +32,8 @@ beforeAll(async () => {
       const path = new URL(request.url).pathname
       if (path === '/api/reply-policies/resolve') return Response.json({ authorityUri: AUTHOR, mayReply: true, requiresApproval: false, ...policy.value })
       if (path === '/api/atproto/records/media') {
-        const { url } = await request.json() as { url: string }
+        const { url, vtt } = await request.json() as { url: string, vtt?: string }
+        if (vtt) return Response.json({ blob: { $type: 'blob', ref: { $link: 'bafkcaptions' }, mimeType: 'text/vtt', size: vtt.length } })
         prepared.push(url)
         const answer = files.get(url)
         return answer ? Response.json(answer) : Response.json({ error: 'TooLarge' }, { status: 422 })
@@ -40,6 +42,10 @@ beforeAll(async () => {
         const body = await request.json() as any
         outbox.push(body)
         return Response.json({ uri: `at://${user.atprotoDid}/${body.collection}/${body.rkey}`, cid: 'bafyquote' })
+      }
+      if (request.method === 'POST' && path.endsWith('/data/semapps/file')) {
+        captionFiles.push({ type: request.headers.get('content-type'), text: await request.text() })
+        return new Response(null, { status: captionFiles.length === 1 ? 500 : 201, headers: { Location: `${path}/captions-${captionFiles.length}.vtt` } })
       }
       if (request.method === 'POST' && path.endsWith('/outbox')) {
         const activity = await request.json() as any
@@ -273,4 +279,38 @@ integration('their own post from another app can be deleted here, someone else\'
   } finally {
     await db.delete(apRemotePosts).where(eq(apRemotePosts.objectUri, theirs))
   }
+})
+
+integration('a video goes out with the captions its author saved, on both networks, and they stay as posted', async () => {
+  const vtt = 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n'
+  const upload = async (name: string) => {
+    const row = await createUploadingMediaAttachment({ userId: user.userId, mediaType: 'video/mp4', size: 9, originalFilename: name, altText: null })
+    await markMediaAttachmentUploaded(row.id, `${user.webId}/data/files/${name}`)
+    assert.ok(await saveCaptions(user.userId, row.id, { language: 'en', vtt, automatic: true }))
+    return row.id
+  }
+
+  // The Pod fails once: nothing goes out, and the next try does.
+  const id = await upload('said.mp4')
+  const sent = outbox.length
+  assert.equal(await refusal(publish({ content: 'Listen', attachmentIds: [id] })), '502 posts.captionsFailed')
+  assert.equal(outbox.length, sent)
+  const published = await publish({ content: 'Listen', attachmentIds: [id] })
+  assert.ok(published.network === 'activitypods')
+  assert.deepEqual(captionFiles.at(-1), { type: 'text/vtt', text: vtt })
+  const note = outbox.at(-1).object
+  assert.deepEqual(note.attachment[0].subtitleLanguage, [{
+    identifier: 'en', name: 'English', automaticallyGenerated: true,
+    url: { type: 'Link', mediaType: 'text/vtt', href: `${user.webId}/data/semapps/file/captions-2.vtt` },
+  }])
+  assert.ok(outbox.at(-1)['@context'].some((entry: any) => entry.subtitleLanguage === 'http://schema.org/subtitleLanguage'))
+  assert.equal(await savedCaptionsOf(id), vtt)
+  assert.equal(await saveCaptions(user.userId, id, null), null)
+  assert.ok((await getOwnedMediaAttachment(user.userId, id))?.captions)
+
+  const uri = `at://${user.atprotoDid}/app.bsky.feed.post/3kcaptions`
+  await db.insert(atPosts).values({ authorDid: user.atprotoDid!, rkey: '3kcaptions', atUri: uri, cid: 'bafyc', content: 'Answered' })
+  files.set(`${user.webId}/data/files/heard.mp4`, { blob: { $type: 'blob', ref: { $link: 'bafkvideo' }, mimeType: 'video/mp4', size: 9 }, width: 4, height: 3 })
+  await publish({ content: 'Here', replyTo: uri, attachmentIds: [await upload('heard.mp4')] })
+  assert.deepEqual(outbox.at(-1).record.embed.captions, [{ lang: 'en', file: { $type: 'blob', ref: { $link: 'bafkcaptions' }, mimeType: 'text/vtt', size: vtt.length } }])
 })

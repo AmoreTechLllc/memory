@@ -1,5 +1,6 @@
 import { relations, eq, sql } from 'drizzle-orm'
 import { boolean, text, serial, pgTable as table, timestamp, integer, pgView, varchar, jsonb, index, uniqueIndex, uuid, check } from 'drizzle-orm/pg-core'
+import type { SavedCaptions } from '../services/captions'
 import { postWords } from './postText'
 
 export const users = table('users', {
@@ -129,6 +130,8 @@ export const mediaAttachments = table('media_attachments', {
   sourceSize: integer('source_size').notNull(),
   originalFilename: text('original_filename'),
   altText: text('alt_text'),
+  /** What the author saved as captions, and once a post has them, their file on the Pod. */
+  captions: jsonb('captions').$type<SavedCaptions>(),
   focusX: integer('focus_x'),
   focusY: integer('focus_y'),
   blurhash: varchar('blurhash', { length: 128 }),
