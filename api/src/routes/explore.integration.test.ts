@@ -51,6 +51,10 @@ const sidecar = Bun.serve({
         return Response.json({ uris: [apPost(id)], through: hoursAgo(before ? 3 : 1).toISOString(), more: !before, read: true })
       }
       if (actorUri === liker) return Response.json({ uris: [], through: hoursAgo(before ? 2 : 1).toISOString(), more: true, read: true })
+      // Lists a post that Memory never gets, above any it has.
+      if (actorUri === `${author}-busy` || actorUri === `${author}-quiet`) {
+        return Response.json({ uris: [apPost(`${actorUri.slice(-4)}-gone`)], through: hoursAgo(90).toISOString(), more: false, read: true })
+      }
       if (actorUri !== author) return Response.json({ uris: [], through: null, more: false, read: false })
       const older = before && Date.parse(before) <= hoursAgo(2).getTime()
       const ids = older ? ['a3'] : before ? [] : firstStretch
@@ -117,6 +121,7 @@ afterAll(async () => {
   if (!userId) return
   await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [blockedPost, apPost('tides'), apPost('tidesong'), apPost('opened'), ...[...firstStretch, 'a3', 'a9', 's1', 's3', 'l9'].map(apPost)]))
   await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, ['sharer', 'blocked-sharer'].map(apPost)))
+  await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, apPost('%')))
   await db.delete(atPosts).where(like(atPosts.rkey, `${name}%`))
   await db.delete(posts).where(eq(posts.authorId, userId))
   await db.delete(onboardingPreferences).where(eq(onboardingPreferences.userId, userId))
@@ -251,6 +256,36 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(ids(unlisted)).toContain(apPost('own-old'))
   await db.update(users).set({ webId: `${pod.url.origin}/${name}` }).where(eq(users.id, userId))
 
+  // With a first screen of posts the page doesn't wait for the rest, and says so.
+  await db.insert(apRemotePosts).values([1, 2, 3, 4, 5].map(hours => ({ ...authored(`b${hours}`), authorWebId: `${author}-busy` })))
+  const busyStarted = Date.now()
+  const busy = await page('start', `${author}-busy`)
+  expect(Date.now() - busyStarted).toBeLessThan(1000)
+  expect(ids(busy)).toEqual([1, 2, 3, 4, 5].map(hours => apPost(`b${hours}`)))
+  expect(busy.body.arriving).toBe(true)
+  // A post that never comes is waited for once, not at every visit.
+  await db.insert(apRemotePosts).values({ ...authored('q1'), authorWebId: `${author}-quiet` })
+  expect(ids(await page('start', `${author}-quiet`))).toEqual([apPost('q1')])
+  const quietStarted = Date.now()
+  const quiet = await page('start', `${author}-quiet`)
+  expect(Date.now() - quietStarted).toBeLessThan(1000)
+  expect(ids(quiet)).toEqual([apPost('q1')])
+  expect(quiet.body.arriving).toBeUndefined()
+
+  // Pages of a feed follow on from each other, also when most of the newest posts are left out for the reader.
+  const crowd = `crowd${name.slice(8)}`
+  await db.insert(apRemotePosts).values(Array.from({ length: 40 }, (_, index) => ({
+    ...remote(`crowd-${index}`, crowd, index < 25 ? 'Blocked' : 'ada'), createdAt: new Date(now - index * 60_000),
+  })))
+  const crowdPage = (cursor: string) => get(`/at/feed?${new URLSearchParams({ hashtag: crowd, context: 'search', mode: 'chronological', cursor, limit: '6' })}`)
+  const shownInTurn: string[] = []
+  for (let cursor: string | null = 'start'; cursor;) {
+    const answer = await crowdPage(cursor)
+    shownInTurn.push(...ids(answer))
+    cursor = answer.body.nextCursor
+  }
+  expect(shownInTurn).toEqual(Array.from({ length: 15 }, (_, index) => apPost(`crowd-${index + 25}`)))
+
   // A hashtag feed has the posts with that tag, on both networks, and not those with a longer one.
   const tagged = (await queryFeedCandidates({ fetchLimit: 200, hashtag: 'tides' })).map(row => row.atUri ?? row.objectUri)
   expect(tagged).toContain(atPost)
@@ -264,7 +299,8 @@ integration('Explore lists people without those the account blocks or mutes, and
   moderation = 404
   expect((await get('/explore/people?q=sh')).body.error.code).toBe('TRY_AGAIN')
   expect((await get('/explore/popular')).body.error.code).toBe('TRY_AGAIN')
-})
+  // One of the pages above waits its six seconds.
+}, 20_000)
 
 integration('a filter on the candidates view reaches the tables behind it, where their indexes can serve it', async () => {
   const { rows } = await db.execute(sql`EXPLAIN SELECT id FROM unified_feed_candidates_view

@@ -222,14 +222,15 @@ async function missingPosts(uris: readonly string[]): Promise<string[]> {
   return (rows as { uri: string }[]).map(row => row.uri)
 }
 
-/** Waits briefly for posts that are being taken in, less long once a first screen is there; how many are still missing. */
+/** Waits briefly for posts that are being taken in, but not once the page's first screen is there; how many are still missing. */
 export async function waitForPosts(uris: readonly string[], missing = missingPosts): Promise<number> {
   if (!uris.length) return 0
   const started = Date.now()
   for (;;) {
-    const left = (await missing(uris)).length
+    const absent = new Set(await missing(uris))
+    const left = absent.size
     const here = uris.length - left
-    if (!left || Date.now() - started > (here < FIRST_SCREEN ? 2750 : 1500)) return left
+    if (!uris.slice(0, FIRST_SCREEN).some(uri => absent.has(uri)) || Date.now() - started > (here < FIRST_SCREEN ? 2750 : 1500)) return left
     await Bun.sleep(250)
   }
 }
