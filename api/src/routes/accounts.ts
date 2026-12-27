@@ -3,6 +3,7 @@ import { HTTPError } from 'ky'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { AccountNotFound, accountProfile, accountRelationships, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, sentFollowRequest, unfollow, verifiedLinks } from '../services/AccountProfiles'
+import { AppRightMissingError, appRightMissing } from '../services/appRights'
 import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds } from './atBridge'
 import { authorArticles } from '../services/authorArticles'
@@ -41,6 +42,7 @@ function failWith(set: any, headers: any, error: unknown, label: string) {
     set.status = 409
     return apiError('NO_BLUESKY_IDENTITY', translate(locale, 'accounts.noBlueskyIdentity'))
   }
+  if (error instanceof AppRightMissingError) return appRightMissing(set, locale, error.right)
   console.error(`[accounts] ${label} failed`, error instanceof HTTPError ? error.response.status : error)
   set.status = 502
   return apiError('PROVIDER_UNAVAILABLE', translate(locale, 'follow.failed'))
@@ -152,7 +154,7 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
   }, {
     ...signedIn,
     body: t.Object({ id: ACCOUNT_ID }),
-    detail: { description: 'Follows the account by one path (ActivityPub when it has an actor, else Bluesky): { following, requested }. Safe to repeat. 409 NO_BLUESKY_IDENTITY when it is only on Bluesky and the signed-in account has no identity there. 403 FOLLOW_BLOCKED when either blocks the other.' },
+    detail: { description: 'Follows the account by one path (ActivityPub when it has an actor, else Bluesky): { following, requested }. Safe to repeat. 403 APP_RIGHT_MISSING while the person has not let Memory follow for them on their Pod. 409 NO_BLUESKY_IDENTITY when it is only on Bluesky and the signed-in account has no identity there. 403 FOLLOW_BLOCKED when either blocks the other.' },
   })
   .post('/accounts/unfollow', async ({ user, set, headers, body }: any) => {
     try {

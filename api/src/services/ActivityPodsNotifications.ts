@@ -352,6 +352,29 @@ async function getAuthorizationUrl(user: SelectUsers, token: string) {
   return url.toString()
 }
 
+/** The Pod's page of the person's apps, beside its approval page; null when the provider's pages are laid out differently. */
+function appSettingsPage(authorizationUrl: string): string | null {
+  const url = new URL(authorizationUrl)
+  if (!/\/authorize\/?$/.test(url.pathname)) return null
+  url.pathname = url.pathname.replace(/\/authorize\/?$/, '/apps')
+  url.search = ''
+  url.hash = ''
+  return url.toString()
+}
+
+/**
+ * Where the person can give Memory a right the Pod refused it for: the approval page while something waits there
+ * ('approve'), else their apps' settings ('settings'). The Pod asks about each version once, so after a right was left
+ * out in it, the approval page would send them straight back.
+ */
+export async function getRightsPage(user: SelectUsers, token: string): Promise<{ page: 'approve' | 'settings', url: string } | null> {
+  const [status, authorizationUrl] = await Promise.all([fetchAppStatus(user, token), getAuthorizationUrl(user, token)])
+  if (!authorizationUrl) return null
+  if (!status.installed || status.upgradeNeeded) return { page: 'approve', url: authorizationUrl }
+  const settings = appSettingsPage(authorizationUrl)
+  return settings ? { page: 'settings', url: settings } : null
+}
+
 async function refreshStatusUntilStable(user: SelectUsers, token: string, currentStatus: MemoryAppStatus) {
   let status = currentStatus
 

@@ -1,6 +1,7 @@
 import { blockedAmong } from './blockMarks'
 import { HTTPError } from 'ky'
 import { podKy as ky } from './podRequest'
+import { missingRightIn } from './appRights'
 import type User from '../decorater/User'
 import { newKeywordFilters, PROVIDER_SENSITIVE_MEDIA, providerFilterFor, type SafetyChoices } from '../onboarding'
 import { LABELS_PATH, labelSettingsCache, parseLabelSettings, sessionKey } from './labelPreferences'
@@ -75,7 +76,7 @@ async function asProviderError(error: unknown): Promise<never> {
     const type = typeof body?.type === 'string' ? body.type : 'PROVIDER_ERROR'
     // The session is fine, but the account has not approved this app's access to that part of the Pod (the
     // permission is asked for on the Pod's app approval screen): not an ended session, so not a 401.
-    if (status === 403 && type === APP_CONSENT_REQUIRED) throw new ProviderAccountError(403, APP_CONSENT_REQUIRED)
+    if ((status === 403 && type === APP_CONSENT_REQUIRED) || await missingRightIn(error)) throw new ProviderAccountError(403, APP_CONSENT_REQUIRED)
     // The bell can't be turned on: the account doesn't follow that person, or they don't allow alerts.
     if (status === 403 && type === 'ALERTS_NOT_ALLOWED') throw new ProviderAccountError(403, 'ALERTS_NOT_ALLOWED')
     if (status === 401 || status === 403) throw new ProviderAccountError(401, 'POD_SESSION_EXPIRED')

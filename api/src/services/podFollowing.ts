@@ -14,6 +14,9 @@ const MAX_PAGES = 50
 const REQUEST_TIMEOUT_MS = 10_000
 // A feed waits this long at most for a first read of the account's follows; the read goes on and fills the cache.
 const FIRST_READ_WAIT_MS = 2_500
+// How long a follow or unfollow may take to show in the Pod's collection: the Pod adds a follow only once the other
+// server has accepted it. A read begun sooner than this after a change may still hold the follows from before it.
+const SETTLE_MS = 10_000
 // A read still running after this is abandoned, so a slow Pod can't hold a refresh forever.
 const READ_DEADLINE_MS = 30_000
 
@@ -24,6 +27,10 @@ type Entry = {
   ids: Set<string> | null
   /** The read under way, if any. */
   reading: Promise<Set<string>> | null
+  /** When the account last followed or unfollowed someone from here. */
+  changedAt: number
+  /** Follows (true) and unfollows (false) made from here that a settled read has not confirmed yet, by actor URI. */
+  changes: Map<string, { following: boolean; at: number }>
 }
 const cache = new Map<string, Entry>()
 
@@ -65,10 +72,20 @@ function entryFor(webId: string): Entry {
       const oldest = cache.keys().next().value
       if (oldest !== undefined) cache.delete(oldest)
     }
-    entry = { expiresAt: 0, ids: null, reading: null }
+    entry = { expiresAt: 0, ids: null, reading: null, changedAt: 0, changes: new Map() }
     cache.set(webId, entry)
   }
   return entry
+}
+
+/** The follows read, with the changes made from here that the Pod's collection may not show yet. */
+function withChanges(ids: ReadonlySet<string>, { changes }: Entry): Set<string> {
+  const followed = new Set(ids)
+  for (const [uri, { following }] of changes) {
+    if (following) followed.add(uri)
+    else followed.delete(uri)
+  }
+  return followed
 }
 
 function startRead(webId: string, token: string, entry: Entry): Promise<Set<string>> {
@@ -76,12 +93,15 @@ function startRead(webId: string, token: string, entry: Entry): Promise<Set<stri
   // At the deadline the traversal stops before its next page, and no new read starts until it has stopped,
   // so a slow Pod never has two traversals of the same account running against it.
   const controller = new AbortController()
+  const startedAt = Date.now()
   const traversal = readFollowing(webId, token, controller.signal)
   const reading = withDeadline(traversal, READ_DEADLINE_MS)
     .then(ids => {
       if (cache.get(webId) === entry) {
         entry.ids = ids
-        entry.expiresAt = Date.now() + CACHE_TTL_MS
+        // From here on the Pod's own list decides, also about a follow the other server never accepted.
+        for (const [uri, { at }] of entry.changes) if (startedAt >= at + SETTLE_MS) entry.changes.delete(uri)
+        entry.expiresAt = Date.now() + (startedAt >= entry.changedAt + SETTLE_MS ? CACHE_TTL_MS : SETTLE_MS)
       }
       return ids
     })
@@ -111,15 +131,26 @@ export async function podFollowedActorIds(user: { token?: string | null; getWebI
 
   const entry = entryFor(webId)
   // Fresh follows, or a failed read waiting out its pause: no new read now.
-  if (entry.expiresAt > Date.now()) return entry.ids ?? new Set()
+  if (entry.expiresAt > Date.now()) return withChanges(entry.ids ?? new Set(), entry)
   const reading = startRead(webId, token, entry)
-  if (entry.ids) return entry.ids
-  return withDeadline(reading, FIRST_READ_WAIT_MS).catch(() => new Set<string>())
+  if (entry.ids) return withChanges(entry.ids, entry)
+  return withChanges(await withDeadline(reading, FIRST_READ_WAIT_MS).catch(() => new Set<string>()), entry)
 }
 
-/** Forget an account's cached follows after it follows or unfollows someone. */
-export function forgetPodFollowing(webId: string | null | undefined) {
-  if (webId) cache.delete(webId)
+/**
+ * Forget an account's cached follows after it follows or unfollows someone. With `change`, that follow or unfollow
+ * counts at once: the Pod's collection shows a follow only after the other server has accepted it, and a feed read
+ * in between would leave the person out until the next read.
+ */
+export function forgetPodFollowing(webId: string | null | undefined, change?: { uri: string; following: boolean }) {
+  if (!webId) return
+  const changes = cache.get(webId)?.changes ?? new Map()
+  // A new entry, so a read begun before the change can't fill it with the follows from before.
+  cache.delete(webId)
+  const entry = entryFor(webId)
+  entry.changedAt = Date.now()
+  entry.changes = changes
+  if (change) changes.set(change.uri, { following: change.following, at: entry.changedAt })
 }
 
 async function collectionTotal(account: { token: string; webId: string }, uri: string | null, countItems = true): Promise<number | null> {

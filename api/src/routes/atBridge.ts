@@ -97,6 +97,8 @@ import { isStandardSite } from '../services/standardSite'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
 import { podRequest } from '../services/podRequest'
 import { apiError } from '../errors'
+import { localeFromHeaders } from '../i18n'
+import { AppRightMissingError, appRightMissing, rightMissingAnswer } from '../services/appRights'
 
 type UnifiedFeedRow = {
   id: number
@@ -2403,6 +2405,7 @@ function buildCanonicalEngagementRecord(
 type EngagementOutcome =
   | { error: string }
   | { failed: true }
+  | { missingRight: string }
   | { result: { uri: string, active: boolean, state: Delivery['state'] } }
 
 // Adds or removes the user's repost or like. The claim is serialized in the database; the
@@ -2487,6 +2490,11 @@ async function changeEngagement(
   if (!('claimed' in claim)) return claim
 
   let delivery: Delivery
+  // Refused by the Pod for want of a right: nothing went out, so a new like or repost must not look made.
+  let missingRight: string | null = null
+  const noteRight = (error: unknown) => {
+    if (error instanceof AppRightMissingError) missingRight = error.right
+  }
   if (atTarget) {
     // Bluesky: create or delete the user's own like/repost record through ActivityPods.
     try {
@@ -2504,7 +2512,8 @@ async function changeEngagement(
         })
         delivery = { state: 'announced', announceId: claim.plannedId }
       }
-    } catch {
+    } catch (error) {
+      noteRight(error)
       // Keep the planned key: if the record was created after all, a later removal still deletes it.
       delivery = claim.undoId
         ? { state: 'undo_failed', announceId: claim.undoId }
@@ -2515,18 +2524,21 @@ async function changeEngagement(
       const id = await ActivityPod.publishEngagement(kind, user, target, claim.undoId, await authorOfPost(target))
       delivery = claim.undoId ? { state: 'undone', announceId: claim.undoId }
         : id ? { state: 'announced', announceId: id } : { state: 'unknown' }
-    } catch {
+    } catch (error) {
+      noteRight(error)
       delivery = claim.undoId ? { state: 'undo_failed', announceId: claim.undoId } : { state: 'unknown' }
     }
   }
+  if (missingRight && !claim.undoId) delivery = { state: 'undone' }
 
-  const active = desired || delivery.state === 'undo_failed'
+  const active = (desired && !missingRight) || delivery.state === 'undo_failed'
   const record = { ...buildCanonicalEngagementRecord(kind, user, target, active, claim.now), delivery }
   const updated = await db.update(atRecords).set({
     record, isActive: active, operation: active ? 'create' : 'delete', ingestedAt: new Date(),
   }).where(and(eq(atRecords.atUri, uri), sql`${atRecords.record}->'delivery'->>'attempt' = ${attempt}`))
     .returning({ id: atRecords.id })
   if (!updated.length) return { error: `${config.label} changed during delivery` }
+  if (missingRight) return { missingRight }
   if (delivery.state === 'undo_failed') return { failed: true }
   return result(active, delivery.state)
 }
@@ -3694,7 +3706,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
   .post(
     '/reposts',
-    async ({ body, user, set }) => {
+    async ({ body, user, set, headers }) => {
       const status = (code: number, message: string) => {
         set.status = code
         return message
@@ -3705,6 +3717,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       }
 
       const outcome = await changeRepost(user, targetUri, true)
+      if ('missingRight' in outcome) return appRightMissing(set, localeFromHeaders(headers), outcome.missingRight)
       if ('error' in outcome) return status(409, outcome.error)
       if ('failed' in outcome) return status(502, 'Pod did not confirm removal. Try again.')
       return outcome.result
@@ -3728,6 +3741,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           delivery: t.String(),
         }),
         400: t.String(),
+        403: rightMissingAnswer,
         409: t.String(),
         502: t.String(),
       },
@@ -3736,7 +3750,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
   .post(
     '/reposts/remove',
-    async ({ body, user, set }) => {
+    async ({ body, user, set, headers }) => {
       const status = (code: number, message: string) => {
         set.status = code
         return message
@@ -3747,6 +3761,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       }
 
       const outcome = await changeRepost(user, targetUri, false)
+      if ('missingRight' in outcome) return appRightMissing(set, localeFromHeaders(headers), outcome.missingRight)
       if ('error' in outcome) return status(409, outcome.error)
       if ('failed' in outcome) return status(502, 'Pod did not confirm removal. Try again.')
       return outcome.result
@@ -3769,6 +3784,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           delivery: t.String(),
         }),
         400: t.String(),
+        403: rightMissingAnswer,
         409: t.String(),
         502: t.String(),
       },
@@ -3777,13 +3793,14 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
   .post(
     '/likes',
-    async ({ body, user, set }) => {
+    async ({ body, user, set, headers }) => {
       const targetUri = normalizeRepostTarget(body, user)
       if (!targetUri) {
         set.status = 400
         return 'Choose a valid ActivityPub object URL or AT URI to like'
       }
       const outcome = await changeLike(user, targetUri, true)
+      if ('missingRight' in outcome) return appRightMissing(set, localeFromHeaders(headers), outcome.missingRight)
       if ('error' in outcome) {
         set.status = 409
         return outcome.error
@@ -3803,19 +3820,20 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'and the post\'s CID is known; otherwise the like stays in the app (delivery "local_only").',
       },
       ...signedIn,
-      response: { 200: likeResponse, 400: t.String(), 409: t.String(), 502: t.String() },
+      response: { 200: likeResponse, 400: t.String(), 403: rightMissingAnswer, 409: t.String(), 502: t.String() },
     },
   )
 
   .post(
     '/likes/remove',
-    async ({ body, user, set }) => {
+    async ({ body, user, set, headers }) => {
       const targetUri = normalizeRepostTarget(body, user)
       if (!targetUri) {
         set.status = 400
         return 'Choose a valid ActivityPub object URL or AT URI to unlike'
       }
       const outcome = await changeLike(user, targetUri, false)
+      if ('missingRight' in outcome) return appRightMissing(set, localeFromHeaders(headers), outcome.missingRight)
       if ('error' in outcome) {
         set.status = 409
         return outcome.error
@@ -3834,7 +3852,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'it stays liked until that succeeds.',
       },
       ...signedIn,
-      response: { 200: likeResponse, 400: t.String(), 409: t.String(), 502: t.String() },
+      response: { 200: likeResponse, 400: t.String(), 403: rightMissingAnswer, 409: t.String(), 502: t.String() },
     },
   )
 
