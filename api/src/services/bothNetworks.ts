@@ -2,21 +2,24 @@
  * One count for a post, from every network it is on.
  *
  * What Bluesky's AppView counts and what the fediverse counts are added up, and a person who reacted on both counts
- * once. Those are the accounts of our own servers: one identity on both networks, whose like goes out on each.
+ * once. Those are the accounts of our own servers, one identity on both networks whose like goes out on each, and whoever
+ * has Bridgy Fed carry their reactions over, with the account the bridge keeps for them on the other network.
  *
  *  - Written on a Pod here, or by such an account in a Bluesky app: Bluesky's count, and the reactions by accounts of
  *    other servers, which the Pod tells apart.
- *  - A fediverse post that Bridgy Fed copied to Bluesky: both counts, less the reactions Memory knows to be by accounts
- *    that are on both.
+ *  - A fediverse post that Bridgy Fed copied to Bluesky: Bluesky's count, and those that the sidecar found the bridge did
+ *    not carry over (BridgedReactions there), less our own accounts. Until it has looked: both counts, less the reactions
+ *    Memory knows to be by accounts that are on both.
  *  - Any other Bluesky post: Bluesky's count, and those who reacted off Bluesky as far as Memory knows them, to the post
- *    or to its fediverse copy. No server states a number for that copy.
+ *    or to its fediverse copy, less those the bridge has an account for (bridgedPeople). No server states a number for
+ *    that copy.
  *
- * The sum is never less than what one network counts. Someone else who has Bridgy carry their likes over is in both
- * counts too, and counts twice: nothing says who that is.
+ * The sum is never less than what one network counts.
  */
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../db/client'
-import { COPIED_ACCOUNT, COPIED_POST, handleFromServer, textArray } from './bridgedCopies'
+import { withBridgedAccount } from './bridgedPeople'
+import { COPIED_ACCOUNT, COPIED_POST, handleFromServer, originalsOfCopies, textArray } from './bridgedCopies'
 
 /** A post's counts as another server states them; one it does not state is missing or null. */
 export interface StatedCounts { like?: number | null, repost?: number | null, reply?: number | null, quote?: number | null }
@@ -42,7 +45,8 @@ export function combinedCounts({ fediverse, bluesky, outside, both }: PostReadin
   const total = (kind: typeof KINDS[number]): number | null | undefined => {
     const [there, here] = [bluesky?.[kind], fediverse?.[kind]]
     if (there == null) return here
-    if (outside || here == null) return Math.max(here ?? 0, there + (outside?.[kind] ?? 0))
+    // Of a copy by the bridge, `outside` says nothing of a kind that could not be read.
+    if (here == null || (outside && (outside[kind] != null || !both))) return Math.max(here ?? 0, there + (outside?.[kind] ?? 0))
     return Math.max(here, there, here + there - (both?.[kind] ?? 0))
   }
   return { like: total('like'), repost: total('repost'), reply: total('reply'), ...(bluesky ? { quote: bluesky.quote } : {}) }
@@ -107,19 +111,26 @@ const readBluesky = (uris: string[]) => rowsOf(sql`
   LEFT JOIN ap_remote_posts apr ON apr.object_uri = pp.second_uri AND apr.is_public AND apr.deleted_at IS NULL
   WHERE p.at_uri = ANY(${textArray(uris)})`)
 
-/** How many people Memory knows to have reacted to each address: `on` those who are on Bluesky too, `off` those who aren't. */
-async function reactionsKnown(uris: string[]): Promise<Map<string, { on: Record<string, number>, off: Record<string, number> }>> {
-  const known = new Map<string, { on: Record<string, number>, off: Record<string, number> }>()
+type Counts = Record<string, number>
+/** Reactions by accounts of our own, by Bluesky accounts through the bridge, and by people whose reaction isn't on Bluesky. */
+interface Known { ours: Counts, bridged: Counts, off: Counts }
+
+/**
+ * What Memory knows of the reactions to each address. A reply is counted by itself, a like or repost by its person. For the
+ * `native` ones, `off` leaves out those the bridge has an account for.
+ */
+async function reactionsKnown(uris: string[], native: ReadonlySet<string>, bridgedAmong: typeof withBridgedAccount): Promise<Map<string, Known>> {
+  const known = new Map<string, Known>()
   if (!uris.length) return known
   const list = textArray(uris)
   // A bridged Bluesky account's reaction on the fediverse is the echo of the one it made there: Bluesky has it.
   const rows = await rowsOf(sql`
     WITH reactions AS (
-      SELECT r.record #>> '{subject,uri}' AS uri, 'like' AS kind, r.author_did AS person, r.author_did AS one FROM at_records r
+      SELECT r.record #>> '{subject,uri}' AS uri, 'like' AS kind, r.author_did AS person, NULL AS reply FROM at_records r
       WHERE (r.record #>> '{subject,uri}') = ANY(${list}) AND r.is_active AND r.collection = 'canonical.reaction'
         AND r.record->>'_ingestContract' = 'MemoryLike'
       UNION ALL
-      SELECT r.record #>> '{object,canonicalObjectId}', 'repost', r.author_did, r.author_did FROM at_records r
+      SELECT r.record #>> '{object,canonicalObjectId}', 'repost', r.author_did, NULL FROM at_records r
       WHERE (r.record #>> '{object,canonicalObjectId}') = ANY(${list}) AND r.is_active AND r.collection = 'canonical.share'
       UNION ALL
       SELECT a.reply_parent_uri, 'reply', a.author_web_id, a.object_uri FROM ap_remote_posts a
@@ -128,30 +139,54 @@ async function reactionsKnown(uris: string[]): Promise<Map<string, { on: Record<
       UNION ALL
       SELECT p.reply_parent_uri, 'reply', u.web_id, p.object_uri FROM posts p JOIN users u ON u.id = p.author_id
       WHERE p.reply_parent_uri = ANY(${list}) AND p.is_public
+    ), named AS (
+      -- One name per person: a repost made here is under the account's DID, and comes back over ActivityPub under its web address.
+      SELECT x.uri, x.kind, x.reply, u.id IS NOT NULL AS here, starts_with(x.person, ${COPIED_ACCOUNT}) AS bridged, COALESCE(u.atproto_did, CASE WHEN starts_with(x.person, ${COPIED_ACCOUNT})
+        THEN substr(x.person, ${sql.raw(String(COPIED_ACCOUNT.length + 1))}) ELSE x.person END) AS person
+      FROM reactions x LEFT JOIN users u ON u.web_id = x.person
     )
-    SELECT uri, kind, count(DISTINCT lower(one))::int AS people,
-      (person LIKE 'did:%' OR starts_with(person, ${COPIED_ACCOUNT})
-        OR EXISTS (SELECT 1 FROM users u WHERE u.web_id = person AND u.atproto_did IS NOT NULL)) AS on_bluesky
-    FROM reactions GROUP BY 1, 2, 4`)
+    SELECT uri, kind, count(DISTINCT lower(COALESCE(reply, person)))::int AS count,
+      CASE WHEN person NOT LIKE 'did:%' THEN 'off' WHEN bridged THEN 'bridged' ELSE 'ours' END AS side,
+      -- Accounts of our own are never asked about elsewhere.
+      CASE WHEN person NOT LIKE 'did:%' AND NOT here THEN lower(person) END AS outsider
+    FROM named GROUP BY 1, 2, 4, 5`)
+  // Their reaction to a post that is on both networks through the bridge is on Bluesky as well.
+  const carried = bridgedAmong(rows.flatMap(row => (row.outsider && native.has(String(row.uri)) ? [String(row.outsider)] : [])))
   for (const row of rows) {
-    const entry = known.get(String(row.uri)) ?? { on: {}, off: {} }
-    entry[row.on_bluesky ? 'on' : 'off'][String(row.kind)] = Number(row.people)
+    if (row.outsider && native.has(String(row.uri)) && carried.has(String(row.outsider))) continue
+    const entry = known.get(String(row.uri)) ?? { ours: {}, bridged: {}, off: {} }
+    const counts = entry[row.side as keyof Known]
+    counts[String(row.kind)] = (counts[String(row.kind)] ?? 0) + Number(row.count)
     known.set(String(row.uri), entry)
   }
   return known
 }
 
-const sum = (a: Record<string, number> = {}, b: Record<string, number> = {}): StatedCounts =>
-  Object.fromEntries(KINDS.map(kind => [kind, (a[kind] ?? 0) + (b[kind] ?? 0)]))
+const sum = (a: Counts = {}, b: Counts = {}): StatedCounts => Object.fromEntries(KINDS.map(kind => [kind, (a[kind] ?? 0) + (b[kind] ?? 0)]))
+/** What the sidecar found only on the fediverse still has our own accounts in it, whose reactions went out on both. */
+const lessOurs = (outside: StatedCounts, ours: Counts = {}): StatedCounts =>
+  Object.fromEntries(KINDS.map(kind => [kind, outside[kind] == null ? null : Math.max(0, outside[kind] - (ours[kind] ?? 0))]))
 
 /** What Memory knows of these posts, by the address they are shown under; those it doesn't have are missing. */
-export async function readPostReadings({ own, remote, bluesky }: { own: string[], remote: string[], bluesky: string[] }): Promise<Map<string, PostReadings>> {
+export async function readPostReadings({ own, remote, bluesky }: { own: string[], remote: string[], bluesky: string[] }, bridgedAmong = withBridgedAccount): Promise<Map<string, PostReadings>> {
+  // A post shown under the address of its copy, as to someone who follows only that account, has the counts of its original.
+  const copies = [...remote, ...bluesky]
+  const originals = [...(copies.length ? await originalsOfCopies(copies) : [])]
+  const onFediverse = originals.flatMap(([, original]) => (original.startsWith('https://') ? [original] : []))
+  const onBluesky = originals.flatMap(([, original]) => (original.startsWith('at://') ? [original] : []))
+  const all = (uris: string[], more: string[]) => [...new Set([...uris, ...more])]
   const [ownRows, remoteRows, blueskyRows] = await Promise.all([
-    own.length ? readOwn(own) : [], remote.length ? readRemote(remote) : [], bluesky.length ? readBluesky(bluesky) : [],
+    all(own, onFediverse).length ? readOwn(all(own, onFediverse)) : [],
+    all(remote, onFediverse).length ? readRemote(all(remote, onFediverse)) : [],
+    all(bluesky, onBluesky).length ? readBluesky(all(bluesky, onBluesky)) : [],
   ])
+  // The bridge's own address says what its copy is of. Any other two are one post only when the original's reading says so.
+  const originalOf = new Map(originals.filter(([copy, original]) => (original.startsWith('at://')
+    ? blueskyRows.some(row => row.uri === original && (copy.startsWith(COPIED_POST) || row.pod_uri === copy))
+    : [...ownRows, ...remoteRows].some(row => row.uri === original && row.copy_uri === copy))))
   const bridged = remoteRows.filter(row => row.copy_uri && !row.paired).map(row => String(row.uri))
-  const native = blueskyRows.filter(row => !row.pod_uri).map(row => String(row.uri))
-  const known = await reactionsKnown([...bridged, ...native, ...native.map(uri => COPIED_POST + uri)])
+  const native = blueskyRows.filter(row => !row.pod_uri && !originalOf.has(String(row.uri))).flatMap(row => [String(row.uri), COPIED_POST + String(row.uri)])
+  const known = await reactionsKnown([...bridged, ...native], new Set(native), bridgedAmong)
 
   const readings = new Map<string, PostReadings>()
   for (const row of [...ownRows, ...remoteRows.map((row): Row => ({ paired: false, ...row }))]) {
@@ -159,9 +194,13 @@ export async function readPostReadings({ own, remote, bluesky }: { own: string[]
     const copy = copyOf(row)
     // A row without its copy never takes the place of one with it.
     if (!copy && readings.get(uri)?.bluesky) continue
+    const { ours, bridged: carried } = known.get(uri) ?? {}
     readings.set(uri, {
       fediverse: readingOf(row, uri),
-      ...(copy ? { bluesky: copy, ...(row.paired === false ? { both: known.get(uri)?.on ?? {} } : { outside: outsideOf(row) }) } : {}),
+      ...(copy ? {
+        bluesky: copy,
+        ...(row.paired === false ? { both: sum(ours, carried), outside: lessOurs(outsideOf(row), ours) } : { outside: outsideOf(row) }),
+      } : {}),
     })
   }
   for (const row of blueskyRows) {
@@ -174,5 +213,6 @@ export async function readPostReadings({ own, remote, bluesky }: { own: string[]
       } : { outside: sum(known.get(uri)?.off, known.get(COPIED_POST + uri)?.off) }),
     })
   }
+  for (const [copy, original] of originalOf) readings.set(copy, readings.get(original)!)
   return readings
 }

@@ -147,6 +147,15 @@ export class BlueskyAppViewClient {
     }
   }
 
+  /** Which of these handles (25 at most) belong to an account, in lower case. Throws when the AppView fails. */
+  async getKnownHandles(handles: readonly string[]): Promise<Set<string>> {
+    const asked = [...new Set(handles)].slice(0, 25)
+    if (!asked.length) return new Set()
+    const data = await this.getJson<{ profiles?: Array<{ handle?: unknown } | null> }>(
+      `/app.bsky.actor.getProfiles?${asked.map(handle => `actors=${encodeURIComponent(handle)}`).join('&')}`)
+    return new Set((Array.isArray(data?.profiles) ? data.profiles : []).flatMap(profile => (typeof profile?.handle === 'string' ? [profile.handle.toLowerCase()] : [])))
+  }
+
   /** A post as the network has it now (its CID, and the thread it belongs to); null when it isn't there. */
   async getPost(atUri: string): Promise<{ uri: string, cid: string, replyRootUri: string | null } | null> {
     try {

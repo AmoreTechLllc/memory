@@ -1,11 +1,16 @@
-export const supportedLocales = ['en', 'es'] as const
+import { fr } from './messages/fr'
+import { ja } from './messages/ja'
+import { pt } from './messages/pt'
+
+export const supportedLocales = ['en', 'es', 'fr', 'pt', 'ja'] as const
 
 export type ApiLocale = (typeof supportedLocales)[number]
 export type HeaderBag = Record<string, string | string[] | undefined>
 
 const defaultLocale: ApiLocale = 'en'
 
-const messages: Record<ApiLocale, Record<string, string>> = {
+/** Exported for the test that keeps every language complete. */
+export const messages: Record<ApiLocale, Record<string, string>> = {
   en: {
     'common.mustBeSignedIn': 'You must be signed in to do that',
     'common.forbidden': 'Your account does not have access to that',
@@ -121,6 +126,7 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'activitypods.webhooks.invalidPayload': 'Invalid notification payload',
     'posts.createFailed': 'Error while creating the post',
     'posts.contentOrAttachmentRequired': 'Add text or media before posting',
+    'posts.languageInvalid': 'That language is not known',
     'posts.editNotFound': 'That post was not found',
     'posts.editForbidden': 'You can only edit your own posts',
     'posts.editUnsupported': 'This post can\'t be edited',
@@ -186,6 +192,19 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'starterPacks.busy': 'This starter pack is being changed. Try again in a moment',
     'starterPacks.rateLimited': 'Too many starter pack changes for now. Try again later',
     'starterPacks.tryAgain': 'This starter pack cannot be loaded right now. Try again in a moment',
+    'translation.invalid': 'That could not be translated',
+    'translation.off': 'Your Pod has no translation service',
+    'translation.ownOff': 'Your Pod does not take personal translation keys',
+    'translation.tooLong': 'This is too long to translate',
+    'translation.languageUnsupported': 'The translation service does not know one of these languages',
+    'translation.accountLimit': 'You have reached today’s translation limit',
+    'translation.providerLimit': 'Your Pod has reached its translation limit for today',
+    'translation.busy': 'The translation service is busy. Try again in a moment',
+    'translation.keyRefused': 'The translation service did not accept your key',
+    'translation.keyUsedUp': 'The credit of your translation key is used up',
+    'translation.keyLost': 'Your Pod can no longer read your translation key. Enter it again in Settings',
+    'translation.serverFailed': 'Your LibreTranslate server did not answer, or it needs a key',
+    'translation.failed': 'The translation failed. Try again in a moment',
     'savedFeeds.invalid': 'That is not a feed that can be pinned',
     'savedFeeds.noAtprotoAccount': 'Pinned feeds need the Bluesky side of your account, which is not set up yet',
     'savedFeeds.tryAgain': 'Your pinned feeds cannot be changed right now. Try again in a moment',
@@ -316,6 +335,7 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'activitypods.webhooks.invalidPayload': 'La carga útil de la notificación no es válida',
     'posts.createFailed': 'Se produjo un error al crear la publicación',
     'posts.contentOrAttachmentRequired': 'Agrega texto o contenido multimedia antes de publicar',
+    'posts.languageInvalid': 'Ese idioma no se reconoce',
     'posts.editNotFound': 'No se encontró esa publicación',
     'posts.editForbidden': 'Solo puedes editar tus propias publicaciones',
     'posts.editUnsupported': 'Esta publicación no se puede editar',
@@ -381,6 +401,19 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'starterPacks.busy': 'Este paquete de inicio se está cambiando. Inténtalo en un momento',
     'starterPacks.rateLimited': 'Demasiados cambios en paquetes de inicio por ahora. Inténtalo más tarde',
     'starterPacks.tryAgain': 'Este paquete de inicio no se puede cargar ahora. Inténtalo en un momento',
+    'translation.invalid': 'No se pudo traducir',
+    'translation.off': 'Tu Pod no tiene servicio de traducción',
+    'translation.ownOff': 'Tu Pod no admite claves de traducción personales',
+    'translation.tooLong': 'Es demasiado largo para traducirlo',
+    'translation.languageUnsupported': 'El servicio de traducción no conoce uno de estos idiomas',
+    'translation.accountLimit': 'Has alcanzado el límite de traducción de hoy',
+    'translation.providerLimit': 'Tu Pod ha alcanzado su límite de traducción de hoy',
+    'translation.busy': 'El servicio de traducción está ocupado. Inténtalo en un momento',
+    'translation.keyRefused': 'El servicio de traducción no aceptó tu clave',
+    'translation.keyUsedUp': 'El crédito de tu clave de traducción se ha agotado',
+    'translation.keyLost': 'Tu Pod ya no puede leer tu clave de traducción. Vuelve a introducirla en Ajustes',
+    'translation.serverFailed': 'Tu servidor de LibreTranslate no respondió o necesita una clave',
+    'translation.failed': 'La traducción falló. Inténtalo en un momento',
     'savedFeeds.invalid': 'Ese no es un feed que se pueda fijar',
     'savedFeeds.noAtprotoAccount': 'Los feeds fijados necesitan la parte de Bluesky de tu cuenta, que aún no está lista',
     'savedFeeds.tryAgain': 'Tus feeds fijados no se pueden cambiar ahora. Inténtalo en un momento',
@@ -396,6 +429,9 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'chat.blueskyRefused': 'El chat de Bluesky no lo aceptó',
     'chat.noBlueskyAccount': 'Tu cuenta no tiene identidad de Bluesky aquí, así que el chat de Bluesky no está disponible',
   },
+  fr,
+  pt,
+  ja,
 }
 
 export function resolveLocale(headerValue: string | null | undefined): ApiLocale {

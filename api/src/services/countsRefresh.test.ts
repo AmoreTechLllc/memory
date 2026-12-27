@@ -86,6 +86,8 @@ it('a post on both networks counts Bluesky and other fediverse servers, and an e
   expect(combinedCounts({ fediverse: reading({ like: 5 }), outside: { like: 2 }, bluesky: reading({}) })).toMatchObject({ like: 5 })
   // A copy by Bridgy Fed: both counts, less those known to be on both, and never less than one of them.
   expect(combinedCounts({ fediverse: reading({ like: 60, repost: 3 }), bluesky: reading({ like: 40, repost: 2 }), both: { like: 5, repost: 9 } })).toMatchObject({ like: 95, repost: 3 })
+  // What the sidecar found goes before that, kind by kind.
+  expect(combinedCounts({ fediverse: reading({ like: 60, repost: 3 }), bluesky: reading({ like: 40, repost: 2 }), outside: { like: 25, repost: null }, both: { like: 5, repost: 1 } })).toMatchObject({ like: 65, repost: 4 })
 })
 
 describe('shown counts', () => {
