@@ -367,6 +367,7 @@ interface NormalizedQuotedPost {
     poster?: string
     filename?: string
     duration?: number
+    presentation?: 'gif'
   }>
   linkPreview?: {
     url?: string
@@ -396,11 +397,26 @@ interface NormalizedQuotedPost {
 }
 
 /**
+ * A quoted post with a warning, or one the reader's settings cover: only the warning is shown here, never what it
+ * covers. The post itself, opened from the card's author, has the full view.
+ */
+function withQuotedWarning(post: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!post) return null
+  const safety = post.contentSafety as { sensitive?: boolean; contentWarning?: string | null } | null | undefined
+  const action = (post.moderation as { action?: string } | null | undefined)?.action ?? 'none'
+  if (!safety?.sensitive && !safety?.contentWarning && action === 'none') return { ...post, content: stripMarkup(post.content as string) ?? '' }
+  return { ...post, content: safety?.contentWarning || t('feed.quote.covered'), text: null, media: [], linkPreview: undefined, link_preview: undefined, preview: undefined }
+}
+
+/**
  * Resolve quoted post from item with comprehensive field extraction
  * Security: Validates all fields, handles missing data gracefully
  */
 function resolveQuotedPost(item: UnifiedFeedItem): NormalizedQuotedPost | null {
+  // Feeds name it `quoted: { uri, post }`, where post is null when it can't be shown.
+  const quoted = (item as unknown as { quoted?: { post?: Record<string, unknown> | null } | null }).quoted?.post ?? null
   const raw =
+    withQuotedWarning(quoted) ??
     (item as unknown as Record<string, unknown>).quotedPost ??
     (item as unknown as Record<string, unknown>).quoted_post ??
     (item as unknown as Record<string, unknown>).quotePost ??
@@ -462,7 +478,8 @@ function normalizeQuotedMedia(quoted: NormalizedQuotedPost): CarouselMediaItem[]
       attribution: item.attribution,
       poster: item.poster,
       filename: item.filename,
-      duration: item.duration
+      duration: item.duration,
+      presentation: item.presentation
     })
   }
   return normalized

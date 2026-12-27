@@ -19,8 +19,9 @@
  */
 
 import { apObjectHasMedia, contentSafetyFromApObject } from './contentSafety'
-import { queueReference, resolveBatch } from './apObjectResolution'
-import { attachmentsOf } from './remotePostMedia'
+import { authorOf, queueReference, resolveBatch } from './apObjectResolution'
+import { attachmentsOf, isMediaPost, pageOf } from './remotePostMedia'
+import { noteSource } from '../utils/noteSource'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { noteNewPost } from './newPostsStream'
 import { db } from '../db/client'
@@ -255,6 +256,14 @@ export function extractQuotedPostUri(noteObject: Record<string, unknown>): strin
     }
   }
   return null
+}
+
+const MAX_DESCRIPTION = 500
+
+/** The start of a video's or track's description: whole words of the plain text. */
+function mediaDescription(raw: string): string {
+  const plain = (/<[a-z][^>]*>/i.test(raw) ? noteSource(raw.slice(0, MAX_CONTENT_LENGTH)).content : raw).trim()
+  return plain.length <= MAX_DESCRIPTION ? plain : `${plain.slice(0, MAX_DESCRIPTION).replace(/\s+\S*$/, '')}…`
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {
@@ -504,7 +513,7 @@ async function ingestSingleActivity(
     return true
   }
   const noteObject = asObject(object)
-  if (!noteObject || typeof noteObject['type'] !== 'string' || !['Note', 'Article', 'Page'].includes(noteObject['type'])) return false
+  if (!noteObject || typeof noteObject['type'] !== 'string' || !['Note', 'Article', 'Page', 'Video', 'Audio'].includes(noteObject['type'])) return false
 
   const objectId = extractString(noteObject, 'id')
   if (!isHttpsUrl(objectId)) return false
@@ -514,13 +523,8 @@ async function ingestSingleActivity(
   if (!editing && !visible && (activity['type'] === 'Announce' || !isPublicActivity(activity)
       || 'to' in noteObject || 'cc' in noteObject)) return false
 
-  const attributedTo = noteObject['attributedTo']
-  let authorWebId: string | null = null
-  if (typeof attributedTo === 'string') {
-    authorWebId = isHttpsUrl(attributedTo) ? attributedTo : null
-  } else if (Array.isArray(attributedTo) && typeof attributedTo[0] === 'string') {
-    authorWebId = isHttpsUrl(attributedTo[0]) ? (attributedTo[0] as string) : null
-  }
+  const attributed = authorOf(noteObject)
+  const authorWebId = isHttpsUrl(attributed) ? attributed : null
   if (!authorWebId) return false
   const publishedAt = parsePublished(noteObject['published'])
   const revisedAt = objectRevision(noteObject)
@@ -535,17 +539,19 @@ async function ingestSingleActivity(
     extractString(noteObject, 'content') ??
     extractString(noteObject, 'contentMap') ??
     ''
-  const content = rawContent.slice(0, MAX_CONTENT_LENGTH)
+  // A video's description runs to pages, and is read on the video's own page.
+  const isMedia = isMediaPost(noteObject)
+  const content = isMedia ? mediaDescription(rawContent) : rawContent.slice(0, MAX_CONTENT_LENGTH)
   const attachments = attachmentsOf(noteObject)
   // A picture on its own is a post too.
-  if (content.trim().length === 0 && attachments.length === 0) return false
+  if (content.trim().length === 0 && attachments.length === 0 && !isMedia) return false
 
   const noteType = (noteObject['type'] as string).toLowerCase()
-  const postType = noteType === 'article' || noteType === 'page' ? 'article' : 'note'
+  const postType = noteType === 'note' ? 'note' : 'article'
 
   const title = postType === 'article' ? extractString(noteObject, 'name') : null
   const summary = extractString(noteObject, 'summary')
-  const canonicalUrl = extractString(noteObject, 'url') ?? null
+  const canonicalUrl = extractString(noteObject, 'url') ?? pageOf(noteObject)
   const hashtags = extractTags(noteObject)
   const replyParentUri = extractInReplyTo(noteObject)
   const quotedPostUri = extractQuotedPostUri(noteObject)

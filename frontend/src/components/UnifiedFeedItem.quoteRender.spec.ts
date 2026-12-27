@@ -167,4 +167,26 @@ describe('UnifiedFeedItem quote rendering', () => {
     expect(wrapper.find('[data-testid="quote-card"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="quote-media-count"]').text()).toBe('2')
   })
+
+  it('renders the quoted post a feed sends, and only the warning of one that has one', () => {
+    const post = { id: 2, authorName: 'Quoted Author', authorProviderEndpoint: 'https://pods.example', content: 'Quoted text body', createdAt: '2026-04-10T09:00:00.000Z', source: 'activitypods', media: [{ type: 'image', url: 'https://cdn.example.org/media/1.jpg' }] }
+    const shown = (quoted: unknown) => mountWithItem({ ...buildBaseItem(), quoted } as unknown as UnifiedFeedItemModel)
+    const uri = 'https://pods.example/notes/2'
+
+    const plain = shown({ uri, post: { ...post, contentSafety: { sensitive: false, contentWarning: null }, moderation: { action: 'none', reasons: [] } } })
+    expect(plain.get('[data-testid="quote-content"]').text()).toContain('Quoted text body')
+    expect(plain.get('[data-testid="quote-media-count"]').text()).toBe('1')
+
+    const warned = shown({ uri, post: { ...post, contentSafety: { sensitive: true, contentWarning: 'Spiders' } } })
+    expect(warned.get('[data-testid="quote-content"]').text()).toBe('Spiders')
+    expect(warned.get('[data-testid="quote-media-count"]').text()).toBe('0')
+
+    for (const covered of [{ contentSafety: { sensitive: true, contentWarning: null } }, { moderation: { action: 'blur', reasons: [] } }]) {
+      const card = shown({ uri, post: { ...post, ...covered } })
+      expect(card.get('[data-testid="quote-content"]').text()).not.toContain('Quoted text body')
+      expect(card.get('[data-testid="quote-media-count"]').text()).toBe('0')
+    }
+
+    expect(shown({ uri, post: null }).find('[data-testid="quote-card"]').exists()).toBe(false)
+  })
 })
