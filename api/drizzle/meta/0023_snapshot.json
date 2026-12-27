@@ -1,5 +1,5 @@
 {
-  "id": "a456d088-8c30-451b-9ce2-26edc19e89ae",
+  "id": "c457a1c3-57ac-449a-a956-90558e5686bb",
   "prevId": "46b4389f-4856-44ef-9df5-572bb52f826b",
   "version": "7",
   "dialect": "postgresql",
@@ -1057,6 +1057,12 @@
           "notNull": true,
           "default": false
         },
+        "language": {
+          "name": "language",
+          "type": "varchar(35)",
+          "primaryKey": false,
+          "notNull": false
+        },
         "client_post_key": {
           "name": "client_post_key",
           "type": "varchar(128)",
@@ -1765,6 +1771,12 @@
           "notNull": true,
           "default": false
         },
+        "language": {
+          "name": "language",
+          "type": "varchar(35)",
+          "primaryKey": false,
+          "notNull": false
+        },
         "has_media": {
           "name": "has_media",
           "type": "boolean",
@@ -2357,6 +2369,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "language": {
+          "name": "language",
+          "type": "varchar(35)",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -2746,225 +2764,6 @@
           "isUnique": false,
           "concurrently": false,
           "method": "hash",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.entities": {
-      "name": "entities",
-      "schema": "",
-      "columns": {
-        "item": {
-          "name": "item",
-          "type": "varchar(16)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "kind": {
-          "name": "kind",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "country": {
-          "name": "country",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "names": {
-          "name": "names",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "descriptions": {
-          "name": "descriptions",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "articles": {
-          "name": "articles",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "intros": {
-          "name": "intros",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'::jsonb"
-        },
-        "intros_read_at": {
-          "name": "intros_read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "picture": {
-          "name": "picture",
-          "type": "varchar(512)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "site": {
-          "name": "site",
-          "type": "varchar(2048)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "bluesky": {
-          "name": "bluesky",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "mastodon": {
-          "name": "mastodon",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "read_at": {
-          "name": "read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.entity_names": {
-      "name": "entity_names",
-      "schema": "",
-      "columns": {
-        "name": {
-          "name": "name",
-          "type": "varchar(128)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "items": {
-          "name": "items",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "read_at": {
-          "name": "read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.entity_pages": {
-      "name": "entity_pages",
-      "schema": "",
-      "columns": {
-        "key": {
-          "name": "key",
-          "type": "varchar(64)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "url": {
-          "name": "url",
-          "type": "varchar(4096)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "title": {
-          "name": "title",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "description": {
-          "name": "description",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "image": {
-          "name": "image",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "people": {
-          "name": "people",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "items": {
-          "name": "items",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "seen_at": {
-          "name": "seen_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "entity_pages_items_idx": {
-          "name": "entity_pages_items_idx",
-          "columns": [
-            {
-              "expression": "items",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "gin",
-          "with": {}
-        },
-        "entity_pages_seen_at_idx": {
-          "name": "entity_pages_seen_at_idx",
-          "columns": [
-            {
-              "expression": "seen_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
           "with": {}
         }
       },

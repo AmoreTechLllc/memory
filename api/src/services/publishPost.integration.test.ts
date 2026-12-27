@@ -1,3 +1,4 @@
+import { attachContentSafety } from '../routes/atBridge'
 import { afterAll, beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { eq, inArray, like } from 'drizzle-orm'
@@ -101,6 +102,19 @@ integration('a post is published and kept as HTML, with its warning and hashtags
   assert.equal(note.summary, 'Pets')
   assert.equal(note.sensitive, true)
   assert.deepEqual(note.to, [`${user.webId}/followers`, PUBLIC])
+})
+
+integration('a post goes out under its language, and the feeds say it', async () => {
+  const published = await publish({ content: 'Olá', language: 'pt-br' })
+  assert.ok(published.network === 'activitypods')
+  const { object } = outbox.at(-1)
+  assert.deepEqual(object.contentMap, { 'pt-BR': object.content })
+  const row = { id: published.post.id, source: 'activitypods', authorId: user.userId, objectUri: published.post.objectUri, atUri: null }
+  assert.equal((await attachContentSafety([row as any]))[0].language, 'pt-BR')
+
+  await publish({ content: 'Hm' })
+  assert.equal('contentMap' in outbox.at(-1).object, false)
+  assert.equal(await refusal(publish({ content: 'Hm', language: 'not a language' })), '400 posts.languageInvalid')
 })
 
 integration('a reply reaches the author it answers and hangs under the post', async () => {

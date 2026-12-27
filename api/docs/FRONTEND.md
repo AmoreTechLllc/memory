@@ -122,6 +122,7 @@ One feed mixes posts from both networks. Each item says where it came from, and 
 | `viewerHasLiked`, `viewerHasReposted` | Whether the signed-in user already did; use them for the button state |
 | `replyParentUri`, `replyRootUri` | Set when the post is a reply |
 | `hasMedia`, `media` | Whether the post has media, and what to show: `[{ type, url, poster?, alt?, width?, height?, blurhash? }]`, with `type` `image`, `gif`, `video` or `audio`. Bluesky videos (and GIFs kept as videos) are HLS playlists (`.m3u8`). Fediverse posts set `hasMedia` only: their attachments are not stored |
+| `language` | The language the author declared, as a BCP 47 tag such as `en` or `pt-BR`; null when they declared none (it is never guessed). Use it as the `lang` of the text |
 | `contentSafety` | What the author said: `sensitive`, `contentWarning`, `selfLabels` (either network) |
 | `labels`, `authorLabels` | Labels from the viewer's labelers on the post and on its author: `{ src, val, labelerName?, name? }` |
 | `moderation` | What to do with the post: `action` `none` / `inform` (badge) / `blur-media` / `cover` (behind a warning) / `hide` (a post opened directly is covered instead), with `reasons` (`kind`, `label`, `labeler`, `severity`, `title`...), `adultLocked` / `noOverride` (the cover can't be opened; adult content is turned on on the Pod's website), `blurMedia` (media stays blurred under an opened cover) and `labelsUnavailable` (some labelers couldn't be read: show a quiet note) |
@@ -134,6 +135,7 @@ One feed mixes posts from both networks. Each item says where it came from, and 
 - **On a Bluesky post**, the action becomes a real Bluesky record in the user's account, once their Bluesky identity exists (`user.atprotoDid` is set). Before that, likes and reposts are kept in the app only, and replies are refused with a message.
 - **Bluesky replies** are limited to 300 characters; longer replies get a 400 with a message.
 - **Undoing** uses `POST /v1/at/likes/remove` and `POST /v1/at/reposts/remove` with the same body.
+- **Language:** `POST /v1/posts`, `POST /v1/posts/edit` and `PATCH /v1/posts/{id}` take `language`, a BCP 47 tag. It goes out as `contentMap` on the fediverse and `langs` on Bluesky. The account's own language is `GET` and `PUT /v1/profile/language`; the Pod keeps it and uses it for its pages and mails. Error messages follow `Accept-Language` (English, Spanish and French).
 - **Content warnings and sensitive media:** `POST /v1/posts` and `PATCH /v1/posts/{id}` take `summary` (a note's content warning) and `sensitive`; both networks see them (ActivityPub `summary` and `sensitive`, Bluesky a `CW:` line and a self-label on media). A note with a content warning is always sensitive; the post's `sensitive` in answers is the flag as published. Removing a warning in an edit keeps the post sensitive unless the edit sends `sensitive: false`.
 - **Retrying is safe:** a like sent twice is applied once, and `POST /v1/posts` takes an `idempotencyKey` (send a new one per post, and the same one on retries).
 

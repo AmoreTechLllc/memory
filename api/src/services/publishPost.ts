@@ -22,6 +22,7 @@ import type { TextFormat } from '../utils/noteHtml'
 import ActivityPod from './ActivityPod'
 import { AtMediaError, atMediaEmbed, isAtMedia } from './atPostMedia'
 import { atPostRecord, AtPostTooLongError, atTextIsTooLong } from './atPostRecord'
+import { languageTag } from '../utils/postLanguage'
 import { hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { createAtRecord, deleteAtRecord, newTid, parseAtRecordUri, postRef } from './atprotoRecords'
 import {
@@ -56,6 +57,8 @@ export interface PublishInput {
   replyTo?: string | null
   /** The post being quoted, the same way. */
   quoteOf?: string | null
+  /** The language it is written in. */
+  language?: string | null
   idempotencyKey?: string | null
 }
 
@@ -135,9 +138,11 @@ export async function publishPost(user: User, input: PublishInput): Promise<Publ
   if (replyTo && quoteOf) throw new PublishError(400, 'posts.replyOrQuote')
   const hasMedia = Boolean(input.attachments?.length || input.attachmentIds?.length)
   if (content.trim().length === 0 && !hasMedia) throw new PublishError(400, 'posts.contentOrAttachmentRequired')
+  const language = input.language ? languageTag(input.language) : null
+  if (input.language && !language) throw new PublishError(400, 'posts.languageInvalid')
   return isAt(replyTo) || isAt(quoteOf)
-    ? publishAtPost(user, { ...input, content }, hasMedia)
-    : publishNote(user, { ...input, content })
+    ? publishAtPost(user, { ...input, content, language }, hasMedia)
+    : publishNote(user, { ...input, content, language })
 }
 
 /** The post as an app.bsky.feed.post in the account's repository, kept here so threads show it at once. */
@@ -163,7 +168,7 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
   let record: Record<string, unknown>
   try {
     record = atPostRecord({
-      text: content, createdAt, mentions, contentWarning, media,
+      text: content, createdAt, mentions, contentWarning, media, language: input.language,
       sensitive: publishedSensitive({ summary: input.summary, sensitive: input.sensitive }),
       reply: input.replyTo ? { root, parent: target } : null,
       quote: input.quoteOf ? target : null,
@@ -189,6 +194,7 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
     authorDid: did, rkey: place.rkey, atUri: created.uri, cid: created.cid, content: text, hashtags, isPublic: true,
     facets: record.facets ?? null, embeds: record.embed ?? null, contentWarning, selfLabels: selfLabelsFromAtRecord(record),
     sensitive: hasSensitiveSelfLabel(selfLabelsFromAtRecord(record)), replyParentUri, replyRootUri, createdAt, sourceRelay: 'memory:ui',
+    language: input.language,
   }).onConflictDoNothing({ target: atPosts.atUri })
   noteNewPost({
     network: 'atproto', authors: [did, user.getWebId()], hashtags, createdAt,
@@ -243,7 +249,7 @@ async function withCaptionFiles(user: User, rows: MediaAttachmentRow[]): Promise
 
 /** The post as a Note (or Article) in the account's outbox, kept here for the feeds. */
 async function publishNote(user: User, input: PublishInput): Promise<Published> {
-  const { content, audience, postType = 'note', name = null, summary = null, attachments, formats } = input
+  const { content, audience, postType = 'note', name = null, summary = null, attachments, formats, language = null } = input
   const isPublic = audience === 'public'
   const hashtags = mergeHashtags(content, input.hashtags)
   const attachmentIds = normalizeMediaAttachmentIds(input.attachmentIds ?? [])
@@ -257,6 +263,7 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
         ...(audience === 'mentioned' ? { audience } : {}),
         ...(formats?.length ? { formats } : {}),
         ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+        ...(input.language ? { language: input.language } : {}),
         ...(input.quoteOf ? { quoteOf: input.quoteOf } : {}),
       })
     : null
@@ -278,7 +285,7 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
   if (audience === 'mentioned' && mentions.length === 0 && !reply?.author) throw new PublishError(422, 'posts.mentionRequired')
 
   const note = buildOutboxPost({
-    user, content, hashtags, isPublic, audience, postType, name, summary, sensitive, mentions, formats, reply, quote,
+    user, content, hashtags, isPublic, audience, postType, name, summary, sensitive, mentions, formats, reply, quote, language,
     attachments: [...media.map(toActivityPubMediaAttachment), ...(attachments ?? [])],
   })
   let objectUri: string | null = null
@@ -295,7 +302,7 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
       isPublic: isPublic && !reply?.needsApproval,
       objectUri,
       canonicalUrl: postType === 'article' ? deriveArticleCanonicalUrl(objectUri) : null,
-      postType, name, summary, sensitive,
+      postType, name, summary, sensitive, language,
       replyParentUri: reply?.uri ?? null,
       replyRootUri: reply?.rootUri ?? null,
       quotedPostUri: quote,
