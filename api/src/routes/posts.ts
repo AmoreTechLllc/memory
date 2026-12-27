@@ -72,8 +72,8 @@ const postsRoutes = new Elysia({ name: 'posts' })
           mediaType: t.String({ minLength: 3, maxLength: 120, pattern: SUPPORTED_ATTACHMENT_MEDIA_TYPES.source }),
           url: t.String({ minLength: 1, maxLength: 2048 }),
           name: t.Optional(t.String({ minLength: 1, maxLength: MAX_ALT_TEXT_LENGTH }))
-        }), { maxItems: 8 })),
-        attachmentIds: t.Optional(t.Array(t.String({ minLength: 36, maxLength: 36 }), { maxItems: 8 })),
+        }), { maxItems: 10 })),
+        attachmentIds: t.Optional(t.Array(t.String({ minLength: 36, maxLength: 36 }), { maxItems: 10 })),
         idempotencyKey: t.Optional(t.String({ minLength: 1, maxLength: 128 }))
       }),
       detail: { description: 'Publishes a post, a reply (replyTo) or a quote (quoteOf) as you, on the fediverse and on Bluesky' },

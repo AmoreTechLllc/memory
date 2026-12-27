@@ -10,6 +10,7 @@ import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { readPublicPost } from './apObjectResolution'
 import { apObjectHasMedia, contentSafetyFromApObject, normalizeContentWarning, type ContentSafety } from './contentSafety'
 import type { FeedMediaItem } from './MediaReadback'
+import { klipyFile } from './klipy'
 import { signedFetch } from './signedFetch'
 
 /** One file as the post's own server names it. */
@@ -218,6 +219,7 @@ async function askForLinks(asked: Asked[], fetchImpl: typeof fetch, signal: Abor
 /** The links for these files, by `keyOf`; those without one are missing. Never throws. */
 export async function linksFor(asked: Asked[], fetchImpl: typeof fetch = fetch): Promise<Map<string, FileLink>> {
   const unknown = [...new Map(asked.map(entry => [keyOf(entry), entry])).values()].filter(entry => {
+    if (klipyFile(entry.url)) return false
     const known = links.get(keyOf(entry))
     return !known || (known.askAgainAt !== undefined && known.askAgainAt <= Date.now())
   })
@@ -233,7 +235,7 @@ export async function linksFor(asked: Asked[], fetchImpl: typeof fetch = fetch):
     }
   }
   return new Map(asked.flatMap(entry => {
-    const link = links.get(keyOf(entry))
+    const link: FileLink | undefined = klipyFile(entry.url) ? { link: entry.url } : links.get(keyOf(entry))
     return link ? [[keyOf(entry), link] as const] : []
   }))
 }

@@ -27,6 +27,10 @@ export interface AtPostInput {
   contentWarning?: string | null
   reply?: { root: StrongRef, parent: StrongRef } | null
   quote?: StrongRef | null
+  /** The embed for its pictures or video (see atPostMedia.ts). */
+  media?: Record<string, unknown> | null
+  /** Marks its pictures or video sensitive. */
+  sensitive?: boolean
 }
 interface StrongRef { uri: string, cid: string }
 
@@ -55,18 +59,28 @@ function warningLine(warning: string | null | undefined): string {
   return line ? `CW: ${line}\n\n` : ''
 }
 
-export function atPostRecord({ text: typed, createdAt, mentions, contentWarning, reply, quote }: AtPostInput): Record<string, unknown> {
+/** Whether the words, with their warning, are more than a Bluesky post holds. */
+export function atTextIsTooLong(typed: string, contentWarning?: string | null): boolean {
+  const text = `${warningLine(contentWarning)}${typed}`
+  return graphemeCount(text) > AT_POST_MAX_GRAPHEMES || bytes(text) > AT_POST_MAX_BYTES
+}
+
+export function atPostRecord({ text: typed, createdAt, mentions, contentWarning, reply, quote, media, sensitive }: AtPostInput): Record<string, unknown> {
   const text = `${warningLine(contentWarning)}${typed}`
   const over = graphemeCount(text) - AT_POST_MAX_GRAPHEMES
   if (over > 0 || bytes(text) > AT_POST_MAX_BYTES) throw new AtPostTooLongError(Math.max(over, 1))
   const facets = atFacets(text, mentions)
+  const quoted = quote ? { $type: 'app.bsky.embed.record', record: strongRef(quote) } : null
+  const embed = quoted && media ? { $type: 'app.bsky.embed.recordWithMedia', record: quoted, media } : media ?? quoted
   return {
     $type: 'app.bsky.feed.post',
     text,
     ...(facets.length > 0 ? { facets } : {}),
     ...(contentWarning ? { activitypodsContentWarning: contentWarning } : {}),
     ...(reply ? { reply: { root: strongRef(reply.root), parent: strongRef(reply.parent) } } : {}),
-    ...(quote ? { embed: { $type: 'app.bsky.embed.record', record: strongRef(quote) } } : {}),
+    ...(embed ? { embed } : {}),
+    // As the sidecar marks a sensitive post with media: the label covers the pictures, not the words.
+    ...(media && sensitive ? { labels: { $type: 'com.atproto.label.defs#selfLabels', values: [{ val: 'graphic-media' }] } } : {}),
     createdAt: createdAt.toISOString(),
   }
 }

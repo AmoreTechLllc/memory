@@ -6,7 +6,7 @@ import { attachmentTypeOf } from '../utils/mediaTypes'
 import type { MediaAttachmentInput } from '../types'
 import { MAX_ALT_TEXT_LENGTH } from './altText'
 
-export const MAX_MEDIA_ATTACHMENTS = 8
+export const MAX_MEDIA_ATTACHMENTS = 10
 /** Other names for the types that sniffMediaType gives. */
 const MEDIA_TYPE_ALIASES: Record<string, string> = {
   'image/heif': 'image/heic',
@@ -490,6 +490,7 @@ export function toActivityPubMediaAttachment(row: MediaAttachmentRow): MediaAtta
     mediaType: row.sourceMediaType,
     url,
     ...(row.altText ? { name: row.altText } : {}),
+    ...(row.width && row.height ? { width: row.width, height: row.height } : {}),
   }
 }
 

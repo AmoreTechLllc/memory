@@ -1,12 +1,14 @@
 /**
  * The descriptions (alt text) of a post's pictures, videos and audio, as they can be read and changed after posting.
- * A file is named by its address in the fediverse post, or by its blob in the Bluesky record.
+ * A file is named by its address in the fediverse post, or by its blob in the Bluesky record; a GIF that the record
+ * links to, by the link.
  */
 import { and, eq, or } from 'drizzle-orm'
 import type { db } from '../db/client'
 import { mediaAttachments } from '../db/schema'
 import { MAX_ALT_TEXT_LENGTH } from './altText'
-import { atprotoFeedMedia } from './AtprotoMedia'
+import { atprotoFeedMedia, atprotoGif, gifWords } from './AtprotoMedia'
+import { isKlipyGif } from './klipy'
 import { toFeedMediaItem, type FeedMediaItem } from './MediaReadback'
 import { attachmentsOf, keyOf, linksFor } from './remotePostMedia'
 
@@ -43,7 +45,7 @@ const cidOf = (blob: unknown): string | null => {
 }
 
 /** Runs `change` on each described file of a Bluesky embed, beside a quote too. */
-function mapEmbed(embed: unknown, change: (entry: Raw, cid: string) => Raw): unknown {
+function mapEmbed(embed: unknown, change: (entry: Raw, id: string) => Raw): unknown {
   if (!isObject(embed)) return embed
   const each = (entries: unknown) => Array.isArray(entries)
     ? entries.map(entry => { const cid = isObject(entry) ? cidOf(entry.image) : null; return cid ? change(entry as Raw, cid) : entry })
@@ -52,6 +54,14 @@ function mapEmbed(embed: unknown, change: (entry: Raw, cid: string) => Raw): unk
     case 'app.bsky.embed.images': return { ...embed, images: each(embed.images) }
     case 'app.bsky.embed.gallery': return { ...embed, items: each(embed.items) }
     case 'app.bsky.embed.video': { const cid = cidOf(embed.video); return cid ? change(embed, cid) : embed }
+    // A GIF's description is in the words of its link card.
+    case 'app.bsky.embed.external': {
+      const gif = atprotoGif(embed)
+      if (!gif) return embed
+      const entry = { alt: gif.alt ?? '' }
+      const next = change(entry, gif.url)
+      return next === entry ? embed : { ...embed, external: { ...embed.external as Raw, ...gifWords(typeof next.alt === 'string' ? next.alt : '') } }
+    }
     case 'app.bsky.embed.recordWithMedia': return { ...embed, media: mapEmbed(embed.media, change) }
     default: return embed
   }
@@ -61,8 +71,8 @@ function mapEmbed(embed: unknown, change: (entry: Raw, cid: string) => Raw): unk
 export function withRecordAlts<T extends Raw>(record: T, edits: AltEdits): T {
   const wanted = editsById(edits)
   let changed = false
-  const embed = mapEmbed(record.embed, (entry, cid) => {
-    const alt = wanted.get(cid)
+  const embed = mapEmbed(record.embed, (entry, id) => {
+    const alt = wanted.get(id)
     if (alt === undefined || alt === (typeof entry.alt === 'string' ? entry.alt : '')) return entry
     changed = true
     // A picture's record always has an alt, empty or not; a video's may leave it out.
@@ -74,12 +84,14 @@ export function withRecordAlts<T extends Raw>(record: T, edits: AltEdits): T {
 }
 
 export function recordMedia(did: string, record: Raw): PostMediaSource[] {
-  const files: Array<{ cid: string, alt: string }> = []
-  mapEmbed(record.embed, (entry, cid) => { files.push({ cid, alt: typeof entry.alt === 'string' ? entry.alt : '' }); return entry })
+  const files: Array<{ id: string, alt: string }> = []
+  mapEmbed(record.embed, (entry, id) => { files.push({ id, alt: typeof entry.alt === 'string' ? entry.alt : '' }); return entry })
+  const gif = atprotoGif(record.embed)
   const shown = atprotoFeedMedia(did, record.embed)
-  return files.flatMap(({ cid, alt }) => {
-    const media = shown.find(item => item.url.includes(`/${cid}`))
-    return media ? [{ id: cid, type: media.type, alt, media }] : []
+  return files.flatMap(({ id, alt }): PostMediaSource[] => {
+    if (gif?.url === id) return [{ id, type: gif.type, alt, media: isKlipyGif(id) ? gif : null }]
+    const media = shown.find(item => item.url.includes(`/${id}`))
+    return media ? [{ id, type: media.type, alt, media }] : []
   })
 }
 
