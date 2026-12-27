@@ -157,6 +157,12 @@ export const atPosts = table('at_posts', {
   contentWarning: text('content_warning'),
   sensitive: boolean('sensitive').notNull().default(false),
 
+  /** Likes, reposts, replies and quotes the whole network has for a Bluesky post, as its AppView last said. NULL until read. */
+  originLikeCount: integer('origin_like_count'),
+  originRepostCount: integer('origin_repost_count'),
+  originReplyCount: integer('origin_reply_count'),
+  originQuoteCount: integer('origin_quote_count'),
+  originCountsAt: timestamp('origin_counts_at', { withTimezone: true }),
   /** The language its author declared, as a BCP 47 tag. NULL when none was. */
   language: varchar('language', { length: 35 }),
 }, t => [
@@ -222,6 +228,10 @@ export const atRecords = table('at_records', {
 }, t => [
   // The likes and reposts of a post.
   index('at_records_subject_uri_idx').using('hash', sql`(record #>> '{subject,uri}')`),
+  // Who reposted a post, from Memory or on the fediverse.
+  index('at_records_shared_uri_idx').using('hash', sql`(record #>> '{object,canonicalObjectId}')`).where(sql`collection = 'canonical.share'`),
+  // The copy Bridgy Fed made of a fediverse post.
+  index('at_records_bridgy_original_idx').using('hash', sql`(record->>'bridgyOriginalUrl')`).where(sql`record->>'bridgyOriginalUrl' IS NOT NULL`),
   // The newest records of a kind, such as reposts.
   index('at_records_collection_created_at_idx').on(t.collection, t.createdAt),
   // One account's records, such as whom it follows.
@@ -324,6 +334,10 @@ export const apRemotePosts = table('ap_remote_posts', {
   originRepostCount: integer('origin_repost_count'),
   originReplyCount: integer('origin_reply_count'),
   originCountsAt: timestamp('origin_counts_at', { withTimezone: true }),
+  /** For a post made on a Pod here in another app: how many of those are by accounts of other servers (see posts). */
+  originOutsideLikeCount: integer('origin_outside_like_count'),
+  originOutsideRepostCount: integer('origin_outside_repost_count'),
+  originOutsideReplyCount: integer('origin_outside_reply_count'),
 
   /**
    * Whether the post itself allows being found by its text, if its author's account does: false when its own
