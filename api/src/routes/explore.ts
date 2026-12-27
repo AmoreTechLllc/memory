@@ -5,7 +5,7 @@ import { onboardingPreferences } from '../db/schema'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { tagsForInterests } from '../interests'
-import { CATEGORIES, MAX_LINKS, MAX_POPULAR, MAX_TRENDS, mayOpenLink, maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, trending, trendingLinks, type Viewer } from '../services/Explore'
+import { CATEGORIES, MAX_LINKS, MAX_POPULAR, MAX_TRENDS, mayOpenLink, maySearch, otherCoverage, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, trending, trendingLinks, type Viewer } from '../services/Explore'
 import { noteCredits } from '../services/authorArticles'
 import { conversationOrder, postsAbout, someMissing } from '../services/linkConversation'
 import { fetchLinkPreview } from '../services/LinkPreviewService'
@@ -131,7 +131,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
   .get('/explore/links', async ({ query, headers, set }: any) => {
     try {
       const links = await trendingLinks(query.limit ?? 10, query.category, readerLanguages(headers['accept-language']))
-      for (const { url } of links) void noteCredits(url)
+      for (const { url, coverage } of links) for (const page of [url, ...coverage.map(other => other.url)]) void noteCredits(page)
       return { data: links }
     } catch (error) {
       return unavailable(set, headers, error, 'trending links')
@@ -141,7 +141,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
     query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_LINKS })), category: categoryQuery }),
     detail: {
       description: 'Web pages many people on the fediverse and ATProto shared in the last day, best first, those in the languages of Accept-Language '
-        + 'before others: { data: [{ url, title, description, image, people, networks, category }] }. people is the largest count of one fediverse server plus the count on ATProto. '
+        + 'before others: { data: [{ url, title, description, image, people, networks, category, coverage }] }. Pages of several sites about one event come as one entry, the others in its coverage: [{ url, title, description, image, people }]. people is the largest count of one fediverse server plus the count on ATProto. '
         + 'GET /link-preview says who made a page. Errors: 503 TRY_AGAIN.',
     },
   })
@@ -157,12 +157,13 @@ const explorePlugin = new Elysia({ name: 'explore' })
     }
     try {
       const uris = await postsAbout(query.url)
-      const [items, waiting, viewer, page, found] = await Promise.all([
+      const [items, waiting, viewer, page, found, coverage] = await Promise.all([
         feedPostsByUri(uris, user),
         someMissing(uris),
         viewerOf(user).catch(() => null),
         uris.length ? fetchLinkPreview(query.url).catch(() => null) : null,
         pageSite(query.url),
+        otherCoverage(query.url),
       ])
       // Without the reader's blocks, a site they may have blocked isn't shown.
       const site = found && viewer && ![found.account.uri, found.did].some(id => id && viewer.hidden.has(id.toLowerCase())) ? found : null
@@ -171,7 +172,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
         site ? pageAuthorsFor([site.account], user, RELATIONSHIPS) : [],
       ])
       if (items.length) void noteCredits(query.url)
-      return { data: { posts: conversationOrder(items, viewer?.followed ?? new Set(), page?.title ?? null, people), waiting, site: site && account ? { account, packs: site.packs } : null } }
+      return { data: { posts: conversationOrder(items, viewer?.followed ?? new Set(), page?.title ?? null, people), waiting, site: site && account ? { account, packs: site.packs } : null, coverage } }
     } catch (error) {
       return unavailable(set, headers, error, 'link conversation')
     }
@@ -179,10 +180,10 @@ const explorePlugin = new Elysia({ name: 'explore' })
     ...signedIn,
     query: t.Object({ url: t.String({ minLength: 8, maxLength: 4096 }) }),
     detail: {
-      description: 'Public posts on the fediverse and ATProto that link to a page, trending or not: { data: { posts: [{ item, followed, fromSite }], waiting, site } }. '
+      description: 'Public posts on the fediverse and ATProto that link to a page, trending or not: { data: { posts: [{ item, followed, fromSite }], waiting, site, coverage } }. '
         + 'First those by people the account follows, then those by the site and its people (fromSite), then those that say something about the page, then bare links; one per author. item is a post as in '
         + 'GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied. waiting is true while some posts are still on '
-        + 'their way: ask again in a few seconds. site is the Bluesky account whose handle is the page\'s domain, with its starter packs: { account, packs: [{ uri, name, description }] }, account as an author in GET /link-preview; null when there is none. Errors: 400 NOT_A_PAGE, 429 RATE_LIMITED, 503 TRY_AGAIN.',
+        + 'their way: ask again in a few seconds. site is the Bluesky account whose handle is the page\'s domain, with its starter packs: { account, packs: [{ uri, name, description }] }, account as an author in GET /link-preview; null when there is none. coverage has the pages of other sites about the same event, as in GET /explore/links, while they trend. Errors: 400 NOT_A_PAGE, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
   })
   .get('/explore/suggested', async ({ user, headers, set }: any) => {

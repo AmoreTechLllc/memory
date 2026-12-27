@@ -10,6 +10,7 @@ import { db } from '../db/client'
 import { normalizeHashtag } from '../utils/hashtags'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { fetchLinkPreview } from './LinkPreviewService'
+import { byStory, type Coverage, coverageOf } from './newsStories'
 import { discoveryRequest, toSuggestion, type FollowSuggestion } from './Discovery'
 import { friendsOfFriends, friendSuggestionsEnabled, rankSuggestions, type SharedFollow } from './FriendSuggestions'
 
@@ -193,6 +194,8 @@ export interface TrendingLink {
   people: number
   networks: ('ap' | 'at')[]
   category: Category | null
+  /** Pages of other sites about the same event, taken out of the list for it (newsStories). */
+  coverage: Coverage[]
 }
 
 /** One trending page from the sidecar, kept only when it has a public address; pages counted on ATProto alone come without a title. */
@@ -209,6 +212,7 @@ function toTrendingLink(raw: unknown): TrendingLink | null {
     people: Math.floor(entry.people),
     networks: networksOf(entry.networks),
     category: categoryOf(entry.category),
+    coverage: [],
   }
 }
 
@@ -229,11 +233,30 @@ async function withPage(link: TrendingLink, read: typeof fetchLinkPreview): Prom
   }
 }
 
-/** Web pages many people share now, best first. Who made one comes with its preview (GET /link-preview). */
+/** Web pages many people share now, best first, those about one event together under the first. Who made one comes with its preview (GET /link-preview). */
 export async function trendingLinks(limit: number, category?: Category, languages: string[] = [], read = fetchLinkPreview): Promise<TrendingLink[]> {
   const body = await discoveryRequest<{ links?: unknown }>('trending-links', { limit: MAX_LINKS, languages, ...(category ? { category } : {}) }, 10_000)
   const links = (Array.isArray(body.links) ? body.links : []).slice(0, MAX_LINKS).map(toTrendingLink).filter((link): link is TrendingLink => link !== null)
-  return (await Promise.all(links.map(link => withPage(link, read)))).filter((link): link is TrendingLink => link !== null).slice(0, limit)
+  const pages = (await Promise.all(links.map(link => withPage(link, read)))).filter((link): link is TrendingLink => link !== null)
+  return (await byStory(pages)).slice(0, limit)
+}
+
+const KEEP_STORIES_MS = 5 * 60_000
+const STORIES_WAIT_MS = 3_000
+let stories: { at: number, links: Promise<TrendingLink[]> } | null = null
+
+/** What other sites have on the event a page is about, as far as that is trending too. Never throws, and doesn't hold its reader up. */
+export async function otherCoverage(url: string, load = () => trendingLinks(MAX_LINKS)): Promise<Coverage[]> {
+  if (!stories || Date.now() - stories.at >= KEEP_STORIES_MS) {
+    const asked = { at: Date.now(), links: load() }
+    stories = asked
+    asked.links.catch(() => { if (stories === asked) stories = null })
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<TrendingLink[]>((resolve) => { timer = setTimeout(() => resolve([]), STORIES_WAIT_MS) })
+  const links = await Promise.race([stories.links.catch(() => []), late])
+  clearTimeout(timer)
+  return coverageOf(url, links)
 }
 
 /**
