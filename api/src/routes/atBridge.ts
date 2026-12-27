@@ -2875,6 +2875,8 @@ function takeDifferentAuthor(items: UnifiedFeedRow[], lastAuthor: string): Unifi
  * A page of one account's posts. Memory only has those somebody here had a use for, so the sidecar lists them where
  * the account lives and takes in what is missing; the page waits for those for a few seconds. While the account has
  * more, nothing older than the listed stretch is shown: a post stored earlier would hide the gap above it for good.
+ * The first page goes on until it fills a screen, since an app asks for more only when its reader can scroll. After
+ * three listings without enough (an outbox holds likes and other activities too), what Memory has is shown as it is.
  */
 async function readAuthorRows(options: {
   uri?: string
@@ -2890,22 +2892,26 @@ async function readAuthorRows(options: {
   // An account on both networks has the same posts on each: its fediverse side, or the other when that can't be read.
   const list = async () => (uri ? await takeInAuthorPosts({ actorUri: uri }, before) : null)
     ?? (did ? await takeInAuthorPosts({ did }, before) : null)
+  const reached = (row: UnifiedFeedRow, through: Date) => row.createdAt instanceof Date && row.createdAt >= through
+  const enough = (rows: UnifiedFeedRow[], through: Date) => cursor
+    ? rows.some(row => reached(row, through) && isBeforeFeedCursor(row, cursor))
+    : rows.filter(row => reached(row, through)).length >= FIRST_SCREEN
+  const started = Date.now()
   for (let asked = 1; ; asked++) {
     const listing = await list()
-    if (!listing) return { rows: await read(), more: false, unread: !member }
-    const started = Date.now()
+    if (!listing) return { rows: await read(), more: false, unread: !member && asked === 1 }
+    const listed = Date.now()
     let rows = await read()
     for (;;) {
       const here = new Set(rows.flatMap(row => [row.atUri, row.objectUri]))
       const missing = listing.uris.filter(post => !here.has(post)).length
-      const waited = Date.now() - started
-      if (!missing || waited > (rows.length < FIRST_SCREEN ? 6000 : 1500)) break
+      // Each listing's posts get a moment to arrive; with little to show yet, up to six seconds in all.
+      if (!missing || Date.now() - listed > 1500 && (rows.length >= FIRST_SCREEN || Date.now() - started > 6000)) break
       await Bun.sleep(250)
       rows = await read()
     }
     const { more, through } = listing
-    if (more && through) rows = rows.filter(row => row.createdAt instanceof Date && row.createdAt >= through)
-    if (cursor ? rows.some(row => isBeforeFeedCursor(row, cursor)) : rows.length) return { rows, more, unread: false }
+    if (more && through && enough(rows, through)) return { rows: rows.filter(row => reached(row, through)), more, unread: false }
     if (!more || !through || asked === 3) return { rows, more: false, unread: false }
     before = through.toISOString()
   }
