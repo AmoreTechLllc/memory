@@ -72,6 +72,7 @@ import ActivityPod from '../services/ActivityPod'
 import { atprotoFeedMedia, atprotoGif, atprotoLinkCard, atprotoTextLinks, type FeedLinkCard, type TextLink } from '../services/AtprotoMedia'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
 import { attachRemotePostMedia, linksFor, shown } from '../services/remotePostMedia'
+import { mentionsIn, type ReplyTarget } from '../services/replyTargets'
 import { addressOf, quotesOf, takeInQuotedPosts, withoutQuoteLine } from '../services/quotedPosts'
 import { followBlocks } from '../services/blockSweep'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, listSubscriptionsOf, type ListRead } from '../services/moderationListMembers'
@@ -168,6 +169,8 @@ type UnifiedFeedResponseItem = Omit<UnifiedFeedRow, 'feedSortAt'> & {
    * be shown (deleted, hidden by the viewer, not public, or not in Memory yet). One level: a quoted post names no quote.
    */
   quoted?: { uri: string, post: UnifiedFeedResponseItem | null }
+  /** On a reply: whom it answers, when Memory has that post and the viewer may see it. */
+  replyTo?: ReplyTarget
 }
 
 type ThreadContextResponse = {
@@ -452,7 +455,7 @@ export async function attachQuotedPosts(
     const uris = [...new Set(quotes.values())]
     const found = dedupeFeedRows(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }))
     const { visible, media } = await moderateFeedRows(found, state)
-    const shownPosts = await attachPostMedia(await withAuthorProfiles(visible.map(mapFeedItemForResponse)), media)
+    const shownPosts = await attachReplyTargets(await attachPostMedia(await withAuthorProfiles(visible.map(mapFeedItemForResponse)), media), state, viewerIds)
     const byUri = new Map(shownPosts.map(post => [addressOf(post), post]))
     if (found.length < uris.length) {
       void takeInQuotedPosts(uris.filter(uri => !found.some(row => addressOf(row) === uri)))
@@ -468,6 +471,62 @@ export async function attachQuotedPosts(
     console.warn('[AT Bridge] Quoted posts unavailable:', error)
     return items
   }
+}
+
+/** What an answer to each of these posts says of it, for those the viewer may see. */
+export async function replyTargetsOf(
+  uris: string[],
+  state: ViewerModerationState | null,
+  viewerIds: ReadonlySet<string>,
+): Promise<Map<string, ReplyTarget>> {
+  const found = dedupeFeedRows(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }))
+  const { visible } = await moderateFeedRows(found, state)
+  return new Map((await withAuthorProfiles(visible.map(mapFeedItemForResponse))).flatMap((post) => {
+    const target = {
+      authorId: post.authorWebId,
+      authorName: post.authorName,
+      authorHandle: post.authorHandle ?? null,
+      mentions: post.source === 'activitypods' ? mentionsIn(post.content) : [],
+    }
+    return [post.atUri, post.objectUri].flatMap(uri => uri ? [[uri, { uri, ...target }] as const] : [])
+  }))
+}
+
+/** replyTargetsOf for Activity and Stories, with the viewer's own blocks, mutes, filters and labels. */
+export async function visibleReplyTargets(user: any, uris: string[]): Promise<Map<string, ReplyTarget>> {
+  return replyTargetsOf(uris, await safeResolveViewerModerationState(user, 'feed', 'notifications'), extractCurrentUserIds(user))
+}
+
+/**
+ * Adds whom the replies among these answer, for lists that show them without their thread. A post the viewer hides
+ * names nobody, and a failed read leaves the names out; it never takes the page down.
+ */
+export async function attachReplyTargets(
+  items: UnifiedFeedResponseItem[],
+  state: ViewerModerationState | null,
+  viewerIds: ReadonlySet<string>,
+): Promise<UnifiedFeedResponseItem[]> {
+  const uris = [...new Set(items.flatMap(item => item.replyParentUri ?? []))]
+  if (uris.length === 0) return items
+  try {
+    const byUri = await replyTargetsOf(uris, state, viewerIds)
+    return items.map((item) => {
+      const replyTo = byUri.get(item.replyParentUri ?? '')
+      return replyTo ? { ...item, replyTo } : item
+    })
+  } catch (error) {
+    console.warn('[AT Bridge] Whom replies answer is unavailable:', error)
+    return items
+  }
+}
+
+/** The posts these quote and whom they answer, read side by side. */
+async function attachContext(...[items, state, viewerIds]: Parameters<typeof attachQuotedPosts>): Promise<UnifiedFeedResponseItem[]> {
+  const [quoting, answering] = await Promise.all([
+    attachQuotedPosts(items, state, viewerIds),
+    attachReplyTargets(items, state, viewerIds),
+  ])
+  return quoting.map((item, index) => answering[index].replyTo ? { ...item, replyTo: answering[index].replyTo } : item)
 }
 
 /**
@@ -1573,7 +1632,7 @@ export async function feedPostsByUri(
     return new Map<string, ViewerThreadMetrics>()
   })
   const shownItems = await attachPostMedia(await withAuthorProfiles(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse)), media)
-  return withOriginCounts(await attachQuotedPosts(shownItems, moderationState && { ...moderationState, filterContext: context }, viewerIds))
+  return withOriginCounts(await attachContext(shownItems, moderationState && { ...moderationState, filterContext: context }, viewerIds))
 }
 
 /**
@@ -3495,7 +3554,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // Authors found by their words may have changed their mind about that: their profiles are kept a day.
         if (words) for (const author of new Set(output.filter(row => row.objectUri).map(row => row.authorWebId))) void cacheApActorIfStale(author)
 
-        const finalOutput = await withOriginCounts(await attachQuotedPosts(await attachPostMedia(
+        const finalOutput = await withOriginCounts(await attachContext(await attachPostMedia(
           await withAuthorProfiles(applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse)),
           localMedia,
         ), moderationState, extractCurrentUserIds(user)))
@@ -3683,7 +3742,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // Opened directly, the root is never left out for a label: it stays reachable, behind a cover.
         if (preparedRoot && !moderationState?.labelIndex) await attachPageLabels([preparedRoot], moderationState)
         const visibleRoot = preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
-          ? (await withOriginCounts(await attachQuotedPosts(await attachPostMedia(await withAuthorProfiles([
+          ? (await withOriginCounts(await attachContext(await attachPostMedia(await withAuthorProfiles([
               mapFeedItemForResponse({ ...flagRowsForViewer([preparedRoot], moderationState, 'view')[0], replyCount: threadMetrics.replyCount }),
             ]), rootPrepared.media), moderationState, extractCurrentUserIds(user))))[0]
           : null
