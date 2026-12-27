@@ -69,8 +69,8 @@ describe('linksBack', () => {
     expect(linksBack(`<a href="${PAGE}">x</a>`, 'https://ada.example/', [PAGE])).toBe(false)
     expect(linksBack('<a rel="me" href="https://social.example/@adam">x</a>', 'https://ada.example/', [PAGE])).toBe(false)
   })
-  it('passes over comments, scripts and text boxes', () => {
-    for (const hidden of [`<!-- ${back} -->`, `<script>'${back}'</script>`, `<textarea>${back}</textarea>`]) expect(linksBack(hidden, 'https://ada.example/', [PAGE])).toBe(false)
+  it('passes over comments, scripts, text boxes, templates and the text of attributes', () => {
+    for (const hidden of [`<!-- ${back} -->`, `<script>'${back}'</script>`, `<textarea>${back}</textarea>`, `<template><p>${back}</p></template>`, `<div data-example='${back}'></div>`]) expect(linksBack(hidden, 'https://ada.example/', [PAGE])).toBe(false)
   })
 })
 
@@ -85,6 +85,7 @@ describe('verifyLinks', () => {
   it('does not trust a page reached through another site', async () => {
     expect(await one('https://famous.example/go?to=x', page(back, 'https://ada-pages.example/'))).toMatchObject({ verified: false })
     expect(await one('https://blog.example/', page(back, 'https://www.blog.example/home'))).toMatchObject({ verified: true })
+    expect(await one('https://plain.example/', page(back, 'http://plain.example/'))).toMatchObject({ verified: false })
   })
   it('confirms the site of the Bluesky handle without reading it, and nothing over http', async () => {
     const never: ReadPage = async () => { throw new Error('read') }
