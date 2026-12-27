@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { inLanguage, itemsQuery, namesQuery, readItems, readNames, says } from './entities'
+import { articleFor, inLanguage, itemsQuery, namesQuery, readItems, readNames, says } from './entities'
 
 const Q = 'http://www.wikidata.org/entity/'
 const facts = (...rows: [string, string, string, string?][]) => 'item,fact,value,language\r\n' + rows.map(([item, fact, value, language = '']) => `${Q}${item},${fact},"${value}",${language}\r\n`).join('')
@@ -45,6 +45,14 @@ test('the reader\'s language comes first, then English', () => {
   expect(inLanguage({ en: 'Germany', fr: 'Allemagne' }, ['nl'])).toBe('Germany')
   expect(inLanguage({ ja: 'ドイツ' }, ['nl'])).toBe('ドイツ')
   expect(inLanguage({}, ['nl'])).toBeNull()
+})
+
+test('a first paragraph always comes with the article it is from', () => {
+  const articles = { en: 'https://en.wikipedia.org/wiki/Ana', fr: 'https://fr.wikipedia.org/wiki/Ana' }
+  expect(articleFor({ articles, intros: { en: 'Ana is.', fr: 'Ana est.' } }, ['fr'])).toEqual({ intro: 'Ana est.', wikipedia: articles.fr })
+  expect(articleFor({ articles, intros: { en: 'Ana is.' } }, ['fr'])).toEqual({ intro: 'Ana is.', wikipedia: articles.en })
+  expect(articleFor({ articles, intros: {} }, ['fr'])).toEqual({ intro: null, wikipedia: articles.fr })
+  expect(articleFor({ articles: {}, intros: { en: 'Ana is.' } }, ['en'])).toEqual({ intro: null, wikipedia: null })
 })
 
 test('a headline says a trend when it has its words, joined or not, and not inside others', () => {

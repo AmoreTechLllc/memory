@@ -2,7 +2,7 @@
 import { afterAll, expect, test } from 'bun:test'
 import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
-import { entityPage, lookUp, namesOf, notePages, trendNews } from './entities'
+import { entityPage, lookUp, lookUpIntros, namesOf, notePages, trendNews } from './entities'
 
 const withDatabase = process.env.ENTITIES_DB_TEST === '1' ? test : test.skip
 const Q = 'http://www.wikidata.org/entity/'
@@ -17,7 +17,7 @@ withDatabase('names are asked for once, and pages that name them make their page
   const answer = async (query: string) => {
     asked.push(query)
     if (query.includes('?name ?item ?links')) return `name,item,links\r\nAna Beltrán,${Q}Q42,80\r\nRovers United,${Q}Q43,60\r\nAna Rovers,${Q}Q44,20\r\nAna Rovers,${Q}Q45,19\r\n`
-    return 'item,fact,value,language\r\n' + [['Q42', 'kind', `${Q}Q5`, ''], ['Q42', 'name', 'Ana Beltrán', 'en'], ['Q42', 'description', 'footballer', 'en'], ['Q43', 'kind', `${Q}Q476028`, ''], ['Q43', 'organization', '', ''], ['Q43', 'name', 'Rovers United', 'en']]
+    return 'item,fact,value,language\r\n' + [['Q42', 'kind', `${Q}Q5`, ''], ['Q42', 'name', 'Ana Beltrán', 'en'], ['Q42', 'description', 'footballer', 'en'], ['Q42', 'article', 'https://en.wikipedia.org/wiki/Ana_B', ''], ['Q43', 'kind', `${Q}Q476028`, ''], ['Q43', 'organization', '', ''], ['Q43', 'name', 'Rovers United', 'en']]
       .map(([item, ...rest]) => `${Q}${item},${rest.join(',')}\r\n`).join('')
   }
   const names = ['Ana Beltrán', 'Rovers United', 'Ana Rovers']
@@ -35,6 +35,18 @@ withDatabase('names are asked for once, and pages that name them make their page
   const found = await entityPage('Q42', ['en'])
   expect(found?.page).toMatchObject({ id: 'Q42', name: 'Ana Beltrán', kind: 'person', stories: [{ url: page.url, people: 12, coverage: [] }], others: [{ id: 'Q43' }] })
   expect(await entityPage('Q99', ['en'])).toBeNull()
+
+  const wanted: string[] = []
+  const intros = async (language: string, titles: readonly string[]) => {
+    wanted.push(`${language}: ${titles.join()}`)
+    return new Map([['Q42', 'Ana Beltrán is a footballer.'], ['Q99', 'Someone else.']])
+  }
+  await expect(lookUpIntros(async () => { throw new Error('busy') }, 0)).rejects.toThrow('busy')
+  expect(await lookUpIntros(intros, 0)).toBe(2)
+  expect(await lookUpIntros(intros, 0)).toBe(0)
+  expect(wanted).toEqual(['en: Ana B'])
+  expect((await entityPage('Q42', ['fr']))?.page).toMatchObject({ intro: 'Ana Beltrán is a footballer.', wikipedia: 'https://en.wikipedia.org/wiki/Ana_B' })
+  expect((await trendNews('AnaBeltrán', ['en'])).about?.intro).toBe('Ana Beltrán is a footballer.')
 
   expect(await trendNews('AnaBeltrán', ['en'])).toMatchObject({ about: { id: 'Q42' }, stories: [{ url: page.url }], others: [{ id: 'Q43' }] })
   expect(await trendNews('leaves', ['en'])).toMatchObject({ about: null, stories: [{ url: page.url }] })

@@ -5,6 +5,8 @@ CREATE TABLE "entities" (
 	"names" jsonb NOT NULL,
 	"descriptions" jsonb NOT NULL,
 	"articles" jsonb NOT NULL,
+	"intros" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"intros_read_at" timestamp with time zone,
 	"picture" varchar(512),
 	"site" varchar(2048),
 	"bluesky" text[] NOT NULL,

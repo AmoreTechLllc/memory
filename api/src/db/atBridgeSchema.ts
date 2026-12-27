@@ -737,6 +737,9 @@ export const entities = table('entities', {
   descriptions: jsonb('descriptions').$type<Record<string, string>>().notNull(),
   /** Wikipedia articles, by language. */
   articles: jsonb('articles').$type<Record<string, string>>().notNull(),
+  /** The first paragraph of those articles, by language, and when they were last asked for. */
+  intros: jsonb('intros').$type<Record<string, string>>().notNull().default({}),
+  introsReadAt: timestamp('intros_read_at', { withTimezone: true }),
   /** A file name on Wikimedia Commons. */
   picture: varchar('picture', { length: 512 }),
   site: varchar('site', { length: 2048 }),

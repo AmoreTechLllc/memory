@@ -6,7 +6,7 @@
  * people shared, never who reads them, and a reader opening an entity's page asks it nothing.
  */
 import { createHash } from 'node:crypto'
-import { and, desc, eq, gt, inArray, lt, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { entities, entityNames, entityPages } from '../db/atBridgeSchema'
 import { isPublicHttpUrl } from '../utils/urlGuards'
@@ -15,6 +15,7 @@ import { abbreviates, type FoundName, isAbbreviation, meantBy, type NamedItem, n
 import { BLUESKY_HANDLE, parseCsv } from './siteAccounts'
 import { byStory, type Coverage } from './newsStories'
 import { askWikidata, mayAskWikidata } from './wikidata'
+import { ARTICLES_PER_QUESTION, askIntros, type AskIntros, titleOf } from './wikipediaIntros'
 
 export type EntityKind = 'person' | 'place' | 'organization' | 'work' | 'event'
 export type Entity = typeof entities.$inferSelect & { kind: EntityKind | null }
@@ -27,6 +28,8 @@ const LEAST_LINKS = 5
 const KEEP_NAMES_DAYS = 30
 const KEEP_ENTITIES_DAYS = 30
 export const KEEP_PAGES_DAYS = 14
+/** Shorter than the rest: anyone can edit an article, and a mistake about someone shouldn't stay for a month. */
+const KEEP_INTROS_DAYS = 3
 /** Names in one question: each is asked for in every language, and Wikidata refuses questions that are too long. */
 const NAMES_PER_QUESTION = 100
 const ITEMS_PER_QUESTION = 150
@@ -95,7 +98,7 @@ export function readNames(csv: string): Map<string, NamedItem[]> | null {
 }
 
 /** The items in an answer to itemsQuery; null when it isn't one. Exported for tests. */
-export function readItems(csv: string): Omit<Entity, 'readAt'>[] | null {
+export function readItems(csv: string): Omit<Entity, 'readAt' | 'intros' | 'introsReadAt'>[] | null {
   const [head, ...rows] = parseCsv(csv) ?? []
   if (head?.join() !== 'item,fact,value,language') return null
   const found = new Map<string, Map<string, { value: string, language: string }[]>>()
@@ -227,6 +230,49 @@ function lookUpBehind(names: readonly string[]): void {
   })()
 }
 
+const INTROS_AT_ONCE = 100
+const INTRO_PAUSE_MS = 1_000
+const INTROS_EVERY_MS = 5 * 60_000
+let readingIntros = false
+let introsNotBefore = 0
+
+/** Reads the first paragraphs of the articles about what was lately in the news. Exported for tests. */
+export async function lookUpIntros(question: AskIntros = askIntros, pause = INTRO_PAUSE_MS): Promise<number> {
+  const due = await db.select({ item: entities.item, articles: entities.articles }).from(entities).where(and(
+    isNotNull(entities.kind),
+    or(isNull(entities.introsReadAt), lt(entities.introsReadAt, recent(KEEP_INTROS_DAYS))),
+    sql`EXISTS (SELECT 1 FROM ${entityPages} WHERE ${entityPages.items} @> ARRAY[${entities.item}]::text[])`,
+  )).limit(INTROS_AT_ONCE)
+  if (!due.length) return 0
+  const intros = new Map(due.map(({ item }) => [item, {} as Record<string, string>]))
+  for (const language of LANGUAGES.filter(language => language !== 'mul')) {
+    const titles = due.flatMap(({ articles }) => titleOf(language, articles[language] ?? '') ?? [])
+    for (let at = 0; at < titles.length; at += ARTICLES_PER_QUESTION) {
+      for (const [item, intro] of await question(language, titles.slice(at, at + ARTICLES_PER_QUESTION))) {
+        const those = intros.get(item)
+        if (those) those[language] = intro
+      }
+      await Bun.sleep(pause)
+    }
+  }
+  await db.transaction(async tx => {
+    for (const [item, those] of intros) await tx.update(entities).set({ intros: those, introsReadAt: sql`now()` }).where(eq(entities.item, item))
+  })
+  return due.length
+}
+
+function lookUpIntrosBehind(): void {
+  if (!mayAskWikidata() || readingIntros || Date.now() < introsNotBefore) return
+  readingIntros = true
+  introsNotBefore = Date.now() + INTROS_EVERY_MS
+  void lookUpIntros().then(read => {
+    if (read) console.info('[entities] first paragraphs read', { articles: read })
+  }).catch(error => {
+    introsNotBefore = Date.now() + REST_MS
+    console.warn('[entities] first paragraphs could not be read:', error instanceof Error ? error.message : error)
+  }).finally(() => { readingIntros = false })
+}
+
 // ---- What readers see
 
 /** A name in a headline, as apps show it. */
@@ -281,6 +327,7 @@ export async function notePages(pages: readonly (EntityStory & { items: string[]
       set: { title: sql`excluded.title`, description: sql`excluded.description`, image: sql`excluded.image`, people: sql`greatest(excluded.people, ${entityPages.people})`, items: sql`excluded.items`, seenAt: sql`now()` },
     })
     await db.delete(entityPages).where(lt(entityPages.seenAt, recent(KEEP_PAGES_DAYS)))
+    lookUpIntrosBehind()
   } catch (error) {
     console.warn('[entities] pages could not be kept:', error instanceof Error ? error.message : error)
   }
@@ -290,16 +337,24 @@ export async function notePages(pages: readonly (EntityStory & { items: string[]
 export interface EntityOverview extends EntityName {
   /** For a large picture: where it is, and its page on Commons with its author and licence. */
   photo: { url: string, page: string } | null
+  /** The first paragraph of that article, under CC BY-SA 4.0: only shown together with the link to it. */
+  intro: string | null
   wikipedia: string | null
 }
 
 /** Trending pages of the last days about one subject, one entry per event, and who and what else they name. */
 export interface EntityNews { stories: (EntityStory & { coverage: Coverage[] })[], others: EntityName[] }
 
+/** A first paragraph and the article it is from; without one, just the article. */
+export function articleFor({ intros, articles }: Pick<Entity, 'intros' | 'articles'>, languages: readonly string[]): { intro: string | null, wikipedia: string | null } {
+  const from = [...languages, 'en', ...Object.keys(intros)].find(language => intros[language] && articles[language])
+  return from ? { intro: intros[from]!, wikipedia: articles[from]! } : { intro: null, wikipedia: inLanguage(articles, languages) }
+}
+
 const asOverview = (entity: Entity, languages: readonly string[]): EntityOverview => ({
   ...asName(entity, languages),
   photo: entity.picture ? { url: pictureUrl(entity.picture, 960), page: `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(entity.picture)}` } : null,
-  wikipedia: inLanguage(entity.articles, languages),
+  ...articleFor(entity, languages),
 })
 
 type NotedPage = EntityStory & { items: string[] }

@@ -242,9 +242,9 @@ const explorePlugin = new Elysia({ name: 'explore' })
     query: t.Object({ id: t.String({ pattern: ENTITY_ID.source }) }),
     detail: {
       description: 'A person, place, organisation, work or event that titles of trending pages name (names in GET /explore/links), by its Wikidata item: '
-        + '{ data: { id, name, description, kind, picture, photo: { url, page } | null, wikipedia, stories, others, account } }. '
+        + '{ data: { id, name, description, kind, picture, photo: { url, page } | null, intro, wikipedia, stories, others, account } }. '
         + `stories are the pages that named it in the last ${KEEP_PAGES_DAYS} days, newest first, as [{ url, title, description, image, people, coverage }]; others are what those name too, as [{ id, name, description, kind, picture }]. `
-        + 'photo.page is the picture\'s page on Wikimedia Commons, with its author and licence, and has to be linked where the picture is shown large. account, an author as in '
+        + 'photo.page is the picture\'s page on Wikimedia Commons, with its author and licence, and has to be linked where the picture is shown large. intro is the first paragraph of the article at wikipedia, under CC BY-SA 4.0, and has to be shown with that link; null when there is none yet. account, an author as in '
         + 'GET /link-preview, is only given when its own profile or Bluesky\'s verifiers confirm what Wikidata says. Posts about it: GET /at/feed?hashtag=&words=. '
         + 'Errors: 404 NOT_IN_THE_NEWS when no page named it lately, 503 TRY_AGAIN.',
     },

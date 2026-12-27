@@ -10,10 +10,13 @@ const ENDPOINT = process.env.WIKIDATA_SPARQL_URL || 'https://query-next.wikidata
 const CONTACT = process.env.WIKIDATA_CONTACT?.trim() ?? ''
 export const mayAskWikidata = (): boolean => CONTACT !== ''
 
+/** How Paper names itself to Wikimedia's servers. */
+export const wikimediaClient = (client: string): string => `${client}/1.0 (${CONTACT})`
+
 export async function askWikidata(client: string, query: string, { timeoutMs, maxBytes }: { timeoutMs: number, maxBytes: number }): Promise<string | null> {
   const { response } = await secureFetch(ENDPOINT, {
     method: 'POST',
-    headers: { 'Accept': 'text/csv', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': `${client}/1.0 (${CONTACT})` },
+    headers: { 'Accept': 'text/csv', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': wikimediaClient(client) },
     body: new URLSearchParams({ query }).toString(),
     timeoutMs,
     signal: AbortSignal.timeout(timeoutMs),

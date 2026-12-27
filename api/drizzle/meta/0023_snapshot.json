@@ -1,5 +1,5 @@
 {
-  "id": "f8bca0e7-f876-456d-a334-a5c9a9fb6882",
+  "id": "a456d088-8c30-451b-9ce2-26edc19e89ae",
   "prevId": "46b4389f-4856-44ef-9df5-572bb52f826b",
   "version": "7",
   "dialect": "postgresql",
@@ -2796,6 +2796,19 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true
+        },
+        "intros": {
+          "name": "intros",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "intros_read_at": {
+          "name": "intros_read_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "picture": {
           "name": "picture",
