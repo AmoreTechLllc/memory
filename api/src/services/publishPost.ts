@@ -26,7 +26,7 @@ import { hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { createAtRecord, deleteAtRecord, newTid, parseAtRecordUri, postRef } from './atprotoRecords'
 import {
   hashPostRequest, markMediaAttachmentsAttached, normalizeIdempotencyKey, normalizeMediaAttachmentIds,
-  resolveAttachableMediaAttachments, toActivityPubMediaAttachment,
+  resolveAttachableMediaAttachments, saveCaptions, toActivityPubMediaAttachment, type MediaAttachmentRow,
 } from './MediaAttachments'
 import { lookUpMentions, mentionHref, type MentionedAccount } from './mentions'
 import { noteNewPost } from './newPostsStream'
@@ -200,7 +200,7 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
 /** The embed for the files uploaded for a Bluesky post. */
 async function atMediaOf(user: User, attachmentIds: string[]): Promise<Record<string, unknown>> {
   const rows = await resolveAttachableMediaAttachments(user.userId, normalizeMediaAttachmentIds(attachmentIds))
-  const files = rows.filter(row => isAtMedia(row.sourceMediaType)).map(row => ({ url: row.sourceUrl!, mediaType: row.sourceMediaType, alt: row.altText, width: row.width, height: row.height }))
+  const files = rows.filter(row => isAtMedia(row.sourceMediaType)).map(row => ({ url: row.sourceUrl!, mediaType: row.sourceMediaType, alt: row.altText, width: row.width, height: row.height, captions: row.captions }))
   if (files.length === 0) throw new PublishError(422, 'posts.atAudioUnsupported')
   try {
     const embed = await atMediaEmbed(user, files)
@@ -223,6 +223,22 @@ function tidOf(user: User, key: string): string {
   const tid = newTid()
   retriedTids.set(id, tid)
   return tid
+}
+
+/** The uploads with their captions as files on the Pod, for the post to name. */
+async function withCaptionFiles(user: User, rows: MediaAttachmentRow[]): Promise<MediaAttachmentRow[]> {
+  return Promise.all(rows.map(async row => {
+    // A retry of a post finds the file of the first try.
+    if (!row.captions || row.captions.url) return row
+    try {
+      const { url } = await ActivityPod.uploadMedia(user, new Blob([row.captions.vtt], { type: 'text/vtt' }), `${crypto.randomUUID()}.vtt`)
+      return await saveCaptions(user.userId, row.id, { ...row.captions, url }) ?? { ...row, captions: { ...row.captions, url } }
+    } catch (error) {
+      const status = (error as { response?: { status?: number } }).response?.status
+      console.error('[publish] captions not saved on the Pod', { userId: user.userId, error: error instanceof Error ? error.message : String(error) })
+      throw status === 401 || status === 403 ? new PublishError(403, 'posts.podSignInEnded') : new PublishError(502, 'posts.captionsFailed')
+    }
+  }))
 }
 
 /** The post as a Note (or Article) in the account's outbox, kept here for the feeds. */
@@ -255,7 +271,7 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
   const published = await already()
   if (published) return answer(published)
 
-  const media = await resolveAttachableMediaAttachments(user.userId, attachmentIds)
+  const media = await withCaptionFiles(user, await resolveAttachableMediaAttachments(user.userId, attachmentIds))
   const reply = input.replyTo ? await replyContext(user, fediverseUri(user, input.replyTo)) : null
   const quote = input.quoteOf ? fediverseUri(user, input.quoteOf) : null
   const mentions = postType === 'note' ? await mentionsOf(user, content, audience) : []

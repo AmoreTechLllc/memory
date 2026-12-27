@@ -6,7 +6,8 @@
  */
 import type User from '../decorater/User'
 import { notificationFilterMatch, type ViewerModerationFilter } from '../routes/atBridgeViewerProjection'
-import { normalizeViewerFilter } from '../routes/atBridge'
+import { normalizeViewerFilter, visibleReplyTargets } from '../routes/atBridge'
+import { placesOf, type StatusPlace } from './replyTargets'
 import { blockedAmong } from './blockMarks'
 import { peopleFor, UNNAMED_BLUESKY, type ActivityPerson } from './PodNotifications'
 import {
@@ -52,7 +53,7 @@ export interface StoryPerson {
   subject: string
   person: ActivityPerson
   unseen: boolean
-  items: { id: string, statusUri: string | null, text: string | null, warning: string | null, createdAt: string, unseen: boolean }[]
+  items: { id: string, statusUri: string | null, text: string | null, place?: StatusPlace, warning: string | null, createdAt: string, unseen: boolean }[]
 }
 
 const MAX_PAGES = 10
@@ -145,7 +146,10 @@ export async function listStories(user: User, people_: People = peopleFor): Prom
   const [answer, filters] = await Promise.all([onPod(() => podAlertStories(user)), notificationFilters(user)])
   const rows = (Array.isArray(answer?.people) ? answer.people : []) as Record<string, any>[]
   const people = await people_(rows.map(row => ({ uri: row.account?.uri, did: row.account?.did, handle: row.account?.handle })))
-  const blocked = await blockedAmong(user, rows.flatMap(row => [str(row.account?.uri), str(row.account?.did)]))
+  const [blocked, places] = await Promise.all([
+    blockedAmong(user, rows.flatMap(row => [str(row.account?.uri), str(row.account?.did)])),
+    placesOf(rows.flatMap(row => (Array.isArray(row.items) ? row.items : []).flatMap((item: any) => str(item?.status?.uri) ?? [])), parents => visibleReplyTargets(user, parents)),
+  ])
   const out: StoryPerson[] = []
   for (const row of rows) {
     const subject = str(row.subject)
@@ -162,6 +166,7 @@ export async function listStories(user: User, people_: People = peopleFor): Prom
         id,
         statusUri: str(item?.status?.uri),
         text,
+        ...(places.has(item?.status?.uri) ? { place: places.get(item.status.uri) } : {}),
         warning: match?.action === 'warn' ? match.title : null,
         createdAt: str(item?.created_at) ?? new Date(0).toISOString(),
         unseen: item?.unseen === true,
