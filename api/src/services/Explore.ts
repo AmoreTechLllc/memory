@@ -11,6 +11,7 @@ import { normalizeHashtag } from '../utils/hashtags'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { fetchLinkPreview } from './LinkPreviewService'
 import { byStory, type Coverage, coverageOf } from './newsStories'
+import { asHeadlineNames, type HeadlineName, namesOf, notePages } from './entities'
 import { discoveryRequest, toSuggestion, type FollowSuggestion } from './Discovery'
 import { friendsOfFriends, friendSuggestionsEnabled, rankSuggestions, type SharedFollow } from './FriendSuggestions'
 
@@ -196,6 +197,8 @@ export interface TrendingLink {
   category: Category | null
   /** Pages of other sites about the same event, taken out of the list for it (newsStories). */
   coverage: Coverage[]
+  /** People, places and other things its title names, in its order; start and length count UTF-16 units. */
+  names: HeadlineName[]
 }
 
 /** One trending page from the sidecar, kept only when it has a public address; pages counted on ATProto alone come without a title. */
@@ -213,6 +216,7 @@ function toTrendingLink(raw: unknown): TrendingLink | null {
     networks: networksOf(entry.networks),
     category: categoryOf(entry.category),
     coverage: [],
+    names: [],
   }
 }
 
@@ -238,7 +242,10 @@ export async function trendingLinks(limit: number, category?: Category, language
   const body = await discoveryRequest<{ links?: unknown }>('trending-links', { limit: MAX_LINKS, languages, ...(category ? { category } : {}) }, 10_000)
   const links = (Array.isArray(body.links) ? body.links : []).slice(0, MAX_LINKS).map(toTrendingLink).filter((link): link is TrendingLink => link !== null)
   const pages = (await Promise.all(links.map(link => withPage(link, read)))).filter((link): link is TrendingLink => link !== null)
-  return (await byStory(pages)).slice(0, limit)
+  const named = await namesOf(pages.map(({ title }) => title))
+  void notePages(pages.map((page, place) => ({ ...page, items: named[place]!.map(({ entity }) => entity.item) })))
+  const withNames = pages.map((page, place) => ({ ...page, names: asHeadlineNames(named[place]!, languages) }))
+  return (await byStory(withNames, named.map(names => names.map(({ entity }) => ({ item: entity.item, country: entity.country }))))).slice(0, limit)
 }
 
 const KEEP_STORIES_MS = 5 * 60_000

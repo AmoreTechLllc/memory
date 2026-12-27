@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { conversationOrder } from './linkConversation'
-import { pageSite, peopleOfSite, readSite, siteHost, type SiteSources } from './pageSite'
+import { pageSite, peopleOfSite, readNamedAccount, readSite, siteHost, type SiteSources } from './pageSite'
 
 const DID = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'
 const OTHER = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb'
@@ -110,4 +110,17 @@ test('a fediverse account stands beside the one on Bluesky, or alone', async () 
   expect([...await peopleOfSite(both, [ACTOR, DID], sources(paper))].sort()).toEqual([DID, ACTOR].sort())
   expect(await readSite('news.example', sources(null, more))).toMatchObject({ did: null, account: { uri: ACTOR }, packs: [] })
   expect(await readSite('news.example', sources(null, { ...more, fetchJson: fediverse({ summary: '<p>I read news.example/today</p>' }) }))).toBeNull()
+})
+
+test('someone\'s account from Wikidata needs a proof of its own', async () => {
+  const ana = { did: DID, handle: 'ana.social.example', displayName: 'Ana', description: 'Singer. https://ana.example' }
+  const named = { item: 'Q1', site: 'https://www.ana.example/', bluesky: ['ana.social.example'], mastodon: [] }
+  const viaHandle = (view: Record<string, unknown>) => sources(view, { blueskyProfile: async actor => (actor === 'ana.example' ? null : view) })
+  expect(await readNamedAccount(named, viaHandle(ana))).toMatchObject({ did: DID, name: 'Ana' })
+  expect(await readNamedAccount(named, viaHandle({ ...ana, description: 'Fan of ana.example.evil.example' }))).toBeNull()
+  expect(await readNamedAccount({ ...named, site: null }, viaHandle(ana))).toBeNull()
+  const verified = { ...ana, description: '', verification: { verifiedStatus: 'valid' } }
+  expect(await readNamedAccount({ ...named, site: null }, viaHandle(verified))).toMatchObject({ did: DID })
+  expect(await readNamedAccount({ ...named, site: null }, viaHandle({ ...verified, verification: { verifiedStatus: 'invalid' } }))).toBeNull()
+  expect(await readNamedAccount({ ...named, site: null }, viaHandle({ ...verified, labels: [{ val: 'impersonation' }] }))).toBeNull()
 })

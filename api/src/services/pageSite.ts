@@ -162,6 +162,56 @@ export function pageSite(pageUrl: string, sources: SiteSources = SITE_SOURCES): 
   return inTime(entry.site, null)
 }
 
+/** What Wikidata gives for a person, place or organisation: its website and the accounts to look at. */
+export interface NamedAccounts { item: string, site: string | null, bluesky: string[], mastodon: string[] }
+
+/** Bluesky's trusted verifiers, or Bluesky itself, checked who this is. */
+const isVerified = (view: Json): boolean => {
+  const verification = isJson(view.verification) ? view.verification : {}
+  return verification.verifiedStatus === 'valid' || verification.trustedVerifierStatus === 'valid'
+}
+
+/**
+ * The account of someone or something Wikidata describes; null when none is confirmed. Anyone can edit Wikidata, so what
+ * it lists needs a second proof: the account links to their website or is named as it, or Bluesky's verifiers checked
+ * the very account listed. Exported for tests.
+ */
+export async function readNamedAccount({ site, bluesky, mastodon }: NamedAccounts, sources: SiteSources): Promise<PageAuthor | null> {
+  const host = site && frontPageHost(site)
+  const own = host && siteHost(site) ? await readSite(host, sources).catch(() => null) : null
+  if (own) return own.account
+  const [views, fediverse] = await Promise.all([
+    Promise.all(candidates(bluesky).map(actor => sources.blueskyProfile(actor).catch(() => null))),
+    host ? Promise.all(candidates(mastodon).map(handle => fediverseAccount(handle, actor => actorLinksTo(host, actor), sources).catch(() => null))) : [],
+  ])
+  const did = only(views.map(view => view && isDid(str(view.did)) && !hidden(view) && (isVerified(view) || (host && blueskyLinksTo(host, view))) ? str(view.did) : null), found => found)
+  const account = did ? await accountOfDid(did, sources) : null
+  const other = only(fediverse, ({ uri }) => uri)
+  return account && other && !account.uri ? { ...account, other } : account ?? other
+}
+
+const keptNamed = new Map<string, { until: number, account: Promise<PageAuthor | null> }>()
+
+/** The same, asked once for everyone and kept for some hours. */
+export function namedAccount(named: NamedAccounts, sources: SiteSources = SITE_SOURCES): Promise<PageAuthor | null> {
+  if (!named.site && !named.bluesky.length) return Promise.resolve(null)
+  let entry = keptNamed.get(named.item)
+  if (!entry || Date.now() >= entry.until) {
+    const fresh = { until: Date.now() + TTL_MS, account: Promise.resolve<PageAuthor | null>(null) }
+    const soon = () => { fresh.until = Date.now() + RETRY_MS; return null }
+    fresh.account = readNamedAccount(named, sources).then(account => account ?? soon(), soon)
+    keptNamed.delete(named.item)
+    if (keptNamed.size >= MAX_KEPT) keptNamed.delete(keptNamed.keys().next().value as string)
+    keptNamed.set(named.item, fresh)
+    entry = fresh
+  }
+  return inTime(entry.account, null)
+}
+
+/** Every id of an account, on both networks. */
+export const accountIds = (account: PageAuthor): string[] =>
+  [account.uri, account.did, account.other?.uri, account.other?.did].filter((id): id is string => !!id)
+
 /** Every id of the site's own accounts. */
 export const siteIds = ({ did, account }: PageSite): string[] =>
   [did, account.uri, account.did, account.other?.uri, account.other?.did].filter((id): id is string => !!id)

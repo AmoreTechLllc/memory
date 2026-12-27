@@ -717,3 +717,46 @@ export const siteAccounts = table('site_accounts', {
 }, row => [
   primaryKey({ columns: [row.host, row.item] }),
 ])
+
+/** What Wikidata calls a name, asked once for a while (services/entities.ts). Names of nothing well known have no items. */
+export const entityNames = table('entity_names', {
+  name: varchar('name', { length: 128 }).primaryKey(),
+  items: jsonb('items').$type<{ item: string, links: number }[]>().notNull(),
+  readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+/** People, places, organisations and other things that headlines name, as Wikidata describes them. */
+export const entities = table('entities', {
+  /** The Wikidata item, such as Q42. */
+  item: varchar('item', { length: 16 }).primaryKey(),
+  /** Null for what isn't one thing a headline can be about, such as a kind of thing or a given name. */
+  kind: varchar('kind', { length: 16 }),
+  country: boolean('country').notNull().default(false),
+  /** By language. */
+  names: jsonb('names').$type<Record<string, string>>().notNull(),
+  descriptions: jsonb('descriptions').$type<Record<string, string>>().notNull(),
+  /** Wikipedia articles, by language. */
+  articles: jsonb('articles').$type<Record<string, string>>().notNull(),
+  /** A file name on Wikimedia Commons. */
+  picture: varchar('picture', { length: 512 }),
+  site: varchar('site', { length: 2048 }),
+  bluesky: text('bluesky').array().notNull(),
+  mastodon: text('mastodon').array().notNull(),
+  readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+/** Trending pages and what their headlines name, kept for some days: an entity's page lists its stories from here. */
+export const entityPages = table('entity_pages', {
+  /** SHA-256 of the address, which can be too long for an index. */
+  key: varchar('key', { length: 64 }).primaryKey(),
+  url: varchar('url', { length: 4096 }).notNull(),
+  title: text('title').notNull(),
+  description: text('description'),
+  image: text('image'),
+  people: integer('people').notNull(),
+  items: text('items').array().notNull(),
+  seenAt: timestamp('seen_at', { withTimezone: true }).notNull().defaultNow(),
+}, row => [
+  index('entity_pages_items_idx').using('gin', row.items),
+  index('entity_pages_seen_at_idx').on(row.seenAt),
+])

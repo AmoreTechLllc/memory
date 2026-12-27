@@ -10,13 +10,9 @@
 import { eq, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { siteAccounts } from '../db/atBridgeSchema'
-import { readTextCapped } from '../utils/readJsonBodyCapped'
-import { secureFetch } from '../utils/secureFetch'
 import { FEDI_HANDLE, isDid } from './AccountProfiles'
+import { askWikidata, mayAskWikidata } from './wikidata'
 
-const ENDPOINT = process.env.WIKIDATA_SPARQL_URL || 'https://query-next.wikidata.org/sparql'
-/** An address Wikimedia can write to, which it asks of every client. Without one, Wikidata is never asked. */
-const CONTACT = process.env.WIKIDATA_CONTACT?.trim() ?? ''
 export const SITE_ACCOUNTS_QUERY = `PREFIX wdt: <http://www.wikidata.org/prop/direct/>
 SELECT ?item ?site ?bluesky ?mastodon ?kind WHERE {
   ?item wdt:P856 ?site .
@@ -50,7 +46,7 @@ export type SiteAccount = Pick<typeof siteAccounts.$inferSelect, 'item' | 'host'
 const HUMAN = 'Q5'
 /** A television programme or series, a radio programme, a podcast: these can give their broadcaster's website. */
 const SHOWS = new Set(['Q15416', 'Q5398426', 'Q1555508', 'Q24634210'])
-const BLUESKY_HANDLE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/
+export const BLUESKY_HANDLE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/
 const ITEM = /^https?:\/\/www\.wikidata\.org\/entity\/(Q[1-9][0-9]{0,14})$/
 
 /** The host of an address that is a site's front page, without "www."; null for a page inside a site. */
@@ -115,27 +111,13 @@ export function readSiteAccounts(csv: string): SiteAccount[] | null {
   return [...found.values()].filter(({ item, bluesky, mastodon }) => !others.has(item) && (bluesky.length > 0 || mastodon.length > 0))
 }
 
-async function askWikidata(): Promise<string | null> {
-  const { response } = await secureFetch(ENDPOINT, {
-    method: 'POST',
-    headers: { 'Accept': 'text/csv', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': `PaperSiteAccounts/1.0 (${CONTACT})` },
-    body: new URLSearchParams({ query: SITE_ACCOUNTS_QUERY }).toString(),
-    timeoutMs: TIMEOUT_MS,
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-    maxRedirects: 0,
-  })
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined)
-    throw new Error(`Wikidata answered ${response.status}`)
-  }
-  return readTextCapped(response, MAX_BYTES)
-}
+const askForSites = () => askWikidata('PaperSiteAccounts', SITE_ACCOUNTS_QUERY, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES })
 
 /**
  * Reads the list again when it is a week old. Of several servers only one asks. Returns the number of entries saved, or
  * null when it wasn't due; throws when the answer can't be used, and the old list stays.
  */
-export async function refreshSiteAccounts(ask = askWikidata, force = false): Promise<number | null> {
+export async function refreshSiteAccounts(ask = askForSites, force = false): Promise<number | null> {
   return db.transaction(async tx => {
     const { rows: [lock] } = await tx.execute<{ held: boolean }>(sql`SELECT pg_try_advisory_xact_lock(hashtextextended('site_accounts', 0)) AS held`)
     if (!lock?.held) return null
@@ -160,7 +142,7 @@ export async function siteAccountsOf(host: string): Promise<SiteAccount[]> {
 }
 
 export function startSiteAccounts(): Timer | null {
-  if (!CONTACT) {
+  if (!mayAskWikidata()) {
     console.info('[site accounts] off: WIKIDATA_CONTACT is not set')
     return null
   }
