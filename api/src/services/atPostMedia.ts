@@ -5,10 +5,11 @@
  * media of a fediverse post that goes to Bluesky, and says its size. Bluesky shows one video, or up to ten pictures:
  * the rest is left out, which the composer says before the post goes out. An animated GIF is a video there.
  */
-import ky, { HTTPError } from 'ky'
+import { HTTPError } from 'ky'
 import type User from '../decorater/User'
 import { namingMissingRight } from './appRights'
 import { isKlipyGif } from './klipy'
+import { podKy } from './podRequest'
 
 /** What the sidecar gives a fediverse post's pictures on Bluesky too (projectors/atproto/post-shared.ts). */
 export const AT_MAX_PICTURES = 10
@@ -34,7 +35,7 @@ const isPixels = (value: unknown): value is number => typeof value === 'number' 
 async function prepare(user: User, url: string): Promise<Prepared> {
   let answer: Partial<Prepared>
   try {
-    answer = await namingMissingRight(() => ky.post(`${user.endpoint.replace(/\/$/, '')}/api/atproto/records/media`, {
+    answer = await namingMissingRight(() => podKy.post(`${user.endpoint.replace(/\/$/, '')}/api/atproto/records/media`, {
       headers: { Authorization: `Bearer ${user.token}` }, json: { url }, timeout: TIMEOUT_MS, retry: 0, redirect: 'error',
     }).json<Partial<Prepared>>())
   } catch (error) {
