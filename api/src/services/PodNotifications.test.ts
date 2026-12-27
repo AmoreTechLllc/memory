@@ -86,6 +86,20 @@ describe('activity from the Pod’s notification list', () => {
     expect(calls[0].path).toBe('/api/notifications/grouped?limit=30')
   })
 
+  it('says whom their post answers, asking only for posts with words of their own', async () => {
+    groups = [
+      group({ group_key: 'reply:a', type: 'reply', status: { uri: 'u1', excerpt: '@alice @bo yes' } }),
+      group({ group_key: 'favourite:b', status: { uri: 'u2', excerpt: '@alice mine' } }),
+      group({ group_key: 'mention:c', type: 'mention', status: { uri: 'u3', excerpt: '@alice hi' } }),
+    ]
+    const place = { mentions: [{ text: '@alice', href: 'https://a.example/@alice' }], replyTo: null }
+    const asked: unknown[] = []
+    const { items } = await listActivity(account(), null, { ...lookups, places: async (lines) => { asked.push(...lines); return new Map([['u1', place]]) } })
+    expect(asked).toEqual([{ uri: 'u1', text: '@alice @bo yes' }, { uri: 'u3', text: '@alice hi' }])
+    expect(items[0]).toMatchObject({ text: '@alice @bo yes', place })
+    expect(items[2]).not.toHaveProperty('place')
+  })
+
   it('a hide keyword filter for notifications leaves a reply out; a warn filter marks it; a feed-only filter does nothing', async () => {
     filters = [
       { action: 'hide', terms: ['spoilers'], contexts: ['notifications'] },
