@@ -164,16 +164,27 @@ function attributesOf(tag: string): Map<string, string> {
 /** Whether the page has an <a> or <link> with rel="me" to one of these addresses. */
 export function linksBack(html: string, pageUrl: string, pages: readonly string[]): boolean {
   const wanted = new Set(pages.map(comparable))
-  // What is in a comment or a script isn't a link on the page.
-  const markup = html.replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style|template|textarea)\b[\s\S]*?<\/\1\s*>/gi, '')
-  for (const [tag] of markup.matchAll(/<(?:a|link)\s(?:"[^"]*"|'[^']*'|[^>"'])*>/gi)) {
-    const attributes = attributesOf(tag)
-    if (!attributes.get('rel')?.toLowerCase().split(/\s+/).includes('me')) continue
-    try {
-      if (wanted.has(comparable(new URL(decodeHtmlEntities(attributes.get('href') ?? '').trim(), pageUrl).href))) return true
-    } catch { /* not an address */ }
-  }
-  return false
+  let found = false
+  // What is in a template isn't a link on the page. The rewriter itself passes over comments, scripts, text areas and
+  // attribute values.
+  let templates = 0
+  new HTMLRewriter()
+    .on('template', {
+      element(template) {
+        templates += 1
+        template.onEndTag(() => { templates -= 1 })
+      },
+    })
+    .on('a[rel][href], link[rel][href]', {
+      element(link) {
+        if (found || templates || !link.getAttribute('rel')?.toLowerCase().split(/\s+/).includes('me')) return
+        try {
+          found = wanted.has(comparable(new URL(decodeHtmlEntities(link.getAttribute('href') ?? '').trim(), pageUrl).href))
+        } catch { /* not an address */ }
+      },
+    })
+    .transform(html)
+  return found
 }
 
 export type ReadPage = (url: string) => Promise<{ html: string, finalUrl: string } | null>
@@ -206,7 +217,9 @@ async function check(url: string, identity: ProfileIdentity, read: ReadPage): Pr
   if (!identity.pages.length) return answer(null)
   const page = await read(url)
   // A site that forwards anywhere it is told to must not pass for the account's own.
-  if (!page || siteOf(new URL(page.finalUrl).hostname) !== siteOf(hostname)) return answer(null)
+  const final = page && new URL(page.finalUrl)
+  // Nor must a page anyone on the way could have changed.
+  if (!final || final.protocol !== 'https:' || siteOf(final.hostname) !== siteOf(hostname)) return answer(null)
   return answer(linksBack(page.html, page.finalUrl, identity.pages) ? 'back-link' : null)
 }
 
