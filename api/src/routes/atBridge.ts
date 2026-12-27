@@ -972,7 +972,7 @@ async function resolveViewerModerationState(
 }
 
 /**
- * What each row's author said about it (sensitive, content warning, self-labels) and its CID, from the tables
+ * What each row's author said about it (language, sensitive, content warning, self-labels) and its CID, from the tables
  * Memory keeps: Memory's own posts, remote ActivityPub posts and ATProto posts, one query each.
  */
 export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): Promise<T[]> {
@@ -986,26 +986,26 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
   try {
     const [local, remote, at] = await Promise.all([
       localIds.length
-        ? db.select({ id: posts.id, sensitive: posts.sensitive, summary: posts.summary, postType: posts.postType })
+        ? db.select({ id: posts.id, language: posts.language, sensitive: posts.sensitive, summary: posts.summary, postType: posts.postType })
             .from(posts).where(inArray(posts.id, localIds))
         : Promise.resolve([]),
       remoteUris.length
-        ? db.select({ uri: apRemotePosts.objectUri, sensitive: apRemotePosts.sensitive, summary: apRemotePosts.summary, postType: apRemotePosts.postType, hasMedia: apRemotePosts.hasMedia })
+        ? db.select({ uri: apRemotePosts.objectUri, language: apRemotePosts.language, sensitive: apRemotePosts.sensitive, summary: apRemotePosts.summary, postType: apRemotePosts.postType, hasMedia: apRemotePosts.hasMedia })
             .from(apRemotePosts).where(inArray(apRemotePosts.objectUri, remoteUris))
         : Promise.resolve([]),
       atUris.length
-        ? db.select({ uri: atPosts.atUri, cid: atPosts.cid, sensitive: atPosts.sensitive, contentWarning: atPosts.contentWarning, selfLabels: atPosts.selfLabels })
+        ? db.select({ uri: atPosts.atUri, cid: atPosts.cid, language: atPosts.language, sensitive: atPosts.sensitive, contentWarning: atPosts.contentWarning, selfLabels: atPosts.selfLabels })
             .from(atPosts).where(inArray(atPosts.atUri, atUris))
         : Promise.resolve([]),
     ])
     // A note's summary is its content warning; an article's is its teaser, unless the article is marked sensitive.
     const warningOf = (value: { summary: string | null, postType: string, sensitive: boolean }) =>
       value.postType === 'note' || value.sensitive ? value.summary : null
-    const localById = new Map((local as Array<{ id: number, sensitive: boolean, summary: string | null, postType: string }>)
+    const localById = new Map((local as Array<{ id: number, language: string | null, sensitive: boolean, summary: string | null, postType: string }>)
       .map(row => [row.id, row]))
-    const remoteByUri = new Map((remote as Array<{ uri: string, sensitive: boolean, summary: string | null, postType: string, hasMedia: boolean }>)
+    const remoteByUri = new Map((remote as Array<{ uri: string, language: string | null, sensitive: boolean, summary: string | null, postType: string, hasMedia: boolean }>)
       .map(row => [row.uri, row]))
-    const atByUri = new Map((at as Array<{ uri: string, cid: string | null, sensitive: boolean, contentWarning: string | null, selfLabels: string[] | null }>)
+    const atByUri = new Map((at as Array<{ uri: string, cid: string | null, language: string | null, sensitive: boolean, contentWarning: string | null, selfLabels: string[] | null }>)
       .map(row => [row.uri, row]))
 
     return rows.map(row => {
@@ -1015,19 +1015,21 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
         return {
           ...row,
           cid: found.cid ?? row.cid ?? null,
+          language: found.language ?? null,
           contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: found.contentWarning, selfLabels: found.selfLabels }),
         }
       }
       if (row.authorId != null) {
         const found = localById.get(row.id)
         if (!found) return row
-        return { ...row, contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found) }) }
+        return { ...row, language: found.language ?? null, contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found) }) }
       }
       const found = row.objectUri ? remoteByUri.get(row.objectUri) : undefined
       if (!found) return row
       return {
         ...row,
         hasMedia: row.hasMedia === true || found.hasMedia === true,
+        language: found.language ?? null,
         contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found) }),
       }
     })
@@ -3219,6 +3221,7 @@ const threadItemSchema = t.Object({
   replyRootUri: t.Union([t.String(), t.Null()]),
   type: t.Union([t.Literal('post'), t.Literal('thread_summary')]),
   hasMedia: t.Optional(t.Boolean()),
+  language: t.Optional(t.Union([t.String({ description: 'The language its author declared, as a BCP 47 tag; null when none was' }), t.Null()])),
   contentSafety: t.Optional(t.Union([t.Null(), t.Object({
     sensitive: t.Boolean(),
     contentWarning: t.Union([t.String(), t.Null()]),

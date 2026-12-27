@@ -14,6 +14,7 @@ import { mergeHashtags } from '../utils/hashtags'
 import { looksLikeMfm } from '../utils/mfm'
 import { mentionsIn, type TextFormat } from '../utils/noteHtml'
 import { keptLinks, noteSource, type NoteSource } from '../utils/noteSource'
+import { languageOfApObject, languageOfAtRecord, languageTag } from '../utils/postLanguage'
 import ActivityPod from './ActivityPod'
 import { hashtagsOfRecord } from './AtBridgeIngestionService'
 import { atPostSource, AtPostTooLongError, editedAtPostRecord } from './atPostRecord'
@@ -41,6 +42,7 @@ export interface PostSource {
   /** A note's content warning, an article's teaser. */
   summary: string | null
   sensitive: boolean
+  language: string | null
   audience: PostAudience
   hasMedia: boolean
   /** Its files, whose descriptions can be changed. */
@@ -55,6 +57,7 @@ export interface PostEdit {
   name?: string | null
   summary?: string | null
   sensitive?: boolean | null
+  language?: string | null
   alts?: AltEdits
 }
 
@@ -144,7 +147,7 @@ export async function postSource(user: User, uri: string, read = ownRecord): Pro
     const { text, contentWarning } = atPostSource(record)
     return {
       uri: own, network: 'atproto', postType: 'note', content: text, formats: [], name: null, summary: contentWarning,
-      sensitive: hasSensitiveSelfLabel(selfLabelsFromAtRecord(record)), audience: 'public', hasMedia: atRecordHasMedia(record),
+      sensitive: hasSensitiveSelfLabel(selfLabelsFromAtRecord(record)), language: languageOfAtRecord(record), audience: 'public', hasMedia: atRecordHasMedia(record),
       media: recordMedia(parseAtRecordUri(own)!.did, record),
     }
   }
@@ -160,6 +163,7 @@ export async function postSource(user: User, uri: string, read = ownRecord): Pro
       name: typeof stored.name === 'string' ? stored.name : null,
       summary: heldSummary(stored),
       sensitive: contentSafetyFromApObject(stored, postType).sensitive,
+      language: languageOfApObject(stored),
       audience: audienceOf(user, stored),
       hasMedia: apObjectHasMedia(stored),
       media: await noteMedia(stored, user.getWebId(), row ? await db.select().from(mediaAttachments).where(eq(mediaAttachments.postId, row.id)) : []),
@@ -171,7 +175,9 @@ export async function postSource(user: User, uri: string, read = ownRecord): Pro
 
 export async function editOwnPost(user: User, uri: string, input: PostEdit): Promise<{ uri: string }> {
   const own = await ownPostUri(user, uri)
-  const edit = { ...input, content: cleaned(input.content) }
+  const language = input.language ? languageTag(input.language) : input.language
+  if (input.language && !language) throw new PublishError(400, 'posts.languageInvalid')
+  const edit = { ...input, content: cleaned(input.content), language }
   try {
     if (isAt(own)) await editAtPost(user, own, edit)
     else await editNote(user, own, edit)
@@ -193,17 +199,18 @@ async function editNote(user: User, uri: string, { content, formats, ...edit }: 
   // A note that keeps or gains a warning is sensitive. Left out, the flag stays, also when the warning goes.
   const asked = edit.sensitive ?? (row ? row.sensitive : contentSafetyFromApObject(stored, postType).sensitive)
   const sensitive = publishedSensitive({ postType, summary, sensitive: asked })
+  const language = edit.language === undefined ? languageOfApObject(stored) : edit.language
   const hashtags = mergeHashtags(content, edit.hashtags)
   const mentions = postType === 'note' ? await mentionsOf(user, content, audienceOf(user, stored)) : []
 
   // Links that another app set on words stay on them; the composer has no way to show or change them.
   const links = postType === 'note' ? keptLinks(noteWords(stored, postType), content) : []
 
-  await ActivityPod.publishUpdate(user, buildPostEditUpdate(user, stored, { content, mentions, formats, links, hashtags, name, summary, sensitive }, postType))
+  await ActivityPod.publishUpdate(user, buildPostEditUpdate(user, stored, { content, mentions, formats, links, hashtags, name, summary, sensitive, language }, postType))
 
   // The Pod holds the edit now; what Memory shows of the post follows. The copy that comes back says the same later.
   const html = postType === 'note' && !looksLikeMfm(content) ? publishedNoteHtml(user, content, { mentions, formats, links }) : content
-  const shown = { content: html, hashtags, summary, sensitive }
+  const shown = { content: html, hashtags, summary, sensitive, language }
   await db.transaction(async (tx) => {
     if (row) await tx.update(posts).set({ ...shown, name }).where(eq(posts.id, row.id))
     if (row && described) await keepAlts(tx, row.id, edit.alts!)
@@ -218,7 +225,7 @@ function atRecordHasMedia(record: JsonRecord): boolean {
   return [embed?.$type, embed?.media?.$type].some(type => ['app.bsky.embed.images', 'app.bsky.embed.gallery', 'app.bsky.embed.video'].includes(type as string))
 }
 
-async function editAtPost(user: User, uri: string, { content, summary, sensitive, alts }: PostEdit): Promise<void> {
+async function editAtPost(user: User, uri: string, { content, summary, sensitive, language, alts }: PostEdit): Promise<void> {
   const place = parseAtRecordUri(uri)!
   const stored = withRecordAlts(await storedRecord(place), alts ?? [])
   const words = content.trim()
@@ -228,13 +235,14 @@ async function editAtPost(user: User, uri: string, { content, summary, sensitive
     mentions: mentionsIn(words).length ? (await lookUpMentions(words, user)).found : [],
     contentWarning: summary === undefined ? atPostSource(stored).contentWarning : summary,
     sensitive,
+    language,
   })
   const selfLabels = selfLabelsFromAtRecord(record)
   const { cid } = await updateAtRecord(user, place, record)
   await db.transaction(async (tx) => {
     await tx.update(atPosts).set({ content: record.text as string, cid, facets: record.facets ?? null, hashtags: hashtagsOfRecord(record),
       ...(alts?.length ? { embeds: record.embed ?? null } : {}),
-      contentWarning: atPostSource(record).contentWarning, selfLabels, sensitive: hasSensitiveSelfLabel(selfLabels) })
+      contentWarning: atPostSource(record).contentWarning, language: languageOfAtRecord(record), selfLabels, sensitive: hasSensitiveSelfLabel(selfLabels) })
       .where(and(eq(atPosts.atUri, uri), eq(atPosts.authorDid, place.did)))
     await tx.update(atRecords).set({ record: { ...record, $type: POST }, cid }).where(and(eq(atRecords.atUri, uri), eq(atRecords.authorDid, place.did)))
   })

@@ -1,11 +1,14 @@
-export const supportedLocales = ['en', 'es'] as const
+import { fr } from './messages/fr'
+
+export const supportedLocales = ['en', 'es', 'fr'] as const
 
 export type ApiLocale = (typeof supportedLocales)[number]
 export type HeaderBag = Record<string, string | string[] | undefined>
 
 const defaultLocale: ApiLocale = 'en'
 
-const messages: Record<ApiLocale, Record<string, string>> = {
+/** Exported for the test that keeps every language complete. */
+export const messages: Record<ApiLocale, Record<string, string>> = {
   en: {
     'common.mustBeSignedIn': 'You must be signed in to do that',
     'common.forbidden': 'Your account does not have access to that',
@@ -111,6 +114,7 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'activitypods.webhooks.invalidPayload': 'Invalid notification payload',
     'posts.createFailed': 'Error while creating the post',
     'posts.contentOrAttachmentRequired': 'Add text or media before posting',
+    'posts.languageInvalid': 'That language is not known',
     'posts.editNotFound': 'That post was not found',
     'posts.editForbidden': 'You can only edit your own posts',
     'posts.editUnsupported': 'This post can\'t be edited',
@@ -295,6 +299,7 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'activitypods.webhooks.invalidPayload': 'La carga útil de la notificación no es válida',
     'posts.createFailed': 'Se produjo un error al crear la publicación',
     'posts.contentOrAttachmentRequired': 'Agrega texto o contenido multimedia antes de publicar',
+    'posts.languageInvalid': 'Ese idioma no se reconoce',
     'posts.editNotFound': 'No se encontró esa publicación',
     'posts.editForbidden': 'Solo puedes editar tus propias publicaciones',
     'posts.editUnsupported': 'Esta publicación no se puede editar',
@@ -374,6 +379,7 @@ const messages: Record<ApiLocale, Record<string, string>> = {
     'chat.blueskyRefused': 'El chat de Bluesky no lo aceptó',
     'chat.noBlueskyAccount': 'Tu cuenta no tiene identidad de Bluesky aquí, así que el chat de Bluesky no está disponible',
   },
+  fr,
 }
 
 export function resolveLocale(headerValue: string | null | undefined): ApiLocale {

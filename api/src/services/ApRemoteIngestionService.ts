@@ -18,6 +18,7 @@
  *     the sidecar does not retry on transient write failures.
  */
 
+import { languageOfApObject } from '../utils/postLanguage'
 import { apObjectHasMedia, contentSafetyFromApObject } from './contentSafety'
 import { authorOf, queueReference, resolveBatch } from './apObjectResolution'
 import { attachmentsOf, isMediaPost, pageOf } from './remotePostMedia'
@@ -583,6 +584,7 @@ async function ingestSingleActivity(
 
   const fields = {
     content, postType, title, summary, canonicalUrl, hashtags, replyParentUri, sensitive, hasMedia, attachments,
+    language: languageOfApObject(noteObject),
     replyRootUri: null, quotedPostUri, isPublic: true, searchable: !refusesPublicSearch(noteObject),
     revisedAt, ingestedAt: new Date(), sourceRelay: sourceRelayUri ?? null,
   }
