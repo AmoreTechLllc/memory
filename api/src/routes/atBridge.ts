@@ -76,7 +76,7 @@ import { followBlocks } from '../services/blockSweep'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, listSubscriptionsOf, type ListRead } from '../services/moderationListMembers'
 import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
 import { FIRST_SCREEN } from '../services/Explore'
-import { attachOriginCounts } from '../services/originCounts'
+import { attachOriginCounts, raiseCounts, type StatedCounts } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
 import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
@@ -1486,7 +1486,7 @@ async function repostsOf(uris: readonly string[], viewerIds: ReadonlySet<string>
 export async function feedPostsByUri(
   uris: readonly string[],
   user: any,
-  { context = 'public', lastKnown = false }: { context?: FilterContext, lastKnown?: boolean } = {},
+  { context = 'public', lastKnown = false, counts }: { context?: FilterContext, lastKnown?: boolean, counts?: ReadonlyMap<string, StatedCounts> } = {},
 ): Promise<UnifiedFeedResponseItem[]> {
   if (!uris.length) return []
   const viewerIds = extractCurrentUserIds(user)
@@ -1518,7 +1518,11 @@ export async function feedPostsByUri(
     console.warn('[AT Bridge] Thread metrics unavailable for listed posts:', error)
     return new Map<string, ViewerThreadMetrics>()
   })
-  return withOriginCounts(await attachPostMedia(await withAuthorProfiles(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse)), media))
+  const items = await attachPostMedia(await withAuthorProfiles(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse)), media)
+  return withOriginCounts(counts?.size ? items.map((item) => {
+    const stated = counts.get(getPostUri(item) ?? '')
+    return stated ? raiseCounts(item, stated) : item
+  }) : items)
 }
 
 /**

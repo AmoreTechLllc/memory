@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it, test } from 'bun:test'
 import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apRemotePosts } from '../db/atBridgeSchema'
-import { attachOriginCounts, parseOriginCountsHeader, recordOriginCounts } from './originCounts'
+import { attachOriginCounts, raiseCounts, parseOriginCountsHeader, recordOriginCounts } from './originCounts'
 import { ingestApRemoteActivities } from './ApRemoteIngestionService'
 import { withOriginCounts } from '../routes/atBridge'
 
@@ -11,6 +11,12 @@ const PUBLIC = 'https://www.w3.org/ns/activitystreams#Public'
 const suffix = Math.random().toString(36).slice(2)
 const AUTHOR = `https://origin-${suffix}.example/users/alice`
 const POST = `https://origin-${suffix}.example/users/alice/statuses/1`
+
+it('raises counts to the stated ones, never lowers them, and keeps a repost group in step', () => {
+  const item = { likeCount: 2, repostCount: 5, threadReplyCount: null as number | null, replyCount: 1, repostGroup: { count: 5, actors: ['a'] } }
+  expect(raiseCounts(item, { like: 9, repost: 7, reply: 3 })).toEqual({ likeCount: 9, repostCount: 7, threadReplyCount: 3, replyCount: 3, repostGroup: { count: 7, actors: ['a'] } })
+  expect(raiseCounts(item, { like: 1, repost: 0 })).toEqual(item)
+})
 
 describe('parseOriginCountsHeader', () => {
   const now = new Date('2026-12-21T12:00:00Z')

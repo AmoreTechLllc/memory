@@ -21,7 +21,7 @@ export interface OriginCounts {
 const MAX_SANE_COUNT = 1_000_000_000
 const MAX_HEADER_LENGTH = 512
 
-function countOf(value: unknown): number | undefined {
+export function countOf(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < MAX_SANE_COUNT ? value : undefined
 }
 
@@ -79,6 +79,29 @@ interface CountedItem {
   repostGroup?: { count: number } | null
 }
 
+/** A post's counts as another server states them; one it does not state is missing or null. */
+export interface StatedCounts { like?: number | null, repost?: number | null, reply?: number | null }
+
+const larger = (own: number | null | undefined, stated: number | null | undefined) =>
+  stated == null ? own : Math.max(typeof own === 'number' ? own : 0, stated)
+
+/** The item with the larger of its own counts and the stated ones. */
+export function raiseCounts<T extends Omit<CountedItem, 'source' | 'authorId' | 'objectUri'>>(item: T, stated: StatedCounts): T {
+  const repostCount = larger(item.repostCount, stated.repost) ?? item.repostCount
+  return {
+    ...item,
+    likeCount: larger(item.likeCount, stated.like) ?? item.likeCount,
+    repostCount,
+    // The group's count is the total an app shows and changes by one when the viewer boosts or un-boosts:
+    // it carries the stated total too, while its actors stay the boosts Memory knows.
+    ...(item.repostGroup && typeof repostCount === 'number' && repostCount > item.repostGroup.count
+      ? { repostGroup: { ...item.repostGroup, count: repostCount } }
+      : {}),
+    threadReplyCount: larger(item.threadReplyCount, stated.reply) ?? item.threadReplyCount,
+    replyCount: larger(item.replyCount, stated.reply) ?? item.replyCount,
+  }
+}
+
 /**
  * Shows remote ActivityPub posts with the larger of Memory's count and their origin's. Memory's own posts
  * (they carry an author id) keep Memory's counts. Never throws: without the readings, items stay as they are.
@@ -104,23 +127,8 @@ export async function attachOriginCounts<T extends CountedItem>(items: T[]): Pro
   }
   if (rows.length === 0) return items
   const byUri = new Map(rows.map(row => [row.objectUri, row]))
-  const larger = (own: number | null | undefined, origin: number | null) =>
-    origin == null ? own : Math.max(typeof own === 'number' ? own : 0, origin)
   return items.map(item => {
     const reading = item.authorId == null && item.objectUri ? byUri.get(item.objectUri) : undefined
-    if (!reading) return item
-    const repostCount = larger(item.repostCount, reading.repost) ?? item.repostCount
-    return {
-      ...item,
-      likeCount: larger(item.likeCount, reading.like) ?? item.likeCount,
-      repostCount,
-      // The group's count is the total an app shows and changes by one when the viewer boosts or un-boosts:
-      // it carries the origin's total too, while its actors stay the boosts Memory knows.
-      ...(item.repostGroup && typeof repostCount === 'number' && repostCount > item.repostGroup.count
-        ? { repostGroup: { ...item.repostGroup, count: repostCount } }
-        : {}),
-      threadReplyCount: larger(item.threadReplyCount, reading.reply) ?? item.threadReplyCount,
-      replyCount: larger(item.replyCount, reading.reply) ?? item.replyCount,
-    }
+    return reading ? raiseCounts(item, reading) : item
   })
 }

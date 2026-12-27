@@ -196,6 +196,32 @@ integration('a feed\'s posts keep its order, with the reader\'s blocks, mutes an
   expect(addresses((await read({})).body)).toEqual([order[0], order[2], order[6]])
 })
 
+integration('posts have at least the network\'s own counts, and say whose author the reader follows', async () => {
+  const friend = `did:plc:friend${name.slice(6)}`
+  const by = (did: string, id: string) => ({ ...post('x', id), atUri: `at://${did}/app.bsky.feed.post/${name}-${id}`, authorDid: did })
+  const rows = [by('did:plc:idol', 'h'), by(friend, 'i'), by('did:plc:stranger', 'j')]
+  await db.insert(atPosts).values(rows as any)
+  // The friend's account is here too, and is followed by its web address alone.
+  await db.update(users).set({ atprotoDid: friend }).where(eq(users.id, people[1]!.id))
+  await db.insert(atRecords).values(['did:plc:idol', people[1]!.webId].map((id, n) => ({
+    atUri: `https://a.example/${name}-follow-${n}`, authorDid: people[0]!.webId, collection: 'canonical.follow', rkey: `${name}-follow-${n}`,
+    record: { sourceAccountRef: { canonicalAccountId: people[0]!.webId }, subject: { canonicalAccountId: id } },
+  })))
+  const uris = rows.map(row => row.atUri)
+  page = { status: 'ok', uris, cursor: null, counts: { [uris[0]!]: { likes: 40, reposts: 3, replies: 7 }, [uris[1]!]: { likes: 'many', reposts: -1 }, [postUri('x', 'other')]: { likes: 1 } } }
+  const { items } = (await read({})).body
+  expect(items[0]).toMatchObject({ likeCount: 40, repostCount: 3, threadReplyCount: 7, type: 'thread_summary', viewerFollowsAuthor: true, viewerHasLiked: false })
+  expect(items[1]).toMatchObject({ viewerFollowsAuthor: true })
+  expect(items[1].likeCount ?? 0).toBe(0)
+  expect(items[2]).not.toHaveProperty('viewerFollowsAuthor')
+  // Someone who follows nobody, and a sidecar from before the counts.
+  delete page.counts
+  const other = (await read({}, 1)).body.items
+  expect(other).toHaveLength(3)
+  expect(other.some((item: any) => 'viewerFollowsAuthor' in item)).toBe(false)
+  expect(other[0].likeCount ?? 0).toBe(0)
+})
+
 integration('the feed is told who reads only when the reader asked for that', async () => {
   page = { status: 'sign-in', uris: [postUri('ada', 'a')], cursor: 'x' }
   expect((await read({})).body).toEqual({ status: 'sign-in', items: [], hasMore: false, nextCursor: null, arriving: 0 })
