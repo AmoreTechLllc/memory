@@ -33,6 +33,8 @@ const RETRY_AFTER_MS = 30_000
 const FRESH_MS = 60_000
 /** After a renewal brought by a 401, the next 401 brings another no sooner than this. */
 const REFUSED_AGAIN_MS = 5 * 60_000
+/** Between tries to store a renewal: the Pod may have replaced the refresh token, and using the old one again ends the sign-in. */
+const SAVE_AGAIN_MS = [250, 1_000, 3_000]
 const MAX_REMEMBERED = 10_000
 
 export type DpopKey = { privateKey: KeyObject; jwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string }; thumbprint: string }
@@ -321,7 +323,7 @@ async function renewLeased(account: Account, row: SessionRow): Promise<PodSessio
     console.info('[podSession] A Pod sign-in ended and can no longer be renewed', { userId: account.id })
     return null
   }
-  const saved = await db.transaction(async tx => {
+  const save = () => db.transaction(async tx => {
     // The account first, as a new sign-in does, so the two never wait for each other.
     await tx.select({ id: users.id }).from(users).where(eq(users.id, account.id)).for('no key update')
     const [updated] = await tx.update(podSessions)
@@ -336,6 +338,15 @@ async function renewLeased(account: Account, row: SessionRow): Promise<PodSessio
     await tx.update(users).set({ podToken: encryptToken(answer.idToken) }).where(eq(users.id, account.id))
     return updated
   })
+  let saved = await save().catch(() => undefined)
+  for (const wait of SAVE_AGAIN_MS) {
+    if (saved !== undefined) break
+    await new Promise(resolve => setTimeout(resolve, wait))
+    saved = await save().catch(error => {
+      if (wait === SAVE_AGAIN_MS.at(-1)) throw error
+      return undefined
+    })
+  }
   if (saved) return rememberPodSession(account, answer.idToken!, saved)
   // The person signed in again meanwhile: that sign-in counts.
   const stored = await readStored(account.id)
@@ -345,7 +356,9 @@ async function renewLeased(account: Account, row: SessionRow): Promise<PodSessio
 /**
  * A request to a Pod provider's token endpoint, with a proof of the key the sign-in is tied to. A provider that can't
  * check the proof (behind a proxy it doesn't know of, say) is asked once more without one: it refuses a proof before
- * it uses up the code or refresh token, and it gives a token tied to no key only while it still allows that.
+ * it uses up the code or refresh token, and it gives a token tied to no key only while it still allows that. When that
+ * fails too, the first answer counts: a refresh token tied to the key is refused without a proof (invalid_grant), which
+ * doesn't mean that it ended.
  */
 export async function askTokenEndpoint(url: string, dpopKey: string, body: Record<string, string>, timeout: number): Promise<{ status: number; body: Record<string, unknown> | null }> {
   const key = readDpopKey(dpopKey)
@@ -366,7 +379,8 @@ export async function askTokenEndpoint(url: string, dpopKey: string, body: Recor
   const answer = await ask(true)
   if (answer.status !== 400 || answer.body?.error !== 'invalid_dpop_proof') return answer
   console.warn('[podSession] The provider refused the DPoP proof, so it is asked without one')
-  return ask(false)
+  const unproven = await ask(false)
+  return unproven.status === 200 ? unproven : answer
 }
 
 /** What the token endpoint answered; no idToken when it says the refresh token is no longer good. */
