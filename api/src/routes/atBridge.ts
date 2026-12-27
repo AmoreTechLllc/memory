@@ -78,7 +78,7 @@ import { followBlocks } from '../services/blockSweep'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, listSubscriptionsOf, type ListRead } from '../services/moderationListMembers'
 import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
 import { FIRST_SCREEN } from '../services/Explore'
-import { attachOriginCounts } from '../services/originCounts'
+import { attachOriginCounts, type CountsOptions } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
 import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
@@ -697,8 +697,8 @@ export function sqlTextArray(values: readonly string[]): SQL {
     : sql`ARRAY[${sql.join(values.map(value => sql`${value}`), sql`, `)}]::text[]`
 }
 
-export async function withOriginCounts(items: UnifiedFeedResponseItem[]): Promise<UnifiedFeedResponseItem[]> {
-  const counted = await attachOriginCounts(items)
+export async function withOriginCounts(items: UnifiedFeedResponseItem[], options?: CountsOptions): Promise<UnifiedFeedResponseItem[]> {
+  const counted = await attachOriginCounts(items, options)
   return counted.map(item => ({ ...item, type: mapFeedItemType(item as UnifiedFeedRow) }))
 }
 
