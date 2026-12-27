@@ -5,6 +5,7 @@ import { localeFromHeaders, translate } from '../i18n'
 import { AccountNotFound, accountProfile, accountRelationships, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, sentFollowRequest, unfollow, verifiedLinks } from '../services/AccountProfiles'
 import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds } from './atBridge'
+import { authorArticles } from '../services/authorArticles'
 import { accountFeatured, FeaturedUnavailable, pinnedPosts } from '../services/profileFeatured'
 import { COLLECTION_KINDS, CollectionsUnavailable, profileCollections } from '../services/ProfileCollections'
 import setupPlugin from './setup'
@@ -126,6 +127,20 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
         + 'starter packs and curation and moderation lists from the AppView, and ActivityPub starter packs (FEP-7aa9 '
         + 'featuredCollections). An account on both networks is listed once. { items, cursor }. 404 ACCOUNT_NOT_FOUND, '
         + '503 TRY_AGAIN when nothing could be read.',
+    },
+  })
+  .get('/accounts/articles', async ({ set, headers, query }: any) => {
+    try {
+      return { data: await authorArticles(query.id) }
+    } catch (error) {
+      return failWith(set, headers, error, 'articles')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ id: ACCOUNT_ID }),
+    detail: {
+      description: 'Articles by an account, newest first, at most 20: [{ url, title, description, publishedAt }]. Its Standard.site documents, '
+        + 'articles it published on either network that Memory has, and publicly shared pages confirmed to be by it. 404 ACCOUNT_NOT_FOUND.',
     },
   })
   .post('/accounts/follow', async ({ user, set, headers, body }: any) => {
