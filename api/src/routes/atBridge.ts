@@ -843,6 +843,7 @@ export async function resolveHiddenSubjects(user: ModerationUser): Promise<Set<s
 // What each viewer hid when their Pod last answered, kept for when it doesn't: a block must not lapse with the Pod.
 const LAST_KNOWN_MS = 24 * 60 * 60_000
 const MAX_LAST_KNOWN = 500
+const SLOW_POD_MS = 2_000
 const lastKnownModeration = new Map<string, { state: ViewerModerationState; at: number }>()
 
 /**
@@ -1865,10 +1866,17 @@ async function safeResolveViewerModerationState(
   contextLabel: 'feed' | 'thread',
   filterContext?: FilterContext,
 ): Promise<ViewerModerationState | null> {
-  const state = await resolveViewerModerationState(user).catch((error) => {
+  const asked = resolveViewerModerationState(user).catch((error) => {
     console.warn(`[AT Bridge] ${contextLabel} moderation unavailable from the Pod, using what is known:`, error)
     return moderationWithoutPod(user)
   })
+  // A Pod that is slow holds no page up when it is known what it last said: that is what a Pod that is down leads to too.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const kept = lastKnownModeration.get(normalizeModerationSubjectKey(blockOwnerOf(user).webId) ?? '')
+  const state = await (kept && Date.now() - kept.at < LAST_KNOWN_MS
+    ? Promise.race([asked, new Promise<ViewerModerationState | null>((resolve) => { timer = setTimeout(() => resolve(moderationWithoutPod(user)), SLOW_POD_MS) })])
+    : asked)
+  clearTimeout(timer)
   return state && filterContext ? { ...state, filterContext } : state
 }
 
@@ -2883,6 +2891,15 @@ function noteNeverCame(uris: string[]): void {
   for (const uri of uris) neverCame.set(uri, now + NEVER_CAME_MS)
 }
 
+interface AuthorPage {
+  uri?: string
+  did?: string
+  cursor: FeedCursorPayload | null
+  read: () => Promise<UnifiedFeedRow[]>
+}
+/** `through`: while there is more, how far back the account's posts were listed. */
+interface AuthorRows { rows: UnifiedFeedRow[], more: boolean, unread: boolean, arriving?: boolean, through?: Date, /** The account couldn't be listed. */ unlisted?: boolean }
+
 /**
  * A page of one account's posts. Memory only has those somebody here had a use for, so the sidecar lists them where
  * the account lives and takes in what is missing; the page waits for those for a few seconds. The first page goes
@@ -2890,12 +2907,7 @@ function noteNeverCame(uris: string[]): void {
  * The first page goes on until it fills a screen, since an app asks for more only when its reader can scroll. After
  * three listings without enough (an outbox holds likes and other activities too), what Memory has is shown as it is.
  */
-async function readAuthorRows(options: {
-  uri?: string
-  did?: string
-  cursor: FeedCursorPayload | null
-  read: () => Promise<UnifiedFeedRow[]>
-}): Promise<{ rows: UnifiedFeedRow[], more: boolean, unread: boolean, arriving?: boolean }> {
+async function listAuthorRows(options: AuthorPage): Promise<AuthorRows> {
   const { uri, did, cursor, read } = options
   // Memory has what a member posted with it, but not what they posted with another app or before they came: that is
   // listed on their Pod like anyone's. When it can't be, what Memory has is still their own posts, nothing to warn of.
@@ -2911,7 +2923,7 @@ async function readAuthorRows(options: {
   const started = Date.now()
   for (let asked = 1; ; asked++) {
     const listing = await list()
-    if (!listing) return { rows: await read(), more: false, unread: !member && asked === 1 }
+    if (!listing) return { rows: await read(), more: false, unread: !member && asked === 1, unlisted: true }
     const { more, through } = listing
     const listed = Date.now()
     const awaited = listing.uris.filter(post => !((neverCame.get(post) ?? 0) > listed))
@@ -2935,10 +2947,52 @@ async function readAuthorRows(options: {
       await Bun.sleep(250)
       rows = await read()
     }
-    if (more && through && enough(rows, through)) return { rows: rows.filter(row => reached(row, through)), more, unread: false, arriving }
+    if (more && through && enough(rows, through)) return { rows: rows.filter(row => reached(row, through)), more, unread: false, arriving, through }
     if (!more || !through || asked === 3) return { rows, more: false, unread: false, arriving }
     before = through.toISOString()
   }
+}
+
+/** How far back each account was listed when its profile was last opened. */
+const listedBefore = new Map<string, { at: number, more: boolean, through?: Date, arriving: boolean }>()
+const LISTED_MS = 6 * 60 * 60_000
+const LIST_AGAIN_MS = 30_000
+const MAX_LISTED = 2_000
+const listingNow = new Set<string>()
+
+/**
+ * listAuthorRows, which can take seconds as it asks where the account lives. A profile opened before shows what Memory
+ * has of the stretch listed then, at once, and says more may be `arriving` while the account is listed again behind it.
+ */
+async function readAuthorRows(options: AuthorPage): Promise<AuthorRows> {
+  if (options.cursor) return listAuthorRows(options)
+  const key = `${options.uri ?? ''}|${options.did ?? ''}`
+  const list = async () => {
+    listingNow.add(key)
+    try {
+      const page = await listAuthorRows(options)
+      // Not when the account couldn't be read, nor a page of nothing, which is worth the wait again.
+      if (!page.unread && page.rows.length && !page.unlisted) {
+        listedBefore.delete(key)
+        listedBefore.set(key, { at: Date.now(), more: page.more, through: page.through, arriving: page.arriving === true })
+        if (listedBefore.size > MAX_LISTED) listedBefore.delete(listedBefore.keys().next().value!)
+      }
+      return page
+    } finally {
+      listingNow.delete(key)
+    }
+  }
+  const before = listedBefore.get(key)
+  if (!before || Date.now() - before.at > LISTED_MS) return list()
+  const { more, through } = before
+  const all = await options.read()
+  const rows = more && through ? all.filter(row => row.createdAt instanceof Date && row.createdAt >= through) : all
+  if (!rows.length || (more && rows.length < FIRST_SCREEN)) return list()
+  const again = Date.now() - before.at > LIST_AGAIN_MS
+  if (again && !listingNow.has(key)) {
+    void list().catch((error) => { console.warn('[AT Bridge] could not list an account again:', error instanceof Error ? error.message : error) })
+  }
+  return { rows, more, unread: false, arriving: again || before.arriving }
 }
 
 // Newest first, ties by id: the order a feed cursor compares with (isBeforeFeedCursor).

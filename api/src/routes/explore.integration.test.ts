@@ -15,6 +15,10 @@ import setupPlugin from './setup'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 const name = `explore-${crypto.randomUUID().slice(0, 8)}`
+/** How long the stand-in sidecar takes to list an account. */
+let slowListing = 0
+/** How long the stand-in Pod takes to answer. */
+let slowPod = 0
 const sidecarCalls: { path: string, body: any }[] = []
 /** What the stand-in Pod answers for blocks and mutes. */
 let moderation = 200
@@ -53,6 +57,7 @@ const sidecar = Bun.serve({
       if (actorUri === liker) return Response.json({ uris: [], through: hoursAgo(before ? 2 : 1).toISOString(), more: true, read: true })
       // Lists a post that Memory never gets, above any it has.
       if (actorUri === `${author}-busy` || actorUri === `${author}-quiet`) {
+        await Bun.sleep(slowListing)
         return Response.json({ uris: [apPost(`${actorUri.slice(-4)}-gone`)], through: hoursAgo(90).toISOString(), more: false, read: true })
       }
       if (actorUri !== author) return Response.json({ uris: [], through: null, more: false, read: false })
@@ -86,7 +91,8 @@ const sidecar = Bun.serve({
 })
 const pod = Bun.serve({
   hostname: '127.0.0.1', port: 0,
-  fetch(request) {
+  async fetch(request) {
+    await Bun.sleep(slowPod)
     const { pathname } = new URL(request.url)
     if (!pathname.startsWith('/api/dashboard/apps/moderation/')) return Response.json({}, { status: 404 })
     if (moderation !== 200) return Response.json({ code: moderation }, { status: moderation })
@@ -263,6 +269,25 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(Date.now() - busyStarted).toBeLessThan(1000)
   expect(ids(busy)).toEqual([1, 2, 3, 4, 5].map(hours => apPost(`b${hours}`)))
   expect(busy.body.arriving).toBe(true)
+  // Opened again, a profile doesn't wait for where the account lives, which is asked again only after a while.
+  const listings = () => sidecarCalls.filter(({ path, body }) => path.endsWith('/author-posts') && body.actorUri === `${author}-busy`).length
+  const listedOnce = listings()
+  expect(ids(await page('start', `${author}-busy`))).toEqual(ids(busy))
+  expect(listings()).toBe(listedOnce)
+  const realNow = Date.now
+  try {
+    Date.now = () => realNow() + 60_000
+    slowListing = 2_000
+    const againStarted = realNow()
+    const again = await page('start', `${author}-busy`)
+    expect(realNow() - againStarted).toBeLessThan(1000)
+    expect(ids(again)).toEqual(ids(busy))
+    expect(again.body.arriving).toBe(true)
+    expect(listings()).toBe(listedOnce + 1)
+  } finally {
+    Date.now = realNow
+    slowListing = 0
+  }
   // A post that never comes is waited for once, not at every visit.
   await db.insert(apRemotePosts).values({ ...authored('q1'), authorWebId: `${author}-quiet` })
   expect(ids(await page('start', `${author}-quiet`))).toEqual([apPost('q1')])
@@ -285,6 +310,18 @@ integration('Explore lists people without those the account blocks or mutes, and
     cursor = answer.body.nextCursor
   }
   expect(shownInTurn).toEqual(Array.from({ length: 15 }, (_, index) => apPost(`crowd-${index + 25}`)))
+
+  // A slow Pod doesn't hold a feed up, and what the reader hides stays hidden meanwhile.
+  slowPod = 5_000
+  try {
+    const slowStarted = Date.now()
+    const slow = await get('/at/feed?hashtag=tides&context=search&cursor=start&limit=10')
+    expect(Date.now() - slowStarted).toBeLessThan(3_500)
+    expect(ids(slow)).toContain(apPost('tides'))
+    expect(ids(slow)).not.toContain(blockedPost)
+  } finally {
+    slowPod = 0
+  }
 
   // A hashtag feed has the posts with that tag, on both networks, and not those with a longer one.
   const tagged = (await queryFeedCandidates({ fetchLimit: 200, hashtag: 'tides' })).map(row => row.atUri ?? row.objectUri)
