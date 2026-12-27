@@ -234,8 +234,50 @@ integration('the feed is told who reads only when the reader asked for that', as
   page = { status: 'ok', uris: [], cursor: null }
   await read({ personal: '1' })
   expect(calls[1]!.body.viewer).toBe(people[0]!.webId)
+  // What a feed wants back with feedback reaches only a reader it knows.
+  const own = postUri('ada', 'k')
+  await db.insert(atPosts).values(post('ada', 'k') as any)
+  page = { status: 'ok', uris: [own], cursor: null, tokens: { [own]: 'back-to-feed' } }
+  expect((await read({ personal: '1' })).body.items[0].feedToken).toBe('back-to-feed')
+  expect((await read({})).body.items[0]).not.toHaveProperty('feedToken')
+  page.tokens = { [own]: 'x'.repeat(9001) }
+  expect((await read({ personal: '1' })).body.items[0]).not.toHaveProperty('feedToken')
   expect((await read({ personal: 'true' })).status).toBe(422)
   expect((await get('/feeds/posts?uri=https%3A%2F%2Fa.example')).status).toBe(422)
+})
+
+integration('a post says which feed it shares, unless the reader hides the feed\'s maker', async () => {
+  const sharing = (id: string, maker: string) => ({ ...post('ada', id), embeds: { $type: 'app.bsky.embed.record', record: { uri: feedUri(maker), cid: 'x' } } })
+  await db.insert(atPosts).values([sharing('l', 'maker'), sharing('m', 'blocked'), sharing('n', 'muted')] as any)
+  page = { status: 'ok', uris: ['l', 'm', 'n'].map(id => postUri('ada', id)), cursor: null }
+  const { items } = (await read({})).body
+  expect(items.map((item: any) => item.sharedFeedUri)).toEqual([feedUri('maker'), undefined, undefined])
+  expect(items[0]).not.toHaveProperty('quoted')
+})
+
+integration('feedback goes to the feed once, as the account itself', async () => {
+  const send = async (body: object, who = 0) => {
+    const response = await app.handle(new Request('http://localhost/feeds/feedback', {
+      method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...(people[who] ? { authorization: `Bearer ${people[who]!.token}` } : {}) },
+    }))
+    return { status: response.status, body: await response.json().catch(() => null) as any }
+  }
+  const said = { uri: feedUri('maker'), post: postUri('ada', 'a'), event: 'less', token: 'back-to-feed' }
+  page = { status: 'sent' }
+  expect(await send(said)).toEqual({ status: 200, body: { status: 'sent' } })
+  expect(calls).toEqual([{ path: 'feed-feedback', body: { ...said, viewer: people[0]!.webId } }])
+  for (const wrong of [{ viewer: 'https://a.example/someone-else' }, { event: 'hide' }, { post: said.uri }, { uri: said.post }, { token: 'x'.repeat(9001) }]) expect((await send({ ...said, ...wrong })).status).toBe(422)
+  expect((await send(said, 9)).status).toBe(401)
+  expect(calls).toHaveLength(1)
+  page = { status: 'whatever' }
+  expect((await send(said)).body).toEqual({ status: 'unavailable' })
+  // A sidecar that fails is not asked again: the feed may have been told already.
+  for (const [status, answer] of [[500, 'unavailable'], [404, 'unavailable'], [503, 'unavailable'], [400, 'refused']] as const) {
+    calls.length = 0
+    sidecarStatus = status
+    expect((await send(said)).body).toEqual({ status: answer })
+    expect(calls).toHaveLength(1)
+  }
 })
 
 integration('posts that never come are counted, and the page does not wait for them long', async () => {
