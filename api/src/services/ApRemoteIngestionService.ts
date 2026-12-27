@@ -34,7 +34,7 @@ import { actorImageUrl } from '../utils/actorImages'
 import { extractHashtagsFromText } from '../utils/hashtags'
 import { refusesPublicSearch, resolveActorIndexable } from '../profileDiscovery'
 import { hasOptOutTag } from './hashtagMatch'
-import { recordOriginCounts, type OriginCounts } from './originCounts'
+import { isOwnPost, recordOriginCounts, type OriginCounts } from './originCounts'
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -665,6 +665,21 @@ export async function ingestApRemoteActivities(
   }
 
   return result
+}
+
+/**
+ * A post on a Pod here with its counts, as the sidecar read them. With `countsOnly` they are kept for a post Memory has,
+ * and nothing is added. Otherwise a post made in another app is taken in like any other; one written in Memory is here
+ * already, and a second copy of it would only have to be hidden.
+ */
+export async function ingestPodPost(activity: unknown, originCounts: OriginCounts | null, countsOnly: boolean): Promise<ApIngestResult> {
+  const post = asObject(asObject(activity)?.['object'])
+  const uri = post?.['id']
+  const author = post && authorOf(post)
+  if (!isHttpsUrl(uri) || !isHttpsUrl(author)) return { ingested: 0, skipped: 1, errors: 0 }
+  if (!countsOnly && !(await isOwnPost(uri))) return ingestApRemoteActivities(activity, undefined, { originCounts })
+  if (originCounts) await recordOriginCounts(uri, author, originCounts)
+  return { ingested: 0, skipped: 1, errors: 0 }
 }
 
 // ---------------------------------------------------------------------------

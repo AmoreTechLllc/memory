@@ -81,7 +81,7 @@ export function publishedSensitive({ postType = 'note', summary, sensitive }: {
   return sensitive === true || (postType === 'note' && publishedContentWarning(summary) !== null)
 }
 
-const MAX_MEDIA_ATTACHMENTS = 8
+const MAX_MEDIA_ATTACHMENTS = 10
 
 const MEDIA_EXTENSION_MIME_TYPES: Record<string, string> = {
   avif: 'image/avif',
@@ -179,6 +179,7 @@ function normalizeExplicitMediaAttachment(attachment: MediaAttachmentInput): Non
       mediaType,
       url: parsed.toString(),
       ...(typeof attachment.name === 'string' && attachment.name.trim() ? { name: attachment.name.trim().slice(0, MAX_ALT_TEXT_LENGTH) } : {}),
+      ...(attachment.width && attachment.height ? { width: attachment.width, height: attachment.height } : {}),
     }
   } catch {
     return null

@@ -5,11 +5,16 @@
  * where Memory sees only the ones that reach it. The fedify sidecar reads them when it reads the post
  * from its origin (relay hydration, conversation backfill) and sends them with the post in the
  * x-origin-counts header. Memory keeps the newest reading and shows the larger of it and its own count.
+ *
+ * For a post written in Memory that server is the author's Pod, which also has the likes from other apps on a Pod and
+ * from other servers. The sidecar sends those readings when a reaction to the post passes through it, and they are kept
+ * with the post itself.
  */
 
 import { and, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apRemotePosts } from '../db/atBridgeSchema'
+import { posts, users } from '../db/schema'
 
 export interface OriginCounts {
   likeCount?: number
@@ -53,19 +58,32 @@ export function parseOriginCountsHeader(value: unknown, now: Date = new Date()):
 
 /** Keeps a post's newest origin reading; an older reading never replaces a newer one. */
 export async function recordOriginCounts(objectUri: string, authorWebId: string, counts: OriginCounts): Promise<void> {
+  const reading = {
+    ...(counts.likeCount !== undefined ? { originLikeCount: counts.likeCount } : {}),
+    ...(counts.repostCount !== undefined ? { originRepostCount: counts.repostCount } : {}),
+    ...(counts.replyCount !== undefined ? { originReplyCount: counts.replyCount } : {}),
+    originCountsAt: counts.readAt,
+  }
+  await db.update(posts)
+    .set(reading)
+    .where(and(
+      eq(posts.objectUri, objectUri),
+      inArray(posts.authorId, db.select({ id: users.id }).from(users).where(eq(users.webId, authorWebId))),
+      or(isNull(posts.originCountsAt), lt(posts.originCountsAt, counts.readAt)),
+    ))
   await db.update(apRemotePosts)
-    .set({
-      ...(counts.likeCount !== undefined ? { originLikeCount: counts.likeCount } : {}),
-      ...(counts.repostCount !== undefined ? { originRepostCount: counts.repostCount } : {}),
-      ...(counts.replyCount !== undefined ? { originReplyCount: counts.replyCount } : {}),
-      originCountsAt: counts.readAt,
-    })
+    .set(reading)
     .where(and(
       eq(apRemotePosts.objectUri, objectUri),
       eq(apRemotePosts.authorWebId, authorWebId),
       isNull(apRemotePosts.deletedAt),
       or(isNull(apRemotePosts.originCountsAt), lt(apRemotePosts.originCountsAt, counts.readAt)),
     ))
+}
+
+/** Whether a post at this address was written in Memory. */
+export async function isOwnPost(objectUri: string): Promise<boolean> {
+  return (await db.select({ id: posts.id }).from(posts).where(eq(posts.objectUri, objectUri)).limit(1)).length > 0
 }
 
 interface CountedItem {
@@ -103,32 +121,35 @@ export function raiseCounts<T extends Omit<CountedItem, 'source' | 'authorId' | 
 }
 
 /**
- * Shows remote ActivityPub posts with the larger of Memory's count and their origin's. Memory's own posts
- * (they carry an author id) keep Memory's counts. Never throws: without the readings, items stay as they are.
+ * Shows ActivityPub posts with the larger of Memory's count and their origin's: for Memory's own posts (they carry an
+ * author id) that is the author's Pod. Never throws: without the readings, items stay as they are.
  */
 export async function attachOriginCounts<T extends CountedItem>(items: T[]): Promise<T[]> {
-  const uris = [...new Set(items
-    .filter(item => item.source === 'activitypods' && item.authorId == null && typeof item.objectUri === 'string')
+  const addresses = (own: boolean) => [...new Set(items
+    .filter(item => item.source === 'activitypods' && (item.authorId != null) === own && typeof item.objectUri === 'string')
     .map(item => item.objectUri as string))]
-  if (uris.length === 0) return items
-  let rows: Array<{ objectUri: string; like: number | null; repost: number | null; reply: number | null }>
+  const [ownUris, remoteUris] = [addresses(true), addresses(false)]
+  const read = (table: typeof posts | typeof apRemotePosts, uris: string[]) => uris.length === 0 ? [] : db.select({
+    objectUri: table.objectUri,
+    like: table.originLikeCount,
+    repost: table.originRepostCount,
+    reply: table.originReplyCount,
+  })
+    .from(table as typeof posts)
+    .where(and(inArray(table.objectUri, uris), isNotNull(table.originCountsAt), 'deletedAt' in table ? isNull(table.deletedAt) : undefined))
+  let own: Map<string | null, StatedCounts>
+  let remote: Map<string | null, StatedCounts>
   try {
-    rows = await db.select({
-      objectUri: apRemotePosts.objectUri,
-      like: apRemotePosts.originLikeCount,
-      repost: apRemotePosts.originRepostCount,
-      reply: apRemotePosts.originReplyCount,
-    })
-      .from(apRemotePosts)
-      .where(and(inArray(apRemotePosts.objectUri, uris), isNotNull(apRemotePosts.originCountsAt), isNull(apRemotePosts.deletedAt)))
+    const [ownRows, remoteRows] = await Promise.all([read(posts, ownUris), read(apRemotePosts, remoteUris)])
+    own = new Map(ownRows.map(row => [row.objectUri, row]))
+    remote = new Map(remoteRows.map(row => [row.objectUri, row]))
   } catch (error) {
     console.warn('[OriginCounts] Origin counts unavailable:', error)
     return items
   }
-  if (rows.length === 0) return items
-  const byUri = new Map(rows.map(row => [row.objectUri, row]))
+  if (own.size + remote.size === 0) return items
   return items.map(item => {
-    const reading = item.authorId == null && item.objectUri ? byUri.get(item.objectUri) : undefined
+    const reading = item.source === 'activitypods' && item.objectUri ? (item.authorId == null ? remote : own).get(item.objectUri) : undefined
     return reading ? raiseCounts(item, reading) : item
   })
 }

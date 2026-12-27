@@ -171,6 +171,7 @@ export async function sharedPosts(): Promise<SharedPost[]> {
         ORDER BY ingested_at DESC LIMIT ${MAX_ROWS}`),
       await tx.execute(sql`
         SELECT p.object_uri, u.web_id, p.content, p.canonical_url, p.name AS title, p.summary, p.post_type, p.created_at,
+          COALESCE(p.origin_like_count, 0) + COALESCE(p.origin_repost_count, 0) + COALESCE(p.origin_reply_count, 0) AS reactions,
           (SELECT m.preview_url FROM media_attachments m WHERE m.post_id = p.id AND m.kind = 'video' AND m.state = 'ready' AND m.preview_url IS NOT NULL LIMIT 1) AS poster
         FROM posts p JOIN users u ON u.id = p.author_id
         WHERE p.created_at > ${since} AND p.is_public AND p.object_uri IS NOT NULL AND p.reply_parent_uri IS NULL
@@ -206,7 +207,7 @@ export async function sharedPosts(): Promise<SharedPost[]> {
     ...own!.rows.map((row): SharedPost => {
       const url = row.post_type === 'article' ? null : firstPageIn(text(row.content))
       return {
-        uri: text(row.object_uri), author: text(row.web_id), at: time(row.created_at), reactions: 0,
+        uri: text(row.object_uri), author: text(row.web_id), at: time(row.created_at), reactions: Number(row.reactions) || 0,
         ...(isPublicHttpUrl(row.poster) ? { video: { poster: row.poster } } : {}),
         link: url ? { url } : article(row),
       }

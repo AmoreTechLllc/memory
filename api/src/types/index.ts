@@ -10,6 +10,8 @@ export interface MediaAttachmentInput {
   mediaType: string
   url: string
   name?: string
+  width?: number
+  height?: number
   previewUrl?: string
   state?: 'uploading' | 'uploaded' | 'processing' | 'ready' | 'failed' | 'expired' | 'deleted'
 }
@@ -55,6 +57,8 @@ export interface NoteCreateRequest {
     mediaType?: string
     url: string
     name?: string
+    width?: number
+    height?: number
   }>
   inReplyTo?: string
   name?: string

@@ -10,6 +10,7 @@ import { db } from '../db/client'
 import { mediaAttachments, users } from '../db/schema'
 import User from '../decorater/User'
 import ActivityPod from './ActivityPod'
+import { isKlipyGif } from './klipy'
 import { updateMediaAttachmentProcessed, type MediaAttachmentProcessedUpdate } from './MediaAttachments'
 import { decryptPodTokenForUser } from './PodTokenService'
 
@@ -57,7 +58,7 @@ export function toFeedMediaItem(row: typeof mediaAttachments.$inferSelect): Feed
   if (!url || row.kind === 'unknown') return null
   const item: FeedMediaItem = { type: row.kind, url }
   if (row.altText) item.alt = row.altText
-  if (row.state === 'ready' && row.previewUrl) item.poster = row.previewUrl
+  if (row.previewUrl && (row.state === 'ready' || isKlipyGif(url))) item.poster = row.previewUrl
   if (row.width) item.width = row.width
   if (row.height) item.height = row.height
   if (row.blurhash) item.blurhash = row.blurhash
@@ -87,6 +88,11 @@ export async function refreshPendingPostMedia(postIds: number[]): Promise<number
     const owners = new Map<number, User | null>()
     for (const row of pending) {
       if (!row.sourceUrl || inFlight.has(row.id)) continue
+      // Never a file of the Pod's: it is shown from Klipy as it is.
+      if (isKlipyGif(row.sourceUrl)) {
+        await db.update(mediaAttachments).set({ state: 'ready', updatedAt: new Date() }).where(eq(mediaAttachments.id, row.id))
+        continue
+      }
       inFlight.add(row.id)
       try {
         if (!owners.has(row.userId)) owners.set(row.userId, await ownerWithToken(row.userId))

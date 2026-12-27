@@ -20,7 +20,9 @@ import { mergeHashtags } from '../utils/hashtags'
 import { looksLikeMfm } from '../utils/mfm'
 import type { TextFormat } from '../utils/noteHtml'
 import ActivityPod from './ActivityPod'
-import { atPostRecord, AtPostTooLongError } from './atPostRecord'
+import { AtMediaError, atMediaEmbed, isAtMedia } from './atPostMedia'
+import { atPostRecord, AtPostTooLongError, atTextIsTooLong } from './atPostRecord'
+import { hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { createAtRecord, deleteAtRecord, newTid, parseAtRecordUri, postRef } from './atprotoRecords'
 import {
   hashPostRequest, markMediaAttachmentsAttached, normalizeIdempotencyKey, normalizeMediaAttachmentIds,
@@ -143,7 +145,8 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
   const did = user.atprotoDid
   if (!did) throw new PublishError(422, 'reply.atIdentityMissing')
   if (input.audience !== 'public') throw new PublishError(422, 'posts.atPublicOnly')
-  if (hasMedia) throw new PublishError(422, 'posts.atMediaUnsupported')
+  // Only files uploaded to the account's own Pod can be made ready for Bluesky.
+  if (input.attachments?.length) throw new PublishError(422, 'posts.atMediaUnsupported')
 
   const key = normalizeIdempotencyKey(input.idempotencyKey)
   const target = await postRef((input.replyTo ?? input.quoteOf)!)
@@ -152,12 +155,16 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
 
   const content = input.content.trim()
   const createdAt = new Date()
+  const contentWarning = publishedContentWarning(input.summary)
+  const mentions = await mentionsFor(user, content, 'public')
+  // Before the files are prepared, which can take a while: words that are too long would be refused after it.
+  if (atTextIsTooLong(content, contentWarning)) throw new PublishError(400, 'reply.atTooLong')
+  const media = hasMedia ? await atMediaOf(user, input.attachmentIds ?? []) : null
   let record: Record<string, unknown>
   try {
     record = atPostRecord({
-      text: content, createdAt,
-      mentions: await mentionsFor(user, content, 'public'),
-      contentWarning: publishedContentWarning(input.summary),
+      text: content, createdAt, mentions, contentWarning, media,
+      sensitive: publishedSensitive({ summary: input.summary, sensitive: input.sensitive }),
       reply: input.replyTo ? { root, parent: target } : null,
       quote: input.quoteOf ? target : null,
     })
@@ -180,13 +187,30 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
   const replyRootUri = input.replyTo ? root.uri : null
   await db.insert(atPosts).values({
     authorDid: did, rkey: place.rkey, atUri: created.uri, cid: created.cid, content: text, hashtags, isPublic: true,
-    facets: record.facets ?? null, embeds: record.embed ?? null, replyParentUri, replyRootUri, createdAt, sourceRelay: 'memory:ui',
+    facets: record.facets ?? null, embeds: record.embed ?? null, contentWarning, selfLabels: selfLabelsFromAtRecord(record),
+    sensitive: hasSensitiveSelfLabel(selfLabelsFromAtRecord(record)), replyParentUri, replyRootUri, createdAt, sourceRelay: 'memory:ui',
   }).onConflictDoNothing({ target: atPosts.atUri })
   noteNewPost({
     network: 'atproto', authors: [did, user.getWebId()], hashtags, createdAt,
     uris: [created.uri, ...(replyParentUri ? [replyParentUri] : []), ...(replyRootUri ? [replyRootUri] : [])],
   })
   return { network: 'atproto', atUri: created.uri, cid: created.cid, content: text, createdAt, replyParentUri, replyRootUri }
+}
+
+/** The embed for the files uploaded for a Bluesky post. */
+async function atMediaOf(user: User, attachmentIds: string[]): Promise<Record<string, unknown>> {
+  const rows = await resolveAttachableMediaAttachments(user.userId, normalizeMediaAttachmentIds(attachmentIds))
+  const files = rows.filter(row => isAtMedia(row.sourceMediaType)).map(row => ({ url: row.sourceUrl!, mediaType: row.sourceMediaType, alt: row.altText, width: row.width, height: row.height }))
+  if (files.length === 0) throw new PublishError(422, 'posts.atAudioUnsupported')
+  try {
+    const embed = await atMediaEmbed(user, files)
+    if (embed) return embed
+  } catch (error) {
+    if (error instanceof AtMediaError && error.refused) throw new PublishError(422, 'posts.atMediaRefused')
+    if (podSignInEnded(error)) throw new PublishError(403, 'posts.podSignInEnded')
+    console.error('[publish] media for a Bluesky post not prepared', { userId: user.userId, error: error instanceof Error ? error.message : String(error) })
+  }
+  throw new PublishError(502, 'posts.atMediaFailed')
 }
 
 const retriedTids = new Map<string, string>()

@@ -148,6 +148,13 @@
       "when": 1798377252185,
       "tag": "0020_quoted_posts",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798387010855,
+      "tag": "0021_own_post_counts",
+      "breakpoints": true
     }
   ]
 }

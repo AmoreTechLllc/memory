@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { eq, inArray, like } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apRemotePosts, atPosts, postPairs } from '../db/atBridgeSchema'
-import { posts, users } from '../db/schema'
+import { mediaAttachments, posts, users } from '../db/schema'
 import User from '../decorater/User'
+import { createUploadingMediaAttachment, markMediaAttachmentUploaded } from './MediaAttachments'
 import { deleteOwnPost, publishPost, PublishError, type PublishInput } from './publishPost'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
@@ -14,6 +15,9 @@ const PARENT = 'https://remote.example/notes/1'
 
 const outbox: any[] = []
 const stored = new Map<string, any>()
+/** What the Pod's media route answers for a file, and the files asked for. */
+const files = new Map<string, object>()
+const prepared: string[] = []
 const policy: { value: Record<string, unknown> } = { value: {} }
 let server: ReturnType<typeof Bun.serve>
 let user: User
@@ -26,6 +30,12 @@ beforeAll(async () => {
     async fetch(request) {
       const path = new URL(request.url).pathname
       if (path === '/api/reply-policies/resolve') return Response.json({ authorityUri: AUTHOR, mayReply: true, requiresApproval: false, ...policy.value })
+      if (path === '/api/atproto/records/media') {
+        const { url } = await request.json() as { url: string }
+        prepared.push(url)
+        const answer = files.get(url)
+        return answer ? Response.json(answer) : Response.json({ error: 'TooLarge' }, { status: 422 })
+      }
       if (path === '/api/atproto/records') {
         const body = await request.json() as any
         outbox.push(body)
@@ -57,6 +67,7 @@ beforeAll(async () => {
 afterAll(async () => {
   if (!server) return
   server.stop(true)
+  await db.delete(mediaAttachments).where(eq(mediaAttachments.userId, user.userId))
   await db.delete(posts).where(eq(posts.authorId, user.userId))
   await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `${user.webId}/%`))
   await db.delete(postPairs).where(like(postPairs.firstUri, `${user.webId}/%`))
@@ -147,7 +158,59 @@ integration('a quote of a Bluesky post is a Bluesky record; a private one or one
   assert.deepEqual(record.embed, { $type: 'app.bsky.embed.record', record: { uri, cid: 'bafyq' } })
   assert.deepEqual(record.facets[0].index, { byteStart: 15, byteEnd: 20 })
   assert.equal(await refusal(publish({ content: 'x', quoteOf: uri, audience: 'followers' })), '422 posts.atPublicOnly')
-  assert.equal(await refusal(publish({ content: 'x', quoteOf: uri, attachmentIds: [crypto.randomUUID()] })), '422 posts.atMediaUnsupported')
+  assert.equal(await refusal(publish({ content: 'x', quoteOf: uri, attachments: [{ type: 'Image', mediaType: 'image/png', url: 'https://a.example/1.png' }] })), '422 posts.atMediaUnsupported')
+})
+
+integration('a reply on Bluesky carries its pictures, GIF or video, with their descriptions, warning and sensitive mark', async () => {
+  const uri = `at://${user.atprotoDid}/app.bsky.feed.post/3kanswered`
+  await db.insert(atPosts).values({ authorDid: user.atprotoDid!, rkey: '3kanswered', atUri: uri, cid: 'bafya', content: 'Answered' })
+  const blob = (mimeType: string, name: string) => ({ $type: 'blob', ref: { $link: `bafk${name}` }, mimeType, size: 9 })
+  const upload = async (mediaType: string, name: string, answer: object | null, altText: string | null = null) => {
+    const row = await createUploadingMediaAttachment({ userId: user.userId, mediaType, size: 9, originalFilename: name, altText })
+    const url = `${user.webId}/data/files/${name}`
+    await markMediaAttachmentUploaded(row.id, url)
+    if (answer) files.set(url, answer)
+    return row.id
+  }
+  const picture = (name: string, alt?: string) => upload('image/png', name, { blob: blob('image/webp', name), width: 4, height: 3 }, alt)
+  const send = async (attachmentIds: string[], more: Partial<PublishInput> = {}) => {
+    const published = await publish({ content: 'Here', replyTo: uri, attachmentIds, ...more })
+    assert.ok(published.network === 'atproto')
+    const [row] = await db.select().from(atPosts).where(eq(atPosts.atUri, published.atUri))
+    return { record: outbox.at(-1).record, row }
+  }
+
+  const { record, row } = await send([await picture('one', 'A tide'), await picture('two')], { summary: 'Sea' })
+  assert.deepEqual(record.embed, { $type: 'app.bsky.embed.images', images: [
+    { image: blob('image/webp', 'one'), alt: 'A tide', aspectRatio: { width: 4, height: 3 } },
+    { image: blob('image/webp', 'two'), alt: '', aspectRatio: { width: 4, height: 3 } },
+  ] })
+  assert.equal(record.text, 'CW: Sea\n\nHere')
+  assert.deepEqual(record.labels.values, [{ val: 'graphic-media' }])
+  assert.deepEqual([row.contentWarning, row.sensitive, row.selfLabels], ['Sea', true, ['graphic-media']])
+
+  const six = await Promise.all(['a', 'b', 'c', 'd', 'e', 'f'].map(name => picture(name, name)))
+  const gallery = (await send(six)).record
+  assert.equal(gallery.embed.$type, 'app.bsky.embed.gallery')
+  assert.deepEqual(gallery.embed.items.map((item: { alt: string }) => item.alt), ['a', 'b', 'c', 'd', 'e', 'f'])
+  assert.equal(gallery.labels, undefined)
+
+  // A moving GIF is a video on Bluesky, and the only thing it shows; so is a video. Neither needs the pictures prepared.
+  prepared.length = 0
+  const gif = await send([await picture('still'), await upload('image/gif', 'loop', { blob: blob('video/mp4', 'loop'), width: 2, height: 1, presentation: 'gif' }, 'Waving')])
+  assert.deepEqual(gif.record.embed, { $type: 'app.bsky.embed.video', video: blob('video/mp4', 'loop'), alt: 'Waving', aspectRatio: { width: 2, height: 1 }, presentation: 'gif' })
+  assert.deepEqual(prepared.map(url => url.split('/').at(-1)), ['loop'])
+  const clip = await send([await upload('video/mp4', 'clip', { blob: blob('video/mp4', 'clip') })], { replyTo: null, quoteOf: uri, sensitive: true })
+  assert.deepEqual(clip.record.embed, { $type: 'app.bsky.embed.recordWithMedia', record: { $type: 'app.bsky.embed.record', record: { uri, cid: 'bafya' } }, media: { $type: 'app.bsky.embed.video', video: blob('video/mp4', 'clip') } })
+  assert.equal(clip.row.sensitive, true)
+
+  const sent = outbox.length
+  const answer = (attachmentIds: string[], content = 'x') => refusal(publish({ content, replyTo: uri, attachmentIds }))
+  assert.equal(await answer([await upload('audio/mpeg', 'song', null)]), '422 posts.atAudioUnsupported')
+  assert.equal(await answer([await upload('image/png', 'huge', null)]), '422 posts.atMediaRefused')
+  prepared.length = 0
+  assert.equal(await answer([await picture('late')], 'x'.repeat(301)), '400 reply.atTooLong')
+  assert.deepEqual([outbox.length, prepared.length], [sent, 0])
 })
 
 integration('only the author deletes a post, and it leaves Memory once the Pod took it', async () => {

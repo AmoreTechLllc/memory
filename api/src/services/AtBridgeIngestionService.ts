@@ -29,7 +29,7 @@
 
 import { extractHashtagsFromFacets, mergeHashtags, normalizeHashtag } from '../utils/hashtags'
 import { atHandleOf } from '../utils/atHandles'
-import { contentSafetyFromCanonical, hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
+import { contentSafetyFromCanonical, hasSensitiveSelfLabel, normalizeContentWarning, selfLabelsFromAtRecord } from './contentSafety'
 import { db } from '../db/client'
 import { noteNewPost } from './newPostsStream'
 import { findArticlePage } from './articlePages'
@@ -602,6 +602,8 @@ export class AtBridgeIngestionService {
     const canonicalUrl = extractRecordCanonicalUrl(record)
     // The author's own self-labels (porn, sexual, nudity, graphic-media, ...); labelers' labels are read when shown.
     const selfLabels = selfLabelsFromAtRecord(record)
+    // Bluesky has no field for a content warning; posts written on our architecture name theirs in one of their own.
+    const contentWarning = normalizeContentWarning((record as { activitypodsContentWarning?: unknown } | null)?.activitypodsContentWarning)
 
     await db
       .insert(atPosts)
@@ -626,6 +628,7 @@ export class AtBridgeIngestionService {
         sourceRelay: source,
         firehoseSeq: storedSeq(seq),
         selfLabels,
+        contentWarning,
         sensitive: hasSensitiveSelfLabel(selfLabels),
       })
       .onConflictDoUpdate({
@@ -643,6 +646,7 @@ export class AtBridgeIngestionService {
           isPublic: true,
           firehoseSeq: storedSeq(seq),
           selfLabels,
+          contentWarning,
           sensitive: hasSensitiveSelfLabel(selfLabels),
         },
       })
