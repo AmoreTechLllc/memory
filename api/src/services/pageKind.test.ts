@@ -35,6 +35,11 @@ test('an article with a video in it stays an article, and a video page is a vide
   expect(facts(ld({ '@graph': [{ '@type': 'NewsArticle', video: { '@type': 'VideoObject', duration: 'PT5M' } }] }))).toEqual({ kind: 'article' })
   expect(facts(`<meta property="og:type" content="video">${ld({ '@type': 'VideoObject', duration: 'PT113S' })}`)).toEqual({ kind: 'video', durationSeconds: 113 })
   expect(facts('<meta property="og:type" content="article"><script type="application/ld+json">{broken</script>')).toEqual({ kind: 'article' })
+  // A video page that says so only in its JSON-LD; a front page or a product with a video is neither.
+  const clip = { '@type': 'VideoObject', duration: 'PT60S' }
+  expect(facts(`<meta property="og:type" content="website">${ld({ '@graph': [{ '@type': 'WebPage' }, clip] })}`)).toEqual({ kind: 'video', durationSeconds: 60 })
+  expect(facts(ld(clip), 'https://a.example/')).toEqual({})
+  expect(facts(ld([{ '@type': 'Product' }, clip]))).toEqual({})
 })
 
 test('pages for adults say so', () => {

@@ -2,10 +2,10 @@ import { afterAll, expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { eq, inArray, like, sql } from 'drizzle-orm'
 import { db } from '../db/client'
-import { onboardingPreferences, users } from '../db/schema'
+import { onboardingPreferences, posts, users } from '../db/schema'
 import { apRemotePosts, atPosts } from '../db/atBridgeSchema'
 import User from '../decorater/User'
-import { forgetHighlights } from '../services/Highlights'
+import { forgetHighlights, sharedPosts } from '../services/Highlights'
 import { normalizeOnboardingPreferences } from '../onboarding'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
@@ -78,6 +78,7 @@ const pod = Bun.serve({
     if (moderation !== 200) return Response.json({ code: moderation }, { status: moderation })
     if (pathname.endsWith('/blocks')) return Response.json({ data: [{ subjectCanonicalId: 'https://a.example/users/Blocked', subjectProtocol: 'activitypub' }] })
     if (pathname.endsWith('/mutes')) return Response.json({ data: [{ subjectCanonicalId: 'did:plc:muted', subjectProtocol: 'atproto' }] })
+    if (pathname.endsWith('/filters')) return Response.json({ data: [{ pattern: 'homeonly', action: 'hide', contexts: ['home'], enabled: true }] })
     return Response.json({ data: [] })
   },
 })
@@ -107,6 +108,7 @@ afterAll(async () => {
   await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [blockedPost, apPost('tides'), apPost('tidesong'), apPost('opened'), ...['a1', 'a2', 'a3', 'a9'].map(apPost)]))
   await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, ['sharer', 'blocked-sharer'].map(apPost)))
   await db.delete(atPosts).where(like(atPosts.rkey, `${name}%`))
+  await db.delete(posts).where(eq(posts.authorId, userId))
   await db.delete(onboardingPreferences).where(eq(onboardingPreferences.userId, userId))
   await db.delete(users).where(eq(users.id, userId))
 })
@@ -170,13 +172,23 @@ integration('Explore lists people without those the account blocks or mutes, and
   const shared = `https://${name}.invalid/story`
   await db.insert(atPosts).values([
     embedded('b', videoEmbed), embedded('c', external(`${shared}?utm_source=x`)), embedded('d', videoEmbed, { sensitive: true }),
+    // What the account hides on Home.
+    embedded('f', videoEmbed, { content: 'homeonly' }),
     embedded('e', { $type: 'app.bsky.embed.recordWithMedia', media: videoEmbed }, { createdAt: new Date(Date.now() - 5 * 86_400_000) }),
   ] as any)
   await db.insert(apRemotePosts).values([
     { ...remote('sharer', 'none', 'ada'), content: `<p><a href="${shared}">story</a></p>` },
     { ...remote('blocked-sharer', 'none', 'Blocked'), content: `<p><a href="https://${name}.invalid/other">story</a></p>` },
   ])
+  // Paper's own posts keep to the same days: a link of two days ago, not of five; a podcast of five.
+  const own = (id: string, days: number, url: string) => ({
+    authorId: userId, objectUri: apPost(id), content: `<p><a href="${url}">${id}</a></p>`, isPublic: true, createdAt: new Date(Date.now() - days * 86_400_000),
+  })
+  await db.insert(posts).values([
+    own('own-new', 2, `https://${name}.invalid/new`), own('own-old', 5, `https://${name}.invalid/old`), own('own-podcast', 5, `https://share.transistor.fm/s/${name}`),
+  ] as any)
   forgetHighlights()
+  expect((await sharedPosts()).map(({ uri }) => uri).filter(uri => uri.startsWith(apPost('own'))).sort()).toEqual([apPost('own-new'), apPost('own-podcast')])
   const highlights = await get('/explore/highlights?limit=20')
   expect(highlights.status).toBe(200)
   const ours = highlights.body.data.filter((entry: any) => `${entry.url} ${entry.item.atUri}`.includes(name))
