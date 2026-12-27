@@ -3255,7 +3255,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
               followedAuthorIds: followedIds ? [...followedIds] : undefined,
             }))
         }
-        const profile = authorIds.length && useCursorPaging
+        // Filtered to a hashtag, the page is of the posts Memory has: the profile it is opened from listed them already.
+        const profile = authorIds.length && useCursorPaging && !hashtag?.trim()
           ? await readAuthorRows({ uri: authorUri, did: authorDid, cursor: keysetCursor, read: readCandidates })
           : null
         let candidateRows = profile?.rows ?? await readCandidates()

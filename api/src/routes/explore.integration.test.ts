@@ -219,6 +219,10 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(ids(older)).toEqual([apPost('a3'), apPost('a9')])
   expect(older.body).toMatchObject({ hasMore: false, nextCursor: null })
   expect(sidecarCalls.at(-1)).toEqual({ path: '/internal/discovery/author-posts', body: { actorUri: author, before: hoursAgo(2).toISOString() } })
+  // Filtered to a hashtag it is read from what Memory has, at once and without listing the account's posts again.
+  const asked = sidecarCalls.length
+  expect((await get(`/at/feed?${new URLSearchParams({ authorUri: author, hashtag: openedTag, context: 'account', cursor: 'start' })}`)).body.items).toEqual([])
+  expect(sidecarCalls).toHaveLength(asked)
   expect((await page('start', 'https://a.example/users/unreadable')).body).toEqual({ items: [], nextCursor: null, hasMore: false, originUnread: true })
   // Someone who uses Memory is listed like anyone: what they posted with another app is taken in too. When the
   // listing fails, their page has what Memory has, without a warning.
