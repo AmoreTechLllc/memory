@@ -19,7 +19,7 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../db/client'
 import { withBridgedAccount } from './bridgedPeople'
-import { COPIED_ACCOUNT, COPIED_POST, handleFromServer, textArray } from './bridgedCopies'
+import { COPIED_ACCOUNT, COPIED_POST, handleFromServer, originalsOfCopies, textArray } from './bridgedCopies'
 
 /** A post's counts as another server states them; one it does not state is missing or null. */
 export interface StatedCounts { like?: number | null, repost?: number | null, reply?: number | null, quote?: number | null }
@@ -169,11 +169,15 @@ const lessOurs = (outside: StatedCounts, ours: Counts = {}): StatedCounts =>
 
 /** What Memory knows of these posts, by the address they are shown under; those it doesn't have are missing. */
 export async function readPostReadings({ own, remote, bluesky }: { own: string[], remote: string[], bluesky: string[] }, bridgedAmong = withBridgedAccount): Promise<Map<string, PostReadings>> {
+  // A copy shown under its Bluesky address, as to someone who follows only that account, has the counts of its original.
+  const originals = [...(bluesky.length ? await originalsOfCopies(bluesky) : [])].filter(([, original]) => original.startsWith('https://'))
+  const [ownUris, remoteUris] = [own, remote].map(uris => [...new Set([...uris, ...originals.map(([, original]) => original)])]) as [string[], string[]]
   const [ownRows, remoteRows, blueskyRows] = await Promise.all([
-    own.length ? readOwn(own) : [], remote.length ? readRemote(remote) : [], bluesky.length ? readBluesky(bluesky) : [],
+    ownUris.length ? readOwn(ownUris) : [], remoteUris.length ? readRemote(remoteUris) : [], bluesky.length ? readBluesky(bluesky) : [],
   ])
+  const originalOf = new Map(originals.filter(([copy, original]) => [...ownRows, ...remoteRows].some(row => row.uri === original && row.copy_uri === copy)))
   const bridged = remoteRows.filter(row => row.copy_uri && !row.paired).map(row => String(row.uri))
-  const native = blueskyRows.filter(row => !row.pod_uri).flatMap(row => [String(row.uri), COPIED_POST + String(row.uri)])
+  const native = blueskyRows.filter(row => !row.pod_uri && !originalOf.has(String(row.uri))).flatMap(row => [String(row.uri), COPIED_POST + String(row.uri)])
   const known = await reactionsKnown([...bridged, ...native], new Set(native), bridgedAmong)
 
   const readings = new Map<string, PostReadings>()
@@ -193,6 +197,11 @@ export async function readPostReadings({ own, remote, bluesky }: { own: string[]
   }
   for (const row of blueskyRows) {
     const uri = String(row.uri)
+    const original = readings.get(originalOf.get(uri) ?? '')
+    if (original) {
+      readings.set(uri, original)
+      continue
+    }
     readings.set(uri, {
       bluesky: readingOf(row, uri),
       ...(row.pod_uri ? {

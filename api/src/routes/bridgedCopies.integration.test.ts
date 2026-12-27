@@ -207,6 +207,13 @@ integration('A post on both networks counts everyone on either, and someone on b
     await recordOriginCounts(note1, ada, { likeCount: 60, outsideLikeCount: 35, readAt: new Date() })
     const [carried] = await attachOriginCounts([{ source: 'activitypods', authorId: null, objectUri: note1, likeCount: 2 }], { refresh, bridgedAmong })
     expect(carried).toMatchObject({ likeCount: 74, repostCount: 6 })
+    // The same when the copy is shown, and both are read again.
+    refresh.mockClear()
+    const [copy] = await attachOriginCounts([{ ...bob, atUri: post('adacopy', 'copy1') }], { refresh, bridgedAmong })
+    expect(copy).toMatchObject({ likeCount: 74, repostCount: 6 })
+    expect(refresh.mock.calls[0]![0].map(({ uri }) => uri).sort()).toEqual([note1, post('adacopy', 'copy1')].sort())
+    // Someone else's claim to be that copy gets nothing from it.
+    expect((await attachOriginCounts([{ ...bob, atUri: post('liar', 'claim') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 2 })
 
     // Numbers a page came with take the place of the stored ones, kind by kind, and aren't asked for again.
     refresh.mockClear()
@@ -223,6 +230,7 @@ integration('A post on both networks counts everyone on either, and someone on b
     // The other way round, written in another app on the Pod.
     await savePostPairs([{ first: note('pod'), second: post('bob', 'untagged') }])
     expect((await attachOriginCounts([{ source: 'activitypods', authorId: null, objectUri: note('pod') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 13 })
+    expect((await attachOriginCounts([{ ...bob, atUri: post('bob', 'untagged') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 13 })
   } finally {
     await db.delete(atRecords).where(like(atRecords.atUri, `urn:${run}:%`))
     await db.delete(users).where(inArray(users.id, people.map(({ id }) => id)))
