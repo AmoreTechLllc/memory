@@ -4,7 +4,8 @@ import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { AccountNotFound, accountProfile, accountRelationships, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, sentFollowRequest, unfollow, verifiedLinks } from '../services/AccountProfiles'
 import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
-import { resolveFollowedAuthorIds } from './atBridge'
+import { feedPostsByUri, resolveFollowedAuthorIds } from './atBridge'
+import { accountFeatured, FeaturedUnavailable, waitForPosts } from '../services/profileFeatured'
 import { COLLECTION_KINDS, CollectionsUnavailable, profileCollections } from '../services/ProfileCollections'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -22,6 +23,10 @@ function failWith(set: any, headers: any, error: unknown, label: string) {
   if (error instanceof CollectionsUnavailable) {
     set.status = 503
     return apiError('TRY_AGAIN', translate(locale, 'accounts.collectionsUnavailable'))
+  }
+  if (error instanceof FeaturedUnavailable) {
+    set.status = 503
+    return apiError('TRY_AGAIN', translate(locale, 'accounts.featuredUnavailable'))
   }
   if (error instanceof FollowSelf) {
     set.status = 400
@@ -72,6 +77,24 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
       description: 'Which links on this account\'s profile are its own: [{ url, verified, by, checkedAt }]. Checked by reading each page: '
         + 'by "back-link" when it links to the profile with rel="me", "handle" when it is the site of the account\'s Bluesky handle. '
         + 'Reading the pages can take some seconds, so ask after the profile is on screen. 404 ACCOUNT_NOT_FOUND.',
+    },
+  })
+  .get('/accounts/featured', async ({ user, set, headers, query }: any) => {
+    try {
+      const { pinned, tags, arriving } = await accountFeatured(user, query.id)
+      const items = await waitForPosts(pinned, uris => feedPostsByUri(uris, user, { context: 'account' }), arriving ? undefined : 0)
+      return { data: { items, tags } }
+    } catch (error) {
+      return failWith(set, headers, error, 'featured')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ id: ACCOUNT_ID }),
+    detail: {
+      description: 'What an account shows on top of its profile: `items`, its pinned posts as in GET /at/feed (your blocks, mutes, '
+        + 'filters and labels applied, so some may be missing), and `tags`, its featured hashtags in its order '
+        + '[{ name, posts }] (posts is null when its server does not say). Bluesky accounts have one pinned post and no hashtags. '
+        + '404 ACCOUNT_NOT_FOUND, 503 TRY_AGAIN when it could not be read.',
     },
   })
   .post('/accounts/relationships', async ({ user, set, headers, body }: any) => {
