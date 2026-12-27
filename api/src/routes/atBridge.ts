@@ -2871,10 +2871,20 @@ function takeDifferentAuthor(items: UnifiedFeedRow[], lastAuthor: string): Unifi
   return index === -1 ? undefined : items.splice(index, 1)[0]
 }
 
+/** Listed posts that never came (deleted since, or not taken in), with when to wait for them again. */
+const neverCame = new Map<string, number>()
+const NEVER_CAME_MS = 60 * 60 * 1000
+
+function noteNeverCame(uris: string[]): void {
+  const now = Date.now()
+  for (const [uri, until] of neverCame) if (until <= now || neverCame.size > 20_000) neverCame.delete(uri)
+  for (const uri of uris) neverCame.set(uri, now + NEVER_CAME_MS)
+}
+
 /**
  * A page of one account's posts. Memory only has those somebody here had a use for, so the sidecar lists them where
- * the account lives and takes in what is missing; the page waits for those for a few seconds. While the account has
- * more, nothing older than the listed stretch is shown: a post stored earlier would hide the gap above it for good.
+ * the account lives and takes in what is missing; the page waits for those for a few seconds. The first page goes
+ * ahead with a first screen of posts and says that more are `arriving`. While the account has more, nothing older than the listed stretch is shown: a post stored earlier would hide the gap above it for good.
  * The first page goes on until it fills a screen, since an app asks for more only when its reader can scroll. After
  * three listings without enough (an outbox holds likes and other activities too), what Memory has is shown as it is.
  */
@@ -2883,7 +2893,7 @@ async function readAuthorRows(options: {
   did?: string
   cursor: FeedCursorPayload | null
   read: () => Promise<UnifiedFeedRow[]>
-}): Promise<{ rows: UnifiedFeedRow[], more: boolean, unread: boolean }> {
+}): Promise<{ rows: UnifiedFeedRow[], more: boolean, unread: boolean, arriving?: boolean }> {
   const { uri, did, cursor, read } = options
   // Memory has what a member posted with it, but not what they posted with another app or before they came: that is
   // listed on their Pod like anyone's. When it can't be, what Memory has is still their own posts, nothing to warn of.
@@ -2900,19 +2910,31 @@ async function readAuthorRows(options: {
   for (let asked = 1; ; asked++) {
     const listing = await list()
     if (!listing) return { rows: await read(), more: false, unread: !member && asked === 1 }
+    const { more, through } = listing
     const listed = Date.now()
+    const awaited = listing.uris.filter(post => !((neverCame.get(post) ?? 0) > listed))
     let rows = await read()
+    let arriving = false
     for (;;) {
       const here = new Set(rows.flatMap(row => [row.atUri, row.objectUri]))
-      const missing = listing.uris.filter(post => !here.has(post)).length
+      const missing = awaited.filter(post => !here.has(post))
+      if (!missing.length) break
+      const screenful = (more && through ? rows.filter(row => reached(row, through)) : rows).length >= FIRST_SCREEN
+      if (screenful && !cursor) {
+        arriving = true
+        break
+      }
       // Each listing's posts get a moment to arrive; with little to show yet, up to six seconds in all.
-      if (!missing || Date.now() - listed > 1500 && (rows.length >= FIRST_SCREEN || Date.now() - started > 6000)) break
+      if (Date.now() - listed > 1500 && (screenful || Date.now() - started > 6000)) {
+        // Only after the long wait: a post can take longer than the short one.
+        if (!screenful) noteNeverCame(missing)
+        break
+      }
       await Bun.sleep(250)
       rows = await read()
     }
-    const { more, through } = listing
-    if (more && through && enough(rows, through)) return { rows: rows.filter(row => reached(row, through)), more, unread: false }
-    if (!more || !through || asked === 3) return { rows, more: false, unread: false }
+    if (more && through && enough(rows, through)) return { rows: rows.filter(row => reached(row, through)), more, unread: false, arriving }
+    if (!more || !through || asked === 3) return { rows, more: false, unread: false, arriving }
     before = through.toISOString()
   }
 }
@@ -3315,37 +3337,50 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // has its author's flags, its media (Memory's own posts and Bluesky embeds) and its labels read before
         // anything is decided, so a labelled or sensitive image post is blurred or left out whichever way it arrived.
         const moderationState = await moderationRead
-        const { visible: moderatedResults, flagged, media: localMedia } = await moderateFeedRows(bumpedResults, moderationState)
-        console.log('[AT Bridge /feed] Moderation filtered', { visible: moderatedResults.length, hidden: flagged - moderatedResults.length })
-
-        const results = moderatedResults
-
-        let postViewershipResults = results
-        if (excludeViewed && isViewershipIntegrationEnabled()) {
-          const objectIds = [...new Set(results.map(feedItemObjectId).filter((value): value is string => !!value))]
-          if (objectIds.length > 0) {
-            try {
-              const viewed = await resolveViewedObjectIds(user.getWebId(), objectIds)
-              postViewershipResults = results.filter(item => {
-                const objectId = feedItemObjectId(item)
-                return !objectId || !viewed.has(objectId)
-              })
-            } catch (error) {
-              console.warn('[AT Bridge] Viewership filtering unavailable:', error)
-            }
+        let localMedia: Map<number, FeedMediaItem[]> | null = new Map()
+        const shownOf = async (rows: UnifiedFeedRow[]): Promise<ModerationReadyRow[]> => {
+          const { visible, flagged, media } = await moderateFeedRows(rows, moderationState)
+          // Null stands for a read that failed: the media is then read again for the page.
+          localMedia = localMedia && media && new Map([...localMedia, ...media])
+          console.log('[AT Bridge /feed] Moderation filtered', { visible: visible.length, hidden: flagged - visible.length })
+          if (!excludeViewed || !isViewershipIntegrationEnabled()) return visible
+          const objectIds = [...new Set(visible.map(feedItemObjectId).filter((value): value is string => !!value))]
+          if (!objectIds.length) return visible
+          try {
+            const viewed = await resolveViewedObjectIds(user.getWebId(), objectIds)
+            return visible.filter(item => {
+              const objectId = feedItemObjectId(item)
+              return !objectId || !viewed.has(objectId)
+            })
+          } catch (error) {
+            console.warn('[AT Bridge] Viewership filtering unavailable:', error)
+            return visible
           }
         }
 
-        const cursorScopedResults = keysetCursor
-          ? postViewershipResults.filter(row => isBeforeFeedCursor(row, keysetCursor))
-          : postViewershipResults
+        let cursorScopedResults: ModerationReadyRow[]
+        if (useCursorPaging) {
+          // The page is the newest posts that may be shown, so the newest are decided on first and the rest only when
+          // too few of those are left: labels of many posts take long to read. Hidden reposters are taken off before,
+          // because that moves a post in time.
+          const inOrder = withoutHiddenReposters(bumpedResults, moderationState)
+            .filter(row => !keysetCursor || isBeforeFeedCursor(row, keysetCursor))
+            .sort(compareFeedRowsNewestFirst)
+          const first = limit + 10
+          cursorScopedResults = await shownOf(inOrder.slice(0, first))
+          if (cursorScopedResults.length <= limit && inOrder.length > first) {
+            cursorScopedResults = [...cursorScopedResults, ...await shownOf(inOrder.slice(first))]
+          }
+        } else {
+          cursorScopedResults = await shownOf(bumpedResults)
+        }
 
         // Chronological views keep the order as it is; the balanced view mixes sources and spaces out authors.
         const keepsOrder = timelineMode === 'chronological' || timelineMode === 'following' || source === 'activitypods' || source === 'atproto'
         // A cursor marks a point in time, so in cursor mode a page is the next posts by time, mixed only within
         // the page: mixing across pages would push posts behind the cursor, where they would never be shown.
         const rawPage = useCursorPaging
-          ? [...cursorScopedResults].sort(compareFeedRowsNewestFirst).slice(0, limit + 1)
+          ? cursorScopedResults.slice(0, limit + 1)
           : keepsOrder
             ? cursorScopedResults.slice(offset, offset + limit)
             : buildBalancedFeed(cursorScopedResults, limit, offset, normalizedApWeight, normalizedAtWeight)
@@ -3395,6 +3430,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             nextCursor,
             hasMore: hasMore && nextCursor !== null,
             ...(profile?.unread && !finalOutput.length ? { originUnread: true as const } : {}),
+            ...(profile?.arriving ? { arriving: true as const } : {}),
           }
           return paged
         }
@@ -3417,7 +3453,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
           '`mode=following` is the people the account follows; `mode=foryou` adds posts with the hashtags it follows (GET /hashtags/follows), where `viaHashtag` names the hashtag a post is there for. ' +
           'With `hashtag` it is that hashtag\'s posts; `words` (such as `words=nfl` for #NFL) adds public posts that have those words, joined or taken apart (`FinalFantasy` finds "final fantasy" and the other way round), from the fediverse only by accounts that ask to be searchable. ' +
-          'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show.'
+          'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show. `arriving` says that newer or other posts of this page are still being taken in, so asking for it again shortly shows more.'
       },
       ...signedIn,
     },
