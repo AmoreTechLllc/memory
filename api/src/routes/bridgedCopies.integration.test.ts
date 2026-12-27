@@ -212,6 +212,11 @@ integration('A post on both networks counts everyone on either, and someone on b
     const [copy] = await attachOriginCounts([{ ...bob, atUri: post('adacopy', 'copy1') }], { refresh, bridgedAmong })
     expect(copy).toMatchObject({ likeCount: 74, repostCount: 6 })
     expect(refresh.mock.calls[0]![0].map(({ uri }) => uri).sort()).toEqual([note1, post('adacopy', 'copy1')].sort())
+    // And for the fediverse copy of Bob's Bluesky post, whose server states no numbers.
+    refresh.mockClear()
+    const [fediverseCopy] = await attachOriginCounts([{ source: 'activitypods', authorId: null, objectUri: copyOf(bobs), isPublic: true, createdAt: at, likeCount: 1 }], { refresh, bridgedAmong })
+    expect(fediverseCopy).toMatchObject({ likeCount: 101, repostCount: 2 })
+    expect(refresh.mock.calls[0]![0].map(({ uri }) => uri)).toEqual([bobs])
     // Someone else's claim to be that copy gets nothing from it.
     expect((await attachOriginCounts([{ ...bob, atUri: post('liar', 'claim') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 2 })
 
@@ -227,6 +232,7 @@ integration('A post on both networks counts everyone on either, and someone on b
     await recordOriginCounts(note('pod'), ada, { likeCount: 7, outsideLikeCount: 3, readAt: new Date() })
     await counted(post('bob', 'untagged'), 10)
     expect((await attachOriginCounts([{ ...bob, atUri: post('bob', 'untagged') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 13 })
+    expect((await attachOriginCounts([{ source: 'activitypods', authorId: null, objectUri: note('pod') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 13 })
     // The other way round, written in another app on the Pod.
     await savePostPairs([{ first: note('pod'), second: post('bob', 'untagged') }])
     expect((await attachOriginCounts([{ source: 'activitypods', authorId: null, objectUri: note('pod') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 13 })

@@ -169,13 +169,21 @@ const lessOurs = (outside: StatedCounts, ours: Counts = {}): StatedCounts =>
 
 /** What Memory knows of these posts, by the address they are shown under; those it doesn't have are missing. */
 export async function readPostReadings({ own, remote, bluesky }: { own: string[], remote: string[], bluesky: string[] }, bridgedAmong = withBridgedAccount): Promise<Map<string, PostReadings>> {
-  // A copy shown under its Bluesky address, as to someone who follows only that account, has the counts of its original.
-  const originals = [...(bluesky.length ? await originalsOfCopies(bluesky) : [])].filter(([, original]) => original.startsWith('https://'))
-  const [ownUris, remoteUris] = [own, remote].map(uris => [...new Set([...uris, ...originals.map(([, original]) => original)])]) as [string[], string[]]
+  // A post shown under the address of its copy, as to someone who follows only that account, has the counts of its original.
+  const copies = [...remote, ...bluesky]
+  const originals = [...(copies.length ? await originalsOfCopies(copies) : [])]
+  const onFediverse = originals.flatMap(([, original]) => (original.startsWith('https://') ? [original] : []))
+  const onBluesky = originals.flatMap(([, original]) => (original.startsWith('at://') ? [original] : []))
+  const all = (uris: string[], more: string[]) => [...new Set([...uris, ...more])]
   const [ownRows, remoteRows, blueskyRows] = await Promise.all([
-    ownUris.length ? readOwn(ownUris) : [], remoteUris.length ? readRemote(remoteUris) : [], bluesky.length ? readBluesky(bluesky) : [],
+    all(own, onFediverse).length ? readOwn(all(own, onFediverse)) : [],
+    all(remote, onFediverse).length ? readRemote(all(remote, onFediverse)) : [],
+    all(bluesky, onBluesky).length ? readBluesky(all(bluesky, onBluesky)) : [],
   ])
-  const originalOf = new Map(originals.filter(([copy, original]) => [...ownRows, ...remoteRows].some(row => row.uri === original && row.copy_uri === copy)))
+  // The bridge's own address says what its copy is of. Any other two are one post only when the original's reading says so.
+  const originalOf = new Map(originals.filter(([copy, original]) => (original.startsWith('at://')
+    ? blueskyRows.some(row => row.uri === original && (copy.startsWith(COPIED_POST) || row.pod_uri === copy))
+    : [...ownRows, ...remoteRows].some(row => row.uri === original && row.copy_uri === copy))))
   const bridged = remoteRows.filter(row => row.copy_uri && !row.paired).map(row => String(row.uri))
   const native = blueskyRows.filter(row => !row.pod_uri && !originalOf.has(String(row.uri))).flatMap(row => [String(row.uri), COPIED_POST + String(row.uri)])
   const known = await reactionsKnown([...bridged, ...native], new Set(native), bridgedAmong)
@@ -197,11 +205,6 @@ export async function readPostReadings({ own, remote, bluesky }: { own: string[]
   }
   for (const row of blueskyRows) {
     const uri = String(row.uri)
-    const original = readings.get(originalOf.get(uri) ?? '')
-    if (original) {
-      readings.set(uri, original)
-      continue
-    }
     readings.set(uri, {
       bluesky: readingOf(row, uri),
       ...(row.pod_uri ? {
@@ -210,5 +213,6 @@ export async function readPostReadings({ own, remote, bluesky }: { own: string[]
       } : { outside: sum(known.get(uri)?.off, known.get(COPIED_POST + uri)?.off) }),
     })
   }
+  for (const [copy, original] of originalOf) readings.set(copy, readings.get(original)!)
   return readings
 }
