@@ -122,7 +122,7 @@ export function forgetPodFollowing(webId: string | null | undefined) {
   if (webId) cache.delete(webId)
 }
 
-async function collectionTotal(account: { token: string; webId: string }, uri: string | null): Promise<number | null> {
+async function collectionTotal(account: { token: string; webId: string }, uri: string | null, countItems = true): Promise<number | null> {
   if (!uri || !uri.startsWith(`${account.webId.replace(/\/$/, '')}/`)) return null
   const doc = await (await readAsAccount(account, uri, {
     accept: 'application/ld+json',
@@ -131,24 +131,27 @@ async function collectionTotal(account: { token: string; webId: string }, uri: s
   })).json() as Record<string, unknown>
   const total = doc.totalItems ?? doc['as:totalItems']
   if (typeof total === 'number' && Number.isFinite(total) && total >= 0) return total
+  if (!countItems) return null
   // No total on the collection: count its items (up to the cap Memory reads for the Following feed).
   return (await readOwnCollectionItemUris({ webId: account.webId }, account.token, uri, MAX_FOLLOWING, MAX_PAGES)).length
 }
 
-/** How many accounts follow the account and how many it follows, from its own Pod's collections. */
-export async function podFollowCounts(user: { token?: string | null; getWebId?: (() => string) | undefined }): Promise<{ followers: number | null; following: number | null }> {
+/** How many posts the account has, how many accounts follow it and how many it follows, from its own Pod's collections. */
+export async function podFollowCounts(user: { token?: string | null; getWebId?: (() => string) | undefined }): Promise<{ posts: number | null; followers: number | null; following: number | null }> {
   const webId = typeof user.getWebId === 'function' ? user.getWebId() : null
   const token = typeof user.token === 'string' ? user.token : null
-  if (!webId || !token) return { followers: null, following: null }
+  if (!webId || !token) return { posts: null, followers: null, following: null }
   const account = { token, webId }
   const actor = await (await readAsAccount(account, webId, {
     accept: 'application/ld+json',
     timeout: REQUEST_TIMEOUT_MS,
     retry: 1,
   })).json() as Record<string, unknown>
-  const [followers, following] = await Promise.all([
+  const [posts, followers, following] = await Promise.all([
+    // An outbox holds likes, follows and more beside posts: only the total the Pod gives says how many are posts.
+    collectionTotal(account, idOf(actor.outbox), false).catch(() => null),
     collectionTotal(account, idOf(actor.followers)).catch(() => null),
     collectionTotal(account, idOf(actor.following)).catch(() => null),
   ])
-  return { followers, following }
+  return { posts, followers, following }
 }

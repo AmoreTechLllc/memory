@@ -3,18 +3,20 @@ import { forgetPodFollowing, podFollowCounts, podFollowedActorIds } from './podF
 
 let origin = ''
 let followingReads = 0
+let outboxTotal: number | undefined = 5
 const pod = Bun.serve({
   port: 0,
   fetch(request) {
     const url = new URL(request.url)
     if (request.headers.get('authorization') !== 'Bearer pod-session') return new Response('no', { status: 401 })
     if (url.pathname === '/alice') {
-      return Response.json({ id: `${origin}/alice`, type: 'Person', following: `${origin}/alice/following`, followers: { id: `${origin}/alice/followers` } })
+      return Response.json({ id: `${origin}/alice`, type: 'Person', outbox: `${origin}/alice/outbox`, following: `${origin}/alice/following`, followers: { id: `${origin}/alice/followers` } })
     }
     if (url.pathname === '/alice/following' && !url.search) {
       followingReads++
       return Response.json({ id: `${origin}/alice/following`, type: 'OrderedCollection', totalItems: 3, first: `${origin}/alice/following?page=1` })
     }
+    if (url.pathname === '/alice/outbox') return Response.json({ id: `${origin}/alice/outbox`, type: 'OrderedCollection', totalItems: outboxTotal, orderedItems: ['https://x.example/like', 'https://x.example/follow'] })
     if (url.pathname === '/alice/followers') return Response.json({ id: `${origin}/alice/followers`, type: 'OrderedCollection', orderedItems: ['https://x.example/u/1', 'https://x.example/u/2'] })
     if (url.search === '?page=1') {
       return Response.json({ type: 'OrderedCollectionPage', orderedItems: ['https://flipboard.example/users/damon_', { id: 'https://masto.example/users/kim' }], next: `${origin}/alice/following?page=2` })
@@ -57,7 +59,16 @@ describe('podFollowedActorIds', () => {
 
 describe('podFollowCounts', () => {
   test('reads the totals of the Pod collections, counting items where a total is missing', async () => {
-    expect(await podFollowCounts(user())).toEqual({ followers: 2, following: 3 })
+    expect(await podFollowCounts(user())).toEqual({ posts: 5, followers: 2, following: 3 })
+  })
+
+  test('an outbox without a total gives no post count, never the number of its activities', async () => {
+    outboxTotal = undefined
+    try {
+      expect((await podFollowCounts(user())).posts).toBeNull()
+    } finally {
+      outboxTotal = 5
+    }
   })
 })
 
