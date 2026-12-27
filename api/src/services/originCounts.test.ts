@@ -3,7 +3,8 @@ import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apRemotePosts } from '../db/atBridgeSchema'
 import { attachOriginCounts, parseOriginCountsHeader, recordOriginCounts } from './originCounts'
-import { ingestApRemoteActivities } from './ApRemoteIngestionService'
+import { posts, users } from '../db/schema'
+import { ingestApRemoteActivities, ingestPodPost } from './ApRemoteIngestionService'
 import { withOriginCounts } from '../routes/atBridge'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
@@ -86,11 +87,50 @@ describe('origin counts in Memory', () => {
     ])
     expect(boosted).toMatchObject({ repostCount: 3, repostGroup: { count: 3, actors: [{ actorId: 'a' }] } })
 
-    // Memory's own posts keep Memory's counts.
+    // What another server says of an address isn't what the author's Pod says of a post written here.
     const [own] = await attachOriginCounts([
       { source: 'activitypods', authorId: 7, objectUri: POST, likeCount: 2, repostCount: 0, threadReplyCount: 0 },
     ])
     expect(own).toMatchObject({ likeCount: 2, repostCount: 0, threadReplyCount: 0 })
+  })
+
+  integration('shows the likes a Pod holds for a post written here, and adds nothing for one Memory has not', async () => {
+    const pod = `https://pod-${suffix}.example`
+    const webId = `${pod}/ana`
+    const [user] = await db.insert(users).values({ name: 'ana', email: `${suffix}@example.com`, webId, providerEndpoint: pod, providerName: 'pod', password: '' } as any).returning()
+    const uri = (id: string) => `${webId}/data/${id}`
+    const create = (id: string, author = webId) => ({
+      type: 'Create', actor: author, to: [PUBLIC],
+      object: { id: uri(id), type: 'Note', attributedTo: author, to: [PUBLIC], content: '<p>hi</p>', published: '2026-12-20T00:00:00Z' },
+    })
+    const reading = (likeCount: number, hour: number) => ({ likeCount, repostCount: 2, replyCount: 1, readAt: new Date(Date.UTC(2026, 11, 21, hour)) })
+    const copies = (id: string) => db.select().from(apRemotePosts).where(eq(apRemotePosts.objectUri, uri(id)))
+    try {
+      await db.insert(posts).values({ authorId: user!.id, objectUri: uri('mine'), content: 'hi', isPublic: true })
+      const shown = async () => (await attachOriginCounts([
+        { source: 'activitypods', authorId: user!.id, objectUri: uri('mine'), likeCount: 1, repostCount: 0, threadReplyCount: 3 },
+      ]))[0]
+      expect(await shown()).toMatchObject({ likeCount: 1, repostCount: 0 })
+      await ingestPodPost(create('mine'), reading(5, 10), true)
+      expect(await shown()).toMatchObject({ likeCount: 5, repostCount: 2, threadReplyCount: 3 })
+      // A like taken back; then a reading that arrives late, and one for someone else's post.
+      await ingestPodPost(create('mine'), reading(4, 11), false)
+      await ingestPodPost(create('mine'), reading(9, 9), true)
+      await ingestPodPost(create('mine', `${pod}/mallory`), reading(99, 12), true)
+      expect(await shown()).toMatchObject({ likeCount: 4 })
+      expect(await copies('mine')).toHaveLength(0)
+
+      // Made in another app: only taken in when asked for, and then its counts are kept too.
+      await ingestPodPost(create('other'), reading(6, 10), true)
+      expect(await copies('other')).toHaveLength(0)
+      expect((await ingestPodPost(create('other'), reading(6, 10), false)).ingested).toBe(1)
+      await ingestPodPost(create('other'), reading(7, 11), true)
+      expect((await copies('other'))[0]).toMatchObject({ originLikeCount: 7 })
+    } finally {
+      await db.delete(apRemotePosts).where(eq(apRemotePosts.authorWebId, webId))
+      await db.delete(posts).where(eq(posts.authorId, user!.id))
+      await db.delete(users).where(eq(users.id, user!.id))
+    }
   })
 
   integration('ignores counts sent with a batch: a reading belongs to one post', async () => {
