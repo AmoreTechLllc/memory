@@ -176,23 +176,25 @@ integration('A post on both networks counts everyone on either, and someone on b
     ...record('x', 'x', kind === 'canonical.share' ? { object: { canonicalObjectId: uri } } : { subject: { uri }, _ingestContract: 'MemoryLike' }, kind),
     authorDid: person, rkey: 'x', atUri: `urn:${run}:${kind}:${person}:${uri}`,
   })
-  const counted = (uri: string, like: number) => db.execute(sql`UPDATE at_posts SET origin_like_count = ${like}, origin_repost_count = 1, origin_reply_count = 0, origin_counts_at = now() WHERE at_uri = ${uri}`)
+  const counted = (uri: string, like: number, reposts = 1) => db.execute(sql`UPDATE at_posts SET origin_like_count = ${like}, origin_repost_count = ${reposts}, origin_reply_count = 0, origin_counts_at = now() WHERE at_uri = ${uri}`)
   try {
-    await Promise.all([counted(bobs, 100), counted(post('adacopy', 'copy1'), 40)])
-    await db.execute(sql`UPDATE ap_remote_posts SET origin_like_count = 60, origin_repost_count = 2, origin_counts_at = now() WHERE object_uri = ${note1}`)
+    await Promise.all([counted(bobs, 100), counted(post('adacopy', 'copy1'), 40, 3)])
+    await db.execute(sql`UPDATE ap_remote_posts SET origin_like_count = 60, origin_repost_count = 4, origin_counts_at = now() WHERE object_uri = ${note1}`)
     await db.insert(atRecords).values([
       // Bob's Bluesky post: one person who isn't there likes it, one who is, and two people boost its fediverse copy.
       reacted(native, bobs, 'canonical.reaction'), reacted(both, bobs, 'canonical.reaction'),
       reacted(ada, copyOf(bobs), 'canonical.share'), reacted(copiedAccount('fan'), copyOf(bobs), 'canonical.share'),
       // Ada's fediverse post, which has a copy on Bluesky.
       reacted(native, note1, 'canonical.reaction'), reacted(both, note1, 'canonical.reaction'),
+      // One repost, as made here and as it came back over ActivityPub.
+      reacted(did('person'), note1, 'canonical.share'), reacted(both, note1, 'canonical.share'),
     ])
     await db.insert(apRemotePosts).values(apRow(note('reply'), ada, { replyParentUri: copyOf(bobs) }))
     const bob = { source: 'atproto', authorId: null, objectUri: null, atUri: bobs, isPublic: true, createdAt: at, likeCount: 2 }
     const refresh = mock(async (_shown: readonly ShownPost[]) => new Map())
     const [first, second] = await attachOriginCounts([bob, { source: 'activitypods', authorId: null, objectUri: note1, atUri: null, isPublic: true, createdAt: at, likeCount: 2 }], { refresh })
     expect(first).toMatchObject({ likeCount: 101, repostCount: 2, replyCount: 1 })
-    expect(second).toMatchObject({ likeCount: 99, repostCount: 3 })
+    expect(second).toMatchObject({ likeCount: 99, repostCount: 6 })
     expect(refresh.mock.calls[0]![0].map(({ uri }) => uri).sort()).toEqual([bobs, note1, post('adacopy', 'copy1')].sort())
 
     // Numbers a page came with take the place of the stored ones, kind by kind, and aren't asked for again.

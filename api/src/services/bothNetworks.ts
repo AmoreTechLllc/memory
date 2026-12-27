@@ -115,11 +115,11 @@ async function reactionsKnown(uris: string[]): Promise<Map<string, { on: Record<
   // A bridged Bluesky account's reaction on the fediverse is the echo of the one it made there: Bluesky has it.
   const rows = await rowsOf(sql`
     WITH reactions AS (
-      SELECT r.record #>> '{subject,uri}' AS uri, 'like' AS kind, r.author_did AS person, r.author_did AS one FROM at_records r
+      SELECT r.record #>> '{subject,uri}' AS uri, 'like' AS kind, r.author_did AS person, NULL AS reply FROM at_records r
       WHERE (r.record #>> '{subject,uri}') = ANY(${list}) AND r.is_active AND r.collection = 'canonical.reaction'
         AND r.record->>'_ingestContract' = 'MemoryLike'
       UNION ALL
-      SELECT r.record #>> '{object,canonicalObjectId}', 'repost', r.author_did, r.author_did FROM at_records r
+      SELECT r.record #>> '{object,canonicalObjectId}', 'repost', r.author_did, NULL FROM at_records r
       WHERE (r.record #>> '{object,canonicalObjectId}') = ANY(${list}) AND r.is_active AND r.collection = 'canonical.share'
       UNION ALL
       SELECT a.reply_parent_uri, 'reply', a.author_web_id, a.object_uri FROM ap_remote_posts a
@@ -128,11 +128,14 @@ async function reactionsKnown(uris: string[]): Promise<Map<string, { on: Record<
       UNION ALL
       SELECT p.reply_parent_uri, 'reply', u.web_id, p.object_uri FROM posts p JOIN users u ON u.id = p.author_id
       WHERE p.reply_parent_uri = ANY(${list}) AND p.is_public
+    ), named AS (
+      -- One name per person: a repost made here is under the account's DID, and comes back over ActivityPub under its web address.
+      SELECT x.uri, x.kind, x.reply, COALESCE(u.atproto_did, CASE WHEN starts_with(x.person, ${COPIED_ACCOUNT})
+        THEN substr(x.person, ${sql.raw(String(COPIED_ACCOUNT.length + 1))}) ELSE x.person END) AS person
+      FROM reactions x LEFT JOIN users u ON u.web_id = x.person
     )
-    SELECT uri, kind, count(DISTINCT lower(one))::int AS people,
-      (person LIKE 'did:%' OR starts_with(person, ${COPIED_ACCOUNT})
-        OR EXISTS (SELECT 1 FROM users u WHERE u.web_id = person AND u.atproto_did IS NOT NULL)) AS on_bluesky
-    FROM reactions GROUP BY 1, 2, 4`)
+    SELECT uri, kind, count(DISTINCT lower(COALESCE(reply, person)))::int AS people, person LIKE 'did:%' AS on_bluesky
+    FROM named GROUP BY 1, 2, 4`)
   for (const row of rows) {
     const entry = known.get(String(row.uri)) ?? { on: {}, off: {} }
     entry[row.on_bluesky ? 'on' : 'off'][String(row.kind)] = Number(row.people)
