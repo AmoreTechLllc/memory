@@ -118,6 +118,7 @@ const KEPT = sql`
       UNION SELECT at_uri::text FROM bookmarks
       UNION SELECT reply_parent_uri::text FROM posts
       UNION SELECT reply_root_uri::text FROM posts
+      UNION SELECT quoted_post_uri FROM posts
       UNION SELECT reply_parent_uri::text FROM local_at_posts
       UNION SELECT reply_root_uri::text FROM local_at_posts
       UNION SELECT quoted_uri FROM local_at_posts

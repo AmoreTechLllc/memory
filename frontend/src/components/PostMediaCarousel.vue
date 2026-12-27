@@ -24,7 +24,11 @@ export interface CarouselMediaItem {
   poster?: string      // for video
   filename?: string    // for audio
   duration?: number    // for audio (seconds)
+  presentation?: 'gif' // a video another server made from a GIF: it plays and loops by itself
 }
+
+const lessMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+const playsAsGif = (item: CarouselMediaItem) => item.type === 'video' && item.presentation === 'gif'
 
 const props = defineProps<{ items: CarouselMediaItem[] }>()
 
@@ -154,13 +158,14 @@ function handleMediaKeyDown(event: KeyboardEvent, index: number) {
             :src="item.url"
             :poster="item.poster"
             class="post-media-carousel__media w-full h-full object-cover"
-            preload="none"
+            :preload="playsAsGif(item) && !lessMotion ? 'auto' : 'none'"
+            :autoplay="playsAsGif(item) && !lessMotion"
             playsinline
             muted
             loop
           />
           <!-- Play overlay -->
-          <div class="post-media-carousel__overlay absolute inset-0 flex items-center justify-center bg-black/20">
+          <div v-if="!playsAsGif(item) || lessMotion" class="post-media-carousel__overlay absolute inset-0 flex items-center justify-center bg-black/20">
             <div class="w-12 h-12 rounded-full bg-black/50 flex items-center justify-center">
               <svg class="w-5 h-5 text-white ml-0.5" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M8 5v14l11-7z"/>
@@ -168,7 +173,7 @@ function handleMediaKeyDown(event: KeyboardEvent, index: number) {
             </div>
           </div>
           <span class="post-media-carousel__badge absolute top-2 right-2 rounded bg-black/60 text-white text-[10px] font-bold px-1.5 py-0.5">
-            VIDEO
+            {{ playsAsGif(item) ? 'GIF' : 'VIDEO' }}
           </span>
         </template>
 

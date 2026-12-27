@@ -89,6 +89,29 @@ export function atprotoFeedMedia(authorDid: string, embeds: unknown): FeedMediaI
   return items.slice(0, MAX_ITEMS)
 }
 
+/** The sites Bluesky's GIF picker takes its GIFs from. A post carries one as a link card, and Bluesky's app plays it. */
+export const GIF_HOSTS = /(?:^|\.)(?:tenor\.com|giphy\.com|klipy\.com)$/i
+
+/** The GIF a Bluesky post was made with (a link card to the moving file itself), for our media pipeline to fetch. */
+export function atprotoGif(embeds: unknown): { type: 'gif', url: string, alt?: string, width?: number, height?: number } | null {
+  const embed = object(embeds)
+  const own = embed?.$type === 'app.bsky.embed.recordWithMedia' ? object(embed.media) : embed
+  const external = own?.$type === 'app.bsky.embed.external' ? object(own.external) : null
+  const address = webAddress(external?.uri)
+  if (!external || !address) return null
+  const url = new URL(address)
+  if (url.protocol !== 'https:' || !GIF_HOSTS.test(url.hostname) || !/\.gif$/i.test(url.pathname)) return null
+  // The picker's sizes; the rest of the query says where it was searched for.
+  const width = dimension(Number(url.searchParams.get('ww')))
+  const height = dimension(Number(url.searchParams.get('hh')))
+  url.search = ''
+  url.hash = ''
+  // Bluesky's app writes the description after a mark: "Alt: " for the author's own, "ALT: " for the GIF site's.
+  const said = typeof external.description === 'string' ? external.description.trim().replace(/^alt:\s*/i, '') : ''
+  const alt = (said || (typeof external.title === 'string' ? external.title.trim() : '')).slice(0, MAX_ALT)
+  return { type: 'gif', url: url.href, ...(alt ? { alt } : {}), ...(width && height ? { width, height } : {}) }
+}
+
 export type FeedLinkCard = { url: string, title: string, description?: string, image?: string }
 
 const MAX_URL = 4_096

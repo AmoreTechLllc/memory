@@ -11,7 +11,7 @@
 import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { isPublicHttpUrl } from '../utils/urlGuards'
-import { atprotoFeedMedia, atprotoLinkCard, fullSize } from './AtprotoMedia'
+import { atprotoFeedMedia, atprotoLinkCard, fullSize, GIF_HOSTS } from './AtprotoMedia'
 import { popularPosts } from './Explore'
 import { fetchLinkPreview, type LinkPreviewResult } from './LinkPreviewService'
 import { platformEpisodes, type PlatformEpisode } from './Podcasts'
@@ -92,8 +92,6 @@ export interface Highlight<Item> {
 // --- Links -----------------------------------------------------------------------------------------------------
 
 const TRACKING = /^(?:utm_\w+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|igsh|si|smid|cmpid|ref_src|ref_url)$/i
-/** Moving pictures from a GIF search, which Bluesky's app posts as links. */
-const GIF_HOSTS = /(?:^|\.)(?:tenor\.com|giphy\.com|klipy\.com)$/i
 /** Profiles, posts and hashtags on a social network: what they lead to isn't a page to read. */
 const SOCIAL_PATH = /^\/(?:@[^/]+(?:\/\d+)?|users\/[^/]+(?:\/statuses\/.*)?|tags?\/[^/]+|hashtag\/[^/]+|explore\/tags\/.*|notes\/[a-z0-9]+|objects\/.*|notice\/.*|profile\/[^/]+(?:\/post\/.*)?)\/?$/i
 /** Sites that use such addresses for what people make there. */

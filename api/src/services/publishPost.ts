@@ -258,6 +258,7 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
       postType, name, summary, sensitive,
       replyParentUri: reply?.uri ?? null,
       replyRootUri: reply?.rootUri ?? null,
+      quotedPostUri: quote,
       clientPostKey: idempotencyKey,
       clientPostRequestHash: requestHash,
     }).returning()

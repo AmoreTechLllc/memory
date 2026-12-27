@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { atprotoFeedMedia, atprotoLinkCard, atprotoTextLinks } from './AtprotoMedia'
+import { atprotoFeedMedia, atprotoLinkCard, atprotoTextLinks, atprotoGif } from './AtprotoMedia'
 
 const did = 'did:plc:ewvi7nxzyoun6zhxrhs64oiz'
 const cid = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
@@ -97,5 +97,25 @@ describe('links in the text of a Bluesky post', () => {
       facet(3, 5, tag), facet(4, 5, tag), facet(0, 2, { $type: 'app.bsky.richtext.facet#link', uri: 'javascript:alert(1)' }),
     ])).toEqual([{ start: 2, end: 4, type: 'tag', value: 'été' }])
     expect(atprotoTextLinks('a', 'nothing')).toEqual([])
+  })
+})
+
+describe('a GIF from Bluesky’s GIF picker', () => {
+  const gif = (external: object) => atprotoGif({ $type: 'app.bsky.embed.external', external })
+  const uri = 'https://media.tenor.com/abcAAAAC/cat-wave.gif?hh=280&ww=498'
+
+  it('is the moving file, with its size and its description', () => {
+    const expected = { type: 'gif', url: 'https://media.tenor.com/abcAAAAC/cat-wave.gif', alt: 'A cat waves', width: 498, height: 280 }
+    expect(gif({ uri, title: 'Cat', description: 'Alt: A cat waves' })).toEqual(expected as never)
+    expect(gif({ uri, title: 'Cat', description: 'ALT: A cat waves' })).toEqual(expected as never)
+    expect(gif({ uri: 'https://static.klipy.com/ii/1/2.gif', title: 'Cat', description: '' })).toEqual({ type: 'gif', url: 'https://static.klipy.com/ii/1/2.gif', alt: 'Cat' })
+    expect(atprotoGif({ $type: 'app.bsky.embed.recordWithMedia', media: { $type: 'app.bsky.embed.external', external: { uri, description: 'Alt: A cat waves' } } })).toEqual(expected as never)
+  })
+
+  it('is nothing else: another site’s file, a page about a GIF, or no web address', () => {
+    for (const other of ['https://a.example/x.gif', 'https://eviltenor.com/x.gif', 'https://tenor.com/view/cat-1', 'http://media.tenor.com/x.gif', 5]) {
+      expect(gif({ uri: other })).toBeNull()
+    }
+    for (const embed of [null, 'x', { $type: 'app.bsky.embed.images' }]) expect(atprotoGif(embed)).toBeNull()
   })
 })

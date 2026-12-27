@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test'
 import { eq, like } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apRemotePosts, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
-import { posts, users } from '../db/schema'
+import { mediaAttachments, posts, users } from '../db/schema'
 import User from '../decorater/User'
 import { AtprotoRepoError } from './AtprotoRepoReader'
 import { editOwnPost, postSource } from './editPost'
@@ -41,7 +41,7 @@ beforeAll(async () => {
   user.endpoint = server.url.origin
   user.webId = `${user.endpoint}/${user.userName}`
   user.token = 'fixture'
-  user.atprotoDid = `did:plc:${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`
+  user.atprotoDid = `did:plc:${crypto.randomUUID().replace(/-/g, '').slice(0, 24).replace(/[0189]/g, 'z')}`
   const [row] = await db.insert(users).values({ name: user.userName, webId: user.webId, email: `${user.userName}@example.org`, providerEndpoint: user.endpoint, atprotoDid: user.atprotoDid }).returning()
   user.userId = row!.id
 })
@@ -52,6 +52,7 @@ beforeEach(() => {
 afterAll(async () => {
   if (!enabled) return
   server.stop(true)
+  await db.delete(mediaAttachments).where(eq(mediaAttachments.userId, user.userId))
   await db.delete(posts).where(eq(posts.authorId, user.userId))
   await db.delete(apRemotePosts).where(eq(apRemotePosts.authorWebId, user.webId!))
   await db.delete(postPairs).where(like(postPairs.firstUri, `%${user.atprotoDid}%`))
@@ -85,7 +86,7 @@ integration('a note reads back as it was written, and its edit reaches the Pod a
   await db.insert(apRemotePosts).values({ objectUri: uri, authorWebId: user.webId!, authorName: 'x', content: 'x', createdAt: new Date() })
   expect(await postSource(user, uri)).toEqual({
     uri, network: 'activitypods', postType: 'note', content: 'First words', formats: [{ start: 6, end: 11, style: 'bold' }],
-    name: null, summary: 'spiders', sensitive: true, audience: 'public', hasMedia: false,
+    name: null, summary: 'spiders', sensitive: true, audience: 'public', hasMedia: false, media: [],
   })
   await editOwnPost(user, uri, { content: 'Second #words', formats: [{ start: 0, end: 6, style: 'italic' }], summary: null, sensitive: false })
   const html = outbox[0].object.content
@@ -212,4 +213,44 @@ integration('nobody else\'s post can be read or edited, and refusals say why', a
   const [row] = await db.select().from(posts).where(eq(posts.objectUri, uri))
   expect(row!.content).toBe('as it was')
   expect(outbox).toEqual([])
+})
+
+integration('the descriptions of a note\'s files are read and changed after posting, in every row Memory has', async () => {
+  const [a, b] = ['a', 'b'].map(name => `https://files.example/${user.userName}/${name}.jpg`)
+  const uri = note('pictures', { attachment: [{ type: 'Image', mediaType: 'image/jpeg', url: a, name: 'A cat', blurhash: 'x' }, { type: 'Image', mediaType: 'image/jpeg', url: b }] })
+  const [row] = await db.insert(posts).values({ authorId: user.userId, objectUri: uri, content: '<p>First words</p>', isPublic: true }).returning()
+  await db.insert(mediaAttachments).values([{ url: a, altText: 'A cat' }, { url: b, altText: null }].map(({ url, altText }) => (
+    { userId: user.userId, postId: row!.id, state: 'ready' as const, kind: 'image' as const, sourceUrl: url, sourceMediaType: 'image/jpeg', sourceSize: 1, altText })) as never)
+  await db.insert(apRemotePosts).values({ objectUri: uri, authorWebId: user.webId!, authorName: 'me', content: 'First words', createdAt: new Date() })
+
+  const source = await postSource(user, uri)
+  expect(source.media).toEqual([
+    { id: a, type: 'image', alt: 'A cat', media: { type: 'image', url: a, alt: 'A cat' } },
+    { id: b, type: 'image', alt: '', media: { type: 'image', url: b } },
+  ] as never)
+  await editOwnPost(user, uri, { content: 'First words', alts: [{ id: a, alt: ' ' }, { id: b, alt: 'A dog ' }, { id: 'https://a.example/other.jpg', alt: 'No' }] })
+  expect(outbox[0].object.attachment).toEqual([{ type: 'Image', mediaType: 'image/jpeg', url: a, blurhash: 'x' }, { type: 'Image', mediaType: 'image/jpeg', url: b, name: 'A dog' }])
+  const files = await db.select().from(mediaAttachments).where(eq(mediaAttachments.postId, row!.id))
+  expect(new Map(files.map(file => [file.sourceUrl, file.altText]))).toEqual(new Map([[a, null], [b, 'A dog']]) as never)
+  const [copy] = await db.select().from(apRemotePosts).where(eq(apRemotePosts.objectUri, uri))
+  expect(copy!.attachments?.map(file => file.alt)).toEqual([undefined, 'A dog'])
+
+  // An edit of the words alone leaves the descriptions.
+  outbox.length = 0
+  await editOwnPost(user, uri, { content: 'Other words' })
+  expect(outbox[0].object.attachment[0].name).toBe('A cat')
+})
+
+integration('the descriptions of a Bluesky post\'s pictures change in the account\'s repository, beside a quote too', async () => {
+  const blob = (cid: string) => ({ $type: 'blob', ref: { $link: cid }, mimeType: 'image/jpeg', size: 1 })
+  const [a, b] = ['a', 'b'].map(letter => `bafkrei${letter.repeat(52)}`)
+  const pictures = { $type: 'app.bsky.embed.images', images: [{ alt: 'A cat', image: blob(a) }, { alt: '', image: blob(b) }] }
+  const quote = { $type: 'app.bsky.embed.record', record: { uri: 'at://did:plc:x/app.bsky.feed.post/1', cid: 'y' } }
+  const uri = await atPost('pictures', { $type: 'app.bsky.feed.post', text: 'Look', createdAt: '2026-12-26T01:00:00Z', embed: { $type: 'app.bsky.embed.recordWithMedia', record: quote, media: pictures } })
+  const read = async () => { throw new Error('offline') }
+  expect((await postSource(user, uri, read)).media.map(({ id, alt }) => [id, alt])).toEqual([[a, 'A cat'], [b, '']])
+  await editOwnPost(user, uri, { content: 'Look', alts: [{ id: a, alt: '' }, { id: b, alt: 'A dog' }] })
+  expect(outbox[0].record.embed).toEqual({ $type: 'app.bsky.embed.recordWithMedia', record: quote, media: { ...pictures, images: [{ alt: '', image: blob(a) }, { alt: 'A dog', image: blob(b) }] } })
+  const [row] = await db.select().from(atPosts).where(eq(atPosts.atUri, uri))
+  expect((row!.embeds as any).media.images[1].alt).toBe('A dog')
 })

@@ -76,6 +76,8 @@ export const posts = table('posts', {
   objectUri: text('object_uri'),
   replyParentUri: text('reply_parent_uri'),
   replyRootUri: text('reply_root_uri'),
+  /** The post it quotes. */
+  quotedPostUri: text('quoted_post_uri'),
   canonicalUrl: varchar('canonical_url', { length: 3072 }),
   postType: text('post_type', { enum: ['note', 'article'] }).notNull().default('note'),
   name: text('name'),

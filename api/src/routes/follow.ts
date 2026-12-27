@@ -3,6 +3,7 @@ import { signedInGuard } from './elysiaCompat'
 import ActivityPod from '../services/ActivityPod'
 import setupPlugin from './setup'
 import { localeFromHeaders, translate } from '../i18n'
+import { AppRightMissingError, appRightMissing, rightMissingAnswer } from '../services/appRights'
 import { forgetPodFollowing } from '../services/podFollowing'
 
 const isAbsoluteHttpsUrl = (value: string): boolean => {
@@ -46,7 +47,7 @@ const followPlugin = new Elysia({ name: 'follow' })
   )
   .post(
     '/follows',
-    async ({ body, user, headers, status }: any) => {
+    async ({ body, user, headers, status, set }: any) => {
       const locale = localeFromHeaders(headers)
       const { objectUri } = body
       if (!isAbsoluteHttpsUrl(objectUri)) {
@@ -56,6 +57,7 @@ const followPlugin = new Elysia({ name: 'follow' })
         await ActivityPod.followObject(user, objectUri)
         forgetPodFollowing(typeof user.getWebId === 'function' ? user.getWebId() : null)
       } catch (e) {
+        if (e instanceof AppRightMissingError) return appRightMissing(set, locale, e.right)
         console.error('Error while following object:', e)
         return status(502, translate(locale, 'follow.failed'))
       }
@@ -67,6 +69,7 @@ const followPlugin = new Elysia({ name: 'follow' })
         200: t.Object({ followed: t.Boolean() }),
         400: t.String(),
         401: t.String(),
+        403: rightMissingAnswer,
         502: t.String()
       },
       detail: { description: 'Follow a followable ActivityPub object via FEP-efda resolution' }

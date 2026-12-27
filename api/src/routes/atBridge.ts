@@ -69,9 +69,10 @@ import type User from '../decorater/User'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
-import { atprotoFeedMedia, atprotoLinkCard, atprotoTextLinks, type FeedLinkCard, type TextLink } from '../services/AtprotoMedia'
+import { atprotoFeedMedia, atprotoGif, atprotoLinkCard, atprotoTextLinks, type FeedLinkCard, type TextLink } from '../services/AtprotoMedia'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
-import { attachRemotePostMedia } from '../services/remotePostMedia'
+import { attachRemotePostMedia, linksFor, shown } from '../services/remotePostMedia'
+import { addressOf, quotesOf, takeInQuotedPosts, withoutQuoteLine } from '../services/quotedPosts'
 import { followBlocks } from '../services/blockSweep'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, listSubscriptionsOf, type ListRead } from '../services/moderationListMembers'
 import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
@@ -97,6 +98,8 @@ import { isStandardSite } from '../services/standardSite'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
 import { podRequest } from '../services/podRequest'
 import { apiError } from '../errors'
+import { localeFromHeaders } from '../i18n'
+import { AppRightMissingError, appRightMissing, rightMissingAnswer } from '../services/appRights'
 
 type UnifiedFeedRow = {
   id: number
@@ -159,6 +162,11 @@ type UnifiedFeedResponseItem = Omit<UnifiedFeedRow, 'feedSortAt'> & {
   /** Bluesky posts: the link preview the post carries, and where its text leads. */
   linkCard?: FeedLinkCard
   textLinks?: TextLink[]
+  /**
+   * The post it quotes, as the viewer sees it: with its own media, warnings and covers. `post` is null when it can't
+   * be shown (deleted, hidden by the viewer, not public, or not in Memory yet). One level: a quoted post names no quote.
+   */
+  quoted?: { uri: string, post: UnifiedFeedResponseItem | null }
 }
 
 type ThreadContextResponse = {
@@ -385,11 +393,19 @@ export async function attachAtprotoPostMedia(
   if (uris.length === 0) return items
   try {
     const kept = new Map((await read(uris)).map(row => [row.atUri, row]))
+    const gifs = new Map([...kept].flatMap(([uri, row]) => {
+      const gif = atprotoGif(row.embeds)
+      return gif ? [[uri, gif] as const] : []
+    }))
+    // Fetched by our media pipeline, so the GIF site never learns who is reading. Without a link the card stays.
+    const links = gifs.size > 0 ? await linksFor([...gifs].map(([uri, gif]) => ({ url: gif.url, account: kept.get(uri)!.authorDid }))) : new Map()
     return items.map(item => {
       const row = item.source === 'atproto' && item.atUri ? kept.get(item.atUri) : undefined
       if (!row) return item
-      const media = atprotoFeedMedia(row.authorDid, row.embeds)
-      const linkCard = atprotoLinkCard(row.authorDid, row.embeds)
+      const gif = gifs.get(row.atUri)
+      const playing = gif ? shown(gif, row.authorDid, links) : null
+      const media = playing ? [playing] : atprotoFeedMedia(row.authorDid, row.embeds)
+      const linkCard = playing ? null : atprotoLinkCard(row.authorDid, row.embeds)
       const textLinks = atprotoTextLinks(item.content ?? '', row.facets)
       return {
         ...item,
@@ -415,6 +431,40 @@ export async function attachPostMedia(
   preloaded?: Map<number, FeedMediaItem[]> | null,
 ): Promise<UnifiedFeedResponseItem[]> {
   return attachRemotePostMedia(await attachAtprotoPostMedia(await attachMemoryPostMedia(items, preloaded)))
+}
+
+/**
+ * Adds the posts these quote, on both networks, under the same decisions as any row (the viewer's blocks, mutes,
+ * filters, labels and settings). A failed read leaves the quotes out; it never takes the page down.
+ */
+export async function attachQuotedPosts(
+  items: UnifiedFeedResponseItem[],
+  state: ViewerModerationState | null,
+  viewerIds: ReadonlySet<string>,
+): Promise<UnifiedFeedResponseItem[]> {
+  if (items.length === 0) return items
+  try {
+    const quotes = await quotesOf(items)
+    if (quotes.size === 0) return items
+    const uris = [...new Set(quotes.values())]
+    const found = dedupeFeedRows(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }))
+    const { visible, media } = await moderateFeedRows(found, state)
+    const shownPosts = await attachPostMedia(await withAuthorProfiles(visible.map(mapFeedItemForResponse)), media)
+    const byUri = new Map(shownPosts.map(post => [addressOf(post), post]))
+    if (found.length < uris.length) {
+      void takeInQuotedPosts(uris.filter(uri => !found.some(row => addressOf(row) === uri)))
+        .catch(error => console.warn('[AT Bridge] Quoted posts could not be asked for:', error instanceof Error ? error.message : error))
+    }
+    return items.map(item => {
+      const uri = quotes.get(addressOf(item) ?? '')
+      if (!uri) return item
+      const post = byUri.get(uri) ?? null
+      return { ...item, ...(post ? { content: withoutQuoteLine(item.content) } : {}), quoted: { uri, post } }
+    })
+  } catch (error) {
+    console.warn('[AT Bridge] Quoted posts unavailable:', error)
+    return items
+  }
 }
 
 /**
@@ -1519,7 +1569,8 @@ export async function feedPostsByUri(
     console.warn('[AT Bridge] Thread metrics unavailable for listed posts:', error)
     return new Map<string, ViewerThreadMetrics>()
   })
-  return withOriginCounts(await attachPostMedia(await withAuthorProfiles(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse)), media))
+  const shownItems = await attachPostMedia(await withAuthorProfiles(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse)), media)
+  return withOriginCounts(await attachQuotedPosts(shownItems, moderationState && { ...moderationState, filterContext: context }, viewerIds))
 }
 
 /**
@@ -2395,6 +2446,7 @@ function buildCanonicalEngagementRecord(
 type EngagementOutcome =
   | { error: string }
   | { failed: true }
+  | { missingRight: string }
   | { result: { uri: string, active: boolean, state: Delivery['state'] } }
 
 // Adds or removes the user's repost or like. The claim is serialized in the database; the
@@ -2479,6 +2531,11 @@ async function changeEngagement(
   if (!('claimed' in claim)) return claim
 
   let delivery: Delivery
+  // Refused by the Pod for want of a right: nothing went out, so a new like or repost must not look made.
+  let missingRight: string | null = null
+  const noteRight = (error: unknown) => {
+    if (error instanceof AppRightMissingError) missingRight = error.right
+  }
   if (atTarget) {
     // Bluesky: create or delete the user's own like/repost record through ActivityPods.
     try {
@@ -2496,7 +2553,8 @@ async function changeEngagement(
         })
         delivery = { state: 'announced', announceId: claim.plannedId }
       }
-    } catch {
+    } catch (error) {
+      noteRight(error)
       // Keep the planned key: if the record was created after all, a later removal still deletes it.
       delivery = claim.undoId
         ? { state: 'undo_failed', announceId: claim.undoId }
@@ -2507,18 +2565,21 @@ async function changeEngagement(
       const id = await ActivityPod.publishEngagement(kind, user, target, claim.undoId, await authorOfPost(target))
       delivery = claim.undoId ? { state: 'undone', announceId: claim.undoId }
         : id ? { state: 'announced', announceId: id } : { state: 'unknown' }
-    } catch {
+    } catch (error) {
+      noteRight(error)
       delivery = claim.undoId ? { state: 'undo_failed', announceId: claim.undoId } : { state: 'unknown' }
     }
   }
+  if (missingRight && !claim.undoId) delivery = { state: 'undone' }
 
-  const active = desired || delivery.state === 'undo_failed'
+  const active = (desired && !missingRight) || delivery.state === 'undo_failed'
   const record = { ...buildCanonicalEngagementRecord(kind, user, target, active, claim.now), delivery }
   const updated = await db.update(atRecords).set({
     record, isActive: active, operation: active ? 'create' : 'delete', ingestedAt: new Date(),
   }).where(and(eq(atRecords.atUri, uri), sql`${atRecords.record}->'delivery'->>'attempt' = ${attempt}`))
     .returning({ id: atRecords.id })
   if (!updated.length) return { error: `${config.label} changed during delivery` }
+  if (missingRight) return { missingRight }
   if (delivery.state === 'undo_failed') return { failed: true }
   return result(active, delivery.state)
 }
@@ -3409,10 +3470,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // Authors found by their words may have changed their mind about that: their profiles are kept a day.
         if (words) for (const author of new Set(output.filter(row => row.objectUri).map(row => row.authorWebId))) void cacheApActorIfStale(author)
 
-        const finalOutput = await withOriginCounts(await attachPostMedia(
+        const finalOutput = await withOriginCounts(await attachQuotedPosts(await attachPostMedia(
           await withAuthorProfiles(applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse)),
           localMedia,
-        ))
+        ), moderationState, extractCurrentUserIds(user)))
         const nextCursor = useCursorPaging && hasMore && cursorRow
           ? encodeFeedCursor(cursorRow)
           : null
@@ -3591,18 +3652,18 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // Opened directly, the root is never left out for a label: it stays reachable, behind a cover.
         if (preparedRoot && !moderationState?.labelIndex) await attachPageLabels([preparedRoot], moderationState)
         const visibleRoot = preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
-          ? (await withOriginCounts(await attachPostMedia(await withAuthorProfiles([
+          ? (await withOriginCounts(await attachQuotedPosts(await attachPostMedia(await withAuthorProfiles([
               mapFeedItemForResponse({ ...flagRowsForViewer([preparedRoot], moderationState, 'view')[0], replyCount: threadMetrics.replyCount }),
-            ]), rootPrepared.media)))[0]
+            ]), rootPrepared.media), moderationState, extractCurrentUserIds(user))))[0]
           : null
 
         const response: ThreadContextResponse = {
           rootUri: normalizedRootUri,
           root: visibleRoot,
-          items: await withOriginCounts(await attachPostMedia(
+          items: await withOriginCounts(await attachQuotedPosts(await attachPostMedia(
             await withAuthorProfiles(flagRowsForViewer(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse)),
             markedReplies.media,
-          )),
+          ), moderationState, extractCurrentUserIds(user))),
           nextCursor,
           hasMore,
           // A remote root's origin may know more replies than Memory has: the larger total stands.
@@ -3640,7 +3701,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
   .post(
     '/reposts',
-    async ({ body, user, set }) => {
+    async ({ body, user, set, headers }) => {
       const status = (code: number, message: string) => {
         set.status = code
         return message
@@ -3651,6 +3712,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       }
 
       const outcome = await changeRepost(user, targetUri, true)
+      if ('missingRight' in outcome) return appRightMissing(set, localeFromHeaders(headers), outcome.missingRight)
       if ('error' in outcome) return status(409, outcome.error)
       if ('failed' in outcome) return status(502, 'Pod did not confirm removal. Try again.')
       return outcome.result
@@ -3674,6 +3736,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           delivery: t.String(),
         }),
         400: t.String(),
+        403: rightMissingAnswer,
         409: t.String(),
         502: t.String(),
       },
@@ -3682,7 +3745,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
   .post(
     '/reposts/remove',
-    async ({ body, user, set }) => {
+    async ({ body, user, set, headers }) => {
       const status = (code: number, message: string) => {
         set.status = code
         return message
@@ -3693,6 +3756,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
       }
 
       const outcome = await changeRepost(user, targetUri, false)
+      if ('missingRight' in outcome) return appRightMissing(set, localeFromHeaders(headers), outcome.missingRight)
       if ('error' in outcome) return status(409, outcome.error)
       if ('failed' in outcome) return status(502, 'Pod did not confirm removal. Try again.')
       return outcome.result
@@ -3715,6 +3779,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           delivery: t.String(),
         }),
         400: t.String(),
+        403: rightMissingAnswer,
         409: t.String(),
         502: t.String(),
       },
@@ -3723,13 +3788,14 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
   .post(
     '/likes',
-    async ({ body, user, set }) => {
+    async ({ body, user, set, headers }) => {
       const targetUri = normalizeRepostTarget(body, user)
       if (!targetUri) {
         set.status = 400
         return 'Choose a valid ActivityPub object URL or AT URI to like'
       }
       const outcome = await changeLike(user, targetUri, true)
+      if ('missingRight' in outcome) return appRightMissing(set, localeFromHeaders(headers), outcome.missingRight)
       if ('error' in outcome) {
         set.status = 409
         return outcome.error
@@ -3749,19 +3815,20 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'and the post\'s CID is known; otherwise the like stays in the app (delivery "local_only").',
       },
       ...signedIn,
-      response: { 200: likeResponse, 400: t.String(), 409: t.String(), 502: t.String() },
+      response: { 200: likeResponse, 400: t.String(), 403: rightMissingAnswer, 409: t.String(), 502: t.String() },
     },
   )
 
   .post(
     '/likes/remove',
-    async ({ body, user, set }) => {
+    async ({ body, user, set, headers }) => {
       const targetUri = normalizeRepostTarget(body, user)
       if (!targetUri) {
         set.status = 400
         return 'Choose a valid ActivityPub object URL or AT URI to unlike'
       }
       const outcome = await changeLike(user, targetUri, false)
+      if ('missingRight' in outcome) return appRightMissing(set, localeFromHeaders(headers), outcome.missingRight)
       if ('error' in outcome) {
         set.status = 409
         return outcome.error
@@ -3780,7 +3847,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'it stays liked until that succeeds.',
       },
       ...signedIn,
-      response: { 200: likeResponse, 400: t.String(), 409: t.String(), 502: t.String() },
+      response: { 200: likeResponse, 400: t.String(), 403: rightMissingAnswer, 409: t.String(), 502: t.String() },
     },
   )
 

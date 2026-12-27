@@ -4,6 +4,7 @@ import setupPlugin from './setup'
 import {
   ensureMemoryInboxWebhook,
   getMemoryAppStatus,
+  getRightsPage,
   getUserById,
   listGroupedNotificationsForUser,
   listNotificationsForUser,
@@ -49,6 +50,35 @@ const activityPodsNotificationsPlugin = new Elysia({ name: 'activitypods-notific
       502: t.String(),
     },
     detail: { description: 'Return Memory app registration and webhook status for the current ActivityPods user' },
+  })
+  .get('/activitypods/rights-page', async ({ set, user, headers }: any) => {
+    const locale = localeFromHeaders(headers)
+    const dbUser = await getUserById(user.userId)
+    if (!dbUser) {
+      set.status = 404
+      return translate(locale, 'common.userNotFound')
+    }
+
+    try {
+      const found = await getRightsPage(dbUser, user.token)
+      if (!found) return { page: null, url: null }
+      const origin = typeof headers.origin === 'string' ? headers.origin : null
+      return found.page === 'approve' ? { ...found, url: authorizeUrlFor(found.url, origin) } : found
+    } catch (error) {
+      console.error('Error while finding where to give a right on the Pod:', error instanceof Error ? error.message : error)
+      set.status = 502
+      return translate(locale, 'notifications.fetchStatusFailed')
+    }
+  }, {
+    response: {
+      200: t.Object({ page: t.Nullable(t.Union([t.Literal('approve'), t.Literal('settings')])), url: t.Nullable(t.String()) }),
+      404: t.String(),
+      502: t.String(),
+    },
+    detail: {
+      description: 'After a 403 APP_RIGHT_MISSING: the Pod page where the person can give that right. "approve" is the Pod\'s approval '
+        + 'page, while a new version of Memory waits for it; "settings" is the person\'s apps, for a right they left out. Nulls when there is none.',
+    },
   })
   .post('/activitypods/notifications/bootstrap', async ({ set, user, headers }: any) => {
     const locale = localeFromHeaders(headers)
