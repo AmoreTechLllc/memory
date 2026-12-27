@@ -9,6 +9,7 @@ import { HTTPError } from 'ky'
 import type User from '../decorater/User'
 import { namingMissingRight } from './appRights'
 import { gifWords } from './AtprotoMedia'
+import { AT_MAX_VTT_BYTES, type SavedCaptions } from './captions'
 import { isKlipyGif } from './klipy'
 import { podKy } from './podRequest'
 
@@ -18,7 +19,7 @@ const AT_MAX_IMAGES_EMBED = 4
 /** The Pod answers within 170 seconds: a phone's video may have to be converted. */
 const TIMEOUT_MS = 180_000
 
-export interface AtPostFile { url: string, mediaType: string, alt: string | null, width?: number | null, height?: number | null }
+export interface AtPostFile { url: string, mediaType: string, alt: string | null, width?: number | null, height?: number | null, captions?: SavedCaptions | null }
 interface Prepared { blob: { mimeType: string }, width?: number, height?: number, presentation?: 'gif' }
 type Embed = Record<string, unknown>
 
@@ -49,6 +50,23 @@ async function prepare(user: User, url: string): Promise<Prepared> {
   return { blob: answer.blob, ...(sized ? { width: answer.width, height: answer.height } : {}), ...(answer.presentation === 'gif' ? { presentation: 'gif' } : {}) }
 }
 
+/**
+ * The author's captions as the video's own on Bluesky. A long video's can be more than Bluesky takes: the video then
+ * goes out without them, as it does when the Pod can't take them.
+ */
+async function captionsBlob(user: User, { language, vtt }: SavedCaptions): Promise<Embed[]> {
+  if (new TextEncoder().encode(vtt).byteLength > AT_MAX_VTT_BYTES) return []
+  try {
+    const { blob } = await namingMissingRight(() => podKy.post(`${user.endpoint.replace(/\/$/, '')}/api/atproto/records/media`, {
+      headers: { Authorization: `Bearer ${user.token}` }, json: { vtt }, timeout: 30_000, retry: 0, redirect: 'error',
+    }).json<{ blob?: { mimeType?: unknown } }>())
+    return blob?.mimeType === 'text/vtt' ? [{ lang: language, file: blob }] : []
+  } catch (error) {
+    if (error instanceof HTTPError && error.response.status < 500 && ![401, 403].includes(error.response.status)) return []
+    throw error
+  }
+}
+
 const shape = ({ width, height }: Prepared) => (width && height ? { aspectRatio: { width, height } } : {})
 const isVideo = ({ blob }: Prepared) => blob.mimeType.startsWith('video/')
 
@@ -66,13 +84,17 @@ function linkedGif({ url, alt, width, height }: AtPostFile): Embed {
 }
 
 /** The embed for a post's files, or null when Bluesky has a place for none of them. */
-export async function atMediaEmbed(user: User, files: readonly AtPostFile[], make: typeof prepare = prepare): Promise<Embed | null> {
+export async function atMediaEmbed(user: User, files: readonly AtPostFile[], make: typeof prepare = prepare, caption: typeof captionsBlob = captionsBlob): Promise<Embed | null> {
   const video = (file: AtPostFile, made: Prepared): Embed => ({
     $type: 'app.bsky.embed.video', video: made.blob, ...(file.alt ? { alt: file.alt.slice(0, 1000) } : {}), ...shape(made),
     ...(made.presentation ? { presentation: made.presentation } : {}),
   })
   const first = files.find(file => file.mediaType.startsWith('video/'))
-  if (first) return video(first, await make(user, first.url))
+  if (first) {
+    const embed = video(first, await make(user, first.url))
+    const captions = first.captions ? await caption(user, first.captions) : []
+    return captions.length > 0 ? { ...embed, captions } : embed
+  }
   const linked = files.find(file => isKlipyGif(file.url))
   if (linked) return linkedGif(linked)
 

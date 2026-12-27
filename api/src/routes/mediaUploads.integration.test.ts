@@ -5,6 +5,7 @@ import { db } from '../db/client'
 import { mediaAttachments, users } from '../db/schema'
 import sharp from 'sharp'
 import User from '../decorater/User'
+import { shownSaved } from '../services/captions'
 import { getTokenObject } from '../services/jwt'
 import { stripLocation } from '../services/stripLocation'
 import { encryptToken } from '../services/TokenVault'
@@ -27,6 +28,13 @@ const pod = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   async fetch(request) {
     const url = new URL(request.url)
+    if (request.method === 'POST' && url.pathname === '/api/captions') {
+      const { language } = await request.json() as { language?: string }
+      return language === 'xx'
+        ? Response.json({ message: 'x', data: { reason: 'no-sound' } }, { status: 422 })
+        : Response.json({ id: 'job.sig', status: 'waiting', progress: 0, language: null, vtt: null }, { status: 202 })
+    }
+    if (url.pathname === '/api/captions/job.sig') return Response.json({ id: 'job.sig', status: 'done', progress: 1, language: 'en', vtt: 'WEBVTT\n' })
     if (request.method !== 'POST' || url.pathname !== `/${name}/data/semapps/file`) return new Response(null, { status: 404 })
     uploads.push({ auth: request.headers.get('authorization'), type: request.headers.get('content-type'), bytes: await request.bytes() })
     return new Response(null, { status: 201, headers: { Location: `${url.pathname}/${uploads.length}` } })
@@ -116,3 +124,30 @@ integration('streams pictures and videos to the Pod, without a picture\'s place,
   expect(await voice.json()).toMatchObject({ mediaType: 'audio/ogg', attachment: { type: 'Audio' } })
   expect(uploads).toHaveLength(4)
 }, 20_000)
+
+integration('captions are made, checked, saved and read back by their link', async () => {
+  const [row] = await db.select({ id: users.id }).from(users).where(eq(users.name, name))
+  const token = await (await app.handle(new Request(`http://localhost/token?id=${row!.id}`))).text()
+  const ask = (method: string, path: string, body?: unknown) => app.handle(new Request(`http://localhost/media/${path}`, {
+    method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}),
+  }))
+  const voice = await upload(token, new Uint8Array([...new TextEncoder().encode('OggS'), ...new Uint8Array(60)]), 'audio/ogg')
+  const { id } = await voice.json() as { id: string }
+
+  expect(await (await ask('POST', `uploads/${id}/captions/make`, { language: 'en' })).json()).toMatchObject({ id: 'job.sig', status: 'waiting' })
+  expect(await (await ask('GET', `uploads/${id}/captions/make/job.sig`)).json()).toMatchObject({ status: 'done', language: 'en', vtt: 'WEBVTT\n' })
+  expect((await ask('POST', `uploads/${id}/captions/make`, { language: 'xx' })).status).toBe(422)
+  expect((await ask('POST', `uploads/${crypto.randomUUID()}/captions/make`, {})).status).toBe(404)
+
+  expect((await ask('PUT', `uploads/${id}/captions`, { language: 'en', cues: [{ start: 0, end: 1, text: ' ' }] })).status).toBe(422)
+  expect((await ask('PUT', `uploads/${id}/captions`, { language: 'en', cues: [{ start: 0, end: 1, text: 'Hi' }] })).status).toBe(200)
+  const link = shownSaved(id, { language: 'en', vtt: '' })[0]!.url
+  const file = await ask('GET', link.replace('/media/', ''))
+  expect(file.headers.get('content-type')).toContain('text/vtt')
+  expect(await file.text()).toBe('WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n')
+  expect(await (await ask('PATCH', `uploads/${id}`, { altText: ' Waves ' })).json()).toMatchObject({ media: { altText: 'Waves' } })
+  expect((await ask('PATCH', `uploads/${crypto.randomUUID()}`, { altText: 'x' })).status).toBe(404)
+  expect((await ask('DELETE', `uploads/${id}/captions`)).status).toBe(200)
+  expect((await ask('GET', link.replace('/media/', ''))).status).toBe(404)
+  expect((await ask('GET', 'captions/' + 'a'.repeat(50))).status).toBe(404)
+})
