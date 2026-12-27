@@ -13,6 +13,7 @@ import { startAtBridgeRetentionService } from './services/AtBridgeRetentionServi
 import { startApRemoteReconciliationService, startSubjectResolution } from './services/ApRemoteIngestionService'
 import { sweepDeletedPosts } from './services/ownPostCopies'
 import { startBlockSweep } from './services/blockSweep'
+import { startSiteAccounts } from './services/siteAccounts'
 import { startNewPostsStream } from './services/newPostsStream'
 import { expectOwnChange, handleNotingOwnChange } from './services/ownChanges'
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
@@ -159,5 +160,6 @@ startSubjectResolution()
 sweepDeletedPosts()
 startNewPostsStream()
 startBlockSweep()
+startSiteAccounts()
 
 export type App = typeof app

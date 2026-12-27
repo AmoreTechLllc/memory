@@ -10,7 +10,7 @@ import { noteCredits } from '../services/authorArticles'
 import { conversationOrder, postsAbout, someMissing } from '../services/linkConversation'
 import { fetchLinkPreview } from '../services/LinkPreviewService'
 import { pageAuthorsFor } from '../services/pageAuthors'
-import { pageSite, peopleOfSite } from '../services/pageSite'
+import { pageSite, peopleOfSite, siteIds } from '../services/pageSite'
 import { sentFollowRequest } from '../services/AccountProfiles'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { highlightsFor, MAX_HIGHLIGHTS } from '../services/Highlights'
@@ -201,7 +201,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
         otherCoverage(query.url),
       ])
       // Without the reader's blocks, a site they may have blocked isn't shown.
-      const site = found && viewer && ![found.account.uri, found.did].some(id => id && viewer.hidden.has(id.toLowerCase())) ? found : null
+      const site = found && viewer && !siteIds(found).some(id => viewer.hidden.has(id.toLowerCase())) ? found : null
       const [people, [account]] = await Promise.all([
         site ? peopleOfSite(site, items.map(item => item.authorWebId)) : new Set<string>(),
         site ? pageAuthorsFor([site.account], user, RELATIONSHIPS) : [],
@@ -218,7 +218,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
       description: 'Public posts on the fediverse and ATProto that link to a page, trending or not: { data: { posts: [{ item, followed, fromSite }], waiting, site, coverage } }. '
         + 'First those by people the account follows, then those by the site and its people (fromSite), then those that say something about the page, then bare links; one per author. item is a post as in '
         + 'GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied. waiting is true while some posts are still on '
-        + 'their way: ask again in a few seconds. site is the Bluesky account whose handle is the page\'s domain, with its starter packs: { account, packs: [{ uri, name, description }] }, account as an author in GET /link-preview; null when there is none. coverage has the pages of other sites about the same event, as in GET /explore/links, while they trend. Errors: 400 NOT_A_PAGE, 429 RATE_LIMITED, 503 TRY_AGAIN.',
+        + 'their way: ask again in a few seconds. site is the page\'s site on ATProto or the fediverse, as its domain or its own profile proves, with its starter packs on ATProto: { account, packs: [{ uri, name, description }] }, account as an author in GET /link-preview; null when there is none. coverage has the pages of other sites about the same event, as in GET /explore/links, while they trend. Errors: 400 NOT_A_PAGE, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
   })
   .get('/explore/suggested', async ({ user, headers, set }: any) => {
