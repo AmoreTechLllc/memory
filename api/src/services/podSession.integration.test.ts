@@ -26,6 +26,7 @@ let accepted = new Set<string>()
 let refreshes: { token: string; jkt: string | null }[] = []
 let refresh: (request: { refreshToken: string; jkt: string | null }) => Response | Promise<Response>
 let issuer = ''
+let unavailable = false
 const idToken = (jkt: string | null, claims: object = {}) => `${part({ alg: 'RS256' })}.${part({
   jti: String(++issued), webid: `${issuer}/${name}`, azp: CLIENT, iat: now(), exp: now() + 3600, ...(jkt ? { cnf: { jkt } } : {}), ...claims,
 })}.c2ln`
@@ -40,6 +41,7 @@ const pod = Bun.serve({
       refreshes.push({ token: form.get('refresh_token')!, jkt })
       return refresh({ refreshToken: form.get('refresh_token')!, jkt })
     }
+    if (unavailable) return new Response(null, { status: 503 })
     const token = request.headers.get('authorization')?.slice(7) ?? ''
     return new Response(await request.text(), { status: accepted.has(token) ? 200 : 401 })
   },
@@ -217,6 +219,56 @@ integration('a provider that refuses the proof is asked without one', async () =
   refresh = request => request.jkt ? Response.json({ error: 'invalid_dpop_proof' }, { status: 400 }) : renews(request)
   expect((await ask(token)).status).toBe(200)
   expect(refreshes.map(({ jkt }) => jkt === null)).toEqual([false, true])
+})
+
+integration('a refresh token tied to the key outlasts a Pod that cannot check proofs for a while', async () => {
+  await signIn({ iat: now() - 3595, exp: now() + 5 })
+  let token = (await decryptPodTokenForUser(await load()))!
+  refresh = ({ jkt }) => Response.json({ error: jkt ? 'invalid_dpop_proof' : 'invalid_grant' }, { status: 400 })
+  expect((await ask(token)).status).toBe(200)
+  expect(decryptToken((await stored()).refreshToken)).toBe('refresh-0')
+  forgetPodSessions()
+  token = (await decryptPodTokenForUser(await load()))!
+  refresh = renews
+  expect((await ask(token)).status).toBe(200)
+  expect(decryptToken((await stored()).refreshToken)).toBe(`refresh-${issued}`)
+})
+
+integration('a Pod in an outage (503) keeps the sign-in, and is not asked for a renewal over it', async () => {
+  await signIn({ iat: now() - 3595, exp: now() + 5 })
+  const token = (await decryptPodTokenForUser(await load()))!
+  refresh = () => Response.json({ error: 'temporarily_unavailable' }, { status: 503 })
+  expect((await ask(token)).status).toBe(200)
+  expect(refreshes).toHaveLength(1)
+  expect(await stored()).toMatchObject({ renewingUntil: null })
+  expect(decryptToken((await stored()).refreshToken)).toBe('refresh-0')
+  // The Pod itself answering 503 to a request is no reason to renew.
+  await signIn({ iat: now() - 600 })
+  unavailable = true
+  try {
+    expect((await ask((await decryptPodTokenForUser(await load()))!)).status).toBe(503)
+  } finally {
+    unavailable = false
+  }
+  expect(refreshes).toHaveLength(1)
+})
+
+integration('a renewal that could not be stored at first is stored on the next try', async () => {
+  await signIn({ iat: now() - 3595, exp: now() + 5 })
+  const token = (await decryptPodTokenForUser(await load()))!
+  const transaction = db.transaction
+  let failures = 2
+  db.transaction = ((...args: Parameters<typeof transaction>) =>
+    failures-- > 0 ? Promise.reject(new Error('the database is away')) : transaction.apply(db, args)) as typeof transaction
+  try {
+    expect((await ask(token)).status).toBe(200)
+  } finally {
+    db.transaction = transaction
+  }
+  expect(failures).toBe(-1)
+  expect(refreshes).toHaveLength(1)
+  expect(decryptToken((await stored()).refreshToken)).toBe(`refresh-${issued}`)
+  expect(accepted.has(decryptToken((await load()).podToken)!)).toBe(true)
 })
 
 integration('signing in at the Pod stores the key and refresh token, encrypted, and shows neither', async () => {
