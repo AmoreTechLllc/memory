@@ -78,7 +78,7 @@ import { followBlocks } from '../services/blockSweep'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, listSubscriptionsOf, type ListRead } from '../services/moderationListMembers'
 import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
 import { FIRST_SCREEN } from '../services/Explore'
-import { attachOriginCounts, type CountsOptions } from '../services/originCounts'
+import { attachOriginCounts, type CountsOptions, type StatedCounts } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
 import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
@@ -1601,7 +1601,8 @@ async function repostsOf(uris: readonly string[], viewerIds: ReadonlySet<string>
 export async function feedPostsByUri(
   uris: readonly string[],
   user: any,
-  { context = 'public', lastKnown = false }: { context?: FilterContext, lastKnown?: boolean } = {},
+  /** counts: what Bluesky has just said of these posts, by address. */
+  { context = 'public', lastKnown = false, counts }: { context?: FilterContext, lastKnown?: boolean, counts?: ReadonlyMap<string, StatedCounts> } = {},
 ): Promise<UnifiedFeedResponseItem[]> {
   if (!uris.length) return []
   const viewerIds = extractCurrentUserIds(user)
@@ -1634,7 +1635,8 @@ export async function feedPostsByUri(
     return new Map<string, ViewerThreadMetrics>()
   })
   const shownItems = await attachPostMedia(await withAuthorProfiles(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse)), media)
-  return withOriginCounts(await attachContext(shownItems, moderationState && { ...moderationState, filterContext: context }, viewerIds))
+  const items = await attachContext(shownItems, moderationState && { ...moderationState, filterContext: context }, viewerIds)
+  return withOriginCounts(items, { bluesky: counts })
 }
 
 /**
