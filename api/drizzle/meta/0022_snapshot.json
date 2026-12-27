@@ -1,5 +1,5 @@
 {
-  "id": "82bc4d86-aa1b-46da-acb7-4b86d300cb8d",
+  "id": "46b4389f-4856-44ef-9df5-572bb52f826b",
   "prevId": "b3fd52c2-b9a6-426b-848b-481daf7b06e1",
   "version": "7",
   "dialect": "postgresql",
@@ -347,6 +347,12 @@
         "alt_text": {
           "name": "alt_text",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "captions": {
+          "name": "captions",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -1090,24 +1096,6 @@
         "origin_counts_at": {
           "name": "origin_counts_at",
           "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "origin_outside_like_count": {
-          "name": "origin_outside_like_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "origin_outside_repost_count": {
-          "name": "origin_outside_repost_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "origin_outside_reply_count": {
-          "name": "origin_outside_reply_count",
-          "type": "integer",
           "primaryKey": false,
           "notNull": false
         }
@@ -2369,36 +2357,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
-        },
-        "origin_like_count": {
-          "name": "origin_like_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "origin_repost_count": {
-          "name": "origin_repost_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "origin_reply_count": {
-          "name": "origin_reply_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "origin_quote_count": {
-          "name": "origin_quote_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "origin_counts_at": {
-          "name": "origin_counts_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {
