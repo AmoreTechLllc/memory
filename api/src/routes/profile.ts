@@ -40,11 +40,11 @@ const profilePlugin = new Elysia({ name: 'profile' })
     },
     {
       response: {
-        200: t.Object({ followers: t.Nullable(t.Number()), following: t.Nullable(t.Number()) }),
+        200: t.Object({ posts: t.Nullable(t.Number()), followers: t.Nullable(t.Number()), following: t.Nullable(t.Number()) }),
         401: t.String(),
         502: t.String()
       },
-      detail: { description: 'Return how many accounts follow the current user and how many they follow, from their Pod' }
+      detail: { description: 'Return how many posts the current user has, how many accounts follow them and how many they follow, from their Pod. A number the Pod does not give is null.' }
     }
   )
   .get(
