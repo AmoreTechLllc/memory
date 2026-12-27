@@ -32,6 +32,13 @@ export async function queueReference(
   return true
 }
 
+/** Who made a post: the first it names, by address or as an object (PeerTube names the account, then its channel). */
+export function authorOf(post: Document): unknown {
+  const attribution = post['attributedTo']
+  const first = Array.isArray(attribution) ? attribution[0] : attribution
+  return first && typeof first === 'object' ? (first as Document)['id'] : first
+}
+
 async function loadSubject(uri: string, fetcher: typeof signedFetch, refresh: boolean): Promise<Document | null> {
   const [cached] = await db.select({ visible: apRemotePosts.isPublic, deleted: apRemotePosts.deletedAt }).from(apRemotePosts)
     .where(eq(apRemotePosts.objectUri, uri)).limit(1)
@@ -60,8 +67,7 @@ async function readSubject(uri: string, fetcher: typeof signedFetch, refresh: bo
   const doc = await readJsonBodyCapped(response, 512_000)
   if (!doc || doc['id'] !== uri) return null
   if (refresh && doc['type'] === 'Tombstone') return { gone: true }
-  const attribution = doc['attributedTo']
-  const author = Array.isArray(attribution) ? attribution[0] : attribution
+  const author = authorOf(doc)
   if (!isPublicHttpUrl(author) || author.length > 2048 || new URL(author).origin !== new URL(uri).origin) return null
   // Pass through the ordinary type, visibility and content checks before storage.
   return { object: doc }
@@ -75,8 +81,7 @@ export async function readPublicPost(uri: string, author: string, fetcher: typeo
   if (!isPublicHttpUrl(uri)) return null
   const post = (await readSubject(uri, fetcher, true))?.['object'] as Document | undefined
   if (!post) return null
-  const attribution = post['attributedTo']
-  if ((Array.isArray(attribution) ? attribution[0] : attribution) !== author) return null
+  if (authorOf(post) !== author) return null
   return [post['to'], post['cc']].flat().includes(PUBLIC) ? post : null
 }
 

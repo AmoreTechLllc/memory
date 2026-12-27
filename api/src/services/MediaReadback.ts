@@ -16,6 +16,8 @@ import { decryptPodTokenForUser } from './PodTokenService'
 export type FeedMediaItem = {
   type: 'image' | 'gif' | 'video' | 'audio'
   url: string
+  /** A video to be shown as a GIF: it is short, has no sound, and loops. */
+  presentation?: 'gif'
   alt?: string
   poster?: string
   width?: number
