@@ -14,7 +14,10 @@ const integration = test.skipIf(!enabled)
 const run = crypto.randomUUID().slice(0, 8)
 const name = `pic-${run}`
 const uploads: { auth: string | null, type: string | null, path: string }[] = []
+const removed: string[] = []
 let actor: Record<string, unknown> = {}
+/** What the Pod answers a change to the profile with, when it doesn't take it. */
+let refuse = 0
 
 // A stand-in Pod: its file container and the actor document.
 const pod = enabled ? Bun.serve({
@@ -26,7 +29,12 @@ const pod = enabled ? Bun.serve({
       return new Response(null, { status: 201, headers: { Location: `${url.origin}/${name}/data/semapps/file/${uploads.length}` } })
     }
     if (url.pathname === `/${name}` && request.method === 'GET') return Response.json(actor)
+    if (request.method === 'DELETE' && url.pathname.startsWith(`/${name}/data/`)) {
+      removed.push(url.pathname)
+      return new Response(null, { status: 204 })
+    }
     if (url.pathname === `/${name}` && request.method === 'PUT') {
+      if (refuse) return Response.json({ code: refuse, type: 'ACCESS_DENIED' }, { status: refuse })
       actor = await request.json()
       return new Response(null, { status: 204 })
     }
@@ -91,4 +99,31 @@ integration('sets the photo and header on the public actor through the Pod', asy
   expect((await upload(token, 'icon', new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'image/svg+xml')).status).toBe(415)
   expect((await upload(token, 'attachment', PNG, 'image/png')).status).toBe(404)
   expect(uploads).toHaveLength(2)
+
+  const saveName = () => app.handle(new Request('http://localhost/profile', {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ actor: { name: 'New' } }),
+  }))
+
+  // Without the Pod's permission the person is told what to do, and the unused picture leaves their Pod.
+  const before = structuredClone(actor)
+  refuse = 403
+  const refusedPicture = await upload(token, 'icon', PNG, 'image/png')
+  expect(refusedPicture.status).toBe(403)
+  expect((await refusedPicture.json()).error.code).toBe('PROFILE_PERMISSION_NEEDED')
+  expect(removed).toEqual([`/${name}/data/semapps/file/3`])
+  const refusedName = await saveName()
+  expect(refusedName.status).toBe(403)
+  expect((await refusedName.json()).error).toMatchObject({ code: 'PROFILE_PERMISSION_NEEDED', message: expect.stringContaining('permission') })
+
+  // Any other refusal says nothing about permission, and keeps the picture: the Pod may have taken the change.
+  refuse = 400
+  expect((await upload(token, 'icon', PNG, 'image/png')).status).toBe(502)
+  expect((await saveName()).status).toBe(502)
+  expect(removed).toHaveLength(1)
+  expect(actor).toEqual(before)
+  refuse = 0
+  expect((await saveName()).status).toBe(200)
+  expect(actor).toMatchObject({ name: 'New' })
 })

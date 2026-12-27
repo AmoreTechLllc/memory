@@ -271,6 +271,14 @@ export interface UploadedPodMedia {
 
   const profileCache = new Map<string, ProfileCacheEntry>()
 
+/** The Pod refused a change to the account's profile: it hasn't let Memory make one (apods:UpdateWebId). */
+export class ProfileWriteRefusedError extends Error {
+  constructor() {
+    super('The Pod refused the profile change: Memory has no permission to update the profile')
+    this.name = 'ProfileWriteRefusedError'
+  }
+}
+
 export default abstract class ActivityPod {
   static async signIn(endpoint: string, username: string, password: string) {
     const response: PodProviderSignInResponse = await ky
@@ -437,6 +445,17 @@ export default abstract class ActivityPod {
     }
   }
 
+  /** Deletes a file that was uploaded to the user's Pod and is used nowhere. Only from their own data container. */
+  static async deleteMedia(user: User, fileUrl: string) {
+    const container = `${user.endpoint.replace(/\/$/, '')}/${encodeURIComponent(user.userName)}/data/`
+    if (!new URL(fileUrl).href.startsWith(new URL(container).href)) return
+    await ky.delete(fileUrl, {
+      headers: { Authorization: `Bearer ${user.token}` },
+      timeout: DEFAULT_TIMEOUT,
+      redirect: 'error',
+    })
+  }
+
   // Sends an Announce or Like (or its Undo) from the user's outbox; returns the activity id when the Pod confirms one.
   static async publishEngagement(kind: EngagementKind, user: User, target: string, activityToUndo?: string, author?: string | null) {
     const actor = user.getWebId()
@@ -484,15 +503,23 @@ export default abstract class ActivityPod {
     // Invalidate cache before the write so the next getProfile() fetches fresh data.
     profileCache.delete(user.getWebId())
 
-    const response = await ky.put(user.getWebId(), {
-      headers: {
-        Authorization: `Bearer ${user.token}`,
-        Accept: 'application/ld+json, application/json;q=0.9',
-        'Content-Type': 'application/ld+json'
-      },
-      body: JSON.stringify(actor),
-      timeout: DEFAULT_TIMEOUT
-    })
+    let response: Response
+    try {
+      response = await ky.put(user.getWebId(), {
+        headers: {
+          Authorization: `Bearer ${user.token}`,
+          Accept: 'application/ld+json, application/json;q=0.9',
+          'Content-Type': 'application/ld+json'
+        },
+        body: JSON.stringify(actor),
+        timeout: DEFAULT_TIMEOUT
+      })
+    } catch (error) {
+      if (!(error instanceof HTTPError)) throw error
+      if (error.response.status === 403) throw new ProfileWriteRefusedError()
+      // Not the error itself: it carries the whole profile that was sent, and callers log what they catch.
+      throw new Error(`The Pod answered the profile change with status ${error.response.status}`)
+    }
 
     // It may have changed whether others find the person's posts by their text.
     await rereadApActor(user.getWebId())

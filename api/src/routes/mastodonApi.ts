@@ -1,6 +1,6 @@
 import Elysia, { t } from 'elysia'
 import User from '../decorater/User'
-import ActivityPod from '../services/ActivityPod'
+import ActivityPod, { ProfileWriteRefusedError } from '../services/ActivityPod'
 import { localeFromHeaders, translate } from '../i18n'
 import setupPlugin from './setup'
 import { loadSessionUser, sessionFromHeaders } from '../services/session'
@@ -100,6 +100,10 @@ const mastodonApiPlugin = new Elysia({ name: 'mastodonApi' })
           return mastodonError(set, error.status, error.message)
         }
 
+        if (error instanceof ProfileWriteRefusedError) {
+          return mastodonError(set, 403, translate(locale, 'profile.permissionNeeded'))
+        }
+
         console.error('Error while updating Mastodon credential account:', error)
         return mastodonError(set, 502, translate(locale, 'profile.updateFailed'))
       }
@@ -109,6 +113,7 @@ const mastodonApiPlugin = new Elysia({ name: 'mastodonApi' })
       response: {
         200: t.Any(),
         401: t.Object({ error: t.String() }),
+        403: t.Object({ error: t.String() }),
         422: t.Object({ error: t.String() }),
         502: t.Object({ error: t.String() })
       },
@@ -172,6 +177,10 @@ const mastodonApiPlugin = new Elysia({ name: 'mastodonApi' })
           return mastodonError(set, error.status, error.message)
         }
 
+        if (error instanceof ProfileWriteRefusedError) {
+          return mastodonError(set, 403, translate(locale, 'profile.permissionNeeded'))
+        }
+
         console.error('Error while updating Mastodon profile:', error)
         return mastodonError(set, 502, translate(locale, 'profile.updateFailed'))
       }
@@ -181,6 +190,7 @@ const mastodonApiPlugin = new Elysia({ name: 'mastodonApi' })
       response: {
         200: t.Any(),
         401: t.Object({ error: t.String() }),
+        403: t.Object({ error: t.String() }),
         422: t.Object({ error: t.String() }),
         502: t.Object({ error: t.String() })
       },
