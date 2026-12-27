@@ -439,15 +439,29 @@ export function getPostUri(row: Pick<ThreadProjectionRow, 'atUri' | 'objectUri' 
   return normalizeString(row.atUri) ?? normalizeString(row.objectUri) ?? normalizeString(row.candidateUri)
 }
 
-/** Each address with the replies that opening it lists: those that name it as the thread's start or as their parent. */
+/** Each address with the replies that opening it lists: those that name it as the thread's start, and the answers under it at any depth. */
 export function groupRepliesByPost<T extends ThreadProjectionRow>(rows: T[], uris: readonly string[]): Map<string, T[]> {
-  const grouped = new Map<string, T[]>(uris.map(uri => [uri, []]))
-  for (const row of rows) {
-    for (const uri of new Set([normalizeString(row.replyRootUri), normalizeString(row.replyParentUri)])) {
-      if (uri) grouped.get(uri)?.push(row)
-    }
+  const byParent = new Map<string, T[]>()
+  const byRoot = new Map<string, T[]>()
+  const add = (map: Map<string, T[]>, uri: string | null, row: T) => {
+    if (!uri) return
+    const known = map.get(uri)
+    if (known) known.push(row)
+    else map.set(uri, [row])
   }
-  return grouped
+  for (const row of rows) {
+    add(byParent, normalizeString(row.replyParentUri), row)
+    add(byRoot, normalizeString(row.replyRootUri), row)
+  }
+  return new Map(uris.map(uri => {
+    const listed = new Set([...(byRoot.get(uri) ?? []), ...(byParent.get(uri) ?? [])])
+    // A Set goes on to what is added while it is read, and takes nothing twice.
+    for (const row of listed) {
+      const own = getPostUri(row)
+      if (own && own !== uri) for (const answer of byParent.get(own) ?? []) listed.add(answer)
+    }
+    return [uri, [...listed].filter(row => getPostUri(row) !== uri)]
+  }))
 }
 
 export function buildViewerThreadMetrics<T extends ThreadProjectionRow>(rows: T[]): ViewerThreadMetrics {

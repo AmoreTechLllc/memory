@@ -31,6 +31,7 @@ import {
 } from './MediaAttachments'
 import { lookUpMentions, mentionHref, type MentionedAccount } from './mentions'
 import { noteNewPost } from './newPostsStream'
+import { joinThread } from './threadTree'
 import { removeDeletedPost, withdrawCopies } from './ownPostCopies'
 
 export type PostRow = typeof posts.$inferSelect
@@ -124,11 +125,11 @@ async function replyContext(user: User, uri: string) {
     throw podSignInEnded(error) ? new PublishError(403, 'posts.podSignInEnded') : new PublishError(502, 'reply.resolveFailed')
   }
   if (policy.mayReply === false) throw new PublishError(403, 'reply.notAllowed')
-  const [parent] = await db.select({ replyRootUri: posts.replyRootUri }).from(posts).where(eq(posts.objectUri, uri)).limit(1)
+  const root = await joinThread(uri).catch(() => null)
   const author = policy.authorityUri ? { uri: policy.authorityUri, name: await handleOf(policy.authorityUri) } : null
   return {
     uri, author, needsApproval: policy.requiresApproval === true,
-    policyLabel: policy.policyLabel ?? null, rootUri: parent?.replyRootUri ?? uri,
+    policyLabel: policy.policyLabel ?? null, rootUri: root ?? uri,
   }
 }
 

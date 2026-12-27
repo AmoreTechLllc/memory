@@ -36,6 +36,7 @@ import { extractHashtagsFromText } from '../utils/hashtags'
 import { refusesPublicSearch, resolveActorIndexable } from '../profileDiscovery'
 import { hasOptOutTag } from './hashtagMatch'
 import { isOwnPost, recordOriginCounts, type OriginCounts } from './originCounts'
+import { joinThread, joinWaitingThreads } from './threadTree'
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -610,11 +611,14 @@ async function ingestSingleActivity(
       const [prior] = await db.select({ visible: apRemotePosts.isPublic, author: apRemotePosts.authorWebId })
         .from(apRemotePosts).where(eq(apRemotePosts.objectUri, objectId)).limit(1)
       if (!prior?.visible || prior.author !== authorWebId) return false
+      await noteEdit(objectId, authorWebId, noteObject['updated']).catch(() => undefined)
     }
   }
   await recordAnnounceActivity(activity, objectId, sourceRelayUri)
+  // Its place in the conversation, and that of answers which came before it. An edit sets it anew.
+  const root = isNew || editing ? await joinThread(objectId).catch(() => null) : null
   // An edit, or a post seen before, is news only when someone reposts it.
-  if (isNew) noteNewPost({ network: 'activitypods', authors: [authorWebId], hashtags, uris: [objectId, replyParentUri], createdAt: publishedAt })
+  if (isNew) noteNewPost({ network: 'activitypods', authors: [authorWebId], hashtags, uris: [objectId, replyParentUri, root], createdAt: publishedAt })
   if (activity['type'] === 'Announce') {
     noteNewPost({ network: 'activitypods', authors: [extractActorUri(activity)], createdAt: parsePublished(activity['published']) })
   }
@@ -623,6 +627,32 @@ async function ingestSingleActivity(
   // Fire-and-forget: refresh actor profile cache in the background.
   cacheApActorIfStale(authorWebId).catch(() => undefined)
   return true
+}
+
+/**
+ * When a post Memory has was changed on its own server since: has it read again there, as an Update from its author is.
+ * Whoever says so is only asked for the date.
+ */
+async function noteEdit(objectId: string, author: string, updated: unknown): Promise<void> {
+  const at = typeof updated === 'string' ? new Date(updated) : null
+  if (!at || Number.isNaN(at.getTime()) || at.getTime() > Date.now() + 60_000) return
+  const [older] = await db.select({ id: apRemotePosts.id }).from(apRemotePosts).where(and(
+    eq(apRemotePosts.objectUri, objectId), eq(apRemotePosts.authorWebId, author), isNull(apRemotePosts.deletedAt),
+    sql`COALESCE(${apRemotePosts.revisedAt}, ${apRemotePosts.createdAt}) < ${at}`)).limit(1)
+  if (older) await queueReference({ type: 'Update', id: `${objectId}#updates/${at.getTime()}` }, author, objectId)
+}
+
+/**
+ * A post the sidecar found deleted on its own server. It is withdrawn once that server has told Memory the same. Answers
+ * whose post it was, when Memory has it, so that search can let go of it too.
+ */
+export async function withdrawGonePost(activity: unknown): Promise<{ author?: string }> {
+  const uri = asObject(activity)?.['object']
+  if (!isHttpsUrl(uri)) return {}
+  const [post] = await db.select({ author: apRemotePosts.authorWebId }).from(apRemotePosts)
+    .where(and(eq(apRemotePosts.objectUri, uri), isNull(apRemotePosts.deletedAt))).limit(1)
+  if (!post || !(await queueReference({ type: 'Delete', id: `${uri}#gone` }, post.author, uri))) return {}
+  return { author: post.author }
 }
 
 /**
@@ -681,6 +711,7 @@ export async function ingestPodPost(activity: unknown, originCounts: OriginCount
   if (!isHttpsUrl(uri) || !isHttpsUrl(author)) return { ingested: 0, skipped: 1, errors: 0 }
   if (!countsOnly && !(await isOwnPost(uri))) return ingestApRemoteActivities(activity, undefined, { originCounts })
   if (originCounts) await recordOriginCounts(uri, author, originCounts)
+  await noteEdit(uri, author, post?.['updated'])
   return { ingested: 0, skipped: 1, errors: 0 }
 }
 
@@ -688,111 +719,10 @@ export async function ingestPodPost(activity: unknown, originCounts: OriginCount
 // Reply root reconciliation
 // ---------------------------------------------------------------------------
 
-const MAX_RECONCILE_BATCH = 500
-/** Max chain depth to walk before treating the chain as broken / circular. */
-const MAX_CHAIN_DEPTH = 50
-
-/**
- * Walk the `ap_remote_posts` chain upward from `startParentUri` to find the
- * thread root.  Returns the root `object_uri`, or `null` if the root is not
- * in our local DB (i.e. the chain leads to an external URI we never ingested).
- *
- * Protects against cycles by capping depth at MAX_CHAIN_DEPTH.
- */
-async function resolveReplyRoot(startParentUri: string): Promise<string | null> {
-  let currentUri: string = startParentUri
-  const seen = new Set<string>()
-
-  for (let depth = 0; depth < MAX_CHAIN_DEPTH; depth++) {
-    if (seen.has(currentUri)) return null // cycle detected
-    seen.add(currentUri)
-
-    const rows = await db
-      .select({
-        objectUri: apRemotePosts.objectUri,
-        replyParentUri: apRemotePosts.replyParentUri,
-      })
-      .from(apRemotePosts)
-      .where(and(eq(apRemotePosts.objectUri, currentUri), eq(apRemotePosts.isPublic, true)))
-      .limit(1)
-
-    const row = rows[0]
-    if (!row) return null // not in our DB — chain is external
-
-    if (!row.replyParentUri) {
-      // This row is a root post (no parent)
-      return row.objectUri
-    }
-
-    currentUri = row.replyParentUri
-  }
-
-  return null // depth limit exceeded — treat as unresolvable
-}
-
-/**
- * Idempotent sweep that resolves `reply_root_uri` for AP remote posts that
- * are part of a thread but whose root was not known at ingest time.
- *
- * Safe to run multiple times; only processes rows where:
- *   - `reply_parent_uri IS NOT NULL` (it's a reply)
- *   - `reply_root_uri IS NULL` (root not yet resolved)
- *
- * Designed to run as a periodic background job.
- *
- * @returns number of rows updated
- */
+/** Finds the first post of the threads that waited for a post in between (services/threadTree.ts). */
 export async function reconcileApRemoteReplyRoots(): Promise<number> {
-  // Fetch a batch of unresolved reply posts
-  const unresolvedRows = await db
-    .select({
-      id: apRemotePosts.id,
-      objectUri: apRemotePosts.objectUri,
-      replyParentUri: apRemotePosts.replyParentUri,
-    })
-    .from(apRemotePosts)
-    .where(
-      and(
-        isNotNull(apRemotePosts.replyParentUri),
-        isNull(apRemotePosts.replyRootUri),
-      ),
-    )
-    .limit(MAX_RECONCILE_BATCH)
-
-  if (unresolvedRows.length === 0) return 0
-
-  let updated = 0
-
-  for (const row of unresolvedRows) {
-    if (!row.replyParentUri) continue
-
-    try {
-      const rootUri = await resolveReplyRoot(row.replyParentUri)
-      if (!rootUri) continue // root not in our DB yet — skip for now
-
-      await db
-        .update(apRemotePosts)
-        .set({ replyRootUri: rootUri })
-        .where(
-          and(
-            eq(apRemotePosts.id, row.id),
-            eq(apRemotePosts.replyParentUri, row.replyParentUri),
-            eq(apRemotePosts.isPublic, true),
-            isNull(apRemotePosts.replyRootUri), // idempotency guard
-          ),
-        )
-
-      updated++
-    } catch (err) {
-      console.error('[ApRemoteIngestion] reconcileApRemoteReplyRoots error for', row.objectUri, err)
-    }
-  }
-
-  console.log('[ApRemoteIngestion] reconcileApRemoteReplyRoots', {
-    processed: unresolvedRows.length,
-    updated,
-  })
-
+  const updated = await joinWaitingThreads()
+  if (updated) console.log('[ApRemoteIngestion] reconcileApRemoteReplyRoots', { updated })
   return updated
 }
 
