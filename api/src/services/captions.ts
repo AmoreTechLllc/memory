@@ -172,9 +172,10 @@ export const shownNamed = (captions: readonly NamedCaptions[] | undefined): Show
 export const shownSaved = (id: string, captions: SavedCaptions): ShownCaptions[] => [shown(captions, { upload: id })]
 
 /** A captions file from the server it is on, or null when it can't be had or isn't one. */
-export async function readCaptionsFile(url: string, fetcher: typeof secureFetch = secureFetch): Promise<string | null> {
+export async function readCaptionsFile(url: string, fetcher: typeof secureFetch = secureFetch, limitMs = 8_000): Promise<string | null> {
   try {
-    const { response } = await fetcher(url, { headers: { Accept: 'text/vtt, text/plain;q=0.5, */*;q=0.1' }, timeoutMs: 8_000 })
+    // The signal stays on while the file is read, where secureFetch's own limit ends with the answer's first line.
+    const { response } = await fetcher(url, { headers: { Accept: 'text/vtt, text/plain;q=0.5, */*;q=0.1' }, timeoutMs: limitMs, signal: AbortSignal.timeout(limitMs) })
     const text = response.ok ? await readTextCapped(response, MAX_VTT_BYTES) : null
     if (!response.ok) await response.body?.cancel().catch(() => {})
     return text && /^\uFEFF?WEBVTT(?:[ \t\r\n]|$)/.test(text) ? text.replace(/^\uFEFF/, '') : null

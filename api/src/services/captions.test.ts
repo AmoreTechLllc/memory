@@ -56,6 +56,18 @@ describe('a reader’s link', () => {
     expect(await readCaptionsFile('https://tube.example/en.vtt', answer('WEBVTT\n', 404))).toBeNull()
     expect(await readCaptionsFile('https://tube.example/en.vtt', (async () => { throw new Error('refused') }) as never)).toBeNull()
   })
+
+  test('gives up on a server that starts the file and never ends it', async () => {
+    const slow = Bun.serve({ port: 0, fetch: () => new Response(new ReadableStream({ start: controller => controller.enqueue('WEBVTT\n') })) })
+    try {
+      const plain = async (_: string, { signal }: RequestInit) => ({ response: await fetch(slow.url, { signal }) })
+      const started = Date.now()
+      expect(await readCaptionsFile('https://tube.example/en.vtt', plain as never, 200)).toBeNull()
+      expect(Date.now() - started).toBeLessThan(3_000)
+    } finally {
+      await slow.stop(true)
+    }
+  })
 })
 
 describe('asking the Pod', () => {
