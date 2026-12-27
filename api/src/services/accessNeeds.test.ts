@@ -17,4 +17,8 @@ describe('Memory app document', () => {
     expect(MEMORY_SPECIAL_RIGHTS).toContain('apods:WriteBlocks')
     expect(MEMORY_SPECIAL_RIGHTS).toContain('apods:WriteMutes')
   })
+
+  test('can change the public profile: its name, bio, photo and banner', () => {
+    expect(MEMORY_SPECIAL_RIGHTS).toContain('apods:UpdateWebId')
+  })
 })

@@ -3,6 +3,7 @@ import { db } from '../db/client'
 import { posts, users } from '../db/schema'
 import { atPosts } from '../db/atBridgeSchema'
 import { blockedAmong } from './blockMarks'
+import { blueskyPageAccount } from './bridgedCopies'
 import { profilesOf } from './profileDirectory'
 import { atHandleOf } from '../utils/atHandles'
 import type User from '../decorater/User'
@@ -146,8 +147,16 @@ function fallbackName(id: string, handle: string | null): string {
  * web address: it gets the name in its address, or the network it is on.
  */
 export async function peopleFor(accounts: PodAccount[], profiles: typeof profilesOf = profilesOf): Promise<Map<string, ActivityPerson>> {
-  const uris = [...new Set(accounts.map(a => str(a.uri)).filter((v): v is string => !!v))]
-  const dids = [...new Set(accounts.map(a => str(a.did)).filter((v): v is string => !!v))]
+  const idsOf = (account: PodAccount) => {
+    const uri = str(account.uri)
+    const page = uri ? blueskyPageAccount(uri) : null
+    const did = str(account.did) ?? (page?.startsWith('did:') ? page : null)
+    // Someone only on Bluesky, named by their profile page there: the account is the DID, not the page.
+    return { key: uri ?? did, uri: page && did ? null : uri, did }
+  }
+  const ids = accounts.map(idsOf)
+  const uris = [...new Set(ids.map(a => a.uri).filter((v): v is string => !!v))]
+  const dids = [...new Set(ids.map(a => a.did).filter((v): v is string => !!v))]
   const [known, locals] = await Promise.all([
     profiles([...uris, ...dids]),
     uris.length
@@ -158,16 +167,16 @@ export async function peopleFor(accounts: PodAccount[], profiles: typeof profile
 
   const people = new Map<string, ActivityPerson>()
   for (const account of accounts) {
-    const uri = str(account.uri)
-    const did = str(account.did)
+    // The caller looks people up by the address the Pod gave.
+    const { key, uri, did } = idsOf(account)
     const id = uri ?? did
-    if (!id || people.has(id)) continue
+    if (!key || !id || people.has(key)) continue
     const profile = known.get(id)
     // Someone on both networks: the Bluesky side fills in what the fediverse one lacks.
     const other = uri && did ? known.get(did) : undefined
     if (uri) {
       const handle = handleShown(account.handle) ?? profile?.handle ?? other?.handle ?? null
-      people.set(id, {
+      people.set(key, {
         id,
         name: profile?.name || localBy.get(uri)?.name || other?.name || fallbackName(uri, handle),
         handle,
@@ -177,7 +186,7 @@ export async function peopleFor(accounts: PodAccount[], profiles: typeof profile
     } else {
       const atHandle = atHandleOf(account.handle)
       const handle = atHandle ? `@${atHandle}` : profile?.handle ?? null
-      people.set(id, {
+      people.set(key, {
         id,
         name: profile?.name || handle?.slice(1) || UNNAMED_BLUESKY,
         handle,

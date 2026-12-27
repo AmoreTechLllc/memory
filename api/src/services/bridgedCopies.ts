@@ -34,6 +34,22 @@ export function originalAccountId(id: string): string {
   }
 }
 
+const BLUESKY_PROFILE = 'https://bsky.app/profile/'
+
+/**
+ * The DID or handle in the address of a Bluesky profile page; else null. The Pod names an account that is only on
+ * Bluesky by that page where it needs a web address (whoever followed or liked). The page is no fediverse actor.
+ */
+export function blueskyPageAccount(id: string): string | null {
+  if (!id.startsWith(BLUESKY_PROFILE)) return null
+  try {
+    const account = decodeURIComponent(id.slice(BLUESKY_PROFILE.length))
+    return DID.test(account) || /^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$/.test(account) ? account : null
+  } catch {
+    return null
+  }
+}
+
 /** Followed accounts, and the originals of those followed through their copy, whose posts then show in the copies' place. */
 export const withOriginalAccounts = (ids: Iterable<string>): Set<string> =>
   new Set([...ids].flatMap(id => [id, originalAccountId(id)]))

@@ -94,6 +94,14 @@ describe('posts and people shown', () => {
     expect(await withAuthorProfiles([post], async () => { throw new Error('no database') })).toEqual([post])
   })
 
+  it('gives someone only on Bluesky their DID, also when the Pod names them by their profile page', async () => {
+    const page = `https://bsky.app/profile/${encodeURIComponent(ADA)}`
+    for (const did of [ADA, null]) {
+      const people = await peopleFor([{ uri: page, did, handle: 'ada.example' }], async () => new Map())
+      expect(people.get(page)).toMatchObject({ id: ADA, name: 'ada.example', handle: '@ada.example', protocol: 'atproto' })
+    }
+  })
+
   it('Activity never shows a DID as a name or a handle', async () => {
     const lookup = createProfileDirectory(fake().sources)
     const people = await peopleFor([{ did: ADA, handle: ADA }, { did: BOB, handle: null }], lookup)

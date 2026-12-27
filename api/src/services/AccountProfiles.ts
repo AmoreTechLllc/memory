@@ -17,7 +17,7 @@ import { alertFor } from './PodAlerts'
 import { podSentFollowRequest } from './ProviderAccount'
 import { secureFetch } from '../utils/secureFetch'
 import { signedFetch } from './signedFetch'
-import { originalAccountId } from './bridgedCopies'
+import { blueskyPageAccount, originalAccountId } from './bridgedCopies'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { actorImageUrl } from '../utils/actorImages'
@@ -267,9 +267,10 @@ function remember(key: string, profile: PublicProfile) {
   cache.set(key, { at: Date.now(), profile })
 }
 
-/** The public part of a profile, for any of: an actor URI, @user@host, a DID or a Bluesky handle. */
+/** The public part of a profile, for any of: an actor URI, @user@host, a DID, a Bluesky handle or profile page. */
 export async function publicProfile(rawId: string, sources: ProfileSources = SOURCES): Promise<PublicProfile> {
-  const id = rawId.trim()
+  const given = rawId.trim()
+  const id = blueskyPageAccount(given) ?? given
   const hit = cache.get(id)
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.profile
 
