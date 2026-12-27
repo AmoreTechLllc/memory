@@ -1,6 +1,8 @@
 import { fr } from './messages/fr'
+import { ja } from './messages/ja'
+import { pt } from './messages/pt'
 
-export const supportedLocales = ['en', 'es', 'fr'] as const
+export const supportedLocales = ['en', 'es', 'fr', 'pt', 'ja'] as const
 
 export type ApiLocale = (typeof supportedLocales)[number]
 export type HeaderBag = Record<string, string | string[] | undefined>
@@ -402,6 +404,8 @@ export const messages: Record<ApiLocale, Record<string, string>> = {
     'chat.noBlueskyAccount': 'Tu cuenta no tiene identidad de Bluesky aquí, así que el chat de Bluesky no está disponible',
   },
   fr,
+  pt,
+  ja,
 }
 
 export function resolveLocale(headerValue: string | null | undefined): ApiLocale {
