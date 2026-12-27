@@ -94,6 +94,14 @@ export const posts = table('posts', {
    * to federate the wall context, following Friendica's implementation pattern.
    */
   wallTargetUserId: integer('wall_target_user_id').references(() => users.id),
+  /**
+   * Likes, boosts and replies the author's Pod holds for the post, as the sidecar last read them: also those from
+   * other apps on a Pod and from other servers, which Memory may not see. NULL until a reading arrives.
+   */
+  originLikeCount: integer('origin_like_count'),
+  originRepostCount: integer('origin_repost_count'),
+  originReplyCount: integer('origin_reply_count'),
+  originCountsAt: timestamp('origin_counts_at', { withTimezone: true }),
 }, t => [
   uniqueIndex('posts_author_client_key_unique_idx').on(t.authorId, t.clientPostKey).where(sql`${t.clientPostKey} IS NOT NULL`),
   index('posts_wall_target_user_id_idx').on(t.wallTargetUserId),
