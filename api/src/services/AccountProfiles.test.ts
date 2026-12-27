@@ -129,6 +129,16 @@ describe('profiles read from where the account lives', () => {
     expect(p).toMatchObject({ id: SOLO, protocol: 'atproto', handle: '@solo.bsky.social', bio: 'a < b', counts: { posts: 3, followers: 4, following: 5 }, alertsAllow: 'none' })
   })
 
+  it('keeps the HTML of a bio with links, and only of one', async () => {
+    const summary = '<p>Tides on <a href="https://bob.example/tides">my site</a></p>'
+    const linked = await publicProfile(BOB, sources({ [BOB]: bobActor({ summary }) }))
+    expect(linked).toMatchObject({ bio: 'Tides on my site', bioHtml: summary })
+    forgetProfiles()
+    expect((await publicProfile(BOB, sources({ [BOB]: bobActor() }))).bioHtml).toBeUndefined()
+    forgetProfiles()
+    expect((await publicProfile(BOB, sources({ [BOB]: bobActor({ summary: summary + 'x'.repeat(20_000) }) }))).bioHtml).toBeUndefined()
+  })
+
   it('reads a Bridgy Fed copy as the fediverse account it stands for', async () => {
     const COPY = 'did:plc:bridgedcopyaaaaaaaaaaaaa'.slice(0, 32)
     const ORIGINAL = 'https://fedizen.example/pub/person/01ABC'

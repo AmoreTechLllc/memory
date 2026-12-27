@@ -36,6 +36,11 @@ export interface AccountProfile {
   avatarUrl: string | null
   bannerUrl: string | null
   bio: string
+  /**
+   * The bio as its fediverse server wrote it, when it holds links, so a linked word keeps its address. Remote HTML,
+   * as untrusted as a post's: apps sanitize it before use.
+   */
+  bioHtml?: string
   counts: { posts: number | null, followers: number | null, following: number | null }
   /** Follows must be approved (ActivityPub manuallyApprovesFollowers). */
   locked: boolean
@@ -124,6 +129,11 @@ export function plainText(html: string | null, max = 2_000): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim()
   return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
+
+/** A bio's own HTML when it has links to keep; a very long one stays plain text. */
+function linkedBio(html: string | null): { bioHtml?: string } {
+  return html && html.length <= 20_000 && /<a\s/i.test(html) ? { bioHtml: html } : {}
 }
 
 export function isDid(value: string): boolean {
@@ -239,6 +249,7 @@ async function fromActor(uri: string, actor: Json, did: string | null, sources: 
     avatarUrl: actorImageUrl(actor.icon),
     bannerUrl: actorImageUrl(actor.image),
     bio: plainText(str(actor.summary)),
+    ...linkedBio(str(actor.summary)),
     counts: { posts, followers, following },
     locked: actor.manuallyApprovesFollowers === true,
   }
