@@ -5,7 +5,7 @@ import { db } from '../db/client'
 import { apActorCache, apRemotePosts, atPosts } from '../db/atBridgeSchema'
 import { posts, users } from '../db/schema'
 import User from '../decorater/User'
-import { ingestApRemoteActivities, rereadApActor } from '../services/ApRemoteIngestionService'
+import { cacheApActorIfStale, ingestApRemoteActivities, rereadApActor } from '../services/ApRemoteIngestionService'
 import { hashtagActivity } from '../services/hashtagActivity'
 import { getTokenObject } from '../services/jwt'
 import atBridgePlugin, { queryFeedCandidates } from './atBridge'
@@ -93,7 +93,7 @@ afterAll(async () => {
   await db.delete(users).where(like(users.webId, `${host}/%`))
   await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `${host}/%`))
   await db.delete(atPosts).where(inArray(atPosts.atUri, ['fan', 'title', 'caps', 'lower', 'joined', 'apart', 'camel', 'swapped', 'three', 'ada', 'bo', 'alone', 'alone-apart'].map(at)))
-  await db.delete(apActorCache).where(like(apActorCache.actorUri, `${host}/%`))
+  await db.delete(apActorCache).where(like(apActorCache.actorUri, `%${run}%`))
 })
 
 const found = async (hashtag: string, words?: string) => (await queryFeedCandidates({ fetchLimit: 100, hashtag, words, viewerIds: new Set([viewer]) }))
@@ -162,4 +162,36 @@ integration('a changed profile no longer lets posts be found by their words unti
   await rereadApActor(`${host}/open`)
   expect(await found(word, word)).not.toContain(`${host}/word`)
   expect(await found(word, word)).toContain(`${host}/tagged`)
+})
+
+integration('a profile changed while it is being read is read again, and a server that is down is not asked each time', async () => {
+  const actor = `https://1.1.1.1/${run}`
+  const real = globalThis.fetch
+  const waiting: ((answer: Response) => void)[] = []
+  let asked = 0
+  globalThis.fetch = (() => { asked++; return new Promise<Response>(resolve => { waiting.push(resolve) }) }) as unknown as typeof fetch
+  const profile = (indexable: boolean) => new Response(JSON.stringify({ id: actor, type: 'Person', preferredUsername: run, indexable }), { headers: { 'content-type': 'application/activity+json' } })
+  const until = async (count: number) => { for (let i = 0; i < 100 && asked < count; i++) await Bun.sleep(10) }
+  const searchable = async () => (await db.select({ searchable: apActorCache.searchable }).from(apActorCache).where(eq(apActorCache.actorUri, actor)))[0]?.searchable
+  try {
+    const first = cacheApActorIfStale(actor)
+    await until(1)
+    await rereadApActor(actor)
+    waiting[0]!(profile(true))
+    await first
+    await until(2)
+    expect([asked, await searchable() ?? null]).toEqual([2, null])
+    waiting[1]!(profile(false))
+    for (let i = 0; i < 100 && await searchable() === undefined; i++) await Bun.sleep(10)
+    expect(await searchable()).toBe(false)
+
+    const down = cacheApActorIfStale(`${actor}/down`)
+    await until(3)
+    waiting[2]!(new Response('', { status: 503 }))
+    await down
+    await cacheApActorIfStale(`${actor}/down`)
+    expect(asked).toBe(3)
+  } finally {
+    globalThis.fetch = real
+  }
 })

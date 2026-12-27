@@ -47,6 +47,12 @@ const AP_ACTOR_CACHE_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
 
 /** In-flight fetch guard — prevents concurrent duplicate fetches of the same actor. */
 const _actorFetchInFlight = new Set<string>()
+/** Read while their profile was being changed here. */
+const _actorChanged = new Set<string>()
+/** When an actor could last not be read. */
+const _actorUnreadAt = new Map<string, number>()
+const ACTOR_RETRY_MS = 10 * 60_000
+const MOST_UNREAD_ACTORS = 5000
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -289,6 +295,8 @@ export function actorIsSearchable(actor: Record<string, unknown>): boolean {
  */
 export async function cacheApActorIfStale(actorUri: string): Promise<void> {
   if (_actorFetchInFlight.has(actorUri)) return
+  // A server that didn't answer isn't asked again for every reader of a timeline.
+  if (Date.now() - (_actorUnreadAt.get(actorUri) ?? 0) < ACTOR_RETRY_MS) return
   _actorFetchInFlight.add(actorUri)
   try {
     // Skip if a fresh entry already exists.
@@ -319,10 +327,13 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
         return null
       }
     })()
-    if (!resp || !resp.ok) return
-
-    const actor = await readJsonBodyCapped(resp, MAX_ACTOR_DOC_BYTES)
-    if (!actor) return
+    const actor = resp?.ok ? await readJsonBodyCapped(resp, MAX_ACTOR_DOC_BYTES) : null
+    if (!actor) {
+      _actorUnreadAt.delete(actorUri)
+      _actorUnreadAt.set(actorUri, Date.now())
+      if (_actorUnreadAt.size > MOST_UNREAD_ACTORS) _actorUnreadAt.delete(_actorUnreadAt.keys().next().value!)
+      return
+    }
 
     const preferredUsername = typeof actor['preferredUsername'] === 'string'
       ? actor['preferredUsername'].slice(0, 512)
@@ -355,6 +366,9 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
     const followingCount = extractCollectionCount(actor['following'])
     const postsCount = extractCollectionCount(actor['outbox'])
     const searchable = actorIsSearchable(actor)
+
+    // Changed while it was read: this may be the profile from before.
+    if (_actorChanged.has(actorUri)) return
 
     await db
       .insert(apActorCache)
@@ -392,11 +406,14 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
     // Non-fatal — actor cache is best-effort
   } finally {
     _actorFetchInFlight.delete(actorUri)
+    if (_actorChanged.delete(actorUri)) void rereadApActor(actorUri)
   }
 }
 
 /** An account's profile was just changed here: what it said about search no longer counts, and is read again. Never throws. */
 export async function rereadApActor(actorUri: string): Promise<void> {
+  _actorUnreadAt.delete(actorUri)
+  if (_actorFetchInFlight.has(actorUri)) _actorChanged.add(actorUri)
   try {
     await db.update(apActorCache).set({ searchable: null }).where(eq(apActorCache.actorUri, actorUri))
   } catch (error) {

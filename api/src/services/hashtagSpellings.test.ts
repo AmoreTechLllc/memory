@@ -14,4 +14,5 @@ test('one long word is cut into two longer ones only', () => {
   expect(halves('finalfantasy')).toContain('final fantasy')
   for (const word of ['nfl', 'again', 'island', 'world2026', 'x'.repeat(31)]) expect(halves(word)).toEqual([])
   expect(halves('therapist')).not.toContain('the rapist')
+  expect(halves('overtime')).toEqual([])
 })

@@ -12,6 +12,8 @@ import { taggedWith } from './hashtagMatch'
 /** Shorter halves are too often words of their own: "again" isn't "a gain", nor "therapist" "the rapist". */
 const SHORTEST_HALF = 4
 const LONGEST_GUESSED = 30
+/** Words that start or end other words, and stand beside any: "overtime" isn't "over time". */
+const EVERYWHERE = /^(?:about|after|been|before|down|from|have|here|into|just|more|most|once|only|other|over|same|some|such|than|that|them|then|there|these|they|this|those|time|under|until|very|were|what|when|where|which|while|will|with|your)$/
 
 /** Words as a search takes them: "FinalFantasy" as "final fantasy", "WorldCup2026" as "world cup 2026", "NFLDraft" as "nfl draft". */
 export function apart(text: string): string {
@@ -28,9 +30,9 @@ export function halves(word: string): string[] {
   if (!/^\p{L}+$/u.test(word)) return []
   const letters = [...word]
   if (letters.length > LONGEST_GUESSED) return []
-  const cuts: string[] = []
-  for (let at = SHORTEST_HALF; at <= letters.length - SHORTEST_HALF; at++) cuts.push(`${letters.slice(0, at).join('')} ${letters.slice(at).join('')}`)
-  return cuts
+  const cuts: string[][] = []
+  for (let at = SHORTEST_HALF; at <= letters.length - SHORTEST_HALF; at++) cuts.push([letters.slice(0, at).join(''), letters.slice(at).join('')])
+  return cuts.filter(cut => !cut.some(half => EVERYWHERE.test(half))).map(cut => cut.join(' '))
 }
 
 const KEPT_MS = 10 * 60_000
