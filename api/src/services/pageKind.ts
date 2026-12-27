@@ -99,6 +99,9 @@ const soundFile = (value: unknown): string | undefined =>
 
 const ARTICLE = /^(?:\w*Article|BlogPosting|\w+NewsArticle|Report)$/
 
+/** What a page's JSON-LD may say beside its video without being about something else, such as a product. */
+const AROUND_VIDEO = /^(?:VideoObject|\w*WebPage|WebSite|BreadcrumbList|\w*Organization|Person|ImageObject)$/
+
 /** `meta` is the page's <meta> tags by name. */
 export function readPageFacts(html: string, url: string, meta: ReadonlyMap<string, string>): PageFacts {
   const about = pageNodes(html)
@@ -116,7 +119,8 @@ export function readPageFacts(html: string, url: string, meta: ReadonlyMap<strin
     : kindOfAddress(url)
       ?? (audio && hasFeed && !type.startsWith('music') ? 'podcast'
         : type.startsWith('video') ? 'video'
-          : type === 'article' || ofType(name => ARTICLE.test(name)) ? 'article' : undefined)
+          : type === 'article' || ofType(name => ARTICLE.test(name)) ? 'article'
+            : video && new URL(url).pathname !== '/' && about.every(node => typesOf(node).every(name => AROUND_VIDEO.test(name))) ? 'video' : undefined)
   const show = kind === 'podcast' ? words(nodes(episode?.partOfSeries)[0]?.name) : undefined
   const durationSeconds = kind === 'podcast' ? secondsOf(episode?.duration) ?? secondsOf(episode?.timeRequired) : kind === 'video' ? secondsOf(video?.duration) : undefined
   const language = /<html\b[^>]*\blang\s*=\s*["']?([a-z]{2,3})\b/i.exec(html)?.[1]?.toLowerCase()

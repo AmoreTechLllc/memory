@@ -93,7 +93,10 @@ export type ThreadProjectionRow = {
   createdAt: Date | null
   replyParentUri?: string | null
   replyRootUri?: string | null
+  /** Everything under the post that starts the thread. */
   threadReplyCount?: number | null
+  /** What opening this very post lists: the whole thread for the post that starts it, a reply's own answers for a reply. */
+  replyCount?: number | null
   threadParticipantCount?: number | null
   threadLastActivityAt?: Date | null
 }
@@ -429,6 +432,22 @@ export function getThreadRootUri(row: ThreadProjectionRow): string | null {
     ?? null
 }
 
+/** The address a post is opened by. */
+export function getPostUri(row: Pick<ThreadProjectionRow, 'atUri' | 'objectUri' | 'candidateUri'>): string | null {
+  return normalizeString(row.atUri) ?? normalizeString(row.objectUri) ?? normalizeString(row.candidateUri)
+}
+
+/** Each address with the replies that opening it lists: those that name it as the thread's start or as their parent. */
+export function groupRepliesByPost<T extends ThreadProjectionRow>(rows: T[], uris: readonly string[]): Map<string, T[]> {
+  const grouped = new Map<string, T[]>(uris.map(uri => [uri, []]))
+  for (const row of rows) {
+    for (const uri of new Set([normalizeString(row.replyRootUri), normalizeString(row.replyParentUri)])) {
+      if (uri) grouped.get(uri)?.push(row)
+    }
+  }
+  return grouped
+}
+
 export function buildViewerThreadMetrics<T extends ThreadProjectionRow>(rows: T[]): ViewerThreadMetrics {
   const participants = new Set<string>()
   let lastActivityAt: Date | null = null
@@ -456,13 +475,17 @@ export function applyViewerThreadMetrics<T extends ThreadProjectionRow>(
   return rows.map(row => {
     const rootUri = getThreadRootUri(row)
     const metrics = rootUri ? metricsByRootUri.get(rootUri) : null
-    if (!metrics) return row
+    const own = metricsByRootUri.get(getPostUri(row) ?? '')
+    if (!metrics && !own) return row
 
     return {
       ...row,
-      threadReplyCount: metrics.replyCount,
-      threadParticipantCount: metrics.participantCount,
-      threadLastActivityAt: metrics.lastActivityAt,
+      ...(metrics ? {
+        threadReplyCount: metrics.replyCount,
+        threadParticipantCount: metrics.participantCount,
+        threadLastActivityAt: metrics.lastActivityAt,
+      } : {}),
+      ...(own ? { replyCount: own.replyCount } : {}),
     }
   })
 }

@@ -2,10 +2,10 @@ import { afterAll, expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { eq, inArray, like, sql } from 'drizzle-orm'
 import { db } from '../db/client'
-import { onboardingPreferences, users } from '../db/schema'
+import { onboardingPreferences, posts, users } from '../db/schema'
 import { apRemotePosts, atPosts } from '../db/atBridgeSchema'
 import User from '../decorater/User'
-import { forgetHighlights } from '../services/Highlights'
+import { forgetHighlights, sharedPosts } from '../services/Highlights'
 import { normalizeOnboardingPreferences } from '../onboarding'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
@@ -33,6 +33,10 @@ const now = Date.now()
 const hoursAgo = (hours: number) => new Date(now - hours * 3_600_000)
 /** A post by the author whose profile is opened, as many hours old as its number. */
 const authored = (id: string) => ({ ...remote(id, 'none', name), authorWebId: author, createdAt: hoursAgo(Number(id.slice(1))) })
+const firstStretch = ['a1', 'a1.2', 'a1.4', 'a1.6', 'a2']
+// One with a single post before the rest of a short history, and one whose outbox holds little else than likes.
+const seldom = `${author}-seldom`
+const liker = `${author}-liker`
 
 const sidecar = Bun.serve({
   hostname: '127.0.0.1', port: 0,
@@ -41,10 +45,16 @@ const sidecar = Bun.serve({
     sidecarCalls.push({ path, body: await request.json() })
     if (path.endsWith('/author-posts')) {
       const { actorUri, before } = sidecarCalls.at(-1)!.body
+      if (actorUri === seldom) {
+        const id = before ? 's3' : 's1'
+        setTimeout(async () => { await db.insert(apRemotePosts).values({ ...authored(id), authorWebId: seldom }).onConflictDoNothing() }, 200)
+        return Response.json({ uris: [apPost(id)], through: hoursAgo(before ? 3 : 1).toISOString(), more: !before, read: true })
+      }
+      if (actorUri === liker) return Response.json({ uris: [], through: hoursAgo(before ? 2 : 1).toISOString(), more: true, read: true })
       if (actorUri !== author) return Response.json({ uris: [], through: null, more: false, read: false })
       const older = before && Date.parse(before) <= hoursAgo(2).getTime()
-      const ids = older ? ['a3'] : before ? [] : ['a1', 'a2']
-      setTimeout(async () => { if (ids.length) await db.insert(apRemotePosts).values(ids.map(authored)) }, 200)
+      const ids = older ? ['a3'] : before ? [] : firstStretch
+      setTimeout(async () => { if (ids.length) await db.insert(apRemotePosts).values(ids.map(authored)).onConflictDoNothing() }, 200)
       return Response.json({ uris: ids.map(apPost), through: hoursAgo(older ? 3 : 2).toISOString(), more: !older, read: true })
     }
     if (path.endsWith('/tag-posts')) {
@@ -78,6 +88,7 @@ const pod = Bun.serve({
     if (moderation !== 200) return Response.json({ code: moderation }, { status: moderation })
     if (pathname.endsWith('/blocks')) return Response.json({ data: [{ subjectCanonicalId: 'https://a.example/users/Blocked', subjectProtocol: 'activitypub' }] })
     if (pathname.endsWith('/mutes')) return Response.json({ data: [{ subjectCanonicalId: 'did:plc:muted', subjectProtocol: 'atproto' }] })
+    if (pathname.endsWith('/filters')) return Response.json({ data: [{ pattern: 'homeonly', action: 'hide', contexts: ['home'], enabled: true }] })
     return Response.json({ data: [] })
   },
 })
@@ -104,9 +115,10 @@ afterAll(async () => {
     else process.env[key] = value
   }
   if (!userId) return
-  await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [blockedPost, apPost('tides'), apPost('tidesong'), apPost('opened'), ...['a1', 'a2', 'a3', 'a9'].map(apPost)]))
+  await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [blockedPost, apPost('tides'), apPost('tidesong'), apPost('opened'), ...[...firstStretch, 'a3', 'a9', 's1', 's3', 'l9'].map(apPost)]))
   await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, ['sharer', 'blocked-sharer'].map(apPost)))
   await db.delete(atPosts).where(like(atPosts.rkey, `${name}%`))
+  await db.delete(posts).where(eq(posts.authorId, userId))
   await db.delete(onboardingPreferences).where(eq(onboardingPreferences.userId, userId))
   await db.delete(users).where(eq(users.id, userId))
 })
@@ -170,13 +182,23 @@ integration('Explore lists people without those the account blocks or mutes, and
   const shared = `https://${name}.invalid/story`
   await db.insert(atPosts).values([
     embedded('b', videoEmbed), embedded('c', external(`${shared}?utm_source=x`)), embedded('d', videoEmbed, { sensitive: true }),
+    // What the account hides on Home.
+    embedded('f', videoEmbed, { content: 'homeonly' }),
     embedded('e', { $type: 'app.bsky.embed.recordWithMedia', media: videoEmbed }, { createdAt: new Date(Date.now() - 5 * 86_400_000) }),
   ] as any)
   await db.insert(apRemotePosts).values([
     { ...remote('sharer', 'none', 'ada'), content: `<p><a href="${shared}">story</a></p>` },
     { ...remote('blocked-sharer', 'none', 'Blocked'), content: `<p><a href="https://${name}.invalid/other">story</a></p>` },
   ])
+  // Paper's own posts keep to the same days: a link of two days ago, not of five; a podcast of five.
+  const own = (id: string, days: number, url: string) => ({
+    authorId: userId, objectUri: apPost(id), content: `<p><a href="${url}">${id}</a></p>`, isPublic: true, createdAt: new Date(Date.now() - days * 86_400_000),
+  })
+  await db.insert(posts).values([
+    own('own-new', 2, `https://${name}.invalid/new`), own('own-old', 5, `https://${name}.invalid/old`), own('own-podcast', 5, `https://share.transistor.fm/s/${name}`),
+  ] as any)
   forgetHighlights()
+  expect((await sharedPosts()).map(({ uri }) => uri).filter(uri => uri.startsWith(apPost('own'))).sort()).toEqual([apPost('own-new'), apPost('own-podcast')])
   const highlights = await get('/explore/highlights?limit=20')
   expect(highlights.status).toBe(200)
   const ours = highlights.body.data.filter((entry: any) => `${entry.url} ${entry.item.atUri}`.includes(name))
@@ -201,13 +223,29 @@ integration('Explore lists people without those the account blocks or mutes, and
   const page = (cursor: string, uri = author) => get(`/at/feed?${new URLSearchParams({ authorUri: uri, context: 'account', cursor, limit: '10' })}`)
   const ids = (answer: any) => answer.body.items.map((item: any) => item.objectUri)
   const newest = await page('start')
-  expect(ids(newest)).toEqual([apPost('a1'), apPost('a2')])
+  expect(ids(newest)).toEqual(firstStretch.map(apPost))
   expect(newest.body.hasMore).toBe(true)
   const older = await page(newest.body.nextCursor)
   expect(ids(older)).toEqual([apPost('a3'), apPost('a9')])
   expect(older.body).toMatchObject({ hasMore: false, nextCursor: null })
   expect(sidecarCalls.at(-1)).toEqual({ path: '/internal/discovery/author-posts', body: { actorUri: author, before: hoursAgo(2).toISOString() } })
   expect((await page('start', 'https://a.example/users/unreadable')).body).toEqual({ items: [], nextCursor: null, hasMore: false, originUnread: true })
+  // Too few to scroll: the rest is listed at once, or nobody would ever see it.
+  const short = await page('start', seldom)
+  expect(ids(short)).toEqual([apPost('s1'), apPost('s3')])
+  expect(short.body.hasMore).toBe(false)
+  // No posts within reach: what Memory has is shown rather than nothing.
+  await db.insert(apRemotePosts).values({ ...authored('l9'), authorWebId: liker })
+  expect(ids(await page('start', liker))).toEqual([apPost('l9')])
+  // Someone who uses Memory is listed like anyone: what they posted with another app is taken in too. When the
+  // listing fails, their page has what Memory has, without a warning.
+  await db.update(users).set({ webId: author }).where(eq(users.id, userId))
+  expect(ids(await page('start'))).toEqual(firstStretch.map(apPost))
+  await db.update(users).set({ webId: 'https://a.example/users/unreadable' }).where(eq(users.id, userId))
+  const unlisted = await page('start', 'https://a.example/users/unreadable')
+  expect(unlisted.body.originUnread).toBeUndefined()
+  expect(ids(unlisted)).toContain(apPost('own-old'))
+  await db.update(users).set({ webId: `${pod.url.origin}/${name}` }).where(eq(users.id, userId))
 
   // A hashtag feed has the posts with that tag, on both networks, and not those with a longer one.
   const tagged = (await queryFeedCandidates({ fetchLimit: 200, hashtag: 'tides' })).map(row => row.atUri ?? row.objectUri)

@@ -139,8 +139,8 @@ type Row = Record<string, unknown>
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
 const time = (value: unknown) => new Date(value as string).getTime()
 
-/** Recent public posts that nobody marked sensitive or put behind a warning, with a video or a link. */
-async function sharedPosts(): Promise<SharedPost[]> {
+/** Recent public posts that nobody marked sensitive or put behind a warning, with a video or a link. Exported for tests. */
+export async function sharedPosts(): Promise<SharedPost[]> {
   // The candidates are found by when they came in, which is indexed, and only for those are the reactions counted.
   const since = sql.raw(`now() - interval '${PODCAST_DAYS} days'`)
   const recent = sql.raw(`now() - interval '${DAYS} days'`)
@@ -177,6 +177,7 @@ async function sharedPosts(): Promise<SharedPost[]> {
         FROM posts p JOIN users u ON u.id = p.author_id
         WHERE p.created_at > ${since} AND p.is_public AND p.object_uri IS NOT NULL AND p.reply_parent_uri IS NULL
           AND NOT p.sensitive AND (p.post_type = 'article' OR p.summary IS NULL OR p.summary = '')
+          AND (p.created_at > ${recent} OR p.content ~* ${PODCAST_HOSTS_PATTERN})
         ORDER BY p.created_at DESC LIMIT ${MAX_ROWS}`),
     ]
   }) as unknown as [{ rows: Row[] }, { rows: Row[] }, { rows: Row[] }]

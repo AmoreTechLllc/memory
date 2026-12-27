@@ -143,7 +143,8 @@ const explorePlugin = new Elysia({ name: 'explore' })
       ])
       return {
         data: await highlightsFor({
-          followed, hidden, languages: readerLanguages(headers['accept-language']), limit: query.limit ?? 10, posts: uris => feedPostsByUri(uris, user),
+          followed, hidden, languages: readerLanguages(headers['accept-language']), limit: query.limit ?? 10,
+          posts: uris => feedPostsByUri(uris, user, { context: 'home' }),
         }),
       }
     } catch (error) {
