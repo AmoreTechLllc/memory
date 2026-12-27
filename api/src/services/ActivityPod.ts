@@ -217,7 +217,7 @@ const looksLikeCollection = (doc: Record<string, unknown>): boolean => {
 const extractNoteLikeObject = (value: unknown): Record<string, unknown> | null => {
   if (!value || typeof value !== 'object') return null
   const record = value as Record<string, unknown>
-  const noteTypes = new Set(['Note', 'Article', 'Page', 'Question'])
+  const noteTypes = new Set(['Note', 'Article', 'Page', 'Question', 'Video', 'Audio'])
 
   if (typeof record.type === 'string' && noteTypes.has(record.type)) {
     return record

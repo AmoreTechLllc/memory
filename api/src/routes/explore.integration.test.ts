@@ -198,12 +198,15 @@ integration('Explore lists people without those the account blocks or mutes, and
   // Paper's own posts keep to the same days: a link of two days ago, not of five; a podcast of five.
   const own = (id: string, days: number, url: string) => ({
     authorId: userId, objectUri: apPost(id), content: `<p><a href="${url}">${id}</a></p>`, isPublic: true, createdAt: new Date(Date.now() - days * 86_400_000),
+    originLikeCount: 4, originReplyCount: 1,
   })
   await db.insert(posts).values([
     own('own-new', 2, `https://${name}.invalid/new`), own('own-old', 5, `https://${name}.invalid/old`), own('own-podcast', 5, `https://share.transistor.fm/s/${name}`),
   ] as any)
   forgetHighlights()
   expect((await sharedPosts()).map(({ uri }) => uri).filter(uri => uri.startsWith(apPost('own'))).sort()).toEqual([apPost('own-new'), apPost('own-podcast')])
+  // The likes their Pod holds count, whichever app they came from.
+  expect((await sharedPosts()).find(({ uri }) => uri === apPost('own-new'))!.reactions).toBe(5)
   const highlights = await get('/explore/highlights?limit=20')
   expect(highlights.status).toBe(200)
   const ours = highlights.body.data.filter((entry: any) => `${entry.url} ${entry.item.atUri}`.includes(name))

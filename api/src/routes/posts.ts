@@ -26,6 +26,7 @@ const EDIT = {
     end: t.Integer({ minimum: 1 }),
     style: t.Union([t.Literal('bold'), t.Literal('italic'), t.Literal('underline')]),
   }), { maxItems: 200 })),
+  alts: t.Optional(t.Array(t.Object({ id: t.String({ minLength: 1, maxLength: 3072 }), alt: t.String({ maxLength: MAX_ALT_TEXT_LENGTH }) }), { maxItems: 20 })),
 }
 
 const postsRoutes = new Elysia({ name: 'posts' })
@@ -71,8 +72,8 @@ const postsRoutes = new Elysia({ name: 'posts' })
           mediaType: t.String({ minLength: 3, maxLength: 120, pattern: SUPPORTED_ATTACHMENT_MEDIA_TYPES.source }),
           url: t.String({ minLength: 1, maxLength: 2048 }),
           name: t.Optional(t.String({ minLength: 1, maxLength: MAX_ALT_TEXT_LENGTH }))
-        }), { maxItems: 8 })),
-        attachmentIds: t.Optional(t.Array(t.String({ minLength: 36, maxLength: 36 }), { maxItems: 8 })),
+        }), { maxItems: 10 })),
+        attachmentIds: t.Optional(t.Array(t.String({ minLength: 36, maxLength: 36 }), { maxItems: 10 })),
         idempotencyKey: t.Optional(t.String({ minLength: 1, maxLength: 128 }))
       }),
       detail: { description: 'Publishes a post, a reply (replyTo) or a quote (quoteOf) as you, on the fediverse and on Bluesky' },
@@ -121,7 +122,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
     },
     {
       query: t.Object({ uri: t.String({ minLength: 6, maxLength: 3072 }) }),
-      detail: { description: 'One of your own posts as you can edit it again, read from your Pod or your ATProto repository: { uri, network, postType, content, formats, name, summary, sensitive, audience, hasMedia }. `uri` is the post to send the edit to.' },
+      detail: { description: 'One of your own posts as you can edit it again, read from your Pod or your ATProto repository: { uri, network, postType, content, formats, name, summary, sensitive, audience, hasMedia, media }. `media` lists its files as { id, type, alt, media }, where the inner `media` is what shows the file. `uri` is the post to send the edit to.' },
       ...signedIn,
     }
   )
@@ -137,7 +138,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
     },
     {
       body: t.Object({ uri: t.String({ minLength: 6, maxLength: 3072 }), ...EDIT }),
-      detail: { description: 'Edits one of your own posts, by its https:// or at:// address, on both networks. Its pictures, audience and what it answers stay. summary is a note\'s content warning (an article\'s teaser); null removes it. sensitive marks the post sensitive (a note with a warning always is); left out, both stay as they are.' },
+      detail: { description: 'Edits one of your own posts, by its https:// or at:// address, on both networks. Its files, audience and what it answers stay; `alts` changes the descriptions of files, each by its `id` from GET /posts/source (an empty one takes it off). summary is a note\'s content warning (an article\'s teaser); null removes it. sensitive marks the post sensitive (a note with a warning always is); left out, both stay as they are.' },
       ...signedIn,
     }
   )

@@ -9,7 +9,9 @@ import { isPublicHttpUrl } from '../utils/urlGuards'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { readPublicPost } from './apObjectResolution'
 import { apObjectHasMedia, contentSafetyFromApObject, normalizeContentWarning, type ContentSafety } from './contentSafety'
+import { namedCaptions, shownNamed, type NamedCaptions } from './captions'
 import type { FeedMediaItem } from './MediaReadback'
+import { klipyFile } from './klipy'
 import { signedFetch } from './signedFetch'
 
 /** One file as the post's own server names it. */
@@ -22,6 +24,7 @@ export type RemoteAttachment = {
   width?: number
   height?: number
   blurhash?: string
+  captions?: NamedCaptions[]
 }
 
 /** As many as a post shows, whatever it attaches. */
@@ -76,6 +79,7 @@ function attachmentOf(value: unknown): RemoteAttachment | null {
   const still = kind === 'video' ? [...list(entry.icon), ...list(entry.preview), ...list(entry.image)].map(object).find(Boolean) : null
   const poster = still ? fileOf(still.url ?? still.href, 'image')?.url : undefined
   const blurhash = text(entry.blurhash)
+  const captions = kind === 'video' || kind === 'audio' ? namedCaptions(entry.subtitleLanguage) : []
   return {
     type: kind,
     url: file.url,
@@ -83,11 +87,80 @@ function attachmentOf(value: unknown): RemoteAttachment | null {
     ...(alt ? { alt } : {}),
     ...(width && height ? { width, height } : {}),
     ...(/^[0-9A-Za-z#$%*+,\-.:;=?@[\]^_{|}~]{6,120}$/.test(blurhash) ? { blurhash } : {}),
+    ...(captions.length > 0 ? { captions } : {}),
   }
+}
+
+// ---------------------------------------------------------------------------
+// Posts that are a video or a sound themselves (PeerTube, Funkwhale)
+// ---------------------------------------------------------------------------
+
+/** Our media pipeline takes files up to this size and length; anything beyond is watched on its own page. */
+const MAX_FILE_BYTES = 99_000_000
+const MAX_VIDEO_SECONDS = 60 * 60
+const MAX_AUDIO_SECONDS = 4 * 60 * 60
+/** The shorter side of the largest version taken: no feed shows more. */
+const MAX_VIDEO_SIDE = 1080
+
+export const isMediaPost = (post: Raw): boolean => post.type === 'Video' || post.type === 'Audio'
+
+/** An ISO 8601 duration (`PT6299S`, `PT1H2M`) in seconds. */
+function seconds(value: unknown): number | null {
+  const parts = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)(?:\.\d+)?S)?$/.exec(text(value))
+  return parts && parts[0] !== 'PT' ? Number(parts[1] ?? 0) * 3600 + Number(parts[2] ?? 0) * 60 + Number(parts[3] ?? 0) : null
+}
+
+/** What a PeerTube file holds, by its `ffprobe_codec_type` properties; empty when it doesn't say. */
+const codecsOf = (link: Raw): string[] => list(link.attachment).map(object)
+  .flatMap(property => property?.name === 'ffprobe_codec_type' ? [text(property.value)] : [])
+
+/** Every file a post names in `url`, and those inside its playlists (a PeerTube playlist lists its files as `tag`). */
+const filesOf = (post: Raw): Raw[] => list(post.url).map(object).flatMap(link => link ? [link, ...list(link.tag).map(object)] : [])
+  .filter((link): link is Raw => link !== null)
+
+function videoFile(post: Raw): Raw | null {
+  const files = filesOf(post).filter(link => /^video\/(?:mp4|webm)$/i.test(text(link.mediaType)) && webAddress(link.href))
+  const isSound = (link: Raw) => link.height === 0 || (codecsOf(link).includes('audio') && !codecsOf(link).includes('video'))
+  // A server can keep picture and sound apart, for players that join them: such a picture would play without its sound.
+  const apart = files.some(isSound)
+  const side = (link: Raw) => Math.min(dimension(link.height) ?? 0, dimension(link.width) ?? Infinity)
+  return files
+    .filter(link => !isSound(link) && !(apart && codecsOf(link).length > 0 && !codecsOf(link).includes('audio')))
+    .filter(link => side(link) <= MAX_VIDEO_SIDE && !(typeof link.size === 'number' && link.size > MAX_FILE_BYTES))
+    .sort((a, b) => side(b) - side(a))[0] ?? null
+}
+
+/** The post's own file, when it is one our pipeline can take. */
+function ownFile(post: Raw): RemoteAttachment[] {
+  const length = seconds(post.duration) ?? 0
+  const captions = namedCaptions(post.subtitleLanguage)
+  const said = captions.length > 0 ? { captions } : {}
+  if (post.type === 'Audio') {
+    const file = fileOf(post.url, 'audio')
+    const size = file?.link?.size
+    if (!file || length > MAX_AUDIO_SECONDS || (typeof size === 'number' && size > MAX_FILE_BYTES)) return []
+    const name = text(post.name).trim().slice(0, MAX_ALT)
+    return [{ type: 'audio', url: file.url, ...(name ? { alt: name } : {}), ...said }]
+  }
+  const file = length > MAX_VIDEO_SECONDS ? null : videoFile(post)
+  if (!file) return []
+  const still = list(post.icon).map(object).filter((icon): icon is Raw => icon !== null)
+    .sort((a, b) => (dimension(b.width) ?? 0) - (dimension(a.width) ?? 0))[0]
+  const poster = still ? fileOf(still.url ?? still.href, 'image')?.url : undefined
+  const width = dimension(file.width)
+  const height = dimension(file.height)
+  return [{ type: 'video', url: file.href as string, ...(poster ? { poster } : {}), ...(width && height ? { width, height } : {}), ...said }]
+}
+
+/** The page a post is on: PeerTube and Funkwhale name it among the files. */
+export function pageOf(post: Raw): string | null {
+  const page = list(post.url).find(entry => typeof entry === 'string' || text(object(entry)?.mediaType) === 'text/html')
+  return webAddress(object(page)?.href ?? page)
 }
 
 /** What an ActivityPub post attaches that a feed can show, in its order. */
 export function attachmentsOf(post: Raw): RemoteAttachment[] {
+  if (isMediaPost(post)) return ownFile(post)
   const seen = new Set<string>()
   return list(post.attachment).flatMap(value => {
     const attachment = attachmentOf(value)
@@ -111,10 +184,14 @@ const LINKS_PER_CALL = 100
 const MAX_LINKS_KEPT = 20_000
 const MAX_ANSWER_BYTES = 1_000_000
 
-type Asked = { url: string, account: string }
-const keyOf = ({ url, account }: Asked) => `${url}\n${account}`
-/** A file's link never changes, so it is asked for once. */
-const links = new Map<string, string>()
+type Asked = { url: string, account: string, kind?: 'video' }
+/** A file's link, and for a video whether it is shown as a GIF, once the pipeline has fetched it. */
+type FileLink = { link: string, presentation?: 'gif' | 'video', askAgainAt?: number }
+export const keyOf = ({ url, account }: Asked) => `${url}\n${account}`
+/** How long a video the pipeline hasn't fetched yet waits before it is asked about again. */
+const PRESENTATION_RETRY_MS = 60_000
+/** A file's link never changes, so it is asked for once; a video's is asked for again until its kind is known. */
+const links = new Map<string, FileLink>()
 let restingUntil = 0
 
 async function askForLinks(asked: Asked[], fetchImpl: typeof fetch, signal: AbortSignal): Promise<void> {
@@ -129,20 +206,29 @@ async function askForLinks(asked: Asked[], fetchImpl: typeof fetch, signal: Abor
     await response.body?.cancel().catch(() => {})
     throw new Error(`status ${response.status}`)
   }
-  const wanted = new Set(asked.map(keyOf))
+  const wanted = new Map(asked.map(entry => [keyOf(entry), entry]))
   for (const value of list((await readJsonBodyCapped(response, MAX_ANSWER_BYTES))?.['items'])) {
     const item = object(value)
     const link = text(item?.link)
     const key = keyOf({ url: text(item?.url), account: text(item?.account) })
-    if (!wanted.has(key) || !/^https?:\/\//.test(link)) continue
-    if (links.size >= MAX_LINKS_KEPT) links.delete(links.keys().next().value as string)
-    links.set(key, link)
+    const entry = wanted.get(key)
+    if (!entry || !/^https?:\/\//.test(link)) continue
+    if (links.size >= MAX_LINKS_KEPT && !links.has(key)) links.delete(links.keys().next().value as string)
+    const presentation = item?.presentation === 'gif' || item?.presentation === 'video' ? item.presentation : undefined
+    links.set(key, {
+      link,
+      ...(presentation ? { presentation } : entry.kind === 'video' ? { askAgainAt: Date.now() + PRESENTATION_RETRY_MS } : {}),
+    })
   }
 }
 
 /** The links for these files, by `keyOf`; those without one are missing. Never throws. */
-async function linksFor(asked: Asked[], fetchImpl: typeof fetch): Promise<Map<string, string>> {
-  const unknown = [...new Map(asked.map(entry => [keyOf(entry), entry])).values()].filter(entry => !links.has(keyOf(entry)))
+export async function linksFor(asked: Asked[], fetchImpl: typeof fetch = fetch): Promise<Map<string, FileLink>> {
+  const unknown = [...new Map(asked.map(entry => [keyOf(entry), entry])).values()].filter(entry => {
+    if (klipyFile(entry.url)) return false
+    const known = links.get(keyOf(entry))
+    return !known || (known.askAgainAt !== undefined && known.askAgainAt <= Date.now())
+  })
   if (unknown.length > 0 && sidecarBaseUrl() && sidecarToken() && Date.now() >= restingUntil) {
     const signal = AbortSignal.timeout(LINKS_WAIT_MS)
     const calls: Asked[][] = []
@@ -155,7 +241,7 @@ async function linksFor(asked: Asked[], fetchImpl: typeof fetch): Promise<Map<st
     }
   }
   return new Map(asked.flatMap(entry => {
-    const link = links.get(keyOf(entry))
+    const link: FileLink | undefined = klipyFile(entry.url) ? { link: entry.url } : links.get(keyOf(entry))
     return link ? [[keyOf(entry), link] as const] : []
   }))
 }
@@ -163,21 +249,26 @@ async function linksFor(asked: Asked[], fetchImpl: typeof fetch): Promise<Map<st
 /** A link through the media pipeline's proxy, which also has a small still of each file. */
 const isProxied = (link: string) => new URL(link).pathname.startsWith('/media/proxy/')
 
-function shown(attachment: RemoteAttachment, account: string, known: Map<string, string>): FeedMediaItem | null {
-  const linkOf = (url: string) => known.get(keyOf({ url, account }))
+export function shown(attachment: RemoteAttachment, account: string, known: Map<string, FileLink>): FeedMediaItem | null {
+  const linkOf = (url: string) => known.get(keyOf({ url, account }))?.link
   const url = linkOf(attachment.url)
   if (!url) return null
   const { type, alt, width, height, blurhash } = attachment
+  const captions = shownNamed(attachment.captions)
+  // Other servers send GIFs as videos, and nothing says so: the pipeline tells by the file, as Mastodon does.
+  const looping = type === 'video' && known.get(keyOf({ url: attachment.url, account }))?.presentation === 'gif'
   const still = type === 'video' || type === 'gif'
     ? (attachment.poster && linkOf(attachment.poster)) || (isProxied(url) ? `${url}?variant=thumbnail` : undefined)
     : undefined
   return {
     type,
     url,
+    ...(looping ? { presentation: 'gif' as const } : {}),
     ...(still ? { poster: still } : {}),
     ...(alt ? { alt } : {}),
     ...(width && height ? { width, height } : {}),
     ...(blurhash ? { blurhash } : {}),
+    ...(captions.length > 0 ? { captions } : {}),
   }
 }
 
@@ -225,7 +316,7 @@ export async function attachRemotePostMedia<T extends Shows>(
     const missing = stored.filter(post => post.attachments === null)
     if (missing.length > 0) void readAgain(missing)
     const known = await linksFor(stored.flatMap(({ author: account, attachments }) =>
-      (attachments ?? []).flatMap(({ url, poster }) => [{ url, account }, ...(poster ? [{ url: poster, account }] : [])])), fetchImpl)
+      (attachments ?? []).flatMap(({ type, url, poster }): Asked[] => [{ url, account, ...(type === 'video' ? { kind: 'video' as const } : {}) }, ...(poster ? [{ url: poster, account }] : [])])), fetchImpl)
     const byUri = new Map(stored.map(post => [post.objectUri, post]))
     return items.map(item => {
       const post = byUri.get(uriOf(item) ?? '')

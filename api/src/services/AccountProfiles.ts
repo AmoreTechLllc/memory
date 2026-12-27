@@ -21,7 +21,7 @@ import { signedFetch } from './signedFetch'
 import { blueskyPageAccount, originalAccountId } from './bridgedCopies'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { isPublicHttpUrl } from '../utils/urlGuards'
-import { actorImageUrl } from '../utils/actorImages'
+import { actorImageAlt, actorImageUrl } from '../utils/actorImages'
 import { plainText } from '../utils/plainText'
 import { actorDetails, blueskyDetails, identityOf, mergeDetails, verifyLinks, type CheckedLink, type ProfileFact, type ProfileIdentity, type ProfileLink } from './profileLinks'
 
@@ -38,6 +38,9 @@ export interface AccountProfile {
   name: string
   avatarUrl: string | null
   bannerUrl: string | null
+  /** How the person describes the photo and the banner. Bluesky profiles have no place for that. */
+  avatarAlt: string | null
+  bannerAlt: string | null
   bio: string
   /**
    * The bio as its fediverse server wrote it, when it holds links, so a linked word keeps its address. Remote HTML,
@@ -243,6 +246,8 @@ async function fromActor(uri: string, actor: Json, did: string | null, sources: 
     name: (str(actor.name) ?? str(actor.preferredUsername) ?? new URL(uri).hostname).slice(0, 200),
     avatarUrl: actorImageUrl(actor.icon),
     bannerUrl: actorImageUrl(actor.image),
+    avatarAlt: actorImageAlt(actor.icon),
+    bannerAlt: actorImageAlt(actor.image),
     bio: plainText(str(actor.summary)),
     ...linkedBio(str(actor.summary)),
     ...actorDetails(actor),
@@ -319,6 +324,8 @@ export async function publicProfile(rawId: string, sources: ProfileSources = SOU
           name: (str(view.displayName) ?? str(view.handle) ?? did).slice(0, 200),
           avatarUrl: isPublicHttpUrl(view.avatar) ? view.avatar : null,
           bannerUrl: isPublicHttpUrl(view.banner) ? view.banner : null,
+          avatarAlt: null,
+          bannerAlt: null,
           bio: (str(view.description) ?? '').slice(0, 2_000),
           ...blueskyDetails(view),
           joinedAt: isoDate(view.createdAt),

@@ -11,7 +11,7 @@
 import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { isPublicHttpUrl } from '../utils/urlGuards'
-import { atprotoFeedMedia, atprotoLinkCard } from './AtprotoMedia'
+import { atprotoFeedMedia, atprotoLinkCard, GIF_HOSTS } from './AtprotoMedia'
 import { popularPosts } from './Explore'
 import { fetchLinkPreview, type LinkPreviewResult } from './LinkPreviewService'
 import { platformEpisodes, type PlatformEpisode } from './Podcasts'
@@ -92,8 +92,6 @@ export interface Highlight<Item> {
 // --- Links -----------------------------------------------------------------------------------------------------
 
 const TRACKING = /^(?:utm_\w+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|igsh|si|smid|cmpid|ref_src|ref_url)$/i
-/** Moving pictures from a GIF search, which Bluesky's app posts as links. */
-const GIF_HOSTS = /(?:^|\.)(?:tenor\.com|giphy\.com|klipy\.com)$/i
 /** Profiles, posts and hashtags on a social network: what they lead to isn't a page to read. */
 const SOCIAL_PATH = /^\/(?:@[^/]+(?:\/\d+)?|users\/[^/]+(?:\/statuses\/.*)?|tags?\/[^/]+|hashtag\/[^/]+|explore\/tags\/.*|notes\/[a-z0-9]+|objects\/.*|notice\/.*|profile\/[^/]+(?:\/post\/.*)?)\/?$/i
 /** Sites that use such addresses for what people make there. */
@@ -173,6 +171,7 @@ export async function sharedPosts(): Promise<SharedPost[]> {
         ORDER BY ingested_at DESC LIMIT ${MAX_ROWS}`),
       await tx.execute(sql`
         SELECT p.object_uri, u.web_id, p.content, p.canonical_url, p.name AS title, p.summary, p.post_type, p.created_at,
+          COALESCE(p.origin_like_count, 0) + COALESCE(p.origin_repost_count, 0) + COALESCE(p.origin_reply_count, 0) AS reactions,
           (SELECT m.preview_url FROM media_attachments m WHERE m.post_id = p.id AND m.kind = 'video' AND m.state = 'ready' AND m.preview_url IS NOT NULL LIMIT 1) AS poster
         FROM posts p JOIN users u ON u.id = p.author_id
         WHERE p.created_at > ${since} AND p.is_public AND p.object_uri IS NOT NULL AND p.reply_parent_uri IS NULL
@@ -208,7 +207,7 @@ export async function sharedPosts(): Promise<SharedPost[]> {
     ...own!.rows.map((row): SharedPost => {
       const url = row.post_type === 'article' ? null : firstPageIn(text(row.content))
       return {
-        uri: text(row.object_uri), author: text(row.web_id), at: time(row.created_at), reactions: 0,
+        uri: text(row.object_uri), author: text(row.web_id), at: time(row.created_at), reactions: Number(row.reactions) || 0,
         ...(isPublicHttpUrl(row.poster) ? { video: { poster: row.poster } } : {}),
         link: url ? { url } : article(row),
       }
