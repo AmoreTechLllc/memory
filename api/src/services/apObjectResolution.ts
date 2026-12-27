@@ -37,7 +37,11 @@ async function loadSubject(uri: string, fetcher: typeof signedFetch, refresh: bo
     .where(eq(apRemotePosts.objectUri, uri)).limit(1)
   if (cached?.deleted) return null
   if (cached && !refresh) return cached.visible ? { cached: true } : null
+  return readSubject(uri, fetcher, refresh)
+}
 
+/** The post at `uri` as its own server gives it now: `{ object }`, `{ gone }`, or null when it can't be used. Throws to be asked again later. */
+async function readSubject(uri: string, fetcher: typeof signedFetch, refresh: boolean): Promise<Document | null> {
   const signal = AbortSignal.timeout(6000)
   const { response, finalUrl } = await fetcher(uri, {
     // The sidecar keeps an answer for a minute, by address and Accept: an edit or delete must not be given the
@@ -61,6 +65,19 @@ async function loadSubject(uri: string, fetcher: typeof signedFetch, refresh: bo
   if (!isPublicHttpUrl(author) || author.length > 2048 || new URL(author).origin !== new URL(uri).origin) return null
   // Pass through the ordinary type, visibility and content checks before storage.
   return { object: doc }
+}
+
+/**
+ * A post Memory already has, read again from its own server: null when it is gone, isn't `author`'s or isn't public
+ * any more. Throws when its server can't answer just now.
+ */
+export async function readPublicPost(uri: string, author: string, fetcher: typeof signedFetch): Promise<Document | null> {
+  if (!isPublicHttpUrl(uri)) return null
+  const post = (await readSubject(uri, fetcher, true))?.['object'] as Document | undefined
+  if (!post) return null
+  const attribution = post['attributedTo']
+  if ((Array.isArray(attribution) ? attribution[0] : attribution) !== author) return null
+  return [post['to'], post['cc']].flat().includes(PUBLIC) ? post : null
 }
 
 const BATCH_SIZE = 8
