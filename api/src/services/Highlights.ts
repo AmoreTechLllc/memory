@@ -26,8 +26,8 @@ const DAYS = 3
 const PODCAST_DAYS = 7
 const MAX_ROWS = 4_000
 const FRESH_MS = 5 * 60_000
-/** An older pool isn't shown while a new one is made: its readers wait for the new one. */
-const STALE_MS = 60 * 60_000
+/** An older pool isn't shown while a new one is made: its readers wait for the new one. Posts gone since are left out either way. */
+const STALE_MS = 12 * 60 * 60_000
 /** How long the making of a pool waits for its pages. The rest are there for the next one. */
 const PAGES_WAIT_MS = 4_000
 const PAGE_KEPT_MS = 6 * HOUR_MS
@@ -392,6 +392,12 @@ async function currentPool(sources: Sources): Promise<Pool> {
   if (!pool || age > STALE_MS) return next
   next.catch((error) => { console.warn('[highlights] could not be renewed:', error instanceof Error ? error.message : error) })
   return pool
+}
+
+/** Gathers what the carousel shows before anyone opens Home: after a start the first reader would wait seconds for it. */
+export function startHighlights(): void {
+  makePool({ load: currentPosts, episodes: platformEpisodes, read: fetchLinkPreview })
+    .catch((error) => { console.warn('[highlights] could not be made ahead:', error instanceof Error ? error.message : error) })
 }
 
 /** Exported for tests. */

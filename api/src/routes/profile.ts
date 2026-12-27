@@ -8,7 +8,10 @@ import { normalizeProfileActorUpdate, ProfileStatusValidationError } from '../pr
 import { attributionDomainsOf, normalizeProfileAuthorAttribution, ProfileAuthorAttributionValidationError } from '../profileAuthorAttribution'
 import { normalizeProfileDiscovery, ProfileDiscoveryValidationError } from '../profileDiscovery'
 import { apiError } from '../errors'
-import { fediHandle } from '../services/AccountProfiles'
+import { getFeaturedHashtags, ProviderAccountError, putFeaturedHashtags } from '../services/ProviderAccount'
+import { normalizeHashtag } from '../utils/hashtags'
+import { fediHandle, forgetProfile } from '../services/AccountProfiles'
+import { actorDetails, MAX_LINKS, ProfileLinkInvalid, withLinks } from '../services/profileLinks'
 import { buildPrivateMediaSlug, chooseMediaType, normalizeMediaType, sniffMediaType } from '../services/MediaAttachments'
 import { isProfileImageKind, parseProfileImageLimit, PROFILE_IMAGE_MEDIA_TYPES, withProfileImage } from '../profileImages'
 
@@ -20,6 +23,25 @@ const PERMISSION_NEEDED_NOTE = '403 PROFILE_PERMISSION_NEEDED while the person h
 function profilePermissionNeeded(set: { status?: number | string }, locale: ReturnType<typeof localeFromHeaders>) {
   set.status = 403
   return apiError('PROFILE_PERMISSION_NEEDED', translate(locale, 'profile.permissionNeeded'))
+}
+
+function featuredHashtagsRefusal(set: { status?: number | string }, locale: ReturnType<typeof localeFromHeaders>, error: unknown) {
+  const status = error instanceof ProviderAccountError ? error.status : 502
+  if (status === 400) {
+    set.status = 400
+    return apiError('INVALID_HASHTAG', translate(locale, 'featuredHashtags.invalid'))
+  }
+  if (status === 401) {
+    set.status = 401
+    return apiError('POD_SESSION_EXPIRED', translate(locale, 'onboarding.podSessionExpired'))
+  }
+  if (status === 403) {
+    set.status = 403
+    return apiError('HASHTAGS_ACCESS_REQUIRED', translate(locale, 'followedHashtags.accessRequired'))
+  }
+  console.error('[profile] featured hashtags failed', error instanceof ProviderAccountError ? error.type : error)
+  set.status = 502
+  return apiError('PROVIDER_UNAVAILABLE', translate(locale, 'onboarding.providerUnavailable'))
 }
 
 const profilePlugin = new Elysia({ name: 'profile' })
@@ -188,6 +210,80 @@ const profilePlugin = new Elysia({ name: 'profile' })
     {
       body: t.Object({ domains: t.Array(t.String({ maxLength: 2048 }), { maxItems: 50 }) }),
       detail: { description: 'Replaces the sites whose pages may credit this account; the rest of the profile stays as it is. 400 INVALID_DOMAINS. ' + PERMISSION_NEEDED_NOTE }
+    }
+  )
+  .get(
+    '/profile/links',
+    async ({ set, user, headers }: any) => {
+      const locale = localeFromHeaders(headers)
+      applyLocaleHeaders(set, locale)
+      try {
+        return { data: actorDetails(await ActivityPod.getProfile(user)) }
+      } catch (error) {
+        console.error('Error while reading profile links:', error)
+        set.status = 502
+        return apiError('PROFILE_UNAVAILABLE', translate(locale, 'profile.fetchFailed'))
+      }
+    },
+    { detail: { description: 'The links and other fields (facts) on this account\'s own profile, as its Pod has them.' } }
+  )
+  .put(
+    '/profile/links',
+    async ({ set, body, user, headers }: any) => {
+      const locale = localeFromHeaders(headers)
+      applyLocaleHeaders(set, locale)
+      try {
+        // The Pod takes a whole profile, so the change is made to what it has now.
+        const actor = withLinks(await ActivityPod.getProfile(user, { fresh: true }), body.links)
+        await ActivityPod.updateProfile(user, actor)
+        forgetProfile(user.getWebId())
+        return { data: actorDetails(actor) }
+      } catch (error) {
+        if (error instanceof ProfileLinkInvalid) {
+          set.status = 400
+          return apiError('INVALID_LINK', translate(locale, 'profile.linkInvalid'))
+        }
+        if (error instanceof ProfileWriteRefusedError) return profilePermissionNeeded(set, locale)
+        console.error('Error while saving profile links:', error)
+        set.status = 502
+        return apiError('PROFILE_UPDATE_FAILED', translate(locale, 'profile.updateFailed'))
+      }
+    },
+    {
+      body: t.Object({
+        links: t.Array(t.Object({ title: t.String({ maxLength: 255 }), url: t.String({ minLength: 1, maxLength: 2048 }) }), { maxItems: MAX_LINKS }),
+      }),
+      detail: { description: 'Replaces the links on this account\'s profile, in this order; its other fields and the rest of the profile stay. An empty title becomes the site\'s name. 400 INVALID_LINK. ' + PERMISSION_NEEDED_NOTE }
+    }
+  )
+  .get(
+    '/profile/featured-hashtags',
+    async ({ set, user, headers }: any) => {
+      const locale = localeFromHeaders(headers)
+      applyLocaleHeaders(set, locale)
+      try {
+        return { data: { hashtags: await getFeaturedHashtags(user) } }
+      } catch (error) {
+        return featuredHashtagsRefusal(set, locale, error)
+      }
+    },
+    { detail: { description: 'The hashtags this account shows on its profile, in its order and spelling, without the #. 403 HASHTAGS_ACCESS_REQUIRED.' } }
+  )
+  .put(
+    '/profile/featured-hashtags',
+    async ({ set, body, user, headers }: any) => {
+      const locale = localeFromHeaders(headers)
+      applyLocaleHeaders(set, locale)
+      try {
+        if (!body.hashtags.every((tag: string) => normalizeHashtag(tag))) throw new ProviderAccountError(400, 'INVALID_HASHTAG')
+        return { data: { hashtags: await putFeaturedHashtags(user, body.hashtags) } }
+      } catch (error) {
+        return featuredHashtagsRefusal(set, locale, error)
+      }
+    },
+    {
+      body: t.Object({ hashtags: t.Array(t.String({ minLength: 1, maxLength: 65 }), { maxItems: 10 }) }),
+      detail: { description: 'Replaces the hashtags this account shows on its profile, in this order. The Pod tells other servers. 400 INVALID_HASHTAG, 403 HASHTAGS_ACCESS_REQUIRED.' }
     }
   )
   .post(
