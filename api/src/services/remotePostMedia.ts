@@ -9,6 +9,7 @@ import { isPublicHttpUrl } from '../utils/urlGuards'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { readPublicPost } from './apObjectResolution'
 import { apObjectHasMedia, contentSafetyFromApObject, normalizeContentWarning, type ContentSafety } from './contentSafety'
+import { namedCaptions, shownNamed, type NamedCaptions } from './captions'
 import type { FeedMediaItem } from './MediaReadback'
 import { klipyFile } from './klipy'
 import { signedFetch } from './signedFetch'
@@ -23,6 +24,7 @@ export type RemoteAttachment = {
   width?: number
   height?: number
   blurhash?: string
+  captions?: NamedCaptions[]
 }
 
 /** As many as a post shows, whatever it attaches. */
@@ -77,6 +79,7 @@ function attachmentOf(value: unknown): RemoteAttachment | null {
   const still = kind === 'video' ? [...list(entry.icon), ...list(entry.preview), ...list(entry.image)].map(object).find(Boolean) : null
   const poster = still ? fileOf(still.url ?? still.href, 'image')?.url : undefined
   const blurhash = text(entry.blurhash)
+  const captions = kind === 'video' || kind === 'audio' ? namedCaptions(entry.subtitleLanguage) : []
   return {
     type: kind,
     url: file.url,
@@ -84,6 +87,7 @@ function attachmentOf(value: unknown): RemoteAttachment | null {
     ...(alt ? { alt } : {}),
     ...(width && height ? { width, height } : {}),
     ...(/^[0-9A-Za-z#$%*+,\-.:;=?@[\]^_{|}~]{6,120}$/.test(blurhash) ? { blurhash } : {}),
+    ...(captions.length > 0 ? { captions } : {}),
   }
 }
 
@@ -129,12 +133,14 @@ function videoFile(post: Raw): Raw | null {
 /** The post's own file, when it is one our pipeline can take. */
 function ownFile(post: Raw): RemoteAttachment[] {
   const length = seconds(post.duration) ?? 0
+  const captions = namedCaptions(post.subtitleLanguage)
+  const said = captions.length > 0 ? { captions } : {}
   if (post.type === 'Audio') {
     const file = fileOf(post.url, 'audio')
     const size = file?.link?.size
     if (!file || length > MAX_AUDIO_SECONDS || (typeof size === 'number' && size > MAX_FILE_BYTES)) return []
     const name = text(post.name).trim().slice(0, MAX_ALT)
-    return [{ type: 'audio', url: file.url, ...(name ? { alt: name } : {}) }]
+    return [{ type: 'audio', url: file.url, ...(name ? { alt: name } : {}), ...said }]
   }
   const file = length > MAX_VIDEO_SECONDS ? null : videoFile(post)
   if (!file) return []
@@ -143,7 +149,7 @@ function ownFile(post: Raw): RemoteAttachment[] {
   const poster = still ? fileOf(still.url ?? still.href, 'image')?.url : undefined
   const width = dimension(file.width)
   const height = dimension(file.height)
-  return [{ type: 'video', url: file.href as string, ...(poster ? { poster } : {}), ...(width && height ? { width, height } : {}) }]
+  return [{ type: 'video', url: file.href as string, ...(poster ? { poster } : {}), ...(width && height ? { width, height } : {}), ...said }]
 }
 
 /** The page a post is on: PeerTube and Funkwhale name it among the files. */
@@ -248,6 +254,7 @@ export function shown(attachment: RemoteAttachment, account: string, known: Map<
   const url = linkOf(attachment.url)
   if (!url) return null
   const { type, alt, width, height, blurhash } = attachment
+  const captions = shownNamed(attachment.captions)
   // Other servers send GIFs as videos, and nothing says so: the pipeline tells by the file, as Mastodon does.
   const looping = type === 'video' && known.get(keyOf({ url: attachment.url, account }))?.presentation === 'gif'
   const still = type === 'video' || type === 'gif'
@@ -261,6 +268,7 @@ export function shown(attachment: RemoteAttachment, account: string, known: Map<
     ...(alt ? { alt } : {}),
     ...(width && height ? { width, height } : {}),
     ...(blurhash ? { blurhash } : {}),
+    ...(captions.length > 0 ? { captions } : {}),
   }
 }
 
