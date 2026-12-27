@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { DiscoveryUnavailableError } from './Discovery'
-import { maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, toTrend, trending, trendingLinks, tagsToList } from './Explore'
+import { maySearch, otherCoverage, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, toTrend, trending, trendingLinks, tagsToList } from './Explore'
 
 const asked: { path: string, auth: string | null, body: any }[] = []
 let answer: (path: string, body: any) => Response = () => Response.json({})
@@ -119,16 +119,49 @@ test('one account may search 40 times a minute', () => {
 
 describe('trending links', () => {
   test('are asked for by language and category, and only whole public ones are passed on', async () => {
-    const link = { url: 'https://news.example.com/tides', title: ' Tides ', description: '', image: 'https://files.example.com/k.jpg', people: 35, category: 'science', langs: ['en'] }
+    const link = { url: 'https://news.example.com/tides', title: ' Tides ', description: '', image: 'https://files.example.com/k.jpg', people: 35, category: 'science', networks: ['ap'], langs: ['en'] }
     answer = () => Response.json({ links: [
-      link, { ...link, url: 'http://127.0.0.1/x' }, { ...link, url: 'javascript:alert(1)' }, { ...link, title: '' }, { ...link, people: 0 }, null,
+      link, { ...link, url: 'http://127.0.0.1/x' }, { ...link, url: 'javascript:alert(1)' }, { ...link, people: 0 }, null,
       { ...link, url: 'https://news.example.com/two', image: 'http://127.0.0.1/k.jpg', category: 'nonsense' },
     ] })
     expect(await trendingLinks(10, 'science', ['en'])).toEqual([
-      { url: link.url, title: 'Tides', description: null, image: link.image, people: 35, category: 'science' },
-      { url: 'https://news.example.com/two', title: 'Tides', description: null, image: null, people: 35, category: null },
+      { url: link.url, title: 'Tides', description: null, image: link.image, people: 35, networks: ['ap'], category: 'science', coverage: [] },
+      { url: 'https://news.example.com/two', title: 'Tides', description: null, image: null, people: 35, networks: ['ap'], category: null, coverage: [] },
     ])
-    expect(asked).toMatchObject([{ path: '/internal/discovery/trending-links', auth: 'Bearer sidecar-token', body: { languages: ['en'], category: 'science' } }])
+    expect(asked).toMatchObject([
+      { path: '/internal/discovery/trending-links', auth: 'Bearer sidecar-token', body: { languages: ['en'], category: 'science' } },
+      { path: '/internal/discovery/same-story', body: { pages: [{ url: link.url, title: 'Tides' }, { url: 'https://news.example.com/two', title: 'Tides' }] } },
+    ])
     expect(await trendingLinks(1)).toHaveLength(1)
+  })
+
+  test('counted on ATProto alone get their words from the page, and are left out when it gives none', async () => {
+    const link = (name: string) => ({ url: `https://news.example.com/${name}`, title: null, description: '', image: null, people: 20, networks: ['at'] })
+    answer = () => Response.json({ links: [link('named'), link('bare'), link('down')] })
+    const read = async (url: string) => {
+      if (url.endsWith('down')) throw new Error('HTTP 503')
+      return { url, title: url.endsWith('named') ? 'Tides' : 'news.example.com', domain: 'news.example.com', image: 'https://files.example.com/k.jpg' }
+    }
+    expect(await trendingLinks(10, undefined, [], read)).toEqual([
+      { url: 'https://news.example.com/named', title: 'Tides', description: null, image: 'https://files.example.com/k.jpg', people: 20, networks: ['at'], category: null, coverage: [] },
+    ])
+  })
+
+  test('about one event are one entry, also seen from each of its pages', async () => {
+    const link = (name: string, people: number) => ({ url: `https://${name}.example.com/quake`, title: `Quake ${name}`, description: '', image: null, people, networks: ['ap'] })
+    let stories: unknown = [[0, 2], [1, 9], 'none', [2, 3]]
+    answer = path => (path.endsWith('same-story') ? Response.json({ stories, complete: true }) : Response.json({ links: [link('one', 40), link('two', 30), link('three', 20), link('four', 10)] }))
+    const links = await trendingLinks(10)
+    expect(links.map(({ url, coverage }) => [url, coverage.map(other => other.url)])).toEqual([
+      ['https://one.example.com/quake', ['https://three.example.com/quake']], ['https://two.example.com/quake', []], ['https://four.example.com/quake', []],
+    ])
+    expect(await otherCoverage('https://www.three.example.com/quake/?utm_source=x', async () => links)).toEqual([
+      { url: 'https://one.example.com/quake', title: 'Quake one', description: null, image: null, people: 40 },
+    ])
+    expect(await otherCoverage('https://two.example.com/quake')).toEqual([])
+    stories = null
+    expect(await trendingLinks(10)).toHaveLength(4)
+    answer = path => (path.endsWith('same-story') ? new Response(null, { status: 503 }) : Response.json({ links: [link('one', 40), link('two', 30)] }))
+    expect(await trendingLinks(10)).toHaveLength(2)
   })
 })
