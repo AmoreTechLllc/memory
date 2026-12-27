@@ -1,6 +1,6 @@
 import Elysia, { t } from 'elysia'
 import { signedInGuard } from './elysiaCompat'
-import ActivityPod from '../services/ActivityPod'
+import ActivityPod, { ProfileWriteRefusedError } from '../services/ActivityPod'
 import setupPlugin from './setup'
 import { applyLocaleHeaders, localeFromHeaders, translate } from '../i18n'
 import { podFollowCounts } from '../services/podFollowing'
@@ -13,6 +13,14 @@ import { buildPrivateMediaSlug, chooseMediaType, normalizeMediaType, sniffMediaT
 import { isProfileImageKind, parseProfileImageLimit, PROFILE_IMAGE_MEDIA_TYPES, withProfileImage } from '../profileImages'
 
 const MAX_PROFILE_IMAGE_BYTES = parseProfileImageLimit(process.env.MEMORY_PROFILE_IMAGE_MAX_BYTES)
+
+const PERMISSION_NEEDED_NOTE = '403 PROFILE_PERMISSION_NEEDED while the person has not let Memory change their profile on their Pod.'
+
+/** The person has to allow this on their Pod; `GET /activitypods/notifications/status` gives the page for it. */
+function profilePermissionNeeded(set: { status?: number | string }, locale: ReturnType<typeof localeFromHeaders>) {
+  set.status = 403
+  return apiError('PROFILE_PERMISSION_NEEDED', translate(locale, 'profile.permissionNeeded'))
+}
 
 const profilePlugin = new Elysia({ name: 'profile' })
   .use(setupPlugin)
@@ -119,6 +127,7 @@ const profilePlugin = new Elysia({ name: 'profile' })
         await ActivityPod.updateProfile(user, actor)
         return await ActivityPod.getProfile(user)
       } catch (e) {
+        if (e instanceof ProfileWriteRefusedError) return profilePermissionNeeded(set, locale)
         console.error('Error while updating profile:', e)
         set.status = 502
         return translate(locale, 'profile.updateFailed')
@@ -132,9 +141,10 @@ const profilePlugin = new Elysia({ name: 'profile' })
         200: t.Any(),
         400: t.String(),
         401: t.String(),
+        403: t.Any(),
         502: t.String()
       },
-      detail: { description: 'Update the authenticated ActivityPub actor profile' }
+      detail: { description: `Update the authenticated ActivityPub actor profile. ${PERMISSION_NEEDED_NOTE}` }
     }
   )
   .get(
@@ -169,6 +179,7 @@ const profilePlugin = new Elysia({ name: 'profile' })
           set.status = 400
           return apiError('INVALID_DOMAINS', translate(locale, error.translationKey))
         }
+        if (error instanceof ProfileWriteRefusedError) return profilePermissionNeeded(set, locale)
         console.error('Error while saving attribution domains:', error)
         set.status = 502
         return apiError('PROFILE_UPDATE_FAILED', translate(locale, 'profile.updateFailed'))
@@ -176,7 +187,7 @@ const profilePlugin = new Elysia({ name: 'profile' })
     },
     {
       body: t.Object({ domains: t.Array(t.String({ maxLength: 2048 }), { maxItems: 50 }) }),
-      detail: { description: 'Replaces the sites whose pages may credit this account; the rest of the profile stays as it is. 400 INVALID_DOMAINS.' }
+      detail: { description: 'Replaces the sites whose pages may credit this account; the rest of the profile stays as it is. 400 INVALID_DOMAINS. ' + PERMISSION_NEEDED_NOTE }
     }
   )
   .post(
@@ -220,6 +231,13 @@ const profilePlugin = new Elysia({ name: 'profile' })
         await ActivityPod.updateProfile(user, withProfileImage(current, params.kind, uploaded.url, uploaded.mediaType))
         return await ActivityPod.getProfile(user)
       } catch (error) {
+        if (error instanceof ProfileWriteRefusedError) {
+          // The profile doesn't point to the picture, so it would stay in the Pod unused.
+          await ActivityPod.deleteMedia(user, uploaded.url).catch(() => {
+            console.warn('Could not remove an unused profile image from the pod')
+          })
+          return profilePermissionNeeded(set, locale)
+        }
         console.error('Error while setting a profile image:', error)
         return fail(502, 'PROFILE_UPDATE_FAILED', 'profile.updateFailed')
       }
@@ -228,7 +246,7 @@ const profilePlugin = new Elysia({ name: 'profile' })
       detail: {
         description: 'Sets the profile photo (`icon`) or header (`image`): the image is uploaded into the account\'s Pod, ' +
           'which processes it through the media pipeline, and the public actor points to it. Multipart field `file`; ' +
-          'AVIF, GIF, JPEG, PNG or WebP, up to MEMORY_PROFILE_IMAGE_MAX_BYTES (10 MB). Returns the updated actor.'
+          'AVIF, GIF, JPEG, PNG or WebP, up to MEMORY_PROFILE_IMAGE_MAX_BYTES (10 MB). Returns the updated actor. ' + PERMISSION_NEEDED_NOTE
       }
     }
   )

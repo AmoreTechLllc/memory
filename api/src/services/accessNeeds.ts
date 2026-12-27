@@ -31,6 +31,8 @@ export const MEMORY_ACCESS_NEEDS: readonly AccessNeedSpec[] = [
 // Memory applies to every feed and which onboarding's safety choices write. It includes reading them.
 // apods:WriteBlocks / apods:WriteMutes: a block or mute made in Memory is the owner's own, on every protocol, as if
 // made in the Pod's Settings, and Memory can remove one (an unblock or unmute), whichever app made it.
+// apods:UpdateWebId: the account's public profile. The Pod refuses every change to it without this right: the name,
+// bio, photo, banner, sites that may credit the account, and whether its posts can be found.
 export const MEMORY_SPECIAL_RIGHTS = [
   'apods:ReadInbox',
   'apods:ReadOutbox',
@@ -38,6 +40,7 @@ export const MEMORY_SPECIAL_RIGHTS = [
   'apods:WriteModeration',
   'apods:WriteBlocks',
   'apods:WriteMutes',
+  'apods:UpdateWebId',
 ] as const
 
 export function getShapeRepositoryUrl(env: NodeJS.ProcessEnv = process.env): string {
