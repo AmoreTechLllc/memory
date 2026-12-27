@@ -88,3 +88,13 @@ integration('and once across pages', async () => {
   }
   expect(seen).toEqual([uri('otherapp'), `${stranger}/data/reply`, uri('reply2'), uri('reply1')])
 })
+
+integration('a page brings the older replies that its own answer, apart from them', async () => {
+  const page = await thread('&limit=2', 'talk')
+  expect(page.items.map((item: any) => item.objectUri)).toEqual([uri('answer2'), uri('answer1')])
+  expect(page.parents.map((item: any) => [item.objectUri, item.replyCount, item.authorId])).toEqual([[uri('answered'), 2, userId]])
+  // It still comes with its own page, and nothing is brought when everything answered is there.
+  const older = await thread(`&limit=2&cursor=${encodeURIComponent(page.nextCursor)}`, 'talk')
+  expect(older.items.map((item: any) => item.objectUri)).toEqual([uri('answered')])
+  expect([older.parents, (await thread('')).parents]).toEqual([[], []])
+})

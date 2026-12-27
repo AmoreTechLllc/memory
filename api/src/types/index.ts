@@ -1,3 +1,5 @@
+import type { SubtitleLanguage } from '../services/captions'
+
 export interface PodProviderSignInResponse {
   token: string
   webId: string
@@ -12,6 +14,7 @@ export interface MediaAttachmentInput {
   name?: string
   width?: number
   height?: number
+  subtitleLanguage?: SubtitleLanguage[]
   previewUrl?: string
   state?: 'uploading' | 'uploaded' | 'processing' | 'ready' | 'failed' | 'expired' | 'deleted'
 }
@@ -59,6 +62,7 @@ export interface NoteCreateRequest {
     name?: string
     width?: number
     height?: number
+    subtitleLanguage?: SubtitleLanguage[]
   }>
   inReplyTo?: string
   name?: string

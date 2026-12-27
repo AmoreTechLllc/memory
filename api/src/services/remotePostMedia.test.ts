@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test'
-import { attachmentsOf, attachRemotePostMedia, forgetRemoteMediaForTests, pageOf, type RemoteAttachment } from './remotePostMedia'
+import { attachmentsOf, attachRemotePostMedia, forgetRemoteMediaForTests, keyOf, pageOf, shown, type RemoteAttachment } from './remotePostMedia'
 
 const AUTHOR = 'https://social.example/users/ana'
 const POST = 'https://social.example/users/ana/statuses/1'
@@ -195,4 +195,18 @@ test('a Funkwhale track is an audio post, named by its title', () => {
   expect(pageOf(track())).toBe('https://audio.example/library/tracks/1')
   expect(pageOf({ url: 'https://social.example/@ana/1' })).toBe('https://social.example/@ana/1')
   expect(pageOf({ url: [{ type: 'Link', mediaType: 'text/html', href: 'javascript:alert(1)' }] })).toBeNull()
+})
+
+test('captions that a video names come with it, by our own link', async () => {
+  const video = {
+    type: 'Video', duration: 'PT10S', url: [{ type: 'Link', mediaType: 'video/mp4', href: 'https://tube.example/v.mp4', height: 720, width: 1280 }],
+    subtitleLanguage: [{ identifier: 'fr', name: 'French', automaticallyGenerated: true, url: [{ type: 'Link', mediaType: 'text/vtt', href: 'https://tube.example/fr.vtt' }] }],
+  }
+  const [file] = attachmentsOf(video)
+  expect(file!.captions).toEqual([{ language: 'fr', url: 'https://tube.example/fr.vtt', automatic: true }])
+  const account = 'https://tube.example/accounts/a'
+  const item = shown(file!, account, new Map([[keyOf({ url: file!.url, account }), { link: 'https://media.example/media/proxy/v' }]]))
+  expect(item!.captions).toEqual([{ language: 'fr', url: expect.stringMatching(/^\/media\/captions\//), automatic: true }])
+  // A picture has none.
+  expect(attachmentsOf({ attachment: { ...video, type: 'Image', mediaType: 'image/png', url: 'https://tube.example/a.png' } })[0]).not.toHaveProperty('captions')
 })
