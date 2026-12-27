@@ -1,5 +1,6 @@
 import { activityReceipt, engagementActivity, type EngagementKind } from './repostDelivery'
-import ky, { HTTPError, type Options as KyOptions } from 'ky'
+import { HTTPError, type Options as KyOptions } from 'ky'
+import { podKy as ky, podRequest } from './podRequest'
 import type { NoteCreateRequest, PodProviderSignInResponse } from '../types'
 import type User from '../decorater/User'
 import { readAsAccount } from './podRead'
@@ -444,7 +445,7 @@ export default abstract class ActivityPod {
   static async uploadMedia(user: User, file: Blob, slug: string): Promise<UploadedPodMedia> {
     const uploadContainerUrl = `${user.endpoint.replace(/\/$/, '')}/${encodeURIComponent(user.userName)}/data/semapps/file`
     // Not with ky: it copies the request, and with it the whole body.
-    const response = await fetch(uploadContainerUrl, {
+    const response = await podRequest(uploadContainerUrl, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${user.token}`,

@@ -701,3 +701,19 @@ export const creditedPages = table('credited_pages', {
 }, row => [
   index('credited_pages_author_id_idx').using('hash', row.authorId),
 ])
+
+/** Websites and the accounts Wikidata gives for them (services/siteAccounts.ts), replaced as a whole about once a week. */
+export const siteAccounts = table('site_accounts', {
+  /** The Wikidata item, such as Q9684. */
+  item: varchar('item', { length: 16 }).notNull(),
+  host: varchar('host', { length: 253 }).notNull(),
+  /** What the item is (P31), as Wikidata items. */
+  kinds: text('kinds').array().notNull(),
+  /** Bluesky handles or DIDs. */
+  bluesky: text('bluesky').array().notNull(),
+  /** Fediverse handles, as user@host. */
+  mastodon: text('mastodon').array().notNull(),
+  readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
+}, row => [
+  primaryKey({ columns: [row.host, row.item] }),
+])

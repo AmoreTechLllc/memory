@@ -18,6 +18,11 @@ describe('Memory app document', () => {
     expect(MEMORY_SPECIAL_RIGHTS).toContain('apods:WriteMutes')
   })
 
+  test('asks for following, and for likes and boosts, apart from posting', () => {
+    expect(MEMORY_SPECIAL_RIGHTS).toContain('apods:Follow')
+    expect(MEMORY_SPECIAL_RIGHTS).toContain('apods:Interact')
+  })
+
   test('can change the public profile: its name, bio, photo and banner', () => {
     expect(MEMORY_SPECIAL_RIGHTS).toContain('apods:UpdateWebId')
   })

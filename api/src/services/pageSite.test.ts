@@ -10,6 +10,7 @@ const sources = (view: Record<string, unknown> | null, more: Partial<SiteSources
   blueskyProfile: async () => view,
   packs: async () => [pack(DID, 'Journalists'), pack(OTHER, 'Not theirs'), pack(DID, ' ')],
   profiles: async () => [],
+  listed: async () => [],
   ...more,
 })
 const paper = { did: DID, handle: 'news.example', displayName: 'The Example' }
@@ -66,4 +67,47 @@ test('the site\'s people come after those the reader follows', () => {
   expect(conversationOrder([post('stranger'), post('reporter'), post('friend')], new Set(['friend']), null, new Set(['reporter']))
     .map(({ item, followed, fromSite }) => [item.authorWebId, followed, fromSite]))
     .toEqual([['friend', true, false], ['reporter', false, true], ['stranger', false, false]])
+})
+
+const listing = (accounts: { bluesky?: string[], mastodon?: string[] }) => async () => [{ item: 'Q1', host: 'news.example', kinds: ['Q11032'], bluesky: [], mastodon: [], ...accounts }]
+const views = (all: Record<string, Record<string, unknown>>) => async (actor: string) => Object.entries(all).find(([handle, view]) => actor === handle || actor === view.did)?.[1] ?? null
+const ACTOR = 'https://social.example/users/news'
+const fediverse = (actor: Record<string, unknown>) => async (url: string) => {
+  if (url.startsWith('https://social.example/.well-known/webfinger')) return { links: [{ rel: 'self', type: 'application/activity+json', href: ACTOR }] }
+  return url === ACTOR ? { id: ACTOR, preferredUsername: 'news', name: 'The Example', ...actor } : null
+}
+
+test('an account Wikidata names is the site\'s only when its profile links to the front page', async () => {
+  const read = (view: Record<string, unknown>) => readSite('news.example', sources(null, {
+    listed: listing({ bluesky: ['thenews.bsky.social'] }),
+    blueskyProfile: views({ 'thenews.bsky.social': { did: DID, handle: 'thenews.bsky.social', ...view } }),
+  }))
+  for (const view of [{ website: 'https://www.news.example/' }, { links: [{ url: 'https://news.example' }] }, { description: 'All the news. news.example.' }]) {
+    expect((await read(view))?.account).toMatchObject({ did: DID, handle: '@thenews.bsky.social' })
+  }
+  for (const view of [
+    {}, { website: 'https://news.example/shows/tonight' }, { website: 'https://news.example.evil.example' }, { description: 'Reporter @news.example, me@news.example' },
+    { website: 'https://news.example', labels: [{ val: 'impersonation' }] },
+  ]) expect(await read(view)).toBeNull()
+})
+
+test('two accounts that both link to the site give none, and the domain\'s own account needs no list', async () => {
+  const two = views({ 'a.example': { did: DID, handle: 'a.example', website: 'https://news.example' }, 'b.example': { did: OTHER, handle: 'b.example', website: 'https://news.example' } })
+  expect(await readSite('news.example', sources(null, { listed: listing({ bluesky: ['a.example', 'b.example'] }), blueskyProfile: two }))).toBeNull()
+  expect((await readSite('news.example', sources(paper, { listed: async () => { throw new Error('down') } })))?.did).toBe(DID)
+  // More than are looked at: the rest could hold a second one.
+  const one = views({ 'a.example': { did: DID, handle: 'a.example', website: 'https://news.example' } })
+  const listed = (count: number) => listing({ bluesky: ['a.example', ...Array.from({ length: count - 1 }, (_, i) => `x${i}.example`)] })
+  expect((await readSite('news.example', sources(null, { listed: listed(5), blueskyProfile: one })))?.did).toBe(DID)
+  expect(await readSite('news.example', sources(null, { listed: listed(6), blueskyProfile: one }))).toBeNull()
+})
+
+test('a fediverse account stands beside the one on Bluesky, or alone', async () => {
+  const actor = { attachment: [{ type: 'PropertyValue', name: 'Web', value: '<a href="https://news.example/" rel="me">news.example</a>' }] }
+  const more = { listed: listing({ mastodon: ['news@social.example'] }), fetchJson: fediverse(actor) }
+  const both = (await readSite('news.example', sources(paper, more)))!
+  expect(both.account.other).toMatchObject({ uri: ACTOR, handle: '@news@social.example' })
+  expect([...await peopleOfSite(both, [ACTOR, DID], sources(paper))].sort()).toEqual([DID, ACTOR].sort())
+  expect(await readSite('news.example', sources(null, more))).toMatchObject({ did: null, account: { uri: ACTOR }, packs: [] })
+  expect(await readSite('news.example', sources(null, { ...more, fetchJson: fediverse({ summary: '<p>I read news.example/today</p>' }) }))).toBeNull()
 })

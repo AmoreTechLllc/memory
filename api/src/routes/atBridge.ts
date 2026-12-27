@@ -95,6 +95,7 @@ import {
 } from '../services/labelPreferences'
 import { isStandardSite } from '../services/standardSite'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
+import { podRequest } from '../services/podRequest'
 import { apiError } from '../errors'
 
 type UnifiedFeedRow = {
@@ -252,7 +253,7 @@ async function fetchWithBackoff(url: string, init: RequestInit, timeoutMs = NETW
     const timeout = setTimeout(() => controller.abort(), timeoutMs)
 
     try {
-      const response = await fetch(url, { ...init, signal: controller.signal })
+      const response = await podRequest(url, { ...init, signal: controller.signal })
       clearTimeout(timeout)
 
       // Retry transient upstream failures; preserve immediate failure for client errors.

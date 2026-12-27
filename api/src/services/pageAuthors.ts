@@ -185,12 +185,16 @@ export const PAGE_AUTHOR_SOURCES: PageAuthorSources = {
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
 
-async function fediverseAuthor(handle: string, host: string, sources: PageAuthorSources): Promise<PageAuthor | null> {
+const fediverseAuthor = (handle: string, host: string, sources: PageAuthorSources) =>
+  fediverseAccount(handle, actor => coversSite(actor, host), sources)
+
+/** A fediverse account by its handle, as its own server gives it, when its actor confirms what is claimed of it. */
+export async function fediverseAccount(handle: string, confirms: (actor: Json) => boolean, sources: ProfileSources): Promise<PageAuthor | null> {
   const parts = FEDI_HANDLE.exec(handle)
   const uri = parts && await webfinger(parts[1], parts[2], sources)
   if (!uri || !isPublicHttpUrl(uri)) return null
   const actor = await sources.fetchJson(uri, ACTOR_ACCEPT)
-  if (!actor || str(actor.id) !== uri || !coversSite(actor, host)) return null
+  if (!actor || str(actor.id) !== uri || !confirms(actor)) return null
   return fromActor(uri, actor, await linkedDid(actor, uri, sources))
 }
 
