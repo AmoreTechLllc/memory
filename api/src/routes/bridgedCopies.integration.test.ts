@@ -192,14 +192,25 @@ integration('A post on both networks counts everyone on either, and someone on b
     await db.insert(apRemotePosts).values(apRow(note('reply'), ada, { replyParentUri: copyOf(bobs) }))
     const bob = { source: 'atproto', authorId: null, objectUri: null, atUri: bobs, isPublic: true, createdAt: at, likeCount: 2 }
     const refresh = mock(async (_shown: readonly ShownPost[]) => new Map())
-    const [first, second] = await attachOriginCounts([bob, { source: 'activitypods', authorId: null, objectUri: note1, atUri: null, isPublic: true, createdAt: at, likeCount: 2 }], { refresh })
+    const bridgedAmong = mock((_people: readonly string[]) => new Set<string>())
+    const [first, second] = await attachOriginCounts([bob, { source: 'activitypods', authorId: null, objectUri: note1, atUri: null, isPublic: true, createdAt: at, likeCount: 2 }], { refresh, bridgedAmong })
     expect(first).toMatchObject({ likeCount: 101, repostCount: 2, replyCount: 1 })
     expect(second).toMatchObject({ likeCount: 99, repostCount: 6 })
     expect(refresh.mock.calls[0]![0].map(({ uri }) => uri).sort()).toEqual([bobs, note1, post('adacopy', 'copy1')].sort())
 
+    // Only people of other servers are asked about, and only for the post whose own numbers can't tell.
+    expect(bridgedAmong.mock.calls).toEqual([[[ada, ada]]])
+    // Ada uses the bridge, so her boost and her reply are in Bluesky's count already.
+    const [once] = await attachOriginCounts([{ ...bob, replyCount: 0 }], { refresh, bridgedAmong: () => new Set([ada]) })
+    expect(once).toMatchObject({ likeCount: 101, repostCount: 1, replyCount: 0 })
+    // The sidecar found that the bridge carried 25 of the 60 likes over; one of the other 35 is by an account of ours.
+    await recordOriginCounts(note1, ada, { likeCount: 60, outsideLikeCount: 35, readAt: new Date() })
+    const [carried] = await attachOriginCounts([{ source: 'activitypods', authorId: null, objectUri: note1, likeCount: 2 }], { refresh, bridgedAmong })
+    expect(carried).toMatchObject({ likeCount: 74, repostCount: 6 })
+
     // Numbers a page came with take the place of the stored ones, kind by kind, and aren't asked for again.
     refresh.mockClear()
-    const [given] = await attachOriginCounts([bob], { refresh, bluesky: new Map([[bobs, { like: 200, repost: null }]]) })
+    const [given] = await attachOriginCounts([bob], { refresh, bridgedAmong, bluesky: new Map([[bobs, { like: 200, repost: null }]]) })
     expect(given).toMatchObject({ likeCount: 201, repostCount: 2 })
     expect(refresh).not.toHaveBeenCalled()
 
@@ -208,10 +219,10 @@ integration('A post on both networks counts everyone on either, and someone on b
     await db.insert(apRemotePosts).values(apRow(note('pod'), ada))
     await recordOriginCounts(note('pod'), ada, { likeCount: 7, outsideLikeCount: 3, readAt: new Date() })
     await counted(post('bob', 'untagged'), 10)
-    expect((await attachOriginCounts([{ ...bob, atUri: post('bob', 'untagged') }], { refresh }))[0]).toMatchObject({ likeCount: 13 })
+    expect((await attachOriginCounts([{ ...bob, atUri: post('bob', 'untagged') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 13 })
     // The other way round, written in another app on the Pod.
     await savePostPairs([{ first: note('pod'), second: post('bob', 'untagged') }])
-    expect((await attachOriginCounts([{ source: 'activitypods', authorId: null, objectUri: note('pod') }], { refresh }))[0]).toMatchObject({ likeCount: 13 })
+    expect((await attachOriginCounts([{ source: 'activitypods', authorId: null, objectUri: note('pod') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 13 })
   } finally {
     await db.delete(atRecords).where(like(atRecords.atUri, `urn:${run}:%`))
     await db.delete(users).where(inArray(users.id, people.map(({ id }) => id)))
