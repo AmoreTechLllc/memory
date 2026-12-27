@@ -1,5 +1,6 @@
 import { blockedAmong } from './blockMarks'
-import ky, { HTTPError } from 'ky'
+import { HTTPError } from 'ky'
+import { podKy as ky } from './podRequest'
 import type User from '../decorater/User'
 import { newKeywordFilters, PROVIDER_SENSITIVE_MEDIA, providerFilterFor, type SafetyChoices } from '../onboarding'
 import { LABELS_PATH, labelSettingsCache, parseLabelSettings, sessionKey } from './labelPreferences'
