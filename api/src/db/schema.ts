@@ -102,6 +102,10 @@ export const posts = table('posts', {
   originRepostCount: integer('origin_repost_count'),
   originReplyCount: integer('origin_reply_count'),
   originCountsAt: timestamp('origin_counts_at', { withTimezone: true }),
+  /** Of those, the ones by accounts of other servers, which can't also be on the post's Bluesky copy as an echo. */
+  originOutsideLikeCount: integer('origin_outside_like_count'),
+  originOutsideRepostCount: integer('origin_outside_repost_count'),
+  originOutsideReplyCount: integer('origin_outside_reply_count'),
 }, t => [
   uniqueIndex('posts_author_client_key_unique_idx').on(t.authorId, t.clientPostKey).where(sql`${t.clientPostKey} IS NOT NULL`),
   index('posts_wall_target_user_id_idx').on(t.wallTargetUserId),

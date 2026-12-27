@@ -156,6 +156,13 @@ export const atPosts = table('at_posts', {
   selfLabels: text('self_labels').array().notNull().default(sql`ARRAY[]::text[]`),
   contentWarning: text('content_warning'),
   sensitive: boolean('sensitive').notNull().default(false),
+
+  /** Likes, reposts, replies and quotes the whole network has for a Bluesky post, as its AppView last said. NULL until read. */
+  originLikeCount: integer('origin_like_count'),
+  originRepostCount: integer('origin_repost_count'),
+  originReplyCount: integer('origin_reply_count'),
+  originQuoteCount: integer('origin_quote_count'),
+  originCountsAt: timestamp('origin_counts_at', { withTimezone: true }),
 }, t => [
   // A hashtag's posts.
   index('at_posts_hashtags_idx').using('gin', t.hashtags),

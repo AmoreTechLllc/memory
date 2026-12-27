@@ -148,7 +148,8 @@ export async function sharedPosts(): Promise<SharedPost[]> {
     return [
       await tx.execute(sql`
         WITH found AS MATERIALIZED (
-          SELECT at_uri, author_did, embeds, canonical_url, title, summary, post_type, created_at FROM at_posts
+          SELECT at_uri, author_did, embeds, canonical_url, title, summary, post_type, created_at,
+            COALESCE(origin_like_count, 0) + COALESCE(origin_repost_count, 0) + COALESCE(origin_reply_count, 0) AS stated FROM at_posts
           WHERE ingested_at > ${since} AND created_at > ${since} AND is_public AND reply_parent_uri IS NULL
             AND NOT sensitive AND content_warning IS NULL AND cardinality(self_labels) = 0
             AND (${embed(`->> '$type'`)} OR ${embed(`#>> '{media,$type}'`)} OR (post_type = 'article' AND canonical_url IS NOT NULL)
@@ -157,8 +158,8 @@ export async function sharedPosts(): Promise<SharedPost[]> {
           ORDER BY ingested_at DESC LIMIT ${MAX_ROWS}
         )
         SELECT found.*,
-          (SELECT count(*) FROM at_records r WHERE r.record #>> '{subject,uri}' = found.at_uri AND r.is_active)::int
-          + (SELECT count(*) FROM at_posts reply WHERE reply.reply_root_uri = found.at_uri)::int AS reactions
+          GREATEST(stated, (SELECT count(*) FROM at_records r WHERE r.record #>> '{subject,uri}' = found.at_uri AND r.is_active)::int
+          + (SELECT count(*) FROM at_posts reply WHERE reply.reply_root_uri = found.at_uri)::int) AS reactions
         FROM found`),
       await tx.execute(sql`
         SELECT object_uri, author_web_id, content, canonical_url, title, summary, post_type, created_at,
