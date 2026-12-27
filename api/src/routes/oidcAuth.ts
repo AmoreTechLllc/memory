@@ -73,10 +73,11 @@ const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
         // when it carries is_signup=true, so a new account is made on the Pod provider's page.
         // prompt=login makes the provider show that form even when the browser is already signed in
         // there; otherwise the remembered session would answer for an existing account.
-        if (payload.signup === true) {
-          authorizationUrl.searchParams.set('is_signup', 'true')
-          authorizationUrl.searchParams.set('prompt', 'login')
-        }
+        // prompt=consent keeps offline_access in the request (OpenID Connect Core, 11), so the Pod gives the
+        // refresh token that renews this sign-in. The Pod answers both on its one page: "Continue" there is the consent.
+        const signup = payload.signup === true
+        if (signup) authorizationUrl.searchParams.set('is_signup', 'true')
+        authorizationUrl.searchParams.set('prompt', signup ? 'login consent' : 'consent')
 
         return {
           authorizationUrl: authorizationUrl.toString(),
