@@ -156,6 +156,9 @@ export const atPosts = table('at_posts', {
   selfLabels: text('self_labels').array().notNull().default(sql`ARRAY[]::text[]`),
   contentWarning: text('content_warning'),
   sensitive: boolean('sensitive').notNull().default(false),
+
+  /** The language its author declared, as a BCP 47 tag. NULL when none was. */
+  language: varchar('language', { length: 35 }),
 }, t => [
   // A hashtag's posts.
   index('at_posts_hashtags_idx').using('gin', t.hashtags),
@@ -270,6 +273,9 @@ export const apRemotePosts = table('ap_remote_posts', {
 
   /** The post (its media, without a summary) is marked sensitive: ActivityPub `sensitive`, or Misskey's `nsfw`. */
   sensitive: boolean('sensitive').notNull().default(false),
+
+  /** The language its author declared, as a BCP 47 tag. NULL when none was. */
+  language: varchar('language', { length: 35 }),
 
   /** The post carries image, video or audio attachments. */
   hasMedia: boolean('has_media').notNull().default(false),

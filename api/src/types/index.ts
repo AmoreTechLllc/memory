@@ -51,6 +51,8 @@ export interface NoteCreateRequest {
   type: string
   attributedTo: string
   content: string
+  /** The same content under its language: how ActivityPub names it. */
+  contentMap?: Record<string, string>
   tag?: Array<
     | { type: 'Hashtag'; name: string; href: string }
     | { type: 'Mention'; href: string; name?: string }
