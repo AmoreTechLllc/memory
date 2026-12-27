@@ -2,7 +2,8 @@
  * Custom feeds (ATProto feed generators): finding them, and reading one, through the fedify-sidecar's discovery.
  *
  * The sidecar is told hashtags, words, feed addresses and, for "from people you follow", the followed DIDs, never who
- * is asking. The one exception is `viewer` on feedPosts, sent only when the reader asked for the feed to know them.
+ * is asking. The exceptions are `viewer` on feedPosts, sent only when the reader asked for the feed to know them, and
+ * sendFeedback, by which they tell the feed something themselves.
  */
 import { createCipheriv, createDecipheriv, createSecretKey, hkdfSync, randomBytes } from 'node:crypto'
 import { HTTPError } from 'ky'
@@ -19,6 +20,7 @@ export const MAX_FEED_POSTS = 30
 /** The longest address the sidecar takes; one longer would have it refuse the others asked with it. */
 export const MAX_FEED_URI = 2048
 export const MAX_FEED_CURSOR = 4096
+export const MAX_FEED_TOKEN = 9000
 const MAX_LISTED = 30
 const MAX_TAGS = 50
 const MAX_PEOPLE = 1000
@@ -53,6 +55,8 @@ export interface Feed {
   personal: boolean
   /** The time of its newest post when last checked; null when not checked. */
   lastPostAt: string | null
+  /** Its maker says that it takes "more like this" and "less like this". */
+  takesFeedback: boolean
 }
 
 export interface FeedsToExplore {
@@ -95,6 +99,7 @@ export function toFeed(raw: unknown): Feed | null {
     video: entry.video === true,
     personal: entry.personal === true,
     lastPostAt: lastPostAt && !Number.isNaN(lastPostAt.getTime()) ? lastPostAt.toISOString() : null,
+    takesFeedback: entry.takesFeedback === true,
   }
 }
 
@@ -200,6 +205,8 @@ export interface FeedPage {
   cursor: string | null
   /** What Bluesky counts for these posts, by address. What the fediverse counts is added where the posts are shown. */
   counts: Map<string, StatedCounts>
+  /** What the feed wants back with feedback on a post, by the post's address. Only for a reader the feed knows; never kept or logged. */
+  tokens: Map<string, string>
 }
 
 /** The well-formed counts the sidecar has for these posts. Exported for tests. */
@@ -226,9 +233,33 @@ export async function feedPosts(uri: string, options: { limit: number, cursor?: 
     throw error
   })
   const status = STATUSES.find(known => known === body.status) ?? 'unavailable'
-  if (status !== 'ok') return { status, uris: [], cursor: null, counts: new Map() }
+  if (status !== 'ok') return { status, uris: [], cursor: null, counts: new Map(), tokens: new Map() }
   const uris = [...new Set(list(body.uris).filter((post): post is string => typeof post === 'string' && POST.test(post)))].slice(0, limit)
-  return { status, uris, cursor: nextOf(body.cursor, cursor), counts: statedCounts(body.counts, uris) }
+  return { status, uris, cursor: nextOf(body.cursor, cursor), counts: statedCounts(body.counts, uris), tokens: viewer ? tokensOf(body.tokens, uris) : new Map() }
+}
+
+function tokensOf(raw: unknown, uris: readonly string[]): Map<string, string> {
+  if (!raw || typeof raw !== 'object') return new Map()
+  return new Map(uris.flatMap((uri) => {
+    const token = Object.hasOwn(raw, uri) ? (raw as Record<string, unknown>)[uri] : null
+    return typeof token === 'string' && token && token.length <= MAX_FEED_TOKEN ? [[uri, token] as const] : []
+  }))
+}
+
+const FEEDBACK_STATUSES = ['sent', 'refused', 'unavailable'] as const
+export type FeedbackStatus = typeof FEEDBACK_STATUSES[number]
+export interface Feedback { uri: string, post: string, event: 'more' | 'less', token?: string }
+
+/** Tells a feed, as this account, that its reader wants more or less like a post. The feed's operator learns who that is. */
+export async function sendFeedback(viewer: string, { uri, post, event, token }: Feedback): Promise<FeedbackStatus> {
+  try {
+    const body = await discoveryRequest<{ status?: unknown } | null>('feed-feedback', { viewer, uri, post, event, ...(token ? { token } : {}) }, 10_000, true)
+    return FEEDBACK_STATUSES.find(known => known === body?.status) ?? 'unavailable'
+  } catch (error) {
+    if (answered(error) === 400) return 'refused'
+    if (!turnedOff(error)) console.warn('[feeds] feedback failed:', answered(error) ?? 'no answer')
+    return 'unavailable'
+  }
 }
 
 /** Which of these posts Memory has not taken in yet. One it has but can't show (deleted, or not public) is not missing. */
@@ -286,3 +317,5 @@ export function openCursor(sealed: string, owner: CursorOwner): string | null {
 export const maySearchFeeds = perMinute(40)
 /** A page of a feed asks its operator, and the app asks again for posts still arriving. */
 export const mayReadFeeds = perMinute(90)
+/** Each goes to a feed's operator in the account's name. */
+export const maySendFeedback = perMinute(30)
