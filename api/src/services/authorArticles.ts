@@ -1,7 +1,7 @@
 /**
  * An author's other articles, newest first, from what is public about them:
  *  - their Standard.site documents, in their own ATProto repository;
- *  - articles they published over ActivityPub or ATProto that Memory has;
+ *  - articles they published here, or over ActivityPub or ATProto, that Memory has;
  *  - pages whose creator tag names them, confirmed from both sides (pageAuthors.ts). Those are kept only once people
  *    share the page publicly: a preview alone can be of a page nobody is meant to find.
  */
@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto'
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apRemotePosts, atPosts, creditedPages } from '../db/atBridgeSchema'
+import { posts, users } from '../db/schema'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { fetchLinkPreview, type LinkPreviewResult } from './LinkPreviewService'
 import { publicProfile } from './AccountProfiles'
@@ -86,7 +87,10 @@ const toArticle = ({ url, title, description, at }: Row): AuthorArticle =>
 /** What Memory has by the account. Exported for tests. */
 export async function knownTo({ uri, did }: { uri: string | null, did: string | null }): Promise<AuthorArticle[]> {
   const ids = [uri, did].filter((id): id is string => !!id)
-  const [remote, atproto, credited] = await Promise.all([
+  const [local, remote, atproto, credited] = await Promise.all([
+    uri ? db.select({ url: posts.canonicalUrl, title: posts.name, description: posts.summary, at: posts.createdAt }).from(posts).innerJoin(users, eq(users.id, posts.authorId))
+      .where(and(eq(users.webId, uri), eq(posts.postType, 'article'), eq(posts.isPublic, true), eq(posts.sensitive, false), isNotNull(posts.canonicalUrl), isNotNull(posts.name)))
+      .orderBy(desc(posts.createdAt)).limit(MAX_ARTICLES) : [],
     uri ? db.select({ url: apRemotePosts.canonicalUrl, title: apRemotePosts.title, description: apRemotePosts.summary, at: apRemotePosts.createdAt }).from(apRemotePosts)
       .where(and(eq(apRemotePosts.authorWebId, uri), eq(apRemotePosts.postType, 'article'), eq(apRemotePosts.isPublic, true), eq(apRemotePosts.sensitive, false),
         isNull(apRemotePosts.deletedAt), isNotNull(apRemotePosts.canonicalUrl), isNotNull(apRemotePosts.title)))
@@ -94,10 +98,11 @@ export async function knownTo({ uri, did }: { uri: string | null, did: string | 
     did ? db.select({ url: atPosts.canonicalUrl, title: atPosts.title, description: atPosts.summary, at: atPosts.createdAt }).from(atPosts)
       .where(and(eq(atPosts.authorDid, did), eq(atPosts.postType, 'article'), eq(atPosts.isPublic, true), isNotNull(atPosts.canonicalUrl), isNotNull(atPosts.title)))
       .orderBy(desc(atPosts.createdAt)).limit(MAX_ARTICLES) : [],
-    db.select({ url: creditedPages.url, title: creditedPages.title, description: creditedPages.description, at: creditedPages.seenAt }).from(creditedPages)
-      .where(inArray(creditedPages.authorId, ids)).orderBy(desc(creditedPages.seenAt)).limit(MAX_ARTICLES),
+    // When the page was published isn't known, only when it was first shared here. A page has a row for each of the ids.
+    db.select({ url: creditedPages.url, title: creditedPages.title, description: creditedPages.description, at: sql<null>`NULL` }).from(creditedPages)
+      .where(inArray(creditedPages.authorId, ids)).orderBy(desc(creditedPages.seenAt)).limit(MAX_ARTICLES * ids.length),
   ])
-  return [...remote, ...atproto, ...credited].map(toArticle)
+  return [...local, ...remote, ...atproto, ...credited].map(toArticle)
 }
 
 const kept = new Map<string, { until: number, articles: Promise<AuthorArticle[]> }>()
