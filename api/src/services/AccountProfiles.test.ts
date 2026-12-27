@@ -60,6 +60,26 @@ beforeEach(() => {
 })
 
 describe('profiles read from where the account lives', () => {
+  it('takes the address of a Bluesky profile page, as the Pod names a Bluesky follower, for the account it shows', async () => {
+    const read = sources({}, { [SOLO]: { did: SOLO, handle: 'solo.example' }, 'solo.example': { did: SOLO, handle: 'solo.example' } })
+    for (const id of [`https://bsky.app/profile/${encodeURIComponent(SOLO)}`, `https://bsky.app/profile/${SOLO}`, 'https://bsky.app/profile/solo.example']) {
+      forgetProfiles()
+      expect(await publicProfile(id, read)).toMatchObject({ id: SOLO, protocol: 'atproto', uri: null, did: SOLO })
+    }
+    for (const id of ['https://bsky.app/profile/%E0%A4%A', `https://bsky.app/profile/${SOLO}/post/3k`, `https://bsky.app.evil.example/profile/${SOLO}`]) {
+      await expect(publicProfile(id, read)).rejects.toBeInstanceOf(AccountNotFound)
+    }
+  })
+
+  it('follows such a follower back with a Bluesky follow of their DID, and then says it does', async () => {
+    const page = `https://bsky.app/profile/${encodeURIComponent(SOLO)}`
+    const read = sources({}, { [SOLO]: { did: SOLO, handle: 'solo.example' } })
+    expect(await follow(account(), page, async () => new Set(), read, async () => [])).toEqual({ following: true, requested: false })
+    expect(calls.find(c => c.path === '/api/atproto/records')?.body).toMatchObject({ collection: 'app.bsky.graph.follow', record: { subject: SOLO } })
+    expect(await accountRelationships(account(), [page], { followed: async () => new Set([SOLO]), requested: async () => false }, read))
+      .toEqual([{ id: page, isSelf: false, following: true, requested: false }])
+  })
+
   it('reads a fediverse actor, its counts and its bio as text, and drops a private picture', async () => {
     const p = await publicProfile(BOB, sources({
       [BOB]: bobActor(),
