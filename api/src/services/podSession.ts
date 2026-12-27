@@ -22,6 +22,11 @@ const WAIT_STEP_MS = 200
 /** Renewed while a request waits, this close to the end; behind the scenes a little earlier. */
 const RENEW_NOW_MS = 30_000
 const RENEW_SOON_MS = 5 * 60_000
+/**
+ * A token that lasts much longer is renewed behind the scenes once it is this old: the refresh token beside it can end
+ * well before it does, and stays good only while it is used.
+ */
+const RENEW_AGED_MS = 60 * 60_000
 /** After a renewal that failed for a passing reason, the next is tried no sooner than this. */
 const RETRY_AFTER_MS = 30_000
 /** A Pod that refuses a token this new refuses it for another reason than its age. */
@@ -220,15 +225,16 @@ async function readStored(userId: number) {
 }
 
 /**
- * The session to send now: this one, or a renewed one when it is about to end. A renewal that can't be had leaves
- * this one in use; the Pod has the last word on it.
+ * The session to send now: this one, or a renewed one when it is about to end. One that is only old is sent while it
+ * is renewed. A renewal that can't be had leaves this one in use; the Pod has the last word on it.
  */
 export async function currentPodSession(session: PodSession): Promise<PodSession> {
   if (!session.renewable || session.expiresAt === null) return session
   const left = session.expiresAt - Date.now()
   // A token made to last only minutes is not renewed on every request.
   const lifetime = session.expiresAt - (session.issuedAt ?? 0)
-  if (left > Math.min(RENEW_SOON_MS, lifetime / 5)) return session
+  const aged = session.issuedAt !== null && Date.now() - session.issuedAt > RENEW_AGED_MS
+  if (left > Math.min(RENEW_SOON_MS, lifetime / 5) && !aged) return session
   const renewed = renew(session)
   if (left > Math.min(RENEW_NOW_MS, lifetime / 10)) {
     void renewed
