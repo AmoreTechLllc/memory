@@ -17,6 +17,9 @@ export interface BlueskyProfileView {
   postsCount?: number
 }
 
+/** What the whole network has for a post; null for a count the AppView didn't give. */
+export interface BlueskyPostCounts { like: number | null, repost: number | null, reply: number | null, quote: number | null }
+
 export interface BlueskyAppViewClientOptions {
   publicOrigin?: string
   requestTimeoutMs?: number
@@ -155,6 +158,19 @@ export class BlueskyAppViewClient {
     } catch {
       return null
     }
+  }
+
+  /** The counts of up to 25 posts, by address. A deleted or hidden post is missing. Throws when the AppView fails. */
+  async getPostCounts(atUris: readonly string[]): Promise<Map<string, BlueskyPostCounts>> {
+    const uris = [...new Set(atUris)].slice(0, 25)
+    if (!uris.length) return new Map()
+    const data = await this.getJson<{ posts?: Array<Record<string, unknown> | null> }>(
+      `/app.bsky.feed.getPosts?${uris.map(uri => `uris=${encodeURIComponent(uri)}`).join('&')}`)
+    const count = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < 1_000_000_000 ? value : null)
+    return new Map((Array.isArray(data?.posts) ? data.posts : []).flatMap((post): [string, BlueskyPostCounts][] =>
+      typeof post?.uri === 'string' && uris.includes(post.uri)
+        ? [[post.uri, { like: count(post.likeCount), repost: count(post.repostCount), reply: count(post.replyCount), quote: count(post.quoteCount) }]]
+        : []))
   }
 
   /**

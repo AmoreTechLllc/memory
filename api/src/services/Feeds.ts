@@ -198,7 +198,7 @@ export interface FeedPage {
   /** The posts' addresses in the feed's order. Those Memory lacks are on their way. */
   uris: string[]
   cursor: string | null
-  /** What the network itself counts for these posts, by address: Memory only sees the likes that reach it. */
+  /** What Bluesky counts for these posts, by address. What the fediverse counts is added where the posts are shown. */
   counts: Map<string, StatedCounts>
 }
 
@@ -210,7 +210,9 @@ export function statedCounts(raw: unknown, uris: readonly string[]): Map<string,
     const entry = Object.hasOwn(raw, uri) ? (raw as Record<string, unknown>)[uri] : null
     if (!entry || typeof entry !== 'object') continue
     const { likes, reposts, replies } = entry as Record<string, unknown>
-    counts.set(uri, { like: countOf(likes), repost: countOf(reposts), reply: countOf(replies) })
+    const stated = { like: countOf(likes), repost: countOf(reposts), reply: countOf(replies) }
+    // A post with nothing sound stated is left out, so that its counts are read elsewhere.
+    if (Object.values(stated).some(value => value !== undefined)) counts.set(uri, stated)
   }
   return counts
 }

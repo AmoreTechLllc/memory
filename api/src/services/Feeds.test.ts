@@ -46,11 +46,11 @@ test('a cursor opens only for the account, feed and way of reading it was made f
 
 test('only whole, plausible counts of the posts asked for are taken', () => {
   const [a, b, c] = ['a', 'b', 'toString']
-  expect(statedCounts({ [a]: { likes: 3, reposts: 0, replies: 2 }, [b]: { likes: -1, reposts: 1.5, replies: '9' }, other: { likes: 1 } }, [a, b, c])).toEqual(new Map([
+  expect(statedCounts({ [a]: { likes: 3, reposts: 0, replies: 2 }, [b]: { likes: -1, reposts: 1.5, replies: 4 }, other: { likes: 1 } }, [a, b, c])).toEqual(new Map([
     [a, { like: 3, repost: 0, reply: 2 }],
-    [b, { like: undefined, repost: undefined, reply: undefined }],
+    [b, { like: undefined, repost: undefined, reply: 4 }],
   ]))
-  for (const raw of [undefined, null, 'x', [], { [a]: null }, { [a]: 4 }]) expect(statedCounts(raw, [a]).size).toBe(0)
+  for (const raw of [undefined, null, 'x', [], { [a]: null }, { [a]: 4 }, { [a]: { likes: -1 } }]) expect(statedCounts(raw, [a]).size).toBe(0)
 })
 
 test('a page waits for posts on their way, and says how many are still missing', async () => {

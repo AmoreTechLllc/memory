@@ -159,7 +159,7 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
     }),
     detail: {
       description: 'A page of a custom feed in the feed\'s own order: { status, items, hasMore, nextCursor, arriving }. Items are posts as in GET /at/feed, with '
-        + 'the account\'s blocks, mutes, filters (those for feeds) and content settings applied, so a page can be empty and have more after it. Their like, repost and reply counts are at least the network\'s own. '
+        + 'the account\'s blocks, mutes, filters (those for feeds) and content settings applied, so a page can be empty and have more after it. Their like, repost and reply counts add up Bluesky and the fediverse, each person once. '
         + 'viewerFollowsAuthor: true on posts by people the account follows; it is missing on others, and on all when the follows can\'t be read. status: ok; sign-in (the feed '
         + 'gives nothing useful without knowing who reads); gone; unavailable. arriving: how many posts of the page are still being taken in, so asking for the same page again '
         + 'shortly shows more; some never come. personal=1 tells the feed\'s operator which account reads: send it only when the person chose that. '

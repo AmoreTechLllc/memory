@@ -78,7 +78,7 @@ import { followBlocks } from '../services/blockSweep'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, listSubscriptionsOf, type ListRead } from '../services/moderationListMembers'
 import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
 import { FIRST_SCREEN } from '../services/Explore'
-import { attachOriginCounts, raiseCounts, type StatedCounts } from '../services/originCounts'
+import { attachOriginCounts, type CountsOptions, type StatedCounts } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
 import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
@@ -697,8 +697,8 @@ export function sqlTextArray(values: readonly string[]): SQL {
     : sql`ARRAY[${sql.join(values.map(value => sql`${value}`), sql`, `)}]::text[]`
 }
 
-export async function withOriginCounts(items: UnifiedFeedResponseItem[]): Promise<UnifiedFeedResponseItem[]> {
-  const counted = await attachOriginCounts(items)
+export async function withOriginCounts(items: UnifiedFeedResponseItem[], options?: CountsOptions): Promise<UnifiedFeedResponseItem[]> {
+  const counted = await attachOriginCounts(items, options)
   return counted.map(item => ({ ...item, type: mapFeedItemType(item as UnifiedFeedRow) }))
 }
 
@@ -1599,6 +1599,7 @@ async function repostsOf(uris: readonly string[], viewerIds: ReadonlySet<string>
 export async function feedPostsByUri(
   uris: readonly string[],
   user: any,
+  /** counts: what Bluesky has just said of these posts, by address. */
   { context = 'public', lastKnown = false, counts }: { context?: FilterContext, lastKnown?: boolean, counts?: ReadonlyMap<string, StatedCounts> } = {},
 ): Promise<UnifiedFeedResponseItem[]> {
   if (!uris.length) return []
@@ -1633,10 +1634,7 @@ export async function feedPostsByUri(
   })
   const shownItems = await attachPostMedia(await withAuthorProfiles(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse)), media)
   const items = await attachContext(shownItems, moderationState && { ...moderationState, filterContext: context }, viewerIds)
-  return withOriginCounts(counts?.size ? items.map((item) => {
-    const stated = counts.get(getPostUri(item) ?? '')
-    return stated ? raiseCounts(item, stated) : item
-  }) : items)
+  return withOriginCounts(items, { bluesky: counts })
 }
 
 /**
