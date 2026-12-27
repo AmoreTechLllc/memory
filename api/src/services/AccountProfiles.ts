@@ -341,7 +341,7 @@ async function atFollowKeys(user: User, did: string): Promise<string[]> {
   return user.atprotoDid ? (await repoFollows(user.atprotoDid, { fresh: true })).get(did) ?? [] : []
 }
 
-function isSelf(user: User, profile: Pick<PublicProfile, 'uri' | 'did'>): boolean {
+export function isSelf(user: User, profile: Pick<PublicProfile, 'uri' | 'did'>): boolean {
   const webId = typeof user.getWebId === 'function' ? user.getWebId() : null
   return (!!profile.uri && !!webId && profile.uri.replace(/\/$/, '') === webId.replace(/\/$/, ''))
     || (!!profile.did && profile.did === user.atprotoDid)
