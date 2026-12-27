@@ -2,6 +2,7 @@ import Elysia, { t } from 'elysia'
 import { apiError } from '../errors'
 import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
 import { readFollowedHashtags, setHashtagFollowed } from '../services/followedHashtags'
+import { hashtagActivity } from '../services/hashtagActivity'
 import { ProviderAccountError } from '../services/ProviderAccount'
 import { normalizeHashtag } from '../utils/hashtags'
 import setupPlugin from './setup'
@@ -54,6 +55,18 @@ const followedHashtagsPlugin = new Elysia({ name: 'followedHashtags' })
     ...signedIn,
     body: t.Object({ tag: t.String({ minLength: 1, maxLength: 65 }), follow: t.Boolean() }),
     detail: { description: 'Follows (follow: true) or unfollows (follow: false) one hashtag, with or without its #. Answers the whole list. Errors: 400 INVALID_HASHTAG (also past the Pod\'s limit of 500), 403 HASHTAGS_ACCESS_REQUIRED.' },
+  })
+  .get('/hashtags/activity', async ({ query, set, headers }: any) => {
+    const tag = normalizeHashtag(query.tag)
+    if (!tag) {
+      set.status = 400
+      return apiError('INVALID_HASHTAG', translate(localeFromHeaders(headers), 'followedHashtags.invalid'))
+    }
+    return { data: await hashtagActivity(tag, query.words) }
+  }, {
+    ...signedIn,
+    query: t.Object({ tag: t.String({ minLength: 1, maxLength: 65 }), words: t.Optional(t.String({ maxLength: 100 })) }),
+    detail: { description: 'How much a hashtag\'s timeline (GET /at/feed?hashtag=…&words=…, with the same `words`) holds from the last 7 days: `posts`, the different `people` who wrote them, and the posts of the last 24 hours (`today`). Counted among the public posts Memory has, not across whole networks. `more` is true when there are too many to count: the numbers are then the least there are.' },
   })
 
 export default followedHashtagsPlugin

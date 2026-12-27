@@ -14,6 +14,7 @@
  */
 import { and, eq, or, sql, type SQL } from 'drizzle-orm'
 import { db } from '../db/client'
+import type { PostTable } from './hashtagMatch'
 import { removeDeletedPairs } from './ownPostCopies'
 import { postPairs, type unifiedFeedCandidatesView, type unifiedFeedView } from '../db/atBridgeSchema'
 
@@ -55,14 +56,14 @@ const isBridgedHandle = (handle: SQL) => sql`lower(${handle}) LIKE ${sql.raw(`'%
 interface FeedReach {
   /** The feed holds these accounts' posts only: a copy stays when its original's account isn't one of them. */
   authorIds?: readonly string[]
-  /** The feed holds a hashtag's posts only: a copy stays when its original doesn't carry the tag. */
-  tagged?: (hashtags: SQL) => SQL
+  /** The feed holds a hashtag's posts only: a copy stays when its original, a row of this table, isn't one of them. */
+  holds?: (table: PostTable, alias: SQL) => SQL
 }
 
-const inReach = (reach: FeedReach, author: SQL, hashtags: SQL): SQL => sql.join([
+const inReach = (reach: FeedReach, author: SQL, table: PostTable): SQL => sql.join([
   sql`true`,
   ...(reach.authorIds?.length ? [sql`${author} = ANY(${textArray(reach.authorIds)})`] : []),
-  ...(reach.tagged ? [reach.tagged(hashtags)] : []),
+  ...(reach.holds ? [reach.holds(table, sql`o`)] : []),
 ], sql` AND `)
 
 /**
@@ -76,13 +77,13 @@ export const notCopyOfAtPost = (reach: FeedReach): SQL => sql`(NOT (
     WHERE o.at_uri = ${copiedAtUri(sql`c.object_uri`)}
       AND o.is_public = true
       AND c.author_web_id = ${sql.raw(`'${COPIED_ACCOUNT}'`)} || o.author_did
-      AND ${inReach(reach, sql`o.author_did`, sql`o.hashtags`)}
+      AND ${inReach(reach, sql`o.author_did`, 'at_posts')}
   )
 ) AND NOT EXISTS (
   SELECT 1 FROM post_pairs pp JOIN at_posts o ON o.at_uri = pp.first_uri
   WHERE pp.second_uri = c.object_uri
     AND o.is_public = true
-    AND ${inReach(reach, sql`o.author_did`, sql`o.hashtags`)}
+    AND ${inReach(reach, sql`o.author_did`, 'at_posts')}
 ))`
 
 /** The same for feed rows `c` from `at_posts`, whose `author_name` is the author's handle: not the copy of a fediverse post. */
@@ -96,14 +97,14 @@ export const notCopyOfApPost = (reach: FeedReach): SQL => sql`(NOT (
         WHERE (o.object_uri = r.record->>'bridgyOriginalUrl' OR o.canonical_url = r.record->>'bridgyOriginalUrl')
           AND o.is_public = true
           AND ${handleFromServer(sql`c.author_name`, sql`o.author_domain`)}
-          AND ${inReach(reach, sql`o.author_web_id`, sql`o.hashtags`)}
+          AND ${inReach(reach, sql`o.author_web_id`, 'ap_remote_posts')}
       )
       OR EXISTS (
         SELECT 1 FROM posts o JOIN users ou ON ou.id = o.author_id
         WHERE o.object_uri = r.record->>'bridgyOriginalUrl'
           AND o.is_public = true
           AND ${handleFromServer(sql`c.author_name`, sql`split_part(ou.web_id, '/', 3)`)}
-          AND ${inReach(reach, sql`ou.web_id`, sql`o.hashtags`)}
+          AND ${inReach(reach, sql`ou.web_id`, 'posts')}
       )
     )
   )
@@ -113,12 +114,12 @@ export const notCopyOfApPost = (reach: FeedReach): SQL => sql`(NOT (
     EXISTS (
       SELECT 1 FROM ap_remote_posts o
       WHERE o.object_uri = pp.first_uri AND o.is_public = true
-        AND ${inReach(reach, sql`o.author_web_id`, sql`o.hashtags`)}
+        AND ${inReach(reach, sql`o.author_web_id`, 'ap_remote_posts')}
     )
     OR EXISTS (
       SELECT 1 FROM posts o JOIN users ou ON ou.id = o.author_id
       WHERE o.object_uri = pp.first_uri AND o.is_public = true
-        AND ${inReach(reach, sql`ou.web_id`, sql`o.hashtags`)}
+        AND ${inReach(reach, sql`ou.web_id`, 'posts')}
     )
   )
 ))`

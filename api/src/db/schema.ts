@@ -1,5 +1,6 @@
 import { relations, eq, sql } from 'drizzle-orm'
 import { boolean, text, serial, pgTable as table, timestamp, integer, pgView, varchar, jsonb, index, uniqueIndex, uuid, check } from 'drizzle-orm/pg-core'
+import { postWords } from './postText'
 
 export const users = table('users', {
   id: serial().primaryKey(),
@@ -78,6 +79,8 @@ export const posts = table('posts', {
   // An account's own posts by time: profile timelines and the admin overview's active-account count.
   index('posts_author_created_at_idx').on(t.authorId, t.createdAt),
   index('posts_hashtags_idx').using('gin', t.hashtags),
+  // Posts that use a hashtag as a plain word.
+  index('posts_words_idx').using('gin', postWords(t.name, t.content)),
   // A post by its address. Hash: only looked up by equality.
   index('posts_object_uri_idx').using('hash', t.objectUri),
   index('posts_reply_root_uri_idx').using('hash', t.replyRootUri),

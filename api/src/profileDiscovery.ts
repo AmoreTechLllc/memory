@@ -145,6 +145,13 @@ export function resolveActorIndexable(actor: unknown): boolean {
   return getSearchableBy(record).includes(AS_PUBLIC)
 }
 
+/** Whether a post's own `searchableBy` leaves the public out. A post without one follows its author's account. */
+export function refusesPublicSearch(object: unknown): boolean {
+  const record = asActorRecord(object)
+  if (!record || !SEARCHABLE_BY_KEYS.some(key => Object.prototype.hasOwnProperty.call(record, key))) return false
+  return !getSearchableBy(record).includes(AS_PUBLIC)
+}
+
 export function resolveActorDiscoverable(actor: unknown): boolean | null {
   const record = asActorRecord(actor)
   if (!record) return null

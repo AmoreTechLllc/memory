@@ -15,6 +15,7 @@ import type User from '../decorater/User'
 import { deriveArticleCanonicalUrl } from '../articleShare'
 import { buildOutboxPost, publishedContentWarning, publishedNoteHtml, publishedSensitive, type MemoryPostType, type PostAudience, type PostMention } from '../postPayload'
 import type { MediaAttachmentInput } from '../types'
+import { cacheApActorIfStale } from './ApRemoteIngestionService'
 import { mergeHashtags } from '../utils/hashtags'
 import { looksLikeMfm } from '../utils/mfm'
 import type { TextFormat } from '../utils/noteHtml'
@@ -261,6 +262,8 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
       clientPostRequestHash: requestHash,
     }).returning()
     if (attachmentIds.length > 0) await markMediaAttachmentsAttached(user.userId, attachmentIds, row.id)
+    // Whether others may find it by its text is on the author's profile.
+    void cacheApActorIfStale(user.getWebId())
     // Private posts are left to the app's own check: nothing about them goes on the stream.
     if (row.isPublic) {
       noteNewPost({
