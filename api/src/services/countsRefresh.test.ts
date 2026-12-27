@@ -5,7 +5,8 @@ import { atPosts, postPairs } from '../db/atBridgeSchema'
 import { posts, users } from '../db/schema'
 import { BlueskyAppViewClient, type BlueskyPostCounts } from './BlueskyAppViewClient'
 import { createCountsRefresh, freshFor, keepBlueskyCounts, type ShownPost } from './countsRefresh'
-import { attachOriginCounts, onBothNetworks, parseOriginCountsHeader, recordOriginCounts } from './originCounts'
+import { combinedCounts } from './bothNetworks'
+import { attachOriginCounts, parseOriginCountsHeader, recordOriginCounts } from './originCounts'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 const NOW = Date.parse('2026-12-27T18:00:00Z')
@@ -79,8 +80,12 @@ describe('the AppView\'s counts', () => {
 })
 
 it('a post on both networks counts Bluesky and other fediverse servers, and an echo once', () => {
-  expect(onBothNetworks({ like: 5, repost: 1, reply: 0 }, { like: 2, repost: 0 }, { like: 10, repost: 0, reply: 4, quote: 1 })).toEqual({ like: 12, repost: 1, reply: 4, quote: 1 })
-  expect(onBothNetworks({ like: 5 }, { like: 2 }, {})).toEqual({ like: 5, repost: undefined, reply: undefined, quote: undefined })
+  const reading = (counts: object) => ({ uri: 'x', readAt: null, ...counts })
+  expect(combinedCounts({ fediverse: reading({ like: 5, repost: 1, reply: 0 }), outside: { like: 2, repost: 0 }, bluesky: reading({ like: 10, repost: 0, reply: 4, quote: 1 }) }))
+    .toEqual({ like: 12, repost: 1, reply: 4, quote: 1 })
+  expect(combinedCounts({ fediverse: reading({ like: 5 }), outside: { like: 2 }, bluesky: reading({}) })).toMatchObject({ like: 5 })
+  // A copy by Bridgy Fed: both counts, less those known to be on both, and never less than one of them.
+  expect(combinedCounts({ fediverse: reading({ like: 60, repost: 3 }), bluesky: reading({ like: 40, repost: 2 }), both: { like: 5, repost: 9 } })).toMatchObject({ like: 95, repost: 3 })
 })
 
 describe('shown counts', () => {
@@ -106,20 +111,20 @@ describe('shown counts', () => {
     await db.insert(atPosts).values([row('a'), row('b')])
     const item = (key: string) => ({ source: 'atproto', authorId: null, objectUri: null, atUri: uri(key), isPublic: true, createdAt: ago(DAY * 30), likeCount: 1, quoteCount: 0, repostGroup: { count: 0 } })
     const refresh = mock(async (shown: readonly ShownPost[]) => new Map(shown.map(post => [post.uri, counts(7)])))
-    const [first] = await attachOriginCounts([item('a')], refresh)
+    const [first] = await attachOriginCounts([item('a')], { refresh })
     expect(first).toMatchObject({ likeCount: 7, repostCount: 1, replyCount: 2, quoteCount: 3, repostGroup: { count: 1 } })
     expect(refresh.mock.calls[0]![0]).toEqual([{ uri: uri('a'), createdAt: ago(DAY * 30), readAt: null }])
 
     await keepBlueskyCounts(new Map<string, BlueskyPostCounts>([[uri('a'), counts(20)], [uri('b'), { like: null, repost: 4, reply: null, quote: null }], [uri('unknown'), counts(1)]]), ago(5))
     await keepBlueskyCounts(new Map([[uri('a'), counts(3)]]), ago(50))
-    const [a, b] = await attachOriginCounts([item('a'), item('b')], nothing)
+    const [a, b] = await attachOriginCounts([item('a'), item('b')], { refresh: nothing })
     expect([a!.likeCount, b!.likeCount, (b as { repostCount?: number }).repostCount]).toEqual([20, 1, 4])
   })
 
   integration('of a post not public are not asked for', async () => {
     await db.insert(atPosts).values(row('private'))
     const refresh = mock(nothing)
-    await attachOriginCounts([{ source: 'atproto', authorId: null, objectUri: null, atUri: uri('private'), isPublic: false }], refresh)
+    await attachOriginCounts([{ source: 'atproto', authorId: null, objectUri: null, atUri: uri('private'), isPublic: false }], { refresh })
     expect(refresh).not.toHaveBeenCalled()
   })
 
@@ -132,7 +137,7 @@ describe('shown counts', () => {
     await keepBlueskyCounts(new Map([[uri('copy'), counts(10)], [`at://${did}x/app.bsky.feed.post/forged`, counts(500)]]), ago(5))
     await recordOriginCounts(own, webId, parseOriginCountsHeader('{"likeCount":5,"repostCount":0,"replyCount":0,"outsideLikeCount":2}', new Date(NOW))!)
     const refresh = mock(nothing)
-    const [shown] = await attachOriginCounts([{ source: 'activitypods', authorId: userId, objectUri: own, isPublic: true, createdAt: ago(DAY), likeCount: 1 }], refresh)
+    const [shown] = await attachOriginCounts([{ source: 'activitypods', authorId: userId, objectUri: own, isPublic: true, createdAt: ago(DAY), likeCount: 1 }], { refresh })
     expect(shown!.likeCount).toBe(12)
     expect((refresh.mock.calls[0] as unknown as [ShownPost[]])[0].map(post => post.uri).sort()).toEqual([uri('copy'), own].sort())
   })

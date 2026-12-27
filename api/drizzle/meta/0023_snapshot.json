@@ -1,5 +1,5 @@
 {
-  "id": "9ce21022-724d-4166-9334-94f78f631e6b",
+  "id": "ddd7f6e1-85d4-4767-87b3-7e6d4cc075bf",
   "prevId": "46b4389f-4856-44ef-9df5-572bb52f826b",
   "version": "7",
   "dialect": "postgresql",
@@ -1877,6 +1877,24 @@
           "primaryKey": false,
           "notNull": false
         },
+        "origin_outside_like_count": {
+          "name": "origin_outside_like_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "origin_outside_repost_count": {
+          "name": "origin_outside_repost_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "origin_outside_reply_count": {
+          "name": "origin_outside_reply_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "searchable": {
           "name": "searchable",
           "type": "boolean",
@@ -2612,6 +2630,38 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "hash",
+          "with": {}
+        },
+        "at_records_shared_uri_idx": {
+          "name": "at_records_shared_uri_idx",
+          "columns": [
+            {
+              "expression": "(record #>> '{object,canonicalObjectId}')",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "collection = 'canonical.share'",
+          "concurrently": false,
+          "method": "hash",
+          "with": {}
+        },
+        "at_records_bridgy_original_idx": {
+          "name": "at_records_bridgy_original_idx",
+          "columns": [
+            {
+              "expression": "(record->>'bridgyOriginalUrl')",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "record->>'bridgyOriginalUrl' IS NOT NULL",
           "concurrently": false,
           "method": "hash",
           "with": {}

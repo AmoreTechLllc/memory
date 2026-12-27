@@ -12,6 +12,8 @@ import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { atprotoFeedMedia, atprotoLinkCard, GIF_HOSTS } from './AtprotoMedia'
+import { combinedCounts, readPostReadings } from './bothNetworks'
+import { originalsOfCopies } from './bridgedCopies'
 import { popularPosts } from './Explore'
 import { fetchLinkPreview, type LinkPreviewResult } from './LinkPreviewService'
 import { platformEpisodes, type PlatformEpisode } from './Podcasts'
@@ -186,7 +188,7 @@ export async function sharedPosts(): Promise<SharedPost[]> {
     const url = row.post_type === 'article' ? sharedPage(row.canonical_url) : null
     return url ? { url, ...(text(row.title) ? { title: text(row.title) } : {}) } : undefined
   }
-  return [
+  const shared = [
     ...bluesky!.rows.map((row): SharedPost => {
       const did = text(row.author_did)
       const video = atprotoFeedMedia(did, row.embeds).find(media => media.type === 'video')
@@ -213,7 +215,32 @@ export async function sharedPosts(): Promise<SharedPost[]> {
         link: url ? { url } : article(row),
       }
     }),
-  ]
+  ].filter(post => post.video || post.link)
+  return withBothNetworks(shared, new Set(own!.rows.map(row => text(row.object_uri))))
+}
+
+/** Each post once, with what it collected on both networks. Without that, the posts stay as they are. */
+async function withBothNetworks(shared: SharedPost[], own: ReadonlySet<string>): Promise<SharedPost[]> {
+  const uris = shared.map(({ uri }) => uri)
+  try {
+    const [originals, readings] = await Promise.all([
+      originalsOfCopies(uris),
+      readPostReadings({
+        own: uris.filter(uri => own.has(uri)),
+        remote: uris.filter(uri => !own.has(uri) && !uri.startsWith('at://')),
+        bluesky: uris.filter(uri => uri.startsWith('at://')),
+      }),
+    ])
+    const present = new Set(uris)
+    return shared.filter(({ uri }) => !present.has(originals.get(uri) ?? '')).map((post) => {
+      const known = readings.get(post.uri)
+      const { like, repost, reply } = known ? combinedCounts(known) : {}
+      return { ...post, reactions: Math.max(post.reactions, (like ?? 0) + (repost ?? 0) + (reply ?? 0)) }
+    })
+  } catch (error) {
+    console.warn('[highlights] counts of both networks unavailable:', error instanceof Error ? error.message : error)
+    return shared
+  }
 }
 
 /** What the most popular post counts for, in reactions; those after it a little less each. */

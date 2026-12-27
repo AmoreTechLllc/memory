@@ -10,14 +10,18 @@
  * from other servers. The sidecar sends those readings when a reaction to the post passes through it, and they are kept
  * with the post itself.
  *
- * A Bluesky post's counts come from the network's AppView (countsRefresh.ts), and are used the same way.
+ * A Bluesky post's counts come from the network's AppView (countsRefresh.ts), and are used the same way. A post that is on
+ * both networks gets what both counted (bothNetworks.ts).
  */
 
-import { and, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, lt, or } from 'drizzle-orm'
 import { db } from '../db/client'
-import { apRemotePosts, atPosts, postPairs } from '../db/atBridgeSchema'
+import { apRemotePosts } from '../db/atBridgeSchema'
 import { posts, users } from '../db/schema'
+import { combinedCounts, readPostReadings, type Reading, type StatedCounts } from './bothNetworks'
 import { refreshCounts } from './countsRefresh'
+
+export type { StatedCounts }
 
 export interface OriginCounts {
   likeCount?: number
@@ -33,7 +37,8 @@ export interface OriginCounts {
 const MAX_SANE_COUNT = 1_000_000_000
 const MAX_HEADER_LENGTH = 512
 
-function countOf(value: unknown): number | undefined {
+/** A sound count, or nothing. */
+export function countOf(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < MAX_SANE_COUNT ? value : undefined
 }
 
@@ -68,18 +73,16 @@ export function parseOriginCountsHeader(value: unknown, now: Date = new Date()):
 /** Keeps a post's newest origin reading; an older reading never replaces a newer one. */
 export async function recordOriginCounts(objectUri: string, authorWebId: string, counts: OriginCounts): Promise<void> {
   const reading = {
+    ...(counts.outsideLikeCount !== undefined ? { originOutsideLikeCount: counts.outsideLikeCount } : {}),
+    ...(counts.outsideRepostCount !== undefined ? { originOutsideRepostCount: counts.outsideRepostCount } : {}),
+    ...(counts.outsideReplyCount !== undefined ? { originOutsideReplyCount: counts.outsideReplyCount } : {}),
     ...(counts.likeCount !== undefined ? { originLikeCount: counts.likeCount } : {}),
     ...(counts.repostCount !== undefined ? { originRepostCount: counts.repostCount } : {}),
     ...(counts.replyCount !== undefined ? { originReplyCount: counts.replyCount } : {}),
     originCountsAt: counts.readAt,
   }
   await db.update(posts)
-    .set({
-      ...reading,
-      ...(counts.outsideLikeCount !== undefined ? { originOutsideLikeCount: counts.outsideLikeCount } : {}),
-      ...(counts.outsideRepostCount !== undefined ? { originOutsideRepostCount: counts.outsideRepostCount } : {}),
-      ...(counts.outsideReplyCount !== undefined ? { originOutsideReplyCount: counts.outsideReplyCount } : {}),
-    })
+    .set(reading)
     .where(and(
       eq(posts.objectUri, objectUri),
       inArray(posts.authorId, db.select({ id: users.id }).from(users).where(eq(users.webId, authorWebId))),
@@ -115,9 +118,6 @@ interface CountedItem {
   repostGroup?: { count: number } | null
 }
 
-/** A post's counts as another server states them; one it does not state is missing or null. */
-export interface StatedCounts { like?: number | null, repost?: number | null, reply?: number | null, quote?: number | null }
-
 const larger = (own: number | null | undefined, stated: number | null | undefined) =>
   stated == null ? own : Math.max(typeof own === 'number' ? own : 0, stated)
 
@@ -139,70 +139,40 @@ export function raiseCounts<T extends Omit<CountedItem, 'source' | 'authorId' | 
   }
 }
 
-/** A post on both networks: the Bluesky counts, with those from other fediverse servers, whose people aren't on Bluesky. */
-export function onBothNetworks(pod: StatedCounts, outside: StatedCounts, bluesky: StatedCounts): StatedCounts {
-  const total = (kind: 'like' | 'repost' | 'reply') => (bluesky[kind] == null ? pod[kind] : Math.max(pod[kind] ?? 0, bluesky[kind] + (outside[kind] ?? 0)))
-  return { like: total('like'), repost: total('repost'), reply: total('reply'), quote: bluesky.quote }
+export interface CountsOptions {
+  refresh?: typeof refreshCounts
+  /** What the AppView has just said of Bluesky posts, by at:// address: used in place of what is stored, and not read again. */
+  bluesky?: ReadonlyMap<string, StatedCounts>
 }
 
-interface Reading extends StatedCounts { uri: string | null, readAt: Date | null }
-
-const READING = (table: typeof posts | typeof apRemotePosts | typeof atPosts) => ({
-  like: table.originLikeCount, repost: table.originRepostCount, reply: table.originReplyCount, readAt: table.originCountsAt,
-})
-
-/** The readings Memory has of these posts, with those of their own Bluesky copies. */
-async function storedReadings(own: string[], remote: string[], bluesky: string[]) {
-  const [ownRows, remoteRows, blueskyRows] = await Promise.all([
-    own.length ? db.select({
-      uri: posts.objectUri, ...READING(posts),
-      outsideLike: posts.originOutsideLikeCount, outsideRepost: posts.originOutsideRepostCount, outsideReply: posts.originOutsideReplyCount,
-      copy: { uri: atPosts.atUri, ...READING(atPosts), quote: atPosts.originQuoteCount },
-    }).from(posts)
-      .innerJoin(users, eq(users.id, posts.authorId))
-      // Only the author's own Bluesky account can hold the same post: a pair alone proves nothing.
-      .leftJoin(postPairs, and(eq(postPairs.firstUri, posts.objectUri), sql`starts_with(${postPairs.secondUri}, 'at://' || ${users.atprotoDid} || '/')`))
-      .leftJoin(atPosts, and(eq(atPosts.atUri, postPairs.secondUri), eq(atPosts.isPublic, true)))
-      .where(inArray(posts.objectUri, own)) : [],
-    remote.length ? db.select({ uri: apRemotePosts.objectUri, ...READING(apRemotePosts) }).from(apRemotePosts)
-      .where(and(inArray(apRemotePosts.objectUri, remote), isNull(apRemotePosts.deletedAt))) : [],
-    bluesky.length ? db.select({ uri: atPosts.atUri, ...READING(atPosts), quote: atPosts.originQuoteCount }).from(atPosts)
-      .where(inArray(atPosts.atUri, bluesky)) : [],
-  ])
-  return { own: ownRows, other: [...remoteRows, ...blueskyRows] as Reading[] }
-}
+/** The reading with the newer numbers; one that they leave out stays as it was. */
+const newer = (reading: Reading, counts: StatedCounts | undefined): Reading => (counts ? {
+  ...reading, like: counts.like ?? reading.like, repost: counts.repost ?? reading.repost, reply: counts.reply ?? reading.reply, quote: counts.quote ?? reading.quote,
+} : reading)
 
 /**
- * Shows posts with the larger of Memory's count and what the post's own network states: the author's Pod for Memory's own
- * posts (they carry an author id), the original server for other fediverse posts, the AppView for Bluesky ones. Readings
- * that are old are read again meanwhile (countsRefresh). Never throws: without the readings, items stay as they are.
+ * Shows posts with the larger of Memory's count and what the networks they are on state together (bothNetworks): the
+ * author's Pod for Memory's own posts (they carry an author id), the original server for other fediverse posts, the AppView
+ * for Bluesky ones. Memory's count holds people that those count too, so it is never added. Readings that are old are read
+ * again meanwhile (countsRefresh). Never throws: without the readings, items stay as they are.
  */
-export async function attachOriginCounts<T extends CountedItem>(items: T[], refresh: typeof refreshCounts = refreshCounts): Promise<T[]> {
+export async function attachOriginCounts<T extends CountedItem>(items: T[], { refresh = refreshCounts, bluesky: given }: CountsOptions = {}): Promise<T[]> {
   const kindOf = (item: T) => (item.source === 'atproto' ? 'bluesky' : item.source !== 'activitypods' ? null : item.authorId != null ? 'own' : 'remote')
   const uriOf = (item: T) => (item.source === 'atproto' ? item.atUri : item.objectUri) || null
   const addresses = (kind: ReturnType<typeof kindOf>) => [...new Set(items.filter(item => kindOf(item) === kind).flatMap(item => uriOf(item) ?? []))]
   const stated = new Map<string, StatedCounts>()
   try {
-    const { own, other } = await storedReadings(addresses('own'), addresses('remote'), addresses('bluesky'))
-    const known = new Map([...own, ...other].map(row => [row.uri, row]))
-    const copies = new Map(own.flatMap(row => (row.uri && row.copy?.uri ? [[row.uri, row.copy as Reading] as const] : [])))
+    const readings = await readPostReadings({ own: addresses('own'), remote: addresses('remote'), bluesky: addresses('bluesky') })
     // Only public posts: another server is never told of one that isn't.
     const shown = items.filter(item => item.isPublic).flatMap((item) => {
-      const uri = uriOf(item)
-      const createdAt = item.createdAt ?? null
-      const copy = uri ? copies.get(uri) : undefined
-      return uri && known.has(uri) ? [
-        { uri, createdAt, readAt: known.get(uri)!.readAt },
-        ...(copy ? [{ uri: copy.uri!, createdAt, readAt: copy.readAt }] : []),
-      ] : []
+      const known = readings.get(uriOf(item) ?? '')
+      return [known?.fediverse, known?.bluesky].flatMap(reading => (reading && !given?.has(reading.uri)
+        ? [{ uri: reading.uri, createdAt: item.createdAt ?? null, readAt: reading.readAt }] : []))
     })
     const read = shown.length ? await refresh(shown) : new Map<string, StatedCounts>()
-    for (const row of other) if (row.uri) stated.set(row.uri, read.get(row.uri) ?? row)
-    for (const row of own) {
-      const copy = row.uri ? copies.get(row.uri) : undefined
-      if (row.uri) stated.set(row.uri, copy
-        ? onBothNetworks(row, { like: row.outsideLike, repost: row.outsideRepost, reply: row.outsideReply }, read.get(copy.uri!) ?? copy)
-        : row)
+    for (const [uri, known] of readings) {
+      const there = known.bluesky
+      stated.set(uri, combinedCounts(there ? { ...known, bluesky: newer(there, given?.get(there.uri) ?? read.get(there.uri)) } : known))
     }
   } catch (error) {
     console.warn('[OriginCounts] Origin counts unavailable:', error)
