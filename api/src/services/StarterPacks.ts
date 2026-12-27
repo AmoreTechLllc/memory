@@ -7,7 +7,8 @@
  *  - What to show for the people in a pack (handle, name, avatar) comes from the sidecar, which reads actors from
  *    their own servers and Bluesky accounts from the AppView.
  */
-import ky, { HTTPError } from 'ky'
+import { HTTPError } from 'ky'
+import { podKy as ky } from './podRequest'
 import type User from '../decorater/User'
 import { providerOrigin } from './ProviderAccount'
 

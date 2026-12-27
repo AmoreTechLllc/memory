@@ -22,7 +22,8 @@
  *   - Fetch errors are swallowed — this service MUST NOT block authentication.
  */
 
-import ky, { type Options as KyOptions } from 'ky'
+import type { Options as KyOptions } from 'ky'
+import { podKy as ky } from './podRequest'
 import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { users } from '../db/schema'

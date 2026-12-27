@@ -1,6 +1,6 @@
 import { getFrontendOrigins } from './oidcClientDocument'
 import crypto from 'crypto'
-import ky from 'ky'
+import { podKy as ky } from './podRequest'
 import { readAsAccount } from './podRead'
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'

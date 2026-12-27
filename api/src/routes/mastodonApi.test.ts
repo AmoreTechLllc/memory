@@ -52,9 +52,10 @@ describe('Mastodon API routes', () => {
       let table: unknown
       const chain = {
         from: (from: unknown) => { table = from; return chain },
+        leftJoin: () => chain,
         where: () => chain,
         // No session has been logged out; every other lookup finds alice.
-        limit: () => Promise.resolve(table === revokedSessions ? [] : [{
+        limit: () => Promise.resolve(table === revokedSessions ? [] : [{ session: null, dbUser: {
           id: 1,
           name: 'alice',
           email: 'alice@example.com',
@@ -63,7 +64,7 @@ describe('Mastodon API routes', () => {
           podToken: 'pod-token',
           atprotoDid: null,
           atprotoHandle: null,
-        }]),
+        } }]),
       }
       return chain
     }
