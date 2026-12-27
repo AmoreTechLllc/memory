@@ -215,7 +215,7 @@ async function editNote(user: User, uri: string, { content, formats, ...edit }: 
 /** Pictures or a video, on their own or beside a quote; a link card or a quote alone is no media. */
 function atRecordHasMedia(record: JsonRecord): boolean {
   const embed = record.embed as { $type?: unknown, media?: { $type?: unknown } } | undefined
-  return [embed?.$type, embed?.media?.$type].some(type => type === 'app.bsky.embed.images' || type === 'app.bsky.embed.video')
+  return [embed?.$type, embed?.media?.$type].some(type => ['app.bsky.embed.images', 'app.bsky.embed.gallery', 'app.bsky.embed.video'].includes(type as string))
 }
 
 async function editAtPost(user: User, uri: string, { content, summary, sensitive, alts }: PostEdit): Promise<void> {

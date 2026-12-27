@@ -81,7 +81,7 @@ export function publishedSensitive({ postType = 'note', summary, sensitive }: {
   return sensitive === true || (postType === 'note' && publishedContentWarning(summary) !== null)
 }
 
-const MAX_MEDIA_ATTACHMENTS = 8
+const MAX_MEDIA_ATTACHMENTS = 10
 
 const MEDIA_EXTENSION_MIME_TYPES: Record<string, string> = {
   avif: 'image/avif',
