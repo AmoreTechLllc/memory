@@ -20,8 +20,8 @@ beforeAll(async () => {
   if (!enabled) return
   const [user] = await db.insert(users).values({ name: 'ada', webId, email: `${run}@example.test`, providerEndpoint: `https://${run}.example` }).returning({ id: users.id })
   userId = user!.id
-  const own = (id: string, minute: number, parent: string | null = null) =>
-    ({ content: id, isPublic: true, authorId: userId, objectUri: uri(id), createdAt: at(minute), replyParentUri: parent, replyRootUri: parent })
+  const own = (id: string, minute: number, parent: string | null = null, root = parent) =>
+    ({ content: id, isPublic: true, authorId: userId, objectUri: uri(id), createdAt: at(minute), replyParentUri: parent, replyRootUri: root })
   const came = (objectUri: string, authorWebId: string, minute: number, parent: string | null = null, more = {}) =>
     ({ objectUri, authorWebId, authorName: 'x', content: 'x', createdAt: at(minute), replyParentUri: parent, ...more })
   // The copies go in first, so that a read in table order would find them first.
@@ -33,7 +33,8 @@ beforeAll(async () => {
     // Written in another app: this is all Memory has of it.
     came(uri('otherapp'), webId, 4, uri('root')),
   ])
-  await db.insert(posts).values([own('root', 0), own('reply1', 1, uri('root')), own('reply2', 2, uri('root'))])
+  await db.insert(posts).values([own('root', 0), own('reply1', 1, uri('root')), own('reply2', 2, uri('root')),
+    own('talk', 10), own('answered', 11, uri('talk')), own('answer1', 12, uri('answered'), uri('talk')), own('answer2', 13, uri('answered'), uri('talk'))])
 })
 afterAll(async () => {
   if (!userId) return
@@ -42,14 +43,14 @@ afterAll(async () => {
   await db.delete(users).where(eq(users.id, userId))
 })
 
-const thread = async (query: string) => {
+const thread = async (query: string, root = 'root') => {
   const app = new Elysia({ aot: false }).use(setupPlugin)
     .derive({ as: 'global' }, ({ user }: any) => {
       Object.assign(user, { userId, endpoint: '', token: '', webId, atprotoDid: null })
       return {}
     })
     .use(atBridgePlugin)
-  const response = await app.handle(new Request(`http://localhost/at/thread?rootUri=${encodeURIComponent(uri('root'))}${query}`))
+  const response = await app.handle(new Request(`http://localhost/at/thread?rootUri=${encodeURIComponent(uri(root))}${query}`))
   expect(response.status).toBe(200)
   return await response.json() as any
 }
@@ -64,6 +65,16 @@ integration('an opened thread shows and counts each of a person\'s own posts onc
   ])
   expect(page.replyCount).toBe(4)
   expect(page.root.threadReplyCount ?? page.replyCount).toBe(4)
+})
+
+integration('a reply shows how many answers it has, the same number that opening it lists', async () => {
+  const talk = await thread('', 'talk')
+  expect(talk.replyCount).toBe(3)
+  expect(talk.root.replyCount).toBe(3)
+  expect(talk.items.map((item: any) => [item.objectUri, item.replyCount])).toEqual([[uri('answer2'), 0], [uri('answer1'), 0], [uri('answered'), 2]])
+  const answered = await thread('', 'answered')
+  expect(answered.items).toHaveLength(2)
+  expect([answered.replyCount, answered.root.replyCount]).toEqual([2, 2])
 })
 
 integration('and once across pages', async () => {

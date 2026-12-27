@@ -69,9 +69,9 @@ describe('origin counts in Memory', () => {
     expect(row).toMatchObject({ originLikeCount: 15, originRepostCount: 3, originReplyCount: 4 })
 
     const [shown] = await attachOriginCounts([
-      { source: 'activitypods', authorId: null, objectUri: POST, likeCount: 20, repostCount: 0, threadReplyCount: null },
+      { source: 'activitypods', authorId: null, objectUri: POST, likeCount: 20, repostCount: 0, threadReplyCount: null, replyCount: 1 },
     ])
-    expect(shown).toMatchObject({ likeCount: 20, repostCount: 3, threadReplyCount: 4 })
+    expect(shown).toMatchObject({ likeCount: 20, repostCount: 3, threadReplyCount: 4, replyCount: 4 })
 
     // A first post that passes the thread-summary threshold only by its origin's reply count is classified again.
     await recordOriginCounts(POST, AUTHOR, { replyCount: 9, readAt: new Date('2026-12-21T11:30:00Z') })

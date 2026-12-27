@@ -44,7 +44,7 @@ const sidecar = Bun.serve({
       if (actorUri !== author) return Response.json({ uris: [], through: null, more: false, read: false })
       const older = before && Date.parse(before) <= hoursAgo(2).getTime()
       const ids = older ? ['a3'] : before ? [] : ['a1', 'a2']
-      setTimeout(async () => { if (ids.length) await db.insert(apRemotePosts).values(ids.map(authored)) }, 200)
+      setTimeout(async () => { if (ids.length) await db.insert(apRemotePosts).values(ids.map(authored)).onConflictDoNothing() }, 200)
       return Response.json({ uris: ids.map(apPost), through: hoursAgo(older ? 3 : 2).toISOString(), more: !older, read: true })
     }
     if (path.endsWith('/tag-posts')) {
@@ -220,6 +220,15 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(older.body).toMatchObject({ hasMore: false, nextCursor: null })
   expect(sidecarCalls.at(-1)).toEqual({ path: '/internal/discovery/author-posts', body: { actorUri: author, before: hoursAgo(2).toISOString() } })
   expect((await page('start', 'https://a.example/users/unreadable')).body).toEqual({ items: [], nextCursor: null, hasMore: false, originUnread: true })
+  // Someone who uses Memory is listed like anyone: what they posted with another app is taken in too. When the
+  // listing fails, their page has what Memory has, without a warning.
+  await db.update(users).set({ webId: author }).where(eq(users.id, userId))
+  expect(ids(await page('start'))).toEqual([apPost('a1'), apPost('a2')])
+  await db.update(users).set({ webId: 'https://a.example/users/unreadable' }).where(eq(users.id, userId))
+  const unlisted = await page('start', 'https://a.example/users/unreadable')
+  expect(unlisted.body.originUnread).toBeUndefined()
+  expect(ids(unlisted)).toContain(apPost('own-old'))
+  await db.update(users).set({ webId: `${pod.url.origin}/${name}` }).where(eq(users.id, userId))
 
   // A hashtag feed has the posts with that tag, on both networks, and not those with a longer one.
   const tagged = (await queryFeedCandidates({ fetchLimit: 200, hashtag: 'tides' })).map(row => row.atUri ?? row.objectUri)

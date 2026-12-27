@@ -5,6 +5,7 @@ import {
   buildViewerThreadMetrics,
   filterViewerModeratedRows,
   finalizeVisibleThreadWindow,
+  groupRepliesByPost,
   type ThreadProjectionRow,
   type ViewerModerationState,
 } from './atBridgeViewerProjection'
@@ -72,6 +73,24 @@ describe('atBridge viewer projection helpers', () => {
     expect(projected[0]?.threadReplyCount).toBe(2)
     expect(projected[0]?.threadParticipantCount).toBe(2)
     expect(projected[0]?.threadLastActivityAt?.toISOString()).toBe('2026-04-20T12:00:00.000Z')
+  })
+
+  it('gives a reply its own answers, which is what opening it lists, and the thread its whole count', () => {
+    const at = (name: string) => `at://did:plc:${name}/app.bsky.feed.post/1`
+    const reply = (name: string, parent: string) => buildRow({
+      source: 'atproto', authorWebId: `did:plc:${name}`, atUri: at(name), objectUri: null, candidateUri: at(name),
+      replyParentUri: at(parent), replyRootUri: at('root'),
+    })
+    const answered = reply('a', 'root')
+    const replies = [answered, reply('b', 'a'), reply('c', 'a'), reply('d', 'root')]
+    const metrics = new Map([...groupRepliesByPost(replies, [at('root'), at('a'), at('d')])]
+      .map(([uri, rows]) => [uri, buildViewerThreadMetrics(rows)] as const))
+    const root = buildRow({ source: 'atproto', atUri: at('root'), objectUri: null, candidateUri: at('root') })
+
+    const shown = applyViewerThreadMetrics([root, answered, replies[3]!], metrics)
+    expect(shown.map(row => [row.replyCount, row.threadReplyCount])).toEqual([[4, 4], [2, 4], [0, 4]])
+    // A reply that names only its parent still counts for it.
+    expect(groupRepliesByPost([{ ...replies[1]!, replyRootUri: null }], [at('a')]).get(at('a'))).toHaveLength(1)
   })
 
   it('filters blocked and keyword-matched replies before computing visible thread state', () => {
