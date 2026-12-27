@@ -1,0 +1,1 @@
+ALTER TABLE "ap_remote_posts" ADD COLUMN "attachments" jsonb;
