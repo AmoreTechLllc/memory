@@ -66,6 +66,8 @@ test('trends keep their source and drop what has no name', () => {
   expect(toTrend({ name: 'Meteor shower', tag: null, people: null, posts: -1, networks: ['at'], source: 'bluesky', category: 'astrology' }))
     .toEqual({ name: 'Meteor shower', tag: null, people: null, posts: null, networks: ['at'], source: 'bluesky', category: null })
   expect(toTrend({ name: '  ' })).toBeNull()
+  expect(toTrend({ name: '#dawn', tag: 'dawn', pace: 'new' })?.pace).toBe('new')
+  expect(toTrend({ name: '#dawn', tag: 'dawn', pace: 'fast' })).not.toHaveProperty('pace')
 })
 
 test('trending and popular hashtags are asked for apart, with languages and nothing else about the reader', async () => {

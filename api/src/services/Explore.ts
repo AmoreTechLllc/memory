@@ -44,6 +44,8 @@ export interface ExploreTrend {
   networks: ('ap' | 'at')[]
   source: 'relays' | 'bluesky'
   category: Category | null
+  /** On what rises. new: hardly anyone used it in the week before. hot: many times its usual day. */
+  pace?: 'new' | 'hot'
 }
 
 export interface Viewer {
@@ -86,6 +88,7 @@ export function toTrend(raw: unknown): ExploreTrend | null {
     networks: networksOf(entry.networks),
     source: entry.source === 'bluesky' ? 'bluesky' : 'relays',
     category: categoryOf(entry.category),
+    ...(entry.pace === 'new' || entry.pace === 'hot' ? { pace: entry.pace } : {}),
   }
 }
 
