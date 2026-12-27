@@ -1,9 +1,10 @@
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import User from '../decorater/User'
 import { db } from '../db/client'
-import { users } from '../db/schema'
+import { podSessions, users } from '../db/schema'
 import type { SelectUsers } from '../types'
 import { effectiveRole, type Role } from './roles'
+import { rememberPodSession } from './podSession'
 import {
   decryptToken,
   encryptToken,
@@ -27,7 +28,8 @@ async function opportunisticallyReencryptPodToken(userId: number, storedToken: s
     await db
       .update(users)
       .set({ podToken: encryptToken(plainToken) })
-      .where(eq(users.id, userId))
+      // Only the token as read: a sign-in or a renewal may have put a new one in its place.
+      .where(and(eq(users.id, userId), eq(users.podToken, storedToken)))
   } catch (error) {
     console.warn('[PodTokenService] Unable to re-encrypt legacy Pod token', {
       userId,
@@ -37,10 +39,18 @@ async function opportunisticallyReencryptPodToken(userId: number, storedToken: s
 }
 
 export async function decryptPodTokenForUser(user: SelectUsers): Promise<string | null> {
+  const [row] = user.podToken
+    ? await db.select().from(podSessions).where(eq(podSessions.userId, user.id)).limit(1)
+    : []
+  return readPodToken(user, row)
+}
+
+/** The account's Pod token, noted with what renews it, so requests that carry it can be signed and renewed. */
+async function readPodToken(user: SelectUsers, session: typeof podSessions.$inferSelect | null | undefined): Promise<string | null> {
   const token = decryptToken(user.podToken)
-  if (token && user.podToken) {
-    await opportunisticallyReencryptPodToken(user.id, user.podToken, token)
-  }
+  if (!token || !user.podToken) return token
+  await opportunisticallyReencryptPodToken(user.id, user.podToken, token)
+  rememberPodSession(user, token, session)
   return token
 }
 
@@ -50,21 +60,23 @@ export async function hydrateUserPodToken(user: User): Promise<void> {
     return
   }
 
-  const [dbUser] = await db
-    .select()
+  const [found] = await db
+    .select({ dbUser: users, session: podSessions })
     .from(users)
+    .leftJoin(podSessions, eq(podSessions.userId, users.id))
     .where(eq(users.id, user.userId))
     .limit(1)
 
-  if (!dbUser) {
+  if (!found) {
     user.token = ''
     return
   }
+  const { dbUser, session } = found
 
   user.userName = dbUser.name
   user.endpoint = dbUser.providerEndpoint
   user.webId = dbUser.webId
   user.atprotoDid = dbUser.atprotoDid ?? null
   user.atprotoHandle = dbUser.atprotoHandle ?? null
-  user.token = (await decryptPodTokenForUser(dbUser)) ?? ''
+  user.token = (await readPodToken(dbUser, session)) ?? ''
 }

@@ -62,7 +62,7 @@ const isOwn = (user: User, uri: string): boolean => {
 }
 
 /** The account's own post at this address, or the one it is the other network's version of. */
-async function ownPostUri(user: User, uri: string): Promise<string> {
+export async function ownPostUri(user: User, uri: string): Promise<string> {
   if (!isOwn(user, uri)) throw new PublishError(403, 'posts.editForbidden')
   const [pair] = await db.select({ first: postPairs.firstUri }).from(postPairs).where(eq(postPairs.secondUri, uri)).limit(1)
   return pair && isOwn(user, pair.first) ? pair.first : uri

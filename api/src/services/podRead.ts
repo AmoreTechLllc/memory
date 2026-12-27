@@ -1,3 +1,5 @@
+import { podRequest } from './podRequest'
+
 
 /**
  * Reads a JSON document as the account, without its Pod session ever leaving its own provider.
@@ -42,7 +44,7 @@ export class AccountReadError extends Error {
 const RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504])
 
 async function fetchOnce(url: string, init: RequestInit, timeout: number): Promise<Response> {
-  const response = await fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(timeout) })
+  const response = await podRequest(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(timeout) })
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined)
     throw new AccountReadError(response.status, url)

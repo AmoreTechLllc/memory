@@ -9,6 +9,8 @@ import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { normalizeHashtag } from '../utils/hashtags'
 import { isPublicHttpUrl } from '../utils/urlGuards'
+import { fetchLinkPreview } from './LinkPreviewService'
+import { byStory, type Coverage, coverageOf } from './newsStories'
 import { discoveryRequest, toSuggestion, type FollowSuggestion } from './Discovery'
 import { friendsOfFriends, friendSuggestionsEnabled, rankSuggestions, type SharedFollow } from './FriendSuggestions'
 
@@ -188,31 +190,73 @@ export interface TrendingLink {
   title: string
   description: string | null
   image: string | null
-  /** Different people who shared it in the last day, on the fediverse server that saw most. */
+  /** Different people who shared it in the last day: on the fediverse server that saw most, plus on ATProto. */
   people: number
+  networks: ('ap' | 'at')[]
   category: Category | null
+  /** Pages of other sites about the same event, taken out of the list for it (newsStories). */
+  coverage: Coverage[]
 }
 
-/** One trending page from the sidecar, kept only when it has a public address and a title. Exported for tests. */
-export function toTrendingLink(raw: unknown): TrendingLink | null {
+/** One trending page from the sidecar, kept only when it has a public address; pages counted on ATProto alone come without a title. */
+function toTrendingLink(raw: unknown): TrendingLink | null {
   const entry = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const text = (value: unknown, most: number) => (typeof value === 'string' ? value.trim().slice(0, most) : '')
   const title = text(entry.title, 300)
-  if (!title || !isPublicHttpUrl(entry.url) || entry.url.length > 4096 || typeof entry.people !== 'number' || !(entry.people >= 1)) return null
+  if (!isPublicHttpUrl(entry.url) || entry.url.length > 4096 || typeof entry.people !== 'number' || !(entry.people >= 1)) return null
   return {
     url: entry.url,
     title,
     description: text(entry.description, 1000) || null,
     image: isPublicHttpUrl(entry.image) && entry.image.startsWith('https:') ? entry.image : null,
     people: Math.floor(entry.people),
+    networks: networksOf(entry.networks),
     category: categoryOf(entry.category),
+    coverage: [],
   }
 }
 
-/** Web pages many people share now, best first. Who made one comes with its preview (GET /link-preview). */
-export async function trendingLinks(limit: number, category?: Category, languages: string[] = []): Promise<TrendingLink[]> {
+/** How long the list waits for pages to be read. One that takes longer is there for the next reader. */
+const PAGE_WAIT_MS = 4_000
+
+/** The page's own title, words and picture for a link that came without; null when the page gives no title. */
+async function withPage(link: TrendingLink, read: typeof fetchLinkPreview): Promise<TrendingLink | null> {
+  if (link.title) return link
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), PAGE_WAIT_MS) })
+  const page = await Promise.race([read(link.url).catch(() => null), late])
+  clearTimeout(timer)
+  if (!page || page.title.replace(/^www\./, '') === page.domain.replace(/^www\./, '')) return null
+  return {
+    ...link, title: page.title.slice(0, 300), description: page.description?.slice(0, 1000) || null,
+    image: isPublicHttpUrl(page.image) && page.image.startsWith('https:') ? page.image : null,
+  }
+}
+
+/** Web pages many people share now, best first, those about one event together under the first. Who made one comes with its preview (GET /link-preview). */
+export async function trendingLinks(limit: number, category?: Category, languages: string[] = [], read = fetchLinkPreview): Promise<TrendingLink[]> {
   const body = await discoveryRequest<{ links?: unknown }>('trending-links', { limit: MAX_LINKS, languages, ...(category ? { category } : {}) }, 10_000)
-  return (Array.isArray(body.links) ? body.links : []).map(toTrendingLink).filter((link): link is TrendingLink => link !== null).slice(0, limit)
+  const links = (Array.isArray(body.links) ? body.links : []).slice(0, MAX_LINKS).map(toTrendingLink).filter((link): link is TrendingLink => link !== null)
+  const pages = (await Promise.all(links.map(link => withPage(link, read)))).filter((link): link is TrendingLink => link !== null)
+  return (await byStory(pages)).slice(0, limit)
+}
+
+const KEEP_STORIES_MS = 5 * 60_000
+const STORIES_WAIT_MS = 3_000
+let stories: { at: number, links: Promise<TrendingLink[]> } | null = null
+
+/** What other sites have on the event a page is about, as far as that is trending too. Never throws, and doesn't hold its reader up. */
+export async function otherCoverage(url: string, load = () => trendingLinks(MAX_LINKS)): Promise<Coverage[]> {
+  if (!stories || Date.now() - stories.at >= KEEP_STORIES_MS) {
+    const asked = { at: Date.now(), links: load() }
+    stories = asked
+    asked.links.catch(() => { if (stories === asked) stories = null })
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<TrendingLink[]>((resolve) => { timer = setTimeout(() => resolve([]), STORIES_WAIT_MS) })
+  const links = await Promise.race([stories.links.catch(() => []), late])
+  clearTimeout(timer)
+  return coverageOf(url, links)
 }
 
 /**
@@ -275,3 +319,5 @@ export function perMinute(most: number): (userId: number, now?: number) => boole
 
 /** Whether this account may search again now. Outside indexes limit the whole server, so one account can't use it all. */
 export const maySearch = perMinute(PER_MINUTE)
+/** The same for opening the conversation about a page. */
+export const mayOpenLink = perMinute(PER_MINUTE)

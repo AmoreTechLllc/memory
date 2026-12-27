@@ -21,6 +21,8 @@ import { blueskyPageAccount, originalAccountId } from './bridgedCopies'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { actorImageUrl } from '../utils/actorImages'
+import { plainText } from '../utils/plainText'
+import { actorDetails, blueskyDetails, identityOf, mergeDetails, verifyLinks, type CheckedLink, type ProfileFact, type ProfileIdentity, type ProfileLink } from './profileLinks'
 
 export type AccountProtocol = 'activitypub' | 'atproto' | 'both'
 export type AlertAllow = 'followers' | 'mutuals' | 'none'
@@ -36,6 +38,11 @@ export interface AccountProfile {
   avatarUrl: string | null
   bannerUrl: string | null
   bio: string
+  /** The links on the profile, in the person's order. Whether they are theirs: verifiedLinks. */
+  links: ProfileLink[]
+  /** The profile's other fields, such as pronouns. */
+  facts: ProfileFact[]
+  joinedAt: string | null
   counts: { posts: number | null, followers: number | null, following: number | null }
   /** Follows must be approved (ActivityPub manuallyApprovesFollowers). */
   locked: boolean
@@ -103,28 +110,15 @@ export const SOURCES: ProfileSources = {
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
+/** A date as the account's server gives it; some give none, or the start of 1970 for one they don't know. */
+function isoDate(v: unknown): string | null {
+  const at = Date.parse(str(v) ?? '')
+  return at > 0 && at <= Date.now() ? new Date(at).toISOString() : null
+}
 const count = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : null)
 const list = (v: unknown): string[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]).filter((x): x is string => typeof x === 'string')
 const idOf = (v: unknown): string | null => typeof v === 'string' ? v : v && typeof v === 'object' ? str((v as Json).id) ?? str((v as Json)['@id']) : null
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
-/** A bio as plain text: tags out, paragraphs and line breaks kept, entities decoded. */
-export function plainText(html: string | null, max = 2_000): string {
-  if (!html) return ''
-  const text = html
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p>\s*<p[^>]*>/gi, '\n\n')
-    .replace(/<[^>]*>/g, '')
-    .replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (m, e: string) => {
-      if (e[0] === '#') {
-        const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)
-        return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ''
-      }
-      return ENTITIES[e.toLowerCase()] ?? m
-    })
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
-}
+export { plainText }
 
 export function isDid(value: string): boolean {
   return DID.test(value)
@@ -239,15 +233,21 @@ async function fromActor(uri: string, actor: Json, did: string | null, sources: 
     avatarUrl: actorImageUrl(actor.icon),
     bannerUrl: actorImageUrl(actor.image),
     bio: plainText(str(actor.summary)),
+    ...actorDetails(actor),
+    joinedAt: isoDate(actor.published),
+    identity: identityOf({ uri, actor }, null),
     counts: { posts, followers, following },
     locked: actor.manuallyApprovesFollowers === true,
   }
 }
 
-/** Someone on both networks who set a picture on only one of them is shown with it. */
-function withPicturesOf<T extends { avatarUrl: string | null, bannerUrl: string | null }>(profile: T, view: Json | null): T {
+/** Someone on both networks who set a picture on only one of them is shown with it, and has the links of both. */
+function withBlueskySide<T extends { uri: string, avatarUrl: string | null, bannerUrl: string | null, links: ProfileLink[], facts: ProfileFact[], identity: ProfileIdentity }>(profile: T, view: Json | null): T {
+  const theirs = identityOf(null, view)
   return {
     ...profile,
+    ...mergeDetails(profile, blueskyDetails(view ?? {})),
+    identity: { pages: [...profile.identity.pages, ...theirs.pages], domain: theirs.domain },
     avatarUrl: profile.avatarUrl ?? actorImageUrl(view?.avatar),
     bannerUrl: profile.bannerUrl ?? actorImageUrl(view?.banner),
   }
@@ -259,7 +259,7 @@ function allowOf(view: Json | null): AlertAllow {
   return allow === 'mutuals' || allow === 'none' ? allow : 'followers'
 }
 
-type PublicProfile = Omit<AccountProfile, 'isSelf' | 'following' | 'requested' | 'alerts'>
+type PublicProfile = Omit<AccountProfile, 'isSelf' | 'following' | 'requested' | 'alerts'> & { identity: ProfileIdentity }
 const cache = new Map<string, { at: number, profile: PublicProfile }>()
 
 function remember(key: string, profile: PublicProfile) {
@@ -284,7 +284,7 @@ export async function publicProfile(rawId: string, sources: ProfileSources = SOU
     if (!actor || !uri || uri !== actorUri) throw new AccountNotFound()
     const did = await linkedDid(actor, uri, sources)
     const view = did ? await sources.blueskyProfile(did) : null
-    profile = { ...withPicturesOf(await fromActor(uri, actor, did, sources), view), alertsAllow: allowOf(view) }
+    profile = { ...withBlueskySide(await fromActor(uri, actor, did, sources), view), alertsAllow: allowOf(view) }
   } else if (isDid(id) || HANDLE.test(id.replace(/^@/, ''))) {
     const view = await sources.blueskyProfile(id.replace(/^@/, ''))
     const did = str(view?.did)
@@ -295,7 +295,7 @@ export async function publicProfile(rawId: string, sources: ProfileSources = SOU
     // fediverse account (the copy isn't the person's own Bluesky identity), so following and Chat go to the original.
     const original = linked ? null : await bridgedOriginal(did, str(view.handle) ?? '', sources)
     profile = linked
-      ? { ...withPicturesOf(await fromActor(linked.uri, linked.actor, did, sources), view), alertsAllow: allowOf(view) }
+      ? { ...withBlueskySide(await fromActor(linked.uri, linked.actor, did, sources), view), alertsAllow: allowOf(view) }
       : original
       ? { ...await fromActor(original.uri, original.actor, null, sources), alertsAllow: 'followers' }
       : {
@@ -308,6 +308,9 @@ export async function publicProfile(rawId: string, sources: ProfileSources = SOU
           avatarUrl: isPublicHttpUrl(view.avatar) ? view.avatar : null,
           bannerUrl: isPublicHttpUrl(view.banner) ? view.banner : null,
           bio: (str(view.description) ?? '').slice(0, 2_000),
+          ...blueskyDetails(view),
+          joinedAt: isoDate(view.createdAt),
+          identity: identityOf(null, view),
           counts: { posts: count(view.postsCount), followers: count(view.followersCount), following: count(view.followsCount) },
           locked: false,
           alertsAllow: allowOf(view),
@@ -338,7 +341,7 @@ async function atFollowKeys(user: User, did: string): Promise<string[]> {
   return user.atprotoDid ? (await repoFollows(user.atprotoDid, { fresh: true })).get(did) ?? [] : []
 }
 
-function isSelf(user: User, profile: PublicProfile): boolean {
+export function isSelf(user: User, profile: Pick<PublicProfile, 'uri' | 'did'>): boolean {
   const webId = typeof user.getWebId === 'function' ? user.getWebId() : null
   return (!!profile.uri && !!webId && profile.uri.replace(/\/$/, '') === webId.replace(/\/$/, ''))
     || (!!profile.did && profile.did === user.atprotoDid)
@@ -350,7 +353,7 @@ export async function accountProfile(
   relationships: Relationships,
   sources: ProfileSources = SOURCES,
 ): Promise<AccountProfile> {
-  const profile = await publicProfile(id, sources)
+  const { identity: _identity, ...profile } = await publicProfile(id, sources)
   const self = isSelf(user, profile)
   const [followed, alerts] = await Promise.all([
     self ? Promise.resolve(new Set<string>()) : relationships.followed(user),
@@ -362,6 +365,12 @@ export async function accountProfile(
     ? await (relationships.requested ?? sentFollowRequest)(user, profile.uri)
     : false
   return { ...profile, isSelf: self, following, requested, alerts }
+}
+
+/** Which of the profile's links are the person's own, checked on the pages themselves. */
+export async function verifiedLinks(id: string, sources: ProfileSources = SOURCES, verify = verifyLinks): Promise<CheckedLink[]> {
+  const { links, identity } = await publicProfile(id, sources)
+  return verify(links, identity)
 }
 
 export interface AccountRelationship { id: string, following: boolean, requested: boolean, isSelf: boolean }
@@ -468,6 +477,11 @@ export async function unfollow(
   }
   if (failure && atFollows === 0) throw failure
   return { following: false }
+}
+
+/** After the account changed its own profile, so its next read has the change. */
+export function forgetProfile(uri: string) {
+  for (const [key, { profile }] of cache) if (profile.uri === uri) cache.delete(key)
 }
 
 export function forgetProfiles() {

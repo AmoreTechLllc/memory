@@ -1,5 +1,6 @@
 import { blockedAmong } from './blockMarks'
-import ky, { HTTPError } from 'ky'
+import { HTTPError } from 'ky'
+import { podKy as ky } from './podRequest'
 import type User from '../decorater/User'
 import { newKeywordFilters, PROVIDER_SENSITIVE_MEDIA, providerFilterFor, type SafetyChoices } from '../onboarding'
 import { LABELS_PATH, labelSettingsCache, parseLabelSettings, sessionKey } from './labelPreferences'
@@ -252,6 +253,25 @@ export async function changeFollowedHashtag(user: User, tag: string, follow: boo
  */
 export async function importFollowedHashtags(user: User, tags: string[]): Promise<void> {
   requireOwnHashtags(user, await call(user, 'post', `${FOLLOWED_HASHTAGS}/import`, { data: { tags, options: { notify: false } } }))
+}
+
+const FEATURED_HASHTAGS = '/api/dashboard/hashtags/featured'
+
+function featuredHashtagsOf(user: User, result: FollowedHashtagsAnswer): string[] {
+  requireOwnHashtags(user, result)
+  const items = result?.data?.hashtags
+  if (!Array.isArray(items)) throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
+  return items.map(item => (item as { name?: unknown } | null)?.name).filter((name): name is string => typeof name === 'string' && name.length > 0)
+}
+
+/** The hashtags the account shows on its profile, in its order and spelling, without the #. */
+export async function getFeaturedHashtags(user: User): Promise<string[]> {
+  return featuredHashtagsOf(user, await call(user, 'get', FEATURED_HASHTAGS))
+}
+
+/** Replaces them (at most 10); the list as the Pod keeps it. */
+export async function putFeaturedHashtags(user: User, hashtags: string[]): Promise<string[]> {
+  return featuredHashtagsOf(user, await call(user, 'put', FEATURED_HASHTAGS, { data: { hashtags } }))
 }
 
 /** One saved feed, as Bluesky keeps it (savedFeedsPrefV2): a feed generator, a list, or the Following timeline. */

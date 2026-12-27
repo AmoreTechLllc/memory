@@ -688,3 +688,32 @@ export const postPairs = table('post_pairs', {
 }, row => [
   index('post_pairs_first_uri_idx').using('hash', row.firstUri),
 ])
+
+/** Publicly shared pages and the accounts confirmed to have made them (services/authorArticles.ts), a row per account id. */
+export const creditedPages = table('credited_pages', {
+  /** SHA-256 of the two addresses, which together are too long for an index. */
+  key: varchar('key', { length: 64 }).primaryKey(),
+  authorId: varchar('author_id', { length: 2048 }).notNull(),
+  url: varchar('url', { length: 2048 }).notNull(),
+  title: text('title').notNull(),
+  description: text('description'),
+  seenAt: timestamp('seen_at', { withTimezone: true }).notNull().defaultNow(),
+}, row => [
+  index('credited_pages_author_id_idx').using('hash', row.authorId),
+])
+
+/** Websites and the accounts Wikidata gives for them (services/siteAccounts.ts), replaced as a whole about once a week. */
+export const siteAccounts = table('site_accounts', {
+  /** The Wikidata item, such as Q9684. */
+  item: varchar('item', { length: 16 }).notNull(),
+  host: varchar('host', { length: 253 }).notNull(),
+  /** What the item is (P31), as Wikidata items. */
+  kinds: text('kinds').array().notNull(),
+  /** Bluesky handles or DIDs. */
+  bluesky: text('bluesky').array().notNull(),
+  /** Fediverse handles, as user@host. */
+  mastodon: text('mastodon').array().notNull(),
+  readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
+}, row => [
+  primaryKey({ columns: [row.host, row.item] }),
+])

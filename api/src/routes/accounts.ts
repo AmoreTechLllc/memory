@@ -2,9 +2,11 @@ import Elysia, { t } from 'elysia'
 import { HTTPError } from 'ky'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
-import { AccountNotFound, accountProfile, accountRelationships, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, sentFollowRequest, unfollow } from '../services/AccountProfiles'
+import { AccountNotFound, accountProfile, accountRelationships, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, sentFollowRequest, unfollow, verifiedLinks } from '../services/AccountProfiles'
 import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
-import { resolveFollowedAuthorIds } from './atBridge'
+import { feedPostsByUri, resolveFollowedAuthorIds } from './atBridge'
+import { authorArticles } from '../services/authorArticles'
+import { accountFeatured, FeaturedUnavailable, pinnedPosts } from '../services/profileFeatured'
 import { COLLECTION_KINDS, CollectionsUnavailable, profileCollections } from '../services/ProfileCollections'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -22,6 +24,10 @@ function failWith(set: any, headers: any, error: unknown, label: string) {
   if (error instanceof CollectionsUnavailable) {
     set.status = 503
     return apiError('TRY_AGAIN', translate(locale, 'accounts.collectionsUnavailable'))
+  }
+  if (error instanceof FeaturedUnavailable) {
+    set.status = 503
+    return apiError('TRY_AGAIN', translate(locale, 'accounts.featuredUnavailable'))
   }
   if (error instanceof FollowSelf) {
     set.status = 400
@@ -54,8 +60,42 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
     query: t.Object({ id: ACCOUNT_ID }),
     detail: {
       description: 'Another account\'s profile by actor URI, @user@host, DID or Bluesky handle: name, handle, pictures, bio, '
+        + 'links and facts (the profile\'s fields; /accounts/verified-links says which links are the person\'s), joinedAt, '
         + 'counts, protocol (activitypub, atproto or both, both sides of the link checked), locked, following, requested, the bell '
         + '(alerts) and who may turn it on (alertsAllow). 404 ACCOUNT_NOT_FOUND.',
+    },
+  })
+  .get('/accounts/verified-links', async ({ set, headers, query }: any) => {
+    try {
+      return { data: await verifiedLinks(query.id) }
+    } catch (error) {
+      return failWith(set, headers, error, 'verified links')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ id: ACCOUNT_ID }),
+    detail: {
+      description: 'Which links on this account\'s profile are its own: [{ url, verified, by, checkedAt }]. Checked by reading each page: '
+        + 'by "back-link" when it links to the profile with rel="me", "handle" when it is the site of the account\'s Bluesky handle. '
+        + 'Reading the pages can take some seconds, so ask after the profile is on screen. 404 ACCOUNT_NOT_FOUND.',
+    },
+  })
+  .get('/accounts/featured', async ({ user, set, headers, query }: any) => {
+    try {
+      const featured = await accountFeatured(user, query.id)
+      const items = await pinnedPosts(featured, uris => feedPostsByUri(uris, user, { context: 'account' }))
+      return { data: { items, tags: featured.tags } }
+    } catch (error) {
+      return failWith(set, headers, error, 'featured')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ id: ACCOUNT_ID }),
+    detail: {
+      description: 'What an account shows on top of its profile: `items`, its pinned posts as in GET /at/feed (your blocks, mutes, '
+        + 'filters and labels applied, so some may be missing), and `tags`, its featured hashtags in its order '
+        + '[{ name, posts }] (posts is null when its server does not say). Bluesky accounts have one pinned post and no hashtags. '
+        + '404 ACCOUNT_NOT_FOUND, 503 TRY_AGAIN when it could not be read.',
     },
   })
   .post('/accounts/relationships', async ({ user, set, headers, body }: any) => {
@@ -87,6 +127,20 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
         + 'starter packs and curation and moderation lists from the AppView, and ActivityPub starter packs (FEP-7aa9 '
         + 'featuredCollections). An account on both networks is listed once. { items, cursor }. 404 ACCOUNT_NOT_FOUND, '
         + '503 TRY_AGAIN when nothing could be read.',
+    },
+  })
+  .get('/accounts/articles', async ({ set, headers, query }: any) => {
+    try {
+      return { data: await authorArticles(query.id) }
+    } catch (error) {
+      return failWith(set, headers, error, 'articles')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ id: ACCOUNT_ID }),
+    detail: {
+      description: 'Articles by an account, newest first, at most 20: [{ url, title, description, publishedAt }]. Its Standard.site documents, '
+        + 'articles it published on either network that Memory has, and publicly shared pages confirmed to be by it. 404 ACCOUNT_NOT_FOUND.',
     },
   })
   .post('/accounts/follow', async ({ user, set, headers, body }: any) => {
