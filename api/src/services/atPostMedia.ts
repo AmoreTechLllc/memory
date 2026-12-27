@@ -8,6 +8,7 @@
 import { HTTPError } from 'ky'
 import type User from '../decorater/User'
 import { namingMissingRight } from './appRights'
+import { gifWords } from './AtprotoMedia'
 import { isKlipyGif } from './klipy'
 import { podKy } from './podRequest'
 
@@ -60,7 +61,7 @@ function linkedGif({ url, alt, width, height }: AtPostFile): Embed {
   }
   return {
     $type: 'app.bsky.embed.external',
-    external: { uri: uri.href, title: alt?.slice(0, 300) || 'GIF', description: alt ? `Alt: ${alt.slice(0, 1000)}` : '' },
+    external: { uri: uri.href, ...gifWords(alt) },
   }
 }
 
