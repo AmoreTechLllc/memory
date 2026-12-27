@@ -75,6 +75,7 @@ interface CountedItem {
   likeCount?: number | null
   repostCount?: number | null
   threadReplyCount?: number | null
+  replyCount?: number | null
   repostGroup?: { count: number } | null
 }
 
@@ -119,6 +120,7 @@ export async function attachOriginCounts<T extends CountedItem>(items: T[]): Pro
         ? { repostGroup: { ...item.repostGroup, count: repostCount } }
         : {}),
       threadReplyCount: larger(item.threadReplyCount, reading.reply) ?? item.threadReplyCount,
+      replyCount: larger(item.replyCount, reading.reply) ?? item.replyCount,
     }
   })
 }
