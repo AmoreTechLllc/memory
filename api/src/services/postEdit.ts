@@ -21,6 +21,8 @@ export interface PostEditInput {
   name?: string | null
   summary?: string | null
   sensitive?: boolean | null
+  /** The language of the new text. */
+  language?: string | null
   /** The accounts the new text mentions: each is linked, told, and added to who the post reaches. */
   mentions?: readonly PostMention[]
   formats?: readonly TextFormat[]
@@ -35,7 +37,7 @@ export class PostEditError extends Error {
 }
 
 /** Fields Memory rewrites on an edit. Any of them missing from the new text is removed. */
-const REWRITTEN_FIELDS = ['content', 'source', 'htmlMfm', 'name', 'summary', 'sensitive'] as const
+const REWRITTEN_FIELDS = ['content', 'contentMap', 'source', 'htmlMfm', 'name', 'summary', 'sensitive'] as const
 /** Other spellings of rewritten fields a stored object may carry (compacted with another context). */
 const REWRITTEN_ALIASES = ['as:sensitive', `https://www.w3.org/ns/activitystreams#sensitive`]
 
@@ -129,6 +131,7 @@ export function buildPostEditUpdate(user: User, stored: JsonRecord, edit: PostEd
     name: edit.name,
     summary: edit.summary,
     sensitive: edit.sensitive,
+    language: edit.language,
     mentions: edit.mentions,
     formats: edit.formats,
     links: edit.links,

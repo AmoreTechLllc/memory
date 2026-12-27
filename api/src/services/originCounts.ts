@@ -19,6 +19,7 @@ import { db } from '../db/client'
 import { apRemotePosts } from '../db/atBridgeSchema'
 import { posts, users } from '../db/schema'
 import { combinedCounts, readPostReadings, type Reading, type StatedCounts } from './bothNetworks'
+import type { withBridgedAccount } from './bridgedPeople'
 import { refreshCounts } from './countsRefresh'
 
 export type { StatedCounts }
@@ -27,7 +28,7 @@ export interface OriginCounts {
   likeCount?: number
   repostCount?: number
   replyCount?: number
-  /** For a post on a Pod here: how many of those are by accounts of other servers. */
+  /** How many of those Bluesky's count can't hold: for a post on a Pod here, those by accounts of other servers; for one that Bridgy Fed copied, those it did not carry over. */
   outsideLikeCount?: number
   outsideRepostCount?: number
   outsideReplyCount?: number
@@ -141,6 +142,8 @@ export function raiseCounts<T extends Omit<CountedItem, 'source' | 'authorId' | 
 
 export interface CountsOptions {
   refresh?: typeof refreshCounts
+  /** Who has an account of the bridge on Bluesky. */
+  bridgedAmong?: typeof withBridgedAccount
   /** What the AppView has just said of Bluesky posts, by at:// address: used in place of what is stored, and not read again. */
   bluesky?: ReadonlyMap<string, StatedCounts>
 }
@@ -156,13 +159,13 @@ const newer = (reading: Reading, counts: StatedCounts | undefined): Reading => (
  * for Bluesky ones. Memory's count holds people that those count too, so it is never added. Readings that are old are read
  * again meanwhile (countsRefresh). Never throws: without the readings, items stay as they are.
  */
-export async function attachOriginCounts<T extends CountedItem>(items: T[], { refresh = refreshCounts, bluesky: given }: CountsOptions = {}): Promise<T[]> {
+export async function attachOriginCounts<T extends CountedItem>(items: T[], { refresh = refreshCounts, bridgedAmong, bluesky: given }: CountsOptions = {}): Promise<T[]> {
   const kindOf = (item: T) => (item.source === 'atproto' ? 'bluesky' : item.source !== 'activitypods' ? null : item.authorId != null ? 'own' : 'remote')
   const uriOf = (item: T) => (item.source === 'atproto' ? item.atUri : item.objectUri) || null
   const addresses = (kind: ReturnType<typeof kindOf>) => [...new Set(items.filter(item => kindOf(item) === kind).flatMap(item => uriOf(item) ?? []))]
   const stated = new Map<string, StatedCounts>()
   try {
-    const readings = await readPostReadings({ own: addresses('own'), remote: addresses('remote'), bluesky: addresses('bluesky') })
+    const readings = await readPostReadings({ own: addresses('own'), remote: addresses('remote'), bluesky: addresses('bluesky') }, bridgedAmong)
     // Only public posts: another server is never told of one that isn't.
     const shown = items.filter(item => item.isPublic).flatMap((item) => {
       const known = readings.get(uriOf(item) ?? '')

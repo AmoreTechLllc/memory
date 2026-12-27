@@ -1,6 +1,7 @@
 import Elysia, { t } from 'elysia'
 import { signedInGuard } from './elysiaCompat'
 import ActivityPod from '../services/ActivityPod'
+import { MAX_LANGUAGE_TAG } from '../utils/postLanguage'
 import { publishPost } from '../services/publishPost'
 import setupPlugin from './setup'
 import { publishRefusal } from './posts'
@@ -66,6 +67,7 @@ const replyPlugin = new Elysia({ name: 'reply' })
           content: body.content,
           audience: body.isPublic === false ? 'followers' : 'public',
           replyTo: body.atUri ?? body.objectUri,
+          language: body.language,
         })
         if (published.network === 'atproto') {
           const { atUri, cid, replyParentUri, replyRootUri } = published
@@ -82,7 +84,8 @@ const replyPlugin = new Elysia({ name: 'reply' })
         objectUri: t.Optional(t.String({ minLength: 9, maxLength: 2048 })),
         atUri: t.Optional(t.String({ minLength: 6, maxLength: 3072, pattern: '^at://' })),
         content: t.String({ minLength: 1, maxLength: 5000 }),
-        isPublic: t.Optional(t.Boolean())
+        isPublic: t.Optional(t.Boolean()),
+        language: t.Optional(t.String({ minLength: 2, maxLength: MAX_LANGUAGE_TAG }))
       }),
       response: {
         200: t.Any(),

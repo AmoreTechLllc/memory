@@ -83,6 +83,8 @@ export type ThreadProjectionRow = {
   hasMedia?: boolean | null
   /** The record's CID (ATProto), for label lookups. */
   cid?: string | null
+  /** The language its author declared. */
+  language?: string | null
   /** What the author said: sensitive, content warning, self-labels. */
   contentSafety?: ContentSafety | null
   moderationWarning?: ModerationWarning | null

@@ -88,13 +88,13 @@ async function asProviderError(error: unknown): Promise<never> {
   throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
 }
 
-async function call<T>(user: User, method: 'get' | 'post' | 'put' | 'patch' | 'delete', path: string, json?: unknown): Promise<T> {
+async function call<T>(user: User, method: 'get' | 'post' | 'put' | 'patch' | 'delete', path: string, json?: unknown, timeout = TIMEOUT_MS): Promise<T> {
   try {
     return await ky(`${providerOrigin(user.endpoint)}${path}`, {
       method,
       headers: headers(user),
       json,
-      timeout: TIMEOUT_MS,
+      timeout,
       // Only reads are retried: a repeated send mails a second code.
       retry: method === 'get' ? 1 : 0,
       redirect: 'error',
@@ -307,6 +307,56 @@ export async function getSavedFeeds(user: User): Promise<SavedFeed[]> {
 export async function changeSavedFeed(user: User, change: SavedFeedChange): Promise<SavedFeed[]> {
   return savedFeedsOf(await call<{ data?: { items?: unknown } }>(user, 'post', SAVED_FEEDS, { data: change }))
 }
+
+const TRANSLATION = '/api/translation'
+/** The Pod gives its translation service 30 seconds. */
+const TRANSLATION_TIMEOUT_MS = 35_000
+
+export interface TranslationService { id: string, name: string, url: string }
+
+/** The service that translates for this account, and its own one when it set one. The Pod never answers the key. */
+export interface TranslationStatus {
+  available: boolean
+  service: TranslationService | null
+  /** The Pod provider's service, used when the account has none of its own. */
+  providerService: TranslationService | null
+  own: { service: TranslationService, url: string | null, free: boolean, readable: boolean } | null
+  /** The services the account can set itself; empty when the Pod takes no personal keys. */
+  ownServices: TranslationService[]
+}
+
+export interface OwnTranslationService { service: string, key?: string, url?: string }
+
+/** A Pod provider without translation, or one from before personal keys, answers less: the rest is filled in. */
+const translationStatusOf = (answer: Partial<TranslationStatus> | null): TranslationStatus => ({
+  available: answer?.available === true,
+  service: answer?.service ?? null,
+  providerService: (answer && 'providerService' in answer ? answer.providerService : answer?.service) ?? null,
+  own: answer?.own ?? null,
+  ownServices: answer?.ownServices ?? [],
+})
+
+export async function translationStatus(user: User): Promise<TranslationStatus> {
+  try {
+    return translationStatusOf(await call(user, 'get', TRANSLATION))
+  } catch (error) {
+    if (error instanceof ProviderAccountError && error.status === 404) return translationStatusOf(null)
+    throw error
+  }
+}
+
+export const translationLanguages = (user: User) =>
+  call<{ languages: { tag: string, name: string, source: boolean, target: boolean }[] }>(user, 'get', `${TRANSLATION}/languages`, undefined, TRANSLATION_TIMEOUT_MS)
+
+export const translateTexts = (user: User, request: { texts: string[], target: string, source?: string, format?: 'text' | 'html' }) =>
+  call<{ service: TranslationService, target: string, translations: { text: string, source: string | null }[] }>(user, 'post', TRANSLATION, request, TRANSLATION_TIMEOUT_MS)
+
+/** The Pod tries the key with its service before it keeps it. */
+export const setOwnTranslation = async (user: User, own: OwnTranslationService) =>
+  translationStatusOf(await call(user, 'put', `${TRANSLATION}/own`, own, 2 * TRANSLATION_TIMEOUT_MS))
+
+export const removeOwnTranslation = async (user: User) =>
+  translationStatusOf(await call(user, 'delete', `${TRANSLATION}/own`))
 
 // The account's notifications, kept by the Pod for both protocols, its mutes and blocks already applied.
 const NOTIFICATIONS = '/api/notifications'
