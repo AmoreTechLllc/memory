@@ -11,7 +11,7 @@
 import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { isPublicHttpUrl } from '../utils/urlGuards'
-import { atprotoFeedMedia, atprotoLinkCard } from './AtprotoMedia'
+import { atprotoFeedMedia, atprotoLinkCard, fullSize } from './AtprotoMedia'
 import { popularPosts } from './Explore'
 import { fetchLinkPreview, type LinkPreviewResult } from './LinkPreviewService'
 import { platformEpisodes, type PlatformEpisode } from './Podcasts'
@@ -195,7 +195,7 @@ export async function sharedPosts(): Promise<SharedPost[]> {
       return {
         uri: text(row.at_uri), author: did, at: time(row.created_at), reactions: Number(row.reactions) || 0,
         ...(video?.poster ? { video: { poster: video.poster } } : {}),
-        link: card && url ? { ...card, url } : article(row),
+        link: card && url ? { ...card, url, ...(card.image ? { image: fullSize(card.image) } : {}) } : article(row),
       }
     }),
     ...fediverse!.rows.map((row): SharedPost => {

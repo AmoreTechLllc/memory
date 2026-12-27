@@ -208,6 +208,8 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(highlights.status).toBe(200)
   const ours = highlights.body.data.filter((entry: any) => `${entry.url} ${entry.item.atUri}`.includes(name))
   expect(ours.map((entry: any) => [entry.kind, entry.url, entry.title, entry.people]).sort()).toEqual([['link', shared, 'The page', 2], ['video', null, null, 1]])
+  // A card's picture fills a slide, so it comes in full size.
+  expect(ours.find((entry: any) => entry.kind === 'link').image).toContain('/img/feed_fullsize/')
   expect(ours.find((entry: any) => entry.kind === 'video')).toMatchObject({ image: expect.stringContaining('/thumbnail.jpg'), item: { source: 'atproto', media: [{ type: 'video' }] } })
   expect((await get('/explore/highlights', false)).status).toBe(401)
 

@@ -103,6 +103,9 @@ function webAddress(value: unknown): string | null {
   }
 }
 
+/** The same Bluesky picture as large as it is kept: a card in the feed needs less than a picture that fills the screen. */
+export const fullSize = (image: string) => image.startsWith(`${THUMBNAIL_CDN}/`) ? `${IMAGE_CDN}${image.slice(THUMBNAIL_CDN.length)}` : image
+
 /** The link preview a Bluesky post carries (app.bsky.embed.external), alone or beside a quoted post. */
 export function atprotoLinkCard(authorDid: string, embeds: unknown): FeedLinkCard | null {
   const embed = object(embeds)
