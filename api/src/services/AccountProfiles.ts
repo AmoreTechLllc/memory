@@ -430,7 +430,8 @@ export async function follow(
   if ((await blockedAmongIds([profile.uri, profile.did].filter((id): id is string => !!id))).size) throw new FollowBlocked()
   if (profile.uri) {
     await ActivityPod.followObject(user, profile.uri)
-    forgetPodFollowing(user.getWebId())
+    // Someone who approves followers by hand is followed only once they accept.
+    forgetPodFollowing(user.getWebId(), profile.locked ? undefined : { uri: profile.uri, following: true })
     return { following: !profile.locked, requested: profile.locked }
   }
   if (!user.atprotoDid) throw new NoAtprotoIdentity()
@@ -464,7 +465,7 @@ export async function unfollow(
     } catch (error) {
       failure = error
     }
-    forgetPodFollowing(user.getWebId())
+    forgetPodFollowing(user.getWebId(), failure ? undefined : { uri: profile.uri, following: false })
   }
   let atFollows = 0
   if (profile.did && user.atprotoDid) {
