@@ -8,6 +8,7 @@ import { apRemotePosts } from '../db/atBridgeSchema'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { readPublicPost } from './apObjectResolution'
+import { apObjectHasMedia, contentSafetyFromApObject, normalizeContentWarning, type ContentSafety } from './contentSafety'
 import type { FeedMediaItem } from './MediaReadback'
 import { signedFetch } from './signedFetch'
 
@@ -184,15 +185,26 @@ function shown(attachment: RemoteAttachment, account: string, known: Map<string,
 // Showing them
 // ---------------------------------------------------------------------------
 
-type Stored = { objectUri: string, author: string, attachments: RemoteAttachment[] | null }
+type Stored = {
+  objectUri: string, author: string, attachments: RemoteAttachment[] | null, postType: string, sensitive: boolean, summary: string | null
+}
 type Shows = {
   source: 'activitypods' | 'atproto', authorId: number | null, objectUri: string | null, hasMedia?: boolean, media?: FeedMediaItem[]
+  contentSafety?: ContentSafety | null
 }
 
 const storedAttachments = (uris: string[]): Promise<Stored[]> => db
-  .select({ objectUri: apRemotePosts.objectUri, author: apRemotePosts.authorWebId, attachments: apRemotePosts.attachments })
+  .select({
+    objectUri: apRemotePosts.objectUri, author: apRemotePosts.authorWebId, attachments: apRemotePosts.attachments,
+    postType: apRemotePosts.postType, sensitive: apRemotePosts.sensitive, summary: apRemotePosts.summary,
+  })
   .from(apRemotePosts)
   .where(inArray(apRemotePosts.objectUri, uris))
+
+/** Whether the page read these warnings: an edit may have added them, with other media, just after it did. */
+const warned = (item: Shows, { postType, sensitive, summary }: Stored) =>
+  (!sensitive || item.contentSafety?.sensitive === true)
+  && (!(postType === 'note' || sensitive) || !normalizeContentWarning(summary) || Boolean(item.contentSafety?.contentWarning))
 
 /**
  * Adds the media of the fediverse posts among these. A post taken in before attachments were kept is read again from
@@ -214,10 +226,12 @@ export async function attachRemotePostMedia<T extends Shows>(
     if (missing.length > 0) void readAgain(missing)
     const known = await linksFor(stored.flatMap(({ author: account, attachments }) =>
       (attachments ?? []).flatMap(({ url, poster }) => [{ url, account }, ...(poster ? [{ url: poster, account }] : [])])), fetchImpl)
-    const byUri = new Map(stored.map(post => [post.objectUri, (post.attachments ?? []).flatMap(attachment => shown(attachment, post.author, known) ?? [])]))
+    const byUri = new Map(stored.map(post => [post.objectUri, post]))
     return items.map(item => {
-      const media = byUri.get(uriOf(item) ?? '')
-      return media?.length ? { ...item, media } : item
+      const post = byUri.get(uriOf(item) ?? '')
+      if (!post || !warned(item, post)) return item
+      const media = (post.attachments ?? []).flatMap(attachment => shown(attachment, post.author, known) ?? [])
+      return media.length ? { ...item, media } : item
     })
   } catch (error) {
     console.warn('[remote media] media of fediverse posts unavailable:', error instanceof Error ? error.message : error)
@@ -237,7 +251,7 @@ const MAX_TRIED = 5_000
 const triedAt = new Map<string, number>()
 
 /** Reads what these posts attach from their own servers, and keeps it. Never throws. */
-export async function readMissingAttachments(posts: Stored[], fetcher: typeof signedFetch = signedFetch): Promise<void> {
+export async function readMissingAttachments(posts: Array<Pick<Stored, 'objectUri' | 'author'>>, fetcher: typeof signedFetch = signedFetch): Promise<void> {
   const now = Date.now()
   const due = posts.filter(post => now - (triedAt.get(post.objectUri) ?? -Infinity) >= READ_AGAIN_MS).slice(0, READS_PER_PAGE)
   for (const { objectUri } of due) {
@@ -247,8 +261,14 @@ export async function readMissingAttachments(posts: Stored[], fetcher: typeof si
   await Promise.allSettled(due.map(async ({ objectUri, author }) => {
     const post = await readPublicPost(objectUri, author, fetcher)
     // Not public any more, or refused: nothing to show, and nothing to ask again.
-    const attachments = post ? attachmentsOf(post) : []
-    await db.update(apRemotePosts).set({ attachments }).where(and(
+    // Its warnings are kept with them: an edit that added both may never have reached Memory.
+    const kept = post
+      ? {
+          attachments: attachmentsOf(post), hasMedia: apObjectHasMedia(post), summary: text(post.summary) || null,
+          sensitive: contentSafetyFromApObject(post, post.type === 'Note' ? 'note' : 'article').sensitive,
+        }
+      : { attachments: [] }
+    await db.update(apRemotePosts).set(kept).where(and(
       eq(apRemotePosts.objectUri, objectUri), eq(apRemotePosts.authorWebId, author),
       isNull(apRemotePosts.attachments), eq(apRemotePosts.isPublic, true),
     ))

@@ -5,7 +5,8 @@ const AUTHOR = 'https://social.example/users/ana'
 const POST = 'https://social.example/users/ana/statuses/1'
 const kept = { ...process.env }
 const post = (extra = {}) => ({ source: 'activitypods' as const, authorId: null, objectUri: POST, hasMedia: true, ...extra })
-const stored = (attachments: RemoteAttachment[] | null) => async (uris: string[]) => uris.map(objectUri => ({ objectUri, author: AUTHOR, attachments }))
+const stored = (attachments: RemoteAttachment[] | null, warning: { sensitive?: boolean, summary?: string } = {}) => async (uris: string[]) =>
+  uris.map(objectUri => ({ objectUri, author: AUTHOR, attachments, postType: 'note', sensitive: false, summary: null, ...warning }))
 
 function sidecar(answer?: (url: string) => string | null) {
   const calls: Array<{ url: string, items: Array<{ url: string, account: string }>, token: string | null }> = []
@@ -111,4 +112,17 @@ test('a post from before attachments were kept is read again, without the page w
   const readAgain = (posts: Array<{ objectUri: string }>) => { again.push(...posts.map(entry => entry.objectUri)); return new Promise(() => {}) }
   expect(await attachRemotePostMedia([post()], { read: stored(null), readAgain })).toEqual([post()])
   expect(again).toEqual([POST])
+})
+
+test('media whose warning came after the page read them waits for the next load', async () => {
+  const { fetchImpl } = sidecar()
+  const picture: RemoteAttachment[] = [{ type: 'image', url: 'https://files.example/a.jpg' }]
+  const safety = { sensitive: false, contentWarning: null, selfLabels: [] }
+  const mediaOf = async (warning: object, contentSafety: object | null) =>
+    ((await attachRemotePostMedia([post({ contentSafety })], { read: stored(picture, warning), fetchImpl }))[0] as { media?: unknown[] }).media?.length ?? 0
+  expect(await mediaOf({ sensitive: true }, safety)).toBe(0)
+  expect(await mediaOf({ summary: 'Spiders' }, null)).toBe(0)
+  expect(await mediaOf({ sensitive: true }, { ...safety, sensitive: true })).toBe(1)
+  expect(await mediaOf({ summary: 'Spiders' }, { ...safety, contentWarning: 'Spiders' })).toBe(1)
+  expect(await mediaOf({}, safety)).toBe(1)
 })

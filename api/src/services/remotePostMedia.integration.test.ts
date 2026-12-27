@@ -66,16 +66,19 @@ integration('posts from before are read again from their server, and only what i
   await db.insert(apRemotePosts).values(all.map(objectUri => ({
     objectUri, authorWebId: actor, authorName: 'ana', content: 'older', hasMedia: true, createdAt: new Date(),
   })))
-  const posts = all.map(objectUri => ({ objectUri, author: actor, attachments: null }))
+  const posts = all.map(objectUri => ({ objectUri, author: actor }))
   let asked = 0
   const fetcher = async (uri: string) => {
     asked++
     if (uri === busy) return { finalUrl: uri, response: new Response(null, { status: 503 }) }
-    const note = { id: uri, type: 'Note', attributedTo: actor, to, content: 'older', attachment: [picture('a')] }
+    const note = { id: uri, type: 'Note', attributedTo: actor, to, content: 'older', sensitive: true, summary: 'Spiders', attachment: [picture('a')] }
     return { finalUrl: uri, response: Response.json(uri === closed ? { ...note, to: [actor] } : uri === foreign ? { ...note, attributedTo: `${actor}-other` } : note) }
   }
   await readMissingAttachments(posts, fetcher)
-  expect((await rowOf(open)).attachments).toHaveLength(1)
+  const read = await rowOf(open)
+  expect(read.attachments).toHaveLength(1)
+  // The warning the author added since comes with the picture it is about.
+  expect([read.sensitive, read.summary]).toEqual([true, 'Spiders'])
   expect((await rowOf(closed)).attachments).toEqual([])
   expect((await rowOf(foreign)).attachments).toEqual([])
   expect((await rowOf(busy)).attachments).toBeNull()
