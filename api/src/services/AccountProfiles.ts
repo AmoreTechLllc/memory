@@ -11,6 +11,7 @@ import type User from '../decorater/User'
 import ActivityPod from './ActivityPod'
 import { BlueskyAppViewClient } from './BlueskyAppViewClient'
 import { createAtRecord, deleteAtRecord, newTid } from './atprotoRecords'
+import { AppRightMissingError } from './appRights'
 import { forgetPodFollowing } from './podFollowing'
 import { noteFollow, noteUnfollow, repoFollows } from './repoFollowing'
 import { alertFor } from './PodAlerts'
@@ -463,6 +464,8 @@ export async function unfollow(
     try {
       await ActivityPod.undoFollow(user, profile.uri)
     } catch (error) {
+      // The follow is still there, and only the person can let Memory end it.
+      if (error instanceof AppRightMissingError) throw error
       failure = error
     }
     forgetPodFollowing(user.getWebId(), failure ? undefined : { uri: profile.uri, following: false })

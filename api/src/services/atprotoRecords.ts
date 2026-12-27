@@ -8,6 +8,7 @@ import { atPosts } from '../db/atBridgeSchema'
 import type User from '../decorater/User'
 import { ownRecordsOfSubject } from './AtprotoRepoReader'
 import { BlueskyAppViewClient } from './BlueskyAppViewClient'
+import { missingRightIn, namingMissingRight } from './appRights'
 
 const TIMEOUT_MS = 10_000
 const TID_ALPHABET = '234567abcdefghijklmnopqrstuvwxyz'
@@ -75,13 +76,13 @@ export const createAtRecord = (user: User, target: AtRecordUri, record: Record<s
 export const updateAtRecord = (user: User, target: AtRecordUri, record: Record<string, unknown>) => writeAtRecord(user, 'update', target, record)
 
 async function writeAtRecord(user: User, action: 'create' | 'update', target: AtRecordUri, record: Record<string, unknown>): Promise<StrongRef> {
-  const response = await ky.post(recordsUrl(user, action), {
+  const response = await namingMissingRight(() => ky.post(recordsUrl(user, action), {
     headers: { Authorization: `Bearer ${user.token}` },
     json: { collection: target.collection, rkey: target.rkey, record: { ...record, $type: target.collection } },
     timeout: TIMEOUT_MS,
     retry: 0,
     redirect: 'error',
-  }).json<{ uri?: unknown, cid?: unknown }>()
+  }).json<{ uri?: unknown, cid?: unknown }>())
   const uri = `at://${target.did}/${target.collection}/${target.rkey}`
   if (response.uri !== uri || typeof response.cid !== 'string' || !response.cid) {
     throw new Error('ActivityPods did not confirm the record')
@@ -104,7 +105,7 @@ export async function deleteAtRecord(user: User, target: AtRecordUri): Promise<b
     return true
   } catch (error) {
     if (error instanceof HTTPError && error.response.status === 404 && await errorName(error) === 'RecordNotFound') return false
-    throw error
+    throw await missingRightIn(error) ?? error
   }
 }
 

@@ -21,6 +21,7 @@ import {
   updatePack,
   viewPack,
 } from '../services/StarterPacks'
+import { AppRightMissingError, appRightMissing } from '../services/appRights'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
@@ -40,6 +41,7 @@ const TYPES: Record<string, { code: string, key: string }> = {
 }
 
 function failWith(set: any, locale: ApiLocale, error: unknown, label: string) {
+  if (error instanceof AppRightMissingError) return appRightMissing(set, locale, error.right)
   if (!(error instanceof StarterPacksError)) {
     console.error(`[starter-packs] ${label} failed`, error)
     set.status = 502
