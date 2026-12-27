@@ -3,7 +3,7 @@ import { eq, inArray, like } from 'drizzle-orm'
 import { apRemotePosts, atPosts, postPairs } from '../db/atBridgeSchema'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
-import { asShown, joinThread, joinWaitingThreads, readThreadTree } from './threadTree'
+import { asShown, joinThread, joinWaitingThreads, readContinuation, readThreadTree } from './threadTree'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 const run = crypto.randomUUID().replaceAll('-', '').slice(0, 12)
@@ -149,4 +149,19 @@ integration('what joined a thread at an answer moves to its first post once that
   await joinWaitingThreads()
   expect([await rootOf('b'), await rootOf('c')]).toEqual([ap('a'), ap('a')])
   expect((await db.select({ root: posts.replyRootUri }).from(posts).where(eq(posts.objectUri, ap('mine'))))[0]?.root).toBe(ap('a'))
+})
+
+integration('the author\'s own thread is their first answer to each part, on either network', async () => {
+  const by = (author: string) => ({ authorWebId: `${host}/${author}` })
+  await came('a', null)
+  await came('x', ap('a'), { ...by('eve'), createdAt: new Date('2026-12-26T00:01:00Z') })
+  await came('late', ap('a'), { createdAt: new Date('2026-12-26T09:00:00Z') })
+  await came('p2', ap('a'), { createdAt: new Date('2026-12-26T00:02:00Z') })
+  await came('p3', ap('p2'), { createdAt: new Date('2026-12-26T00:03:00Z') })
+  await came('y', ap('p3'), by('eve'))
+  expect(await readContinuation(await readThreadTree(ap('a')))).toEqual([ap('p2'), ap('p3')])
+  expect(await readContinuation(await readThreadTree(ap('y')))).toEqual([])
+  await skeet('s', null)
+  await skeet('s2', at('s'))
+  expect(await readContinuation(await readThreadTree(at('s')))).toEqual([at('s2')])
 })

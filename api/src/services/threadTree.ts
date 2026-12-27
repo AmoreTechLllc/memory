@@ -182,6 +182,36 @@ export async function readThreadTree(uri: string): Promise<ThreadTree> {
   return { roots, answers, shownAs }
 }
 
+/** More parts than this of one author's own thread are not named. */
+const MOST_PARTS = 100
+
+/**
+ * How the author of the opened post goes on: their first answer to it, their first answer to that, and so on, each by the
+ * address it is shown under. Null when the thread has too many answers to know.
+ */
+export async function readContinuation({ roots, answers, shownAs }: ThreadTree): Promise<string[] | null> {
+  if (!answers) return null
+  if (!answers.length) return []
+  const rows = await rowsOf(sql`
+    SELECT at_uri::text AS uri, reply_parent_uri::text AS parent, ARRAY[author_did]::text[] AS authors, created_at FROM at_posts
+      WHERE at_uri = ANY(${textArray([...roots, ...answers])})
+    UNION ALL SELECT object_uri::text, reply_parent_uri::text, ARRAY[author_web_id]::text[], created_at FROM ap_remote_posts
+      WHERE object_uri = ANY(${textArray([...roots, ...answers])})
+    UNION ALL SELECT p.object_uri::text, p.reply_parent_uri::text, ARRAY[u.web_id, u.atproto_did]::text[], p.created_at FROM posts p JOIN users u ON u.id = p.author_id
+      WHERE p.object_uri = ANY(${textArray([...roots, ...answers])})
+    ORDER BY created_at`) as { uri: string, parent: string | null, authors: (string | null)[] }[]
+  const author = new Set(rows.filter(row => roots.includes(row.uri)).flatMap(row => row.authors))
+  const next = new Map<string, string>()
+  for (const row of rows) {
+    if (!row.parent || roots.includes(row.uri) || !row.authors.some(id => id !== null && author.has(id))) continue
+    const parent = shownAs.get(row.parent) ?? row.parent
+    if (!next.has(parent)) next.set(parent, row.uri)
+  }
+  const parts: string[] = []
+  for (let part = next.get(roots[0]!); part && !parts.includes(part) && parts.length < MOST_PARTS; part = next.get(part)) parts.push(part)
+  return parts
+}
+
 /** The rows as the thread shows them: copies left out, and what they answer named by the address it is shown under. */
 export function asShown<T extends { atUri: string | null, objectUri: string | null, replyParentUri: string | null, replyRootUri: string | null }>(
   rows: readonly T[], { shownAs }: Pick<ThreadTree, 'shownAs'>,

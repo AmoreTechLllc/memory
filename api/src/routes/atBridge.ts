@@ -99,7 +99,7 @@ import { isStandardSite } from '../services/standardSite'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
 import { podRequest } from '../services/podRequest'
 import { readMissingParents } from '../services/threadParents'
-import { asShown, readThreadTree, type ThreadTree } from '../services/threadTree'
+import { asShown, readContinuation, readThreadTree, type ThreadTree } from '../services/threadTree'
 import { apiError } from '../errors'
 import { localeFromHeaders } from '../i18n'
 import { AppRightMissingError, appRightMissing, rightMissingAnswer } from '../services/appRights'
@@ -185,6 +185,7 @@ type ThreadContextResponse = {
   items: UnifiedFeedResponseItem[]
   /** Older replies of the thread that `items` answer: they come again with their own page. */
   parents: UnifiedFeedResponseItem[]
+  continuation: string[] | null
   nextCursor: string | null
   hasMore: boolean
   replyCount: number
@@ -1951,13 +1952,15 @@ async function readThreadParents(
   tree: ThreadTree,
   moderationState: ViewerModerationState | null,
   user: Parameters<typeof extractCurrentUserIds>[0],
+  /** What the first post's author adds to it, which the thread starts with. */
+  continuation: string[],
 ): Promise<{ rows: ModerationReadyRow[]; media: Map<number, FeedMediaItem[]> | null }> {
   try {
     const rootUris = [...new Set([...tree.roots, rootRow?.atUri, rootRow?.objectUri].filter((uri): uri is string => !!uri))]
     const found = await readMissingParents<UnifiedFeedRow>(page, rootUris, async uris =>
       // A post written here and its copy share an address.
       asShown(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds: extractCurrentUserIds(user) }), tree),
-    tree.answers && new Set(tree.answers))
+    tree.answers && new Set(tree.answers), continuation)
     const { rows, media } = await prepareRowsForModeration(found)
     await attachPageLabels(rows, moderationState)
     return { rows: rows.filter(row => !rowHiddenForViewer(row, moderationState)), media }
@@ -3779,8 +3782,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           ? encodeFeedCursor(visiblePage[visiblePage.length - 1])
           : null
 
+        const continuation = threadCursor ? null : await readContinuation(tree).catch(() => null)
         // The replies these answer that are further back, so that an answer can show under what it answers.
-        const parents = await readThreadParents(visiblePage, rootRow, tree, moderationState, user)
+        const parents = await readThreadParents(visiblePage, rootRow, tree, moderationState, user, continuation ?? [])
         for (const [id, items] of parents.media ?? []) replyMedia?.set(id, items)
         if (!parents.media) replyMedia = null
         const pageWithParents = [...visiblePage, ...parents.rows]
@@ -3810,6 +3814,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           root: visibleRoot,
           items: replies.slice(0, visiblePage.length),
           parents: replies.slice(visiblePage.length),
+          continuation,
           nextCursor,
           hasMore,
           // A remote root's origin may know more replies than Memory has: the larger total stands.
@@ -3826,7 +3831,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
     },
     {
       query: threadQuery,
-      detail: { description: 'Returns paginated thread context for a root URI: `items` are its replies, newest first, and `parents` the older ones that these answer, which come again with their own page' },
+      detail: { description: 'Returns paginated thread context for a root URI: `items` are its replies, newest first, and `parents` the older ones that these answer, which come again with their own page; `continuation` names the replies in which the author of the first post goes on, in order' },
       ...signedIn,
       response: {
         200: t.Object({
@@ -3834,6 +3839,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           root: t.Union([t.Null(), threadItemSchema]),
           items: t.Array(threadItemSchema),
           parents: t.Array(threadItemSchema),
+          /** What the first post's author adds to it themselves, in order; null on later pages and when it isn't known. */
+          continuation: t.Union([t.Array(t.String()), t.Null()]),
           nextCursor: t.Union([t.String(), t.Null()]),
           hasMore: t.Boolean(),
           replyCount: t.Number(),
