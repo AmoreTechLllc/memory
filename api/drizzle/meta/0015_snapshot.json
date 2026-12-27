@@ -1,5 +1,5 @@
 {
-  "id": "dcbf7234-38c9-4d71-93cd-deefe22380d7",
+  "id": "66330a93-3bcf-4059-8f89-4dbfea37d8ba",
   "prevId": "7a6c35c9-3841-42f8-bde2-0b908632a29c",
   "version": "7",
   "dialect": "postgresql",
@@ -1062,6 +1062,21 @@
           "method": "gin",
           "with": {}
         },
+        "posts_words_idx": {
+          "name": "posts_words_idx",
+          "columns": [
+            {
+              "expression": "to_tsvector('simple'::regconfig, left(COALESCE(\"name\", ''::text) || ' '::text || \"content\", 100000))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
         "posts_object_uri_idx": {
           "name": "posts_object_uri_idx",
           "columns": [
@@ -1457,6 +1472,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "searchable": {
+          "name": "searchable",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false
+        },
         "cached_at": {
           "name": "cached_at",
           "type": "timestamp with time zone",
@@ -1719,6 +1740,13 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "searchable": {
+          "name": "searchable",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {
@@ -1750,6 +1778,21 @@
               "expression": "hashtags",
               "isExpression": false,
               "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "ap_remote_posts_words_idx": {
+          "name": "ap_remote_posts_words_idx",
+          "columns": [
+            {
+              "expression": "to_tsvector('simple'::regconfig, left(COALESCE(\"title\", ''::text) || ' '::text || \"content\", 100000))",
+              "asc": true,
+              "isExpression": true,
               "nulls": "last"
             }
           ],
@@ -2214,6 +2257,21 @@
           "method": "gin",
           "with": {}
         },
+        "at_posts_words_idx": {
+          "name": "at_posts_words_idx",
+          "columns": [
+            {
+              "expression": "to_tsvector('simple'::regconfig, left(COALESCE(\"title\", ''::text) || ' '::text || \"content\", 100000))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
         "at_posts_ingested_at_idx": {
           "name": "at_posts_ingested_at_idx",
           "columns": [
@@ -2509,72 +2567,6 @@
           ]
         }
       },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.credited_pages": {
-      "name": "credited_pages",
-      "schema": "",
-      "columns": {
-        "key": {
-          "name": "key",
-          "type": "varchar(64)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "author_id": {
-          "name": "author_id",
-          "type": "varchar(2048)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "url": {
-          "name": "url",
-          "type": "varchar(2048)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "title": {
-          "name": "title",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "description": {
-          "name": "description",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "seen_at": {
-          "name": "seen_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "credited_pages_author_id_idx": {
-          "name": "credited_pages_author_id_idx",
-          "columns": [
-            {
-              "expression": "author_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "hash",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
