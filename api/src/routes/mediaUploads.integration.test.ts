@@ -145,6 +145,8 @@ integration('captions are made, checked, saved and read back by their link', asy
   const file = await ask('GET', link.replace('/media/', ''))
   expect(file.headers.get('content-type')).toContain('text/vtt')
   expect(await file.text()).toBe('WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n')
+  expect(await (await ask('PATCH', `uploads/${id}`, { altText: ' Waves ' })).json()).toMatchObject({ media: { altText: 'Waves' } })
+  expect((await ask('PATCH', `uploads/${crypto.randomUUID()}`, { altText: 'x' })).status).toBe(404)
   expect((await ask('DELETE', `uploads/${id}/captions`)).status).toBe(200)
   expect((await ask('GET', link.replace('/media/', ''))).status).toBe(404)
   expect((await ask('GET', 'captions/' + 'a'.repeat(50))).status).toBe(404)

@@ -496,6 +496,16 @@ export function toActivityPubMediaAttachment(row: MediaAttachmentRow): MediaAtta
   }
 }
 
+/** A new description for an upload that no post has yet, so changing it doesn't take uploading the file again. */
+export async function describeUpload(userId: number, id: string, altText: string | null): Promise<MediaAttachmentRow | null> {
+  const [row] = await db
+    .update(mediaAttachments)
+    .set({ altText, updatedAt: new Date() })
+    .where(and(eq(mediaAttachments.userId, userId), eq(mediaAttachments.id, id), isNull(mediaAttachments.postId), isNull(mediaAttachments.storyUri)))
+    .returning()
+  return row ?? null
+}
+
 /** An upload's captions, for a reader who holds the link that came with its post. */
 export async function savedCaptionsOf(id: string): Promise<string | null> {
   if (!isMediaAttachmentId(id)) return null

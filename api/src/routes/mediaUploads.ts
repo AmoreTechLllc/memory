@@ -20,6 +20,7 @@ import {
   cleanupExpiredMediaAttachments,
   createUploadingMediaAttachment,
   deleteOwnedUnattachedMediaAttachment,
+  describeUpload,
   getOwnedMediaAttachment,
   isMediaAttachmentId,
   markMediaAttachmentFailed,
@@ -184,6 +185,18 @@ const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
       ...signedIn,
     }
   )
+  .patch(
+    '/media/uploads/:id',
+    async ({ params, body, set, user, headers }) => {
+      const attachment = isMediaAttachmentId(params.id) ? await describeUpload(user.userId, params.id, sanitizeAltText(body.altText)) : null
+      return attachment ? { media: toPublicMediaAttachment(attachment) } : refusal(set, headers)(404, 'media.attachments.notFound')
+    },
+    {
+      body: t.Object({ altText: t.String({ maxLength: MAX_ALT_TEXT_LENGTH }) }),
+      detail: { description: 'Changes the description of an upload that no post has yet' },
+      ...signedIn,
+    }
+  )
   .post(
     '/media/uploads/:id/captions/make',
     async ({ params, body, set, user, headers }) => {
@@ -266,8 +279,8 @@ const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
     },
     {
       params: t.Object({ token: t.String({ minLength: 34, maxLength: 4_100 }) }),
+      // As open as the media itself: whoever was shown the post has the link, and nobody can make one.
       detail: { description: 'The captions of a video or a sound in a post, by the link that came with the post' },
-      ...signedIn,
     }
   )
   .delete(
