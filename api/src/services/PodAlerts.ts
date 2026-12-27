@@ -6,8 +6,8 @@
  */
 import type User from '../decorater/User'
 import { notificationFilterMatch, type ViewerModerationFilter } from '../routes/atBridgeViewerProjection'
-import { normalizeViewerFilter } from '../routes/atBridge'
-import { placesOfLines, type StatusPlace } from './replyTargets'
+import { normalizeViewerFilter, visibleReplyTargets } from '../routes/atBridge'
+import { placesOf, type StatusPlace } from './replyTargets'
 import { blockedAmong } from './blockMarks'
 import { peopleFor, UNNAMED_BLUESKY, type ActivityPerson } from './PodNotifications'
 import {
@@ -148,7 +148,7 @@ export async function listStories(user: User, people_: People = peopleFor): Prom
   const people = await people_(rows.map(row => ({ uri: row.account?.uri, did: row.account?.did, handle: row.account?.handle })))
   const [blocked, places] = await Promise.all([
     blockedAmong(user, rows.flatMap(row => [str(row.account?.uri), str(row.account?.did)])),
-    placesOfLines(rows.flatMap(row => (Array.isArray(row.items) ? row.items : []).map((item: any) => ({ uri: str(item?.status?.uri), text: str(item?.status?.excerpt) })))),
+    placesOf(rows.flatMap(row => (Array.isArray(row.items) ? row.items : []).flatMap((item: any) => str(item?.status?.uri) ?? [])), parents => visibleReplyTargets(user, parents)),
   ])
   const out: StoryPerson[] = []
   for (const row of rows) {

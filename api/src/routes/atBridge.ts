@@ -473,6 +473,30 @@ export async function attachQuotedPosts(
   }
 }
 
+/** What an answer to each of these posts says of it, for those the viewer may see. */
+export async function replyTargetsOf(
+  uris: string[],
+  state: ViewerModerationState | null,
+  viewerIds: ReadonlySet<string>,
+): Promise<Map<string, ReplyTarget>> {
+  const found = dedupeFeedRows(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }))
+  const { visible } = await moderateFeedRows(found, state)
+  return new Map((await withAuthorProfiles(visible.map(mapFeedItemForResponse))).flatMap((post) => {
+    const target = {
+      authorId: post.authorWebId,
+      authorName: post.authorName,
+      authorHandle: post.authorHandle ?? null,
+      mentions: post.source === 'activitypods' ? mentionsIn(post.content) : [],
+    }
+    return [post.atUri, post.objectUri].flatMap(uri => uri ? [[uri, { uri, ...target }] as const] : [])
+  }))
+}
+
+/** replyTargetsOf for Activity and Stories, with the viewer's own blocks, mutes, filters and labels. */
+export async function visibleReplyTargets(user: any, uris: string[]): Promise<Map<string, ReplyTarget>> {
+  return replyTargetsOf(uris, await safeResolveViewerModerationState(user, 'feed', 'notifications'), extractCurrentUserIds(user))
+}
+
 /**
  * Adds whom the replies among these answer, for lists that show them without their thread. A post the viewer hides
  * names nobody, and a failed read leaves the names out; it never takes the page down.
@@ -485,17 +509,7 @@ export async function attachReplyTargets(
   const uris = [...new Set(items.flatMap(item => item.replyParentUri ?? []))]
   if (uris.length === 0) return items
   try {
-    const found = dedupeFeedRows(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }))
-    const { visible } = await moderateFeedRows(found, state)
-    const byUri = new Map((await withAuthorProfiles(visible.map(mapFeedItemForResponse))).flatMap((post) => {
-      const target = {
-        authorId: post.authorWebId,
-        authorName: post.authorName,
-        authorHandle: post.authorHandle ?? null,
-        mentions: post.source === 'activitypods' ? mentionsIn(post.content) : [],
-      }
-      return [post.atUri, post.objectUri].flatMap(uri => uri ? [[uri, { uri, ...target }] as const] : [])
-    }))
+    const byUri = await replyTargetsOf(uris, state, viewerIds)
     return items.map((item) => {
       const replyTo = byUri.get(item.replyParentUri ?? '')
       return replyTo ? { ...item, replyTo } : item

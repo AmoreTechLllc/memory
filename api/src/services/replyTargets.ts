@@ -5,9 +5,8 @@
  */
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../db/client'
-import { apRemotePosts } from '../db/atBridgeSchema'
-import { posts, users } from '../db/schema'
-import { profilesOf } from './profileDirectory'
+import { apRemotePosts, atPosts } from '../db/atBridgeSchema'
+import { posts } from '../db/schema'
 
 /** A mention as it stands in a post's HTML: the link's words and address. */
 export interface PostMention { text: string, href: string }
@@ -40,57 +39,41 @@ export function mentionsIn(html: string): PostMention[] {
   return found
 }
 
-/** What a fediverse status says about its place in a conversation, for its line in Activity. */
+/** What a status says about its place in a conversation, for a line in Activity or a story, which have its bare words. */
 export interface StatusPlace {
   mentions: PostMention[]
   replyTo: ReplyTarget | null
 }
 
-/** For the public posts among these that Memory has and that name anyone; the rest are left out. */
-export async function statusPlaces(uris: readonly string[]): Promise<Map<string, StatusPlace>> {
-  const asked = [...new Set(uris)].filter(uri => !uri.startsWith('at://'))
-  const places = new Map<string, StatusPlace>()
-  if (!asked.length) return places
-  const statuses = (await contentsOf(asked)).map(row => ({ ...row, mentions: mentionsIn(row.content) })).filter(row => row.mentions.length)
-  const parents = new Map((await contentsOf(statuses.flatMap(row => row.parent ?? []))).map(row => [row.uri, row]))
-  const profiles = parents.size ? await profilesOf([...new Set([...parents.values()].map(row => row.authorId))]) : new Map()
-  for (const { uri, mentions, parent } of statuses) {
-    const above = parents.get(parent ?? '')
-    const profile = above && profiles.get(above.authorId)
-    places.set(uri, {
-      mentions,
-      replyTo: above ? {
-        uri: above.uri,
-        authorId: above.authorId,
-        authorName: profile?.name ?? above.authorName,
-        authorHandle: profile?.handle ?? null,
-        mentions: mentionsIn(above.content),
-      } : null,
-    })
-  }
-  return places
+/** The posts at these addresses that the viewer may see, as what an answer to them says (visibleReplyTargets). */
+export type ReplyTargets = (uris: string[]) => Promise<Map<string, ReplyTarget>>
+
+/** For the public posts among these that Memory has and that answer someone; the rest are left out. */
+export async function statusPlaces(uris: readonly string[], targets: ReplyTargets): Promise<Map<string, StatusPlace>> {
+  const wanted = [...new Set(uris)]
+  const [at, ap] = [wanted.filter(uri => uri.startsWith('at://')), wanted.filter(uri => !uri.startsWith('at://'))]
+  const [bluesky, remote, own] = await Promise.all([
+    at.length ? db.select({ uri: atPosts.atUri, parent: atPosts.replyParentUri }).from(atPosts)
+      .where(and(inArray(atPosts.atUri, at), eq(atPosts.isPublic, true))) : [],
+    ap.length ? db.select({ uri: apRemotePosts.objectUri, content: apRemotePosts.content, parent: apRemotePosts.replyParentUri }).from(apRemotePosts)
+      .where(and(inArray(apRemotePosts.objectUri, ap), eq(apRemotePosts.isPublic, true), isNull(apRemotePosts.deletedAt))) : [],
+    ap.length ? db.select({ uri: posts.objectUri, content: posts.content, parent: posts.replyParentUri }).from(posts)
+      .where(and(inArray(posts.objectUri, ap), eq(posts.isPublic, true))) : [],
+  ])
+  // A post written here can also have come in as a copy: the one its author can edit stands. Bluesky's words name nobody by a link.
+  const replies = new Map([...bluesky.map(row => ({ ...row, content: '' })), ...remote, ...own]
+    .flatMap(({ uri, content, parent }) => uri && parent ? [[uri, { parent, mentions: mentionsIn(content) }] as const] : []))
+  if (!replies.size) return new Map()
+  const above = await targets([...new Set([...replies.values()].map(reply => reply.parent))])
+  return new Map([...replies].map(([uri, { parent, mentions }]) => [uri, { mentions, replyTo: above.get(parent) ?? null }]))
 }
 
-/** statusPlaces for lines that start with a name, the only ones with a name to leave out. A failed read gives none. */
-export async function placesOfLines(lines: readonly { uri: string | null, text: string | null }[]): Promise<Map<string, StatusPlace>> {
+/** statusPlaces for a list that does without when it can't be read. */
+export async function placesOf(uris: readonly string[], targets: ReplyTargets): Promise<Map<string, StatusPlace>> {
   try {
-    return await statusPlaces(lines.flatMap(({ uri, text }) => uri && text?.trimStart().startsWith('@') ? [uri] : []))
+    return await statusPlaces(uris, targets)
   } catch (error) {
     console.warn('[replies] Whom these answer is unavailable:', error instanceof Error ? error.message : error)
     return new Map()
   }
-}
-
-async function contentsOf(uris: readonly string[]) {
-  if (!uris.length) return []
-  const wanted = [...new Set(uris)]
-  const [remote, own] = await Promise.all([
-    db.select({ uri: apRemotePosts.objectUri, content: apRemotePosts.content, parent: apRemotePosts.replyParentUri, authorId: apRemotePosts.authorWebId, authorName: apRemotePosts.authorName })
-      .from(apRemotePosts).where(and(inArray(apRemotePosts.objectUri, wanted), eq(apRemotePosts.isPublic, true), isNull(apRemotePosts.deletedAt))),
-    db.select({ uri: posts.objectUri, content: posts.content, parent: posts.replyParentUri, authorId: users.webId, authorName: users.name })
-      .from(posts).innerJoin(users, eq(posts.authorId, users.id)).where(and(inArray(posts.objectUri, wanted), eq(posts.isPublic, true))),
-  ])
-  // A post written here can also have come in as a copy: the one its author can edit stands.
-  const byUri = new Map([...remote, ...own].flatMap(row => row.uri ? [[row.uri, { ...row, uri: row.uri }] as const] : []))
-  return [...byUri.values()]
 }
