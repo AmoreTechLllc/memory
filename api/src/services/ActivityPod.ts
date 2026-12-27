@@ -415,6 +415,32 @@ export default abstract class ActivityPod {
     })
   }
 
+  /**
+   * Pins one of the user's own posts to their profile, or takes the pin off: an Add or Remove on their `featured`
+   * collection, sent to those the post is for (a followers-only post is not announced to everyone).
+   */
+  static async publishPin(user: User, objectUri: string, pinned: boolean) {
+    const stored = await ActivityPod.getOwnObject(user, objectUri)
+    const webId = user.getWebId()
+    const audience = [stored.to, stored.cc].flat()
+    const isPublic = audience.some(to => typeof to === 'string' && ['https://www.w3.org/ns/activitystreams#Public', 'as:Public', 'Public'].includes(to))
+    await ky.post(`${user.endpoint}/${user.userName}/outbox`, {
+      headers: { Authorization: `Bearer ${user.token}` },
+      json: {
+        '@context': 'https://www.w3.org/ns/activitystreams',
+        type: pinned ? 'Add' : 'Remove',
+        actor: webId,
+        object: objectUri,
+        target: `${webId.replace(/\/$/, '')}/featured`,
+        to: `${webId.replace(/\/$/, '')}/followers`,
+        ...(isPublic ? { cc: 'https://www.w3.org/ns/activitystreams#Public' } : {}),
+      },
+      timeout: DEFAULT_TIMEOUT,
+      retry: 0,
+      redirect: 'error',
+    })
+  }
+
   static async uploadMedia(user: User, file: Blob, slug: string): Promise<UploadedPodMedia> {
     const uploadContainerUrl = `${user.endpoint.replace(/\/$/, '')}/${encodeURIComponent(user.userName)}/data/semapps/file`
     // Not with ky: it copies the request, and with it the whole body.

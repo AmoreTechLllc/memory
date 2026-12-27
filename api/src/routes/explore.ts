@@ -5,7 +5,14 @@ import { onboardingPreferences } from '../db/schema'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { tagsForInterests } from '../interests'
-import { CATEGORIES, MAX_LINKS, MAX_POPULAR, MAX_TRENDS, maySearch, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, trending, trendingLinks, type Viewer } from '../services/Explore'
+import { CATEGORIES, MAX_LINKS, MAX_POPULAR, MAX_TRENDS, mayOpenLink, maySearch, otherCoverage, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, trending, trendingLinks, type Viewer } from '../services/Explore'
+import { noteCredits } from '../services/authorArticles'
+import { conversationOrder, postsAbout, someMissing } from '../services/linkConversation'
+import { fetchLinkPreview } from '../services/LinkPreviewService'
+import { pageAuthorsFor } from '../services/pageAuthors'
+import { pageSite, peopleOfSite } from '../services/pageSite'
+import { sentFollowRequest } from '../services/AccountProfiles'
+import { isPublicHttpUrl } from '../utils/urlGuards'
 import { highlightsFor, MAX_HIGHLIGHTS } from '../services/Highlights'
 import { MarkedAccounts } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
@@ -13,6 +20,7 @@ import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
 const MAX_SUGGESTED = 20
+const RELATIONSHIPS = { followed: (user: any) => resolveFollowedAuthorIds(user), requested: sentFollowRequest }
 const categoryQuery = t.Optional(t.Union(CATEGORIES.map(category => t.Literal(category))))
 
 /** Blocks must be known before people are listed; without the follows, everyone shows as not followed. */
@@ -157,7 +165,9 @@ const explorePlugin = new Elysia({ name: 'explore' })
   })
   .get('/explore/links', async ({ query, headers, set }: any) => {
     try {
-      return { data: await trendingLinks(query.limit ?? 10, query.category, readerLanguages(headers['accept-language'])) }
+      const links = await trendingLinks(query.limit ?? 10, query.category, readerLanguages(headers['accept-language']))
+      for (const { url, coverage } of links) for (const page of [url, ...coverage.map(other => other.url)]) void noteCredits(page)
+      return { data: links }
     } catch (error) {
       return unavailable(set, headers, error, 'trending links')
     }
@@ -165,9 +175,50 @@ const explorePlugin = new Elysia({ name: 'explore' })
     ...signedIn,
     query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_LINKS })), category: categoryQuery }),
     detail: {
-      description: 'Web pages many people on the fediverse shared in the last day, best first, those in the languages of Accept-Language '
-        + 'before others: { data: [{ url, title, description, image, people, category }] }. people is the largest count of one server, not a sum. '
+      description: 'Web pages many people on the fediverse and ATProto shared in the last day, best first, those in the languages of Accept-Language '
+        + 'before others: { data: [{ url, title, description, image, people, networks, category, coverage }] }. Pages of several sites about one event come as one entry, the others in its coverage: [{ url, title, description, image, people }]. people is the largest count of one fediverse server plus the count on ATProto. '
         + 'GET /link-preview says who made a page. Errors: 503 TRY_AGAIN.',
+    },
+  })
+  .get('/explore/link', async ({ user, query, headers, set }: any) => {
+    if (!isPublicHttpUrl(query.url)) {
+      set.status = 400
+      return apiError('NOT_A_PAGE', translate(localeFromHeaders(headers), 'explore.notAPage'))
+    }
+    if (!mayOpenLink(user.userId)) {
+      set.status = 429
+      set.headers['retry-after'] = '60'
+      return apiError('RATE_LIMITED', translate(localeFromHeaders(headers), 'explore.rateLimited'))
+    }
+    try {
+      const uris = await postsAbout(query.url)
+      const [items, waiting, viewer, page, found, coverage] = await Promise.all([
+        feedPostsByUri(uris, user),
+        someMissing(uris),
+        viewerOf(user).catch(() => null),
+        uris.length ? fetchLinkPreview(query.url).catch(() => null) : null,
+        pageSite(query.url),
+        otherCoverage(query.url),
+      ])
+      // Without the reader's blocks, a site they may have blocked isn't shown.
+      const site = found && viewer && ![found.account.uri, found.did].some(id => id && viewer.hidden.has(id.toLowerCase())) ? found : null
+      const [people, [account]] = await Promise.all([
+        site ? peopleOfSite(site, items.map(item => item.authorWebId)) : new Set<string>(),
+        site ? pageAuthorsFor([site.account], user, RELATIONSHIPS) : [],
+      ])
+      if (items.length) void noteCredits(query.url)
+      return { data: { posts: conversationOrder(items, viewer?.followed ?? new Set(), page?.title ?? null, people), waiting, site: site && account ? { account, packs: site.packs } : null, coverage } }
+    } catch (error) {
+      return unavailable(set, headers, error, 'link conversation')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ url: t.String({ minLength: 8, maxLength: 4096 }) }),
+    detail: {
+      description: 'Public posts on the fediverse and ATProto that link to a page, trending or not: { data: { posts: [{ item, followed, fromSite }], waiting, site, coverage } }. '
+        + 'First those by people the account follows, then those by the site and its people (fromSite), then those that say something about the page, then bare links; one per author. item is a post as in '
+        + 'GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied. waiting is true while some posts are still on '
+        + 'their way: ask again in a few seconds. site is the Bluesky account whose handle is the page\'s domain, with its starter packs: { account, packs: [{ uri, name, description }] }, account as an author in GET /link-preview; null when there is none. coverage has the pages of other sites about the same event, as in GET /explore/links, while they trend. Errors: 400 NOT_A_PAGE, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
   })
   .get('/explore/suggested', async ({ user, headers, set }: any) => {

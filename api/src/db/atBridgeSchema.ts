@@ -688,3 +688,16 @@ export const postPairs = table('post_pairs', {
 }, row => [
   index('post_pairs_first_uri_idx').using('hash', row.firstUri),
 ])
+
+/** Publicly shared pages and the accounts confirmed to have made them (services/authorArticles.ts), a row per account id. */
+export const creditedPages = table('credited_pages', {
+  /** SHA-256 of the two addresses, which together are too long for an index. */
+  key: varchar('key', { length: 64 }).primaryKey(),
+  authorId: varchar('author_id', { length: 2048 }).notNull(),
+  url: varchar('url', { length: 2048 }).notNull(),
+  title: text('title').notNull(),
+  description: text('description'),
+  seenAt: timestamp('seen_at', { withTimezone: true }).notNull().defaultNow(),
+}, row => [
+  index('credited_pages_author_id_idx').using('hash', row.authorId),
+])
