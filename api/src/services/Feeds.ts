@@ -12,6 +12,7 @@ import { normalizeHashtag } from '../utils/hashtags'
 import { DiscoveryUnavailableError, count, discoveryConfigured, discoveryRequest, httpsUrl, text } from './Discovery'
 import { CATEGORIES, FIRST_SCREEN, perMinute, type Category } from './Explore'
 import { getJwtSecret } from './jwtSecret'
+import { countOf, type StatedCounts } from './originCounts'
 
 export const MAX_FEED_INFO = 50
 export const MAX_FEED_POSTS = 30
@@ -197,6 +198,23 @@ export interface FeedPage {
   /** The posts' addresses in the feed's order. Those Memory lacks are on their way. */
   uris: string[]
   cursor: string | null
+  /** What Bluesky counts for these posts, by address. What the fediverse counts is added where the posts are shown. */
+  counts: Map<string, StatedCounts>
+}
+
+/** The well-formed counts the sidecar has for these posts. Exported for tests. */
+export function statedCounts(raw: unknown, uris: readonly string[]): Map<string, StatedCounts> {
+  const counts = new Map<string, StatedCounts>()
+  if (!raw || typeof raw !== 'object') return counts
+  for (const uri of uris) {
+    const entry = Object.hasOwn(raw, uri) ? (raw as Record<string, unknown>)[uri] : null
+    if (!entry || typeof entry !== 'object') continue
+    const { likes, reposts, replies } = entry as Record<string, unknown>
+    const stated = { like: countOf(likes), repost: countOf(reposts), reply: countOf(replies) }
+    // A post with nothing sound stated is left out, so that its counts are read elsewhere.
+    if (Object.values(stated).some(value => value !== undefined)) counts.set(uri, stated)
+  }
+  return counts
 }
 
 /** A page of a feed. `viewer` tells the feed's operator who reads: only for a reader who asked for that. */
@@ -208,9 +226,9 @@ export async function feedPosts(uri: string, options: { limit: number, cursor?: 
     throw error
   })
   const status = STATUSES.find(known => known === body.status) ?? 'unavailable'
-  if (status !== 'ok') return { status, uris: [], cursor: null }
+  if (status !== 'ok') return { status, uris: [], cursor: null, counts: new Map() }
   const uris = [...new Set(list(body.uris).filter((post): post is string => typeof post === 'string' && POST.test(post)))].slice(0, limit)
-  return { status, uris, cursor: nextOf(body.cursor, cursor) }
+  return { status, uris, cursor: nextOf(body.cursor, cursor), counts: statedCounts(body.counts, uris) }
 }
 
 /** Which of these posts Memory has not taken in yet. One it has but can't show (deleted, or not public) is not missing. */
