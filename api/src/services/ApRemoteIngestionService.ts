@@ -20,6 +20,7 @@
 
 import { apObjectHasMedia, contentSafetyFromApObject } from './contentSafety'
 import { queueReference, resolveBatch } from './apObjectResolution'
+import { attachmentsOf } from './remotePostMedia'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { noteNewPost } from './newPostsStream'
 import { db } from '../db/client'
@@ -432,7 +433,7 @@ export async function withdrawObject(uri: string, author: string, revision: Date
   const now = new Date()
   const cleared = {
     isPublic: false, content: '', title: null, summary: null, canonicalUrl: null,
-    hashtags: [], replyParentUri: null, replyRootUri: null, quotedPostUri: null,
+    hashtags: [], hasMedia: false, attachments: null, replyParentUri: null, replyRootUri: null, quotedPostUri: null,
     authorName: '', authorDomain: null, sourceRelay: null, ingestedAt: now,
     deletedAt: revision ? null : now, revisedAt: revision,
   }
@@ -535,7 +536,9 @@ async function ingestSingleActivity(
     extractString(noteObject, 'contentMap') ??
     ''
   const content = rawContent.slice(0, MAX_CONTENT_LENGTH)
-  if (content.trim().length === 0) return false
+  const attachments = attachmentsOf(noteObject)
+  // A picture on its own is a post too.
+  if (content.trim().length === 0 && attachments.length === 0) return false
 
   const noteType = (noteObject['type'] as string).toLowerCase()
   const postType = noteType === 'article' || noteType === 'page' ? 'article' : 'note'
@@ -573,7 +576,7 @@ async function ingestSingleActivity(
   const hasMedia = apObjectHasMedia(noteObject)
 
   const fields = {
-    content, postType, title, summary, canonicalUrl, hashtags, replyParentUri, sensitive, hasMedia,
+    content, postType, title, summary, canonicalUrl, hashtags, replyParentUri, sensitive, hasMedia, attachments,
     replyRootUri: null, quotedPostUri, isPublic: true, searchable: !refusesPublicSearch(noteObject),
     revisedAt, ingestedAt: new Date(), sourceRelay: sourceRelayUri ?? null,
   }

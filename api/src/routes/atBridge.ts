@@ -71,6 +71,7 @@ import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ow
 import ActivityPod from '../services/ActivityPod'
 import { atprotoFeedMedia, atprotoLinkCard, atprotoTextLinks, type FeedLinkCard, type TextLink } from '../services/AtprotoMedia'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
+import { attachRemotePostMedia } from '../services/remotePostMedia'
 import { followBlocks } from '../services/blockSweep'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, listSubscriptionsOf, type ListRead } from '../services/moderationListMembers'
 import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
@@ -149,7 +150,7 @@ type UnifiedFeedResponseItem = Omit<UnifiedFeedRow, 'feedSortAt'> & {
   type: FeedItemType
   /**
    * The post's media. Made in Memory: the processed copy once the Pod has it, else the uploaded file. From Bluesky:
-   * its CDN's copy. Fediverse posts carry only hasMedia: their attachments are not kept.
+   * its CDN's copy. From the fediverse: our media pipeline's copy.
    */
   media?: FeedMediaItem[]
   /** The author's handle with its @, as the account's own server gives it; null while it isn't known. */
@@ -407,12 +408,12 @@ const readAtprotoEmbeds = (uris: string[]) => db
   .from(atPosts)
   .where(inArray(atPosts.atUri, uris))
 
-/** The media of a page of posts that were let through: Memory's own (see attachMemoryPostMedia) and Bluesky's. */
+/** The media of a page of posts that were let through: Memory's own (see attachMemoryPostMedia), Bluesky's and the fediverse's. */
 export async function attachPostMedia(
   items: UnifiedFeedResponseItem[],
   preloaded?: Map<number, FeedMediaItem[]> | null,
 ): Promise<UnifiedFeedResponseItem[]> {
-  return attachAtprotoPostMedia(await attachMemoryPostMedia(items, preloaded))
+  return attachRemotePostMedia(await attachAtprotoPostMedia(await attachMemoryPostMedia(items, preloaded)))
 }
 
 /**
