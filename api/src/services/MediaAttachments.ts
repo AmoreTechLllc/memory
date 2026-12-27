@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { and, eq, inArray, isNotNull, isNull, lt } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, lt, ne } from 'drizzle-orm'
 import { db } from '../db/client'
 import { mediaAttachments } from '../db/schema'
 import { attachmentTypeOf } from '../utils/mediaTypes'
 import type { MediaAttachmentInput } from '../types'
 import { MAX_ALT_TEXT_LENGTH } from './altText'
+import { subtitleLanguage, type SavedCaptions } from './captions'
 
-export const MAX_MEDIA_ATTACHMENTS = 8
+export const MAX_MEDIA_ATTACHMENTS = 10
 /** Other names for the types that sniffMediaType gives. */
 const MEDIA_TYPE_ALIASES: Record<string, string> = {
   'image/heif': 'image/heic',
@@ -490,7 +491,37 @@ export function toActivityPubMediaAttachment(row: MediaAttachmentRow): MediaAtta
     mediaType: row.sourceMediaType,
     url,
     ...(row.altText ? { name: row.altText } : {}),
+    ...(row.width && row.height ? { width: row.width, height: row.height } : {}),
+    ...(row.captions?.url ? { subtitleLanguage: [subtitleLanguage({ ...row.captions, url: row.captions.url })] } : {}),
   }
+}
+
+/** A new description for an upload that no post has yet, so changing it doesn't take uploading the file again. */
+export async function describeUpload(userId: number, id: string, altText: string | null): Promise<MediaAttachmentRow | null> {
+  const [row] = await db
+    .update(mediaAttachments)
+    .set({ altText, updatedAt: new Date() })
+    .where(and(eq(mediaAttachments.userId, userId), eq(mediaAttachments.id, id), isNull(mediaAttachments.postId), isNull(mediaAttachments.storyUri)))
+    .returning()
+  return row ?? null
+}
+
+/** An upload's captions, for a reader who holds the link that came with its post. */
+export async function savedCaptionsOf(id: string): Promise<string | null> {
+  if (!isMediaAttachmentId(id)) return null
+  const [row] = await db.select({ captions: mediaAttachments.captions }).from(mediaAttachments)
+    .where(and(eq(mediaAttachments.id, id), ne(mediaAttachments.state, 'deleted'))).limit(1)
+  return row?.captions?.vtt ?? null
+}
+
+/** Keeps an upload's captions, or with null drops them. Only until a post has it: then they are out. */
+export async function saveCaptions(userId: number, id: string, captions: SavedCaptions | null): Promise<MediaAttachmentRow | null> {
+  const [row] = await db
+    .update(mediaAttachments)
+    .set({ captions, updatedAt: new Date() })
+    .where(and(eq(mediaAttachments.userId, userId), eq(mediaAttachments.id, id), isNull(mediaAttachments.postId), isNull(mediaAttachments.storyUri)))
+    .returning()
+  return row ?? null
 }
 
 function extensionForMediaType(mediaType: string): string {

@@ -92,6 +92,7 @@ const MEDIA_TYPES = new Set(['image', 'video', 'audio'])
 
 /** Whether an ActivityPub object carries media: an image, video or audio attachment. */
 export function apObjectHasMedia(object: Record<string, unknown>): boolean {
+  if (object['type'] === 'Video' || object['type'] === 'Audio') return true
   const raw = object['attachment']
   const attachments = Array.isArray(raw) ? raw : raw ? [raw] : []
   return attachments.some(attachment => {

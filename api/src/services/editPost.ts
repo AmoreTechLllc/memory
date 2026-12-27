@@ -7,7 +7,7 @@ import { and, eq, isNull } from 'drizzle-orm'
 import { HTTPError } from 'ky'
 import { db } from '../db/client'
 import { apRemotePosts, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
-import { posts } from '../db/schema'
+import { mediaAttachments, posts } from '../db/schema'
 import type User from '../decorater/User'
 import { publishedNoteHtml, publishedSensitive, type MemoryPostType, type PostAudience } from '../postPayload'
 import { mergeHashtags } from '../utils/hashtags'
@@ -20,9 +20,11 @@ import { atPostSource, AtPostTooLongError, editedAtPostRecord } from './atPostRe
 import { AtprotoRepoError, ownRecord } from './AtprotoRepoReader'
 import { parseAtRecordUri, updateAtRecord, type AtRecordUri } from './atprotoRecords'
 import { apObjectHasMedia, contentSafetyFromApObject, hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
+import { keepAlts, noteMedia, recordMedia, withNoteAlts, withRecordAlts, type AltEdits, type PostMediaSource } from './editAlt'
 import { lookUpMentions } from './mentions'
 import { assertEditable, buildPostEditUpdate, PostEditError } from './postEdit'
 import { removeDeletedPost, removeMissedAtPost } from './ownPostCopies'
+import { attachmentsOf } from './remotePostMedia'
 import { cleaned, isAt, mentionsOf, podSignInEnded, PublishError } from './publishPost'
 
 type JsonRecord = Record<string, unknown>
@@ -41,6 +43,8 @@ export interface PostSource {
   sensitive: boolean
   audience: PostAudience
   hasMedia: boolean
+  /** Its files, whose descriptions can be changed. */
+  media: PostMediaSource[]
 }
 
 export interface PostEdit {
@@ -51,6 +55,7 @@ export interface PostEdit {
   name?: string | null
   summary?: string | null
   sensitive?: boolean | null
+  alts?: AltEdits
 }
 
 const POST = 'app.bsky.feed.post'
@@ -140,13 +145,15 @@ export async function postSource(user: User, uri: string, read = ownRecord): Pro
     return {
       uri: own, network: 'atproto', postType: 'note', content: text, formats: [], name: null, summary: contentWarning,
       sensitive: hasSensitiveSelfLabel(selfLabelsFromAtRecord(record)), audience: 'public', hasMedia: atRecordHasMedia(record),
+      media: recordMedia(parseAtRecordUri(own)!.did, record),
     }
   }
   try {
     const { stored, postType } = await storedNote(user, own)
     // An article from before the Pod kept its Markdown has it only in Memory's own row.
+    const row = await rowOf(user, own)
     const words = postType === 'article' && markdownOf(stored, postType) === null
-      ? { content: (await rowOf(user, own))?.content ?? noteWords(stored, postType).content, formats: [] }
+      ? { content: row?.content ?? noteWords(stored, postType).content, formats: [] }
       : textOf(noteWords(stored, postType))
     return {
       uri: own, network: 'activitypods', postType, ...words,
@@ -155,6 +162,7 @@ export async function postSource(user: User, uri: string, read = ownRecord): Pro
       sensitive: contentSafetyFromApObject(stored, postType).sensitive,
       audience: audienceOf(user, stored),
       hasMedia: apObjectHasMedia(stored),
+      media: await noteMedia(stored, user.getWebId(), row ? await db.select().from(mediaAttachments).where(eq(mediaAttachments.postId, row.id)) : []),
     }
   } catch (error) {
     throw refusal(user, own, error)
@@ -174,7 +182,9 @@ export async function editOwnPost(user: User, uri: string, input: PostEdit): Pro
 }
 
 async function editNote(user: User, uri: string, { content, formats, ...edit }: PostEdit): Promise<void> {
-  const [{ stored, postType }, row] = await Promise.all([storedNote(user, uri), rowOf(user, uri)])
+  const [{ stored: before, postType }, row] = await Promise.all([storedNote(user, uri), rowOf(user, uri)])
+  const described = edit.alts?.length ? withNoteAlts(before, edit.alts) : null
+  const stored = described ? { ...before, attachment: described } : before
   if (!content.trim() && !apObjectHasMedia(stored)) throw new PublishError(400, 'posts.editEmpty')
   const held = (value: unknown) => (typeof value === 'string' && value ? value : null)
   const name = postType === 'article' ? edit.name === undefined ? row?.name ?? held(stored.name) : edit.name : null
@@ -196,7 +206,8 @@ async function editNote(user: User, uri: string, { content, formats, ...edit }: 
   const shown = { content: html, hashtags, summary, sensitive }
   await db.transaction(async (tx) => {
     if (row) await tx.update(posts).set({ ...shown, name }).where(eq(posts.id, row.id))
-    await tx.update(apRemotePosts).set({ ...shown, title: name })
+    if (row && described) await keepAlts(tx, row.id, edit.alts!)
+    await tx.update(apRemotePosts).set({ ...shown, title: name, ...(described ? { attachments: attachmentsOf(stored) } : {}) })
       .where(and(eq(apRemotePosts.objectUri, uri), eq(apRemotePosts.authorWebId, user.getWebId()), isNull(apRemotePosts.deletedAt)))
   })
 }
@@ -204,12 +215,12 @@ async function editNote(user: User, uri: string, { content, formats, ...edit }: 
 /** Pictures or a video, on their own or beside a quote; a link card or a quote alone is no media. */
 function atRecordHasMedia(record: JsonRecord): boolean {
   const embed = record.embed as { $type?: unknown, media?: { $type?: unknown } } | undefined
-  return [embed?.$type, embed?.media?.$type].some(type => type === 'app.bsky.embed.images' || type === 'app.bsky.embed.video')
+  return [embed?.$type, embed?.media?.$type].some(type => ['app.bsky.embed.images', 'app.bsky.embed.gallery', 'app.bsky.embed.video'].includes(type as string))
 }
 
-async function editAtPost(user: User, uri: string, { content, summary, sensitive }: PostEdit): Promise<void> {
+async function editAtPost(user: User, uri: string, { content, summary, sensitive, alts }: PostEdit): Promise<void> {
   const place = parseAtRecordUri(uri)!
-  const stored = await storedRecord(place)
+  const stored = withRecordAlts(await storedRecord(place), alts ?? [])
   const words = content.trim()
   if (!words && !stored.embed) throw new PublishError(400, 'posts.editEmpty')
   const record = editedAtPostRecord(stored, {
@@ -222,6 +233,7 @@ async function editAtPost(user: User, uri: string, { content, summary, sensitive
   const { cid } = await updateAtRecord(user, place, record)
   await db.transaction(async (tx) => {
     await tx.update(atPosts).set({ content: record.text as string, cid, facets: record.facets ?? null, hashtags: hashtagsOfRecord(record),
+      ...(alts?.length ? { embeds: record.embed ?? null } : {}),
       contentWarning: atPostSource(record).contentWarning, selfLabels, sensitive: hasSensitiveSelfLabel(selfLabels) })
       .where(and(eq(atPosts.atUri, uri), eq(atPosts.authorDid, place.did)))
     await tx.update(atRecords).set({ record: { ...record, $type: POST }, cid }).where(and(eq(atRecords.atUri, uri), eq(atRecords.authorDid, place.did)))
