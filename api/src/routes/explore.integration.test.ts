@@ -33,6 +33,10 @@ const now = Date.now()
 const hoursAgo = (hours: number) => new Date(now - hours * 3_600_000)
 /** A post by the author whose profile is opened, as many hours old as its number. */
 const authored = (id: string) => ({ ...remote(id, 'none', name), authorWebId: author, createdAt: hoursAgo(Number(id.slice(1))) })
+const firstStretch = ['a1', 'a1.2', 'a1.4', 'a1.6', 'a2']
+// One with a single post before the rest of a short history, and one whose outbox holds little else than likes.
+const seldom = `${author}-seldom`
+const liker = `${author}-liker`
 
 const sidecar = Bun.serve({
   hostname: '127.0.0.1', port: 0,
@@ -41,9 +45,15 @@ const sidecar = Bun.serve({
     sidecarCalls.push({ path, body: await request.json() })
     if (path.endsWith('/author-posts')) {
       const { actorUri, before } = sidecarCalls.at(-1)!.body
+      if (actorUri === seldom) {
+        const id = before ? 's3' : 's1'
+        setTimeout(async () => { await db.insert(apRemotePosts).values({ ...authored(id), authorWebId: seldom }).onConflictDoNothing() }, 200)
+        return Response.json({ uris: [apPost(id)], through: hoursAgo(before ? 3 : 1).toISOString(), more: !before, read: true })
+      }
+      if (actorUri === liker) return Response.json({ uris: [], through: hoursAgo(before ? 2 : 1).toISOString(), more: true, read: true })
       if (actorUri !== author) return Response.json({ uris: [], through: null, more: false, read: false })
       const older = before && Date.parse(before) <= hoursAgo(2).getTime()
-      const ids = older ? ['a3'] : before ? [] : ['a1', 'a2']
+      const ids = older ? ['a3'] : before ? [] : firstStretch
       setTimeout(async () => { if (ids.length) await db.insert(apRemotePosts).values(ids.map(authored)).onConflictDoNothing() }, 200)
       return Response.json({ uris: ids.map(apPost), through: hoursAgo(older ? 3 : 2).toISOString(), more: !older, read: true })
     }
@@ -105,7 +115,7 @@ afterAll(async () => {
     else process.env[key] = value
   }
   if (!userId) return
-  await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [blockedPost, apPost('tides'), apPost('tidesong'), apPost('opened'), ...['a1', 'a2', 'a3', 'a9'].map(apPost)]))
+  await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [blockedPost, apPost('tides'), apPost('tidesong'), apPost('opened'), ...[...firstStretch, 'a3', 'a9', 's1', 's3', 'l9'].map(apPost)]))
   await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, ['sharer', 'blocked-sharer'].map(apPost)))
   await db.delete(atPosts).where(like(atPosts.rkey, `${name}%`))
   await db.delete(posts).where(eq(posts.authorId, userId))
@@ -213,17 +223,24 @@ integration('Explore lists people without those the account blocks or mutes, and
   const page = (cursor: string, uri = author) => get(`/at/feed?${new URLSearchParams({ authorUri: uri, context: 'account', cursor, limit: '10' })}`)
   const ids = (answer: any) => answer.body.items.map((item: any) => item.objectUri)
   const newest = await page('start')
-  expect(ids(newest)).toEqual([apPost('a1'), apPost('a2')])
+  expect(ids(newest)).toEqual(firstStretch.map(apPost))
   expect(newest.body.hasMore).toBe(true)
   const older = await page(newest.body.nextCursor)
   expect(ids(older)).toEqual([apPost('a3'), apPost('a9')])
   expect(older.body).toMatchObject({ hasMore: false, nextCursor: null })
   expect(sidecarCalls.at(-1)).toEqual({ path: '/internal/discovery/author-posts', body: { actorUri: author, before: hoursAgo(2).toISOString() } })
   expect((await page('start', 'https://a.example/users/unreadable')).body).toEqual({ items: [], nextCursor: null, hasMore: false, originUnread: true })
+  // Too few to scroll: the rest is listed at once, or nobody would ever see it.
+  const short = await page('start', seldom)
+  expect(ids(short)).toEqual([apPost('s1'), apPost('s3')])
+  expect(short.body.hasMore).toBe(false)
+  // No posts within reach: what Memory has is shown rather than nothing.
+  await db.insert(apRemotePosts).values({ ...authored('l9'), authorWebId: liker })
+  expect(ids(await page('start', liker))).toEqual([apPost('l9')])
   // Someone who uses Memory is listed like anyone: what they posted with another app is taken in too. When the
   // listing fails, their page has what Memory has, without a warning.
   await db.update(users).set({ webId: author }).where(eq(users.id, userId))
-  expect(ids(await page('start'))).toEqual([apPost('a1'), apPost('a2')])
+  expect(ids(await page('start'))).toEqual(firstStretch.map(apPost))
   await db.update(users).set({ webId: 'https://a.example/users/unreadable' }).where(eq(users.id, userId))
   const unlisted = await page('start', 'https://a.example/users/unreadable')
   expect(unlisted.body.originUnread).toBeUndefined()
