@@ -14,8 +14,8 @@ test('only a site\'s front page stands for the site', () => {
 })
 
 test('quoted values are read, and an answer cut off inside one is refused', () => {
-  expect(parseCsv('a,"b, ""c""\nd"\r\ne,f')).toEqual([['a', 'b, "c"\nd'], ['e', 'f']])
-  expect(parseCsv('a,"b')).toBeNull()
+  expect(parseCsv('a,"b, ""c""\nd"\r\ne,f\r\n')).toEqual([['a', 'b, "c"\nd'], ['e', 'f']])
+  for (const cut of ['a,"b', 'a,b\r\nc,', 'a,b\nc']) expect(parseCsv(cut)).toBeNull()
 })
 
 test('rows become one entry per site and item, without people, shows and values that are no accounts', () => {
@@ -26,8 +26,11 @@ test('rows become one entry per site and item, without people, shows and values 
     + row('Q3', 'https://news.example/', 'tonight.example', '', 'Q15416')
     + row('Q4', 'https://news.example/tonight', 'other.example')
     + row('Q5000', 'https://bad.example/', 'not a handle', 'nor this')
-    + 'nonsense\r\n')).toEqual([
+    + 'nonsense,,,,\r\n')).toEqual([
     { item: 'Q1', host: 'news.example', kinds: ['Q11032', 'Q1110794'], bluesky: ['news.example'], mastodon: ['News@social.example', 'second@social.example'] },
   ])
   expect(readSiteAccounts('<html>busy</html>')).toBeNull()
+  expect(readSiteAccounts(`${HEAD}${row('Q1', 'https://a.example/', 'a.example')}nonsense\r\n`)).toBeNull()
+  const many = Array.from({ length: 9 }, (_, i) => row('Q1', 'https://a.example/', `a${i}.example`)).join('')
+  expect(readSiteAccounts(HEAD + many)?.[0]?.bluesky).toHaveLength(6)
 })

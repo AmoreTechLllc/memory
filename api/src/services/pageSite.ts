@@ -16,11 +16,9 @@
 import { BlueskyAppViewClient } from './BlueskyAppViewClient'
 import { isDid, type ProfileSources } from './AccountProfiles'
 import { accountOfDid, fediverseAccount, PAGE_AUTHOR_SOURCES, type PageAuthor } from './pageAuthors'
-import { frontPageHost, siteAccountsOf, type SiteAccount } from './siteAccounts'
+import { frontPageHost, MAX_LISTED, siteAccountsOf, type SiteAccount } from './siteAccounts'
 
 const MAX_PACKS = 3
-/** Listed accounts looked at per network. */
-const MAX_LISTED = 5
 const TTL_MS = 6 * 60 * 60 * 1000
 const RETRY_MS = 5 * 60 * 1000
 const MAX_KEPT = 5_000
@@ -99,12 +97,18 @@ const only = <T>(values: (T | null)[], idOf: (value: T) => string | null): T | n
   return new Set(found.map(idOf)).size === 1 ? found[0]! : null
 }
 
+/** The different accounts to look at; none when there are too many to tell that only one is the site's. */
+const candidates = (accounts: string[]): string[] => {
+  const different = [...new Set(accounts)]
+  return different.length > MAX_LISTED ? [] : different
+}
+
 /** The DID of the site's Bluesky account: the one named as the domain, else the one listed account that links to it. */
 async function blueskyOf(host: string, listed: SiteAccount[], sources: SiteSources): Promise<string | null> {
   const named = await sources.blueskyProfile(host)
   // The AppView gives a handle only once the domain names the account back.
   if (named && isDid(str(named.did)) && str(named.handle).toLowerCase() === host) return hidden(named) ? null : str(named.did)
-  const actors = [...new Set(listed.flatMap(({ bluesky }) => bluesky))].slice(0, MAX_LISTED)
+  const actors = candidates(listed.flatMap(({ bluesky }) => bluesky))
   const views = await Promise.all(actors.map(actor => sources.blueskyProfile(actor).catch(() => null)))
   return only(views.map(view => view && isDid(str(view.did)) && !hidden(view) && blueskyLinksTo(host, view) ? str(view.did) : null), did => did)
 }
@@ -113,7 +117,7 @@ async function blueskyOf(host: string, listed: SiteAccount[], sources: SiteSourc
 export async function readSite(host: string, sources: SiteSources): Promise<PageSite | null> {
   // The list only adds to what the domain itself proves.
   const listed = await sources.listed(host).catch(() => [])
-  const handles = [...new Set(listed.flatMap(({ mastodon }) => mastodon))].slice(0, MAX_LISTED)
+  const handles = candidates(listed.flatMap(({ mastodon }) => mastodon))
   const [did, fediverse] = await Promise.all([
     blueskyOf(host, listed, sources),
     Promise.all(handles.map(handle => fediverseAccount(handle, actor => actorLinksTo(host, actor), sources).catch(() => null)))

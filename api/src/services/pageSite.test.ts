@@ -95,6 +95,11 @@ test('two accounts that both link to the site give none, and the domain\'s own a
   const two = views({ 'a.example': { did: DID, handle: 'a.example', website: 'https://news.example' }, 'b.example': { did: OTHER, handle: 'b.example', website: 'https://news.example' } })
   expect(await readSite('news.example', sources(null, { listed: listing({ bluesky: ['a.example', 'b.example'] }), blueskyProfile: two }))).toBeNull()
   expect((await readSite('news.example', sources(paper, { listed: async () => { throw new Error('down') } })))?.did).toBe(DID)
+  // More than are looked at: the rest could hold a second one.
+  const one = views({ 'a.example': { did: DID, handle: 'a.example', website: 'https://news.example' } })
+  const listed = (count: number) => listing({ bluesky: ['a.example', ...Array.from({ length: count - 1 }, (_, i) => `x${i}.example`)] })
+  expect((await readSite('news.example', sources(null, { listed: listed(5), blueskyProfile: one })))?.did).toBe(DID)
+  expect(await readSite('news.example', sources(null, { listed: listed(6), blueskyProfile: one }))).toBeNull()
 })
 
 test('a fediverse account stands beside the one on Bluesky, or alone', async () => {

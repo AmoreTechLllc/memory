@@ -51,6 +51,10 @@ test('a page waits for posts on their way, and says how many are still missing',
   const started = Date.now()
   expect(await waitForPosts(['a', 'b'], async () => ['b'])).toBe(1)
   expect(Date.now() - started).toBeLessThan(3300)
+  // With the first screen there, the rest isn't waited for.
+  const top = Date.now()
+  expect(await waitForPosts(['a', 'b', 'c', 'd', 'e', 'f'], async () => ['f'])).toBe(1)
+  expect(Date.now() - top).toBeLessThan(200)
   expect(await waitForPosts([], async () => { throw new Error('not asked') })).toBe(0)
 })
 

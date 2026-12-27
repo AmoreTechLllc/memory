@@ -14,6 +14,7 @@ import { startApRemoteReconciliationService, startSubjectResolution } from './se
 import { sweepDeletedPosts } from './services/ownPostCopies'
 import { startBlockSweep } from './services/blockSweep'
 import { startSiteAccounts } from './services/siteAccounts'
+import { startHighlights } from './services/Highlights'
 import { startNewPostsStream } from './services/newPostsStream'
 import { expectOwnChange, handleNotingOwnChange } from './services/ownChanges'
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
@@ -161,5 +162,6 @@ sweepDeletedPosts()
 startNewPostsStream()
 startBlockSweep()
 startSiteAccounts()
+startHighlights()
 
 export type App = typeof app

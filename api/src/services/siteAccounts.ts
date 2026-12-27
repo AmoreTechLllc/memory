@@ -37,7 +37,12 @@ export const MAX_SITES = 60_000
 export const MIN_SITES = 2_000
 /** A new list smaller than this part of the old one is taken for a broken answer. */
 const MIN_KEPT_PART = 0.7
-const MAX_PER_ITEM = 5
+/** Accounts a site can have in the list, per network, and still be looked at: with more, no single one is taken for the site's. */
+export const MAX_LISTED = 5
+/** One more than that is kept, which shows that there are too many. */
+const MAX_PER_ITEM = MAX_LISTED + 1
+const MAX_KINDS = 5
+const MAX_ITEMS = 100
 const ROWS_PER_INSERT = 1_000
 
 export type SiteAccount = Pick<typeof siteAccounts.$inferSelect, 'item' | 'host' | 'kinds' | 'bluesky' | 'mastodon'>
@@ -60,7 +65,7 @@ export function frontPageHost(address: string): string | null {
   }
 }
 
-/** CSV as SPARQL endpoints write it (RFC 4180). Null when it ends inside quotes: such an answer was cut off. */
+/** CSV as SPARQL endpoints write it (RFC 4180), each row with its line end. Null without the last one, or inside quotes: such an answer was cut off. */
 export function parseCsv(text: string): string[][] | null {
   const rows: string[][] = []
   let row: string[] = []
@@ -79,18 +84,16 @@ export function parseCsv(text: string): string[][] | null {
       cell = ''
     } else cell += c
   }
-  if (quoted) return null
-  if (cell || row.length) rows.push([...row, cell])
-  return rows
+  return quoted || cell || row.length ? null : rows
 }
 
 /** The sites in an answer to the query, an entry per site and item; null when it isn't such an answer. */
 export function readSiteAccounts(csv: string): SiteAccount[] | null {
   const [head, ...rows] = parseCsv(csv) ?? []
-  if (head?.join() !== 'item,site,bluesky,mastodon,kind') return null
+  if (head?.join() !== 'item,site,bluesky,mastodon,kind' || rows.some(row => row.length !== head.length)) return null
   const found = new Map<string, SiteAccount>()
-  const add = (list: string[], value: string | null | undefined) => {
-    if (value && list.length < MAX_PER_ITEM && !list.includes(value)) list.push(value)
+  const add = (list: string[], value: string | null | undefined, most = MAX_PER_ITEM) => {
+    if (value && list.length < most && !list.includes(value)) list.push(value)
   }
   /** Items that can't speak for a site, whatever website they give. */
   const others = new Set<string>()
@@ -103,7 +106,7 @@ export function readSiteAccounts(csv: string): SiteAccount[] | null {
     const key = `${host} ${item}`
     const entry = found.get(key) ?? { item, host, kinds: [], bluesky: [], mastodon: [] }
     found.set(key, entry)
-    add(entry.kinds, kind)
+    add(entry.kinds, kind, MAX_KINDS)
     const handle = bluesky.trim().replace(/^@/, '')
     add(entry.bluesky, isDid(handle) ? handle : BLUESKY_HANDLE.test(handle.toLowerCase()) && handle.length <= 253 ? handle.toLowerCase() : null)
     const fediverse = FEDI_HANDLE.exec(mastodon.trim())
@@ -153,7 +156,7 @@ export async function refreshSiteAccounts(ask = askWikidata, force = false): Pro
 
 /** What the list has for a site, by its host without "www.". */
 export async function siteAccountsOf(host: string): Promise<SiteAccount[]> {
-  return db.select().from(siteAccounts).where(eq(siteAccounts.host, host)).orderBy(siteAccounts.item).limit(MAX_PER_ITEM)
+  return db.select().from(siteAccounts).where(eq(siteAccounts.host, host)).orderBy(siteAccounts.item).limit(MAX_ITEMS)
 }
 
 export function startSiteAccounts(): Timer | null {

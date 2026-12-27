@@ -11,6 +11,7 @@ import { normalizeHashtag } from '../utils/hashtags'
 import { MediaAttachmentError } from '../services/MediaAttachments'
 import { MAX_ALT_TEXT_LENGTH } from '../services/altText'
 import { editOwnPost, postSource } from '../services/editPost'
+import { setPostPinned } from '../services/profileFeatured'
 import { deleteOwnPost, PublishError, publishPost, type Published } from '../services/publishPost'
 import { PostEditError } from '../services/postEdit'
 
@@ -91,6 +92,21 @@ const postsRoutes = new Elysia({ name: 'posts' })
     {
       body: t.Object({ uri: t.String({ minLength: 6, maxLength: 3072 }) }),
       detail: { description: 'Deletes one of your own posts, by its https:// or at:// address, on both networks' },
+      ...signedIn,
+    }
+  )
+  .post(
+    '/posts/pin',
+    async ({ set, body, user, headers }) => {
+      try {
+        return { pinned: await setPostPinned(user, body.uri, body.pinned) }
+      } catch (error) {
+        return publishRefusal(error, set, headers)
+      }
+    },
+    {
+      body: t.Object({ uri: t.String({ minLength: 6, maxLength: 3072 }), pinned: t.Boolean() }),
+      detail: { description: 'Pins one of your own posts to your profile (pinned: true) or takes the pin off. The Pod tells other servers, and the newest public pin is also your pinned post on Bluesky. Answers the addresses of the posts now pinned, newest first. 422 when the Pod\'s limit (5) is reached or the post can\'t be pinned.' },
       ...signedIn,
     }
   )
