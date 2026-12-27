@@ -29,6 +29,9 @@ import crypto from 'crypto'
 import { signedFetch } from './signedFetch'
 import { removePostDeletedElsewhere } from './ownPostCopies'
 import { actorImageUrl } from '../utils/actorImages'
+import { extractHashtagsFromText } from '../utils/hashtags'
+import { refusesPublicSearch, resolveActorIndexable } from '../profileDiscovery'
+import { hasOptOutTag } from './hashtagMatch'
 import { recordOriginCounts, type OriginCounts } from './originCounts'
 
 // ---------------------------------------------------------------------------
@@ -44,6 +47,12 @@ const AP_ACTOR_CACHE_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
 
 /** In-flight fetch guard — prevents concurrent duplicate fetches of the same actor. */
 const _actorFetchInFlight = new Set<string>()
+/** Read while their profile was being changed here. */
+const _actorChanged = new Set<string>()
+/** When an actor could last not be read. */
+const _actorUnreadAt = new Map<string, number>()
+const ACTOR_RETRY_MS = 10 * 60_000
+const MOST_UNREAD_ACTORS = 5000
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -266,6 +275,19 @@ function displayObject(activity: Record<string, unknown>): unknown {
 // AP Actor Cache helpers
 // ---------------------------------------------------------------------------
 
+/** Whether an account asks to be found by the text of its posts; anything unclear is a no. Exported for tests. */
+export function actorIsSearchable(actor: Record<string, unknown>): boolean {
+  // Mastodon writes a hashtag as #<span>tag</span>.
+  const summary = typeof actor['summary'] === 'string' ? actor['summary'].replace(/([#＃])(?:<[^>]*>)+/g, '$1').replace(/<[^>]*>/g, ' ') : ''
+  if (hasOptOutTag([...extractTags(actor), ...extractHashtagsFromText(summary)])) return false
+  if (actor['noindex'] === true || actor['noindex'] === 'true') return false
+  try {
+    return resolveActorIndexable(actor)
+  } catch {
+    return false
+  }
+}
+
 /**
  * Fetch the AP actor document for `actorUri` and upsert into `ap_actor_cache`
  * if the existing entry is missing or older than AP_ACTOR_CACHE_TTL_MS.
@@ -273,16 +295,19 @@ function displayObject(activity: Record<string, unknown>): unknown {
  */
 export async function cacheApActorIfStale(actorUri: string): Promise<void> {
   if (_actorFetchInFlight.has(actorUri)) return
+  // A server that didn't answer isn't asked again for every reader of a timeline.
+  if (Date.now() - (_actorUnreadAt.get(actorUri) ?? 0) < ACTOR_RETRY_MS) return
   _actorFetchInFlight.add(actorUri)
   try {
     // Skip if a fresh entry already exists.
     const threshold = new Date(Date.now() - AP_ACTOR_CACHE_TTL_MS)
     const existing = await db
-      .select({ cachedAt: apActorCache.cachedAt })
+      .select({ cachedAt: apActorCache.cachedAt, searchable: apActorCache.searchable })
       .from(apActorCache)
       .where(eq(apActorCache.actorUri, actorUri))
       .limit(1)
-    if (existing.length > 0 && existing[0].cachedAt && existing[0].cachedAt > threshold) {
+    // Profiles kept before `searchable` was are read once more.
+    if (existing.length > 0 && existing[0].searchable !== null && existing[0].cachedAt && existing[0].cachedAt > threshold) {
       return
     }
 
@@ -302,10 +327,13 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
         return null
       }
     })()
-    if (!resp || !resp.ok) return
-
-    const actor = await readJsonBodyCapped(resp, MAX_ACTOR_DOC_BYTES)
-    if (!actor) return
+    const actor = resp?.ok ? await readJsonBodyCapped(resp, MAX_ACTOR_DOC_BYTES) : null
+    if (!actor) {
+      _actorUnreadAt.delete(actorUri)
+      _actorUnreadAt.set(actorUri, Date.now())
+      if (_actorUnreadAt.size > MOST_UNREAD_ACTORS) _actorUnreadAt.delete(_actorUnreadAt.keys().next().value!)
+      return
+    }
 
     const preferredUsername = typeof actor['preferredUsername'] === 'string'
       ? actor['preferredUsername'].slice(0, 512)
@@ -337,6 +365,10 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
     const followersCount = extractCollectionCount(actor['followers'])
     const followingCount = extractCollectionCount(actor['following'])
     const postsCount = extractCollectionCount(actor['outbox'])
+    const searchable = actorIsSearchable(actor)
+
+    // Changed while it was read: this may be the profile from before.
+    if (_actorChanged.has(actorUri)) return
 
     await db
       .insert(apActorCache)
@@ -351,6 +383,7 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
         followersCount,
         followingCount,
         postsCount,
+        searchable,
         cachedAt: new Date(),
       })
       .onConflictDoUpdate({
@@ -365,6 +398,7 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
           followersCount,
           followingCount,
           postsCount,
+          searchable,
           cachedAt: new Date(),
         },
       })
@@ -372,7 +406,20 @@ export async function cacheApActorIfStale(actorUri: string): Promise<void> {
     // Non-fatal — actor cache is best-effort
   } finally {
     _actorFetchInFlight.delete(actorUri)
+    if (_actorChanged.delete(actorUri)) void rereadApActor(actorUri)
   }
+}
+
+/** An account's profile was just changed here: what it said about search no longer counts, and is read again. Never throws. */
+export async function rereadApActor(actorUri: string): Promise<void> {
+  _actorUnreadAt.delete(actorUri)
+  if (_actorFetchInFlight.has(actorUri)) _actorChanged.add(actorUri)
+  try {
+    await db.update(apActorCache).set({ searchable: null }).where(eq(apActorCache.actorUri, actorUri))
+  } catch (error) {
+    console.warn('[actor cache] a changed profile could not be marked:', error instanceof Error ? error.message : error)
+  }
+  void cacheApActorIfStale(actorUri)
 }
 
 // ---------------------------------------------------------------------------
@@ -527,7 +574,7 @@ async function ingestSingleActivity(
 
   const fields = {
     content, postType, title, summary, canonicalUrl, hashtags, replyParentUri, sensitive, hasMedia,
-    replyRootUri: null, quotedPostUri, isPublic: true,
+    replyRootUri: null, quotedPostUri, isPublic: true, searchable: !refusesPublicSearch(noteObject),
     revisedAt, ingestedAt: new Date(), sourceRelay: sourceRelayUri ?? null,
   }
   const insert = db.insert(apRemotePosts).values({
