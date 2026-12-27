@@ -167,6 +167,9 @@ integration('a changed profile no longer lets posts be found by their words unti
 integration('a profile changed while it is being read is read again, and a server that is down is not asked each time', async () => {
   const actor = `https://1.1.1.1/${run}`
   const real = globalThis.fetch
+  // Other test files set a sidecar, which reads for Memory: here it reads itself.
+  const sidecar = { FEDIFY_SIDECAR_URL: process.env.FEDIFY_SIDECAR_URL, ACTIVITYPODS_SIDECAR_URL: process.env.ACTIVITYPODS_SIDECAR_URL }
+  for (const name of Object.keys(sidecar)) delete process.env[name]
   const waiting: ((answer: Response) => void)[] = []
   let asked = 0
   globalThis.fetch = (() => { asked++; return new Promise<Response>(resolve => { waiting.push(resolve) }) }) as unknown as typeof fetch
@@ -193,5 +196,6 @@ integration('a profile changed while it is being read is read again, and a serve
     expect(asked).toBe(3)
   } finally {
     globalThis.fetch = real
+    for (const [name, url] of Object.entries(sidecar)) if (url !== undefined) process.env[name] = url
   }
 })
