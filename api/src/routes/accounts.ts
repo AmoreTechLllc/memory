@@ -5,7 +5,7 @@ import { localeFromHeaders, translate } from '../i18n'
 import { AccountNotFound, accountProfile, accountRelationships, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, sentFollowRequest, unfollow, verifiedLinks } from '../services/AccountProfiles'
 import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds } from './atBridge'
-import { accountFeatured, FeaturedUnavailable, waitForPosts } from '../services/profileFeatured'
+import { accountFeatured, FeaturedUnavailable, pinnedPosts } from '../services/profileFeatured'
 import { COLLECTION_KINDS, CollectionsUnavailable, profileCollections } from '../services/ProfileCollections'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -81,9 +81,9 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
   })
   .get('/accounts/featured', async ({ user, set, headers, query }: any) => {
     try {
-      const { pinned, tags, arriving } = await accountFeatured(user, query.id)
-      const items = await waitForPosts(pinned, uris => feedPostsByUri(uris, user, { context: 'account' }), arriving ? undefined : 0)
-      return { data: { items, tags } }
+      const featured = await accountFeatured(user, query.id)
+      const items = await pinnedPosts(featured, uris => feedPostsByUri(uris, user, { context: 'account' }))
+      return { data: { items, tags: featured.tags } }
     } catch (error) {
       return failWith(set, headers, error, 'featured')
     }

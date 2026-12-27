@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from 'bun:test'
 import User from '../decorater/User'
 import { forgetProfiles } from './AccountProfiles'
-import { accountFeatured, FeaturedUnavailable, toFeatured, waitForPosts, type FeaturedSources } from './profileFeatured'
+import { accountFeatured, FeaturedUnavailable, pinnedPosts, toFeatured, type FeaturedSources } from './profileFeatured'
 import ActivityPod from './ActivityPod'
 
 const BOB = 'https://remote.example/users/bob'
@@ -78,15 +78,26 @@ describe('what an account features', () => {
     // Only an https address resolves to a profile, so the stand-in account gets one.
     user.getWebId = () => 'https://pod.example/ada'
     actor.id = user.getWebId()
-    expect(await accountFeatured(user, user.getWebId(), own)).toEqual({ pinned: [pin], tags: [], arriving: false })
+    expect(await accountFeatured(user, user.getWebId(), own)).toMatchObject({ pinned: [pin], tags: [], arriving: false })
     expect(own.asked).toEqual([])
   })
 
   it('waits for posts on their way, then gives what there is', async () => {
     let reads = 0
-    expect(await waitForPosts(['a', 'b'], async () => (++reads < 2 ? ['a'] : ['a', 'b']), 2_000)).toEqual(['a', 'b'])
-    expect(await waitForPosts(['a', 'b'], async () => ['a'], 0)).toEqual(['a'])
-    expect(await waitForPosts([], async () => { throw new Error('not asked') })).toEqual([])
+    const arriving = { pinned: ['a', 'b'], tags: [], arriving: true }
+    expect(await pinnedPosts(arriving, async () => (++reads < 2 ? ['a'] : ['a', 'b']), 2_000)).toEqual(['a', 'b'])
+    expect(await pinnedPosts(arriving, async () => ['a'], 0)).toEqual(['a'])
+    expect(await pinnedPosts({ ...arriving, pinned: [] }, async () => { throw new Error('not asked') })).toEqual([])
+  })
+
+  it('has your own older pins taken in, only when Memory lacks one', async () => {
+    let asked = 0
+    const own = { pinned: ['a', 'b'], tags: [], arriving: false, takeIn: async () => { asked++ } }
+    expect(await pinnedPosts(own, async () => ['a', 'b'], 0)).toEqual(['a', 'b'])
+    expect(asked).toBe(0)
+    expect(await pinnedPosts(own, async () => (asked ? ['a', 'b'] : ['a']), 0)).toEqual(['a', 'b'])
+    expect(asked).toBe(1)
+    expect(await pinnedPosts({ ...own, takeIn: async () => { throw new Error('down') } }, async () => ['a'], 0)).toEqual(['a'])
   })
 })
 

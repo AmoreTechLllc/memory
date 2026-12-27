@@ -31,6 +31,8 @@ export interface Featured {
   tags: FeaturedTag[]
   /** Some of the pinned posts may still be on their way to Memory. */
   arriving: boolean
+  /** Has posts Memory doesn't have taken in: a pin can be older than the account's time here. */
+  takeIn?: () => Promise<unknown>
 }
 
 /** Nothing could be read, which is not the same as nothing pinned. */
@@ -88,6 +90,7 @@ export async function accountFeatured(user: User, id: string, sources: FeaturedS
       pinned: pinned.status === 'fulfilled' ? pinned.value : [],
       tags: tags.status === 'fulfilled' ? tags.value.map(name => ({ name, posts: null })) : [],
       arriving: false,
+      takeIn: () => sources.ask({ actorUri: user.getWebId().replace(/\/$/, '') }),
     }
   }
   const ask = async (account: { actorUri: string } | { did: string }) => toFeatured(await sources.ask(account).catch(() => null))
@@ -101,7 +104,7 @@ export async function accountFeatured(user: User, id: string, sources: FeaturedS
  * The posts at these addresses, waiting a few seconds for those still being taken in. A post can also be missing
  * because the viewer hides it, which looks the same from here, so the wait is short and the rest is returned.
  */
-export async function waitForPosts<T>(uris: string[], read: (uris: string[]) => Promise<T[]>, waitMs = TAKE_IN_WAIT_MS): Promise<T[]> {
+async function waitForPosts<T>(uris: string[], read: (uris: string[]) => Promise<T[]>, waitMs: number): Promise<T[]> {
   if (!uris.length) return []
   const until = Date.now() + waitMs
   for (;;) {
@@ -109,6 +112,13 @@ export async function waitForPosts<T>(uris: string[], read: (uris: string[]) => 
     if (found.length >= uris.length || Date.now() >= until) return found
     await Bun.sleep(500)
   }
+}
+
+/** The pinned posts, as `read` gives them, once those Memory didn't have yet had their chance to arrive. */
+export async function pinnedPosts<T>({ pinned, arriving, takeIn }: Featured, read: (uris: string[]) => Promise<T[]>, waitMs = TAKE_IN_WAIT_MS): Promise<T[]> {
+  const items = await waitForPosts(pinned, read, arriving ? waitMs : 0)
+  if (!takeIn || items.length >= pinned.length) return items
+  return await takeIn().then(() => true, () => false) ? waitForPosts(pinned, read, waitMs) : items
 }
 
 const REFUSALS: Record<string, string> = {
