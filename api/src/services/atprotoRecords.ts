@@ -1,6 +1,7 @@
 // Writes the user's own Bluesky records (likes, reposts, replies) through ActivityPods,
 // which signs them into the user's repo. Subjects are referenced by their stored CID.
-import ky, { HTTPError } from 'ky'
+import { HTTPError } from 'ky'
+import { podKy as ky } from './podRequest'
 import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { atPosts } from '../db/atBridgeSchema'

@@ -172,7 +172,12 @@ integration('a profile changed while it is being read is read again, and a serve
   for (const name of Object.keys(sidecar)) delete process.env[name]
   const waiting: ((answer: Response) => void)[] = []
   let asked = 0
-  globalThis.fetch = (() => { asked++; return new Promise<Response>(resolve => { waiting.push(resolve) }) }) as unknown as typeof fetch
+  globalThis.fetch = ((input: string | URL | Request) => {
+    // What another test file left running (an account's profile, tried again) is not one of the reads counted here.
+    if (!(input instanceof Request ? input.url : String(input)).startsWith('https://1.1.1.1/')) return Promise.resolve(new Response(null, { status: 404 }))
+    asked++
+    return new Promise<Response>(resolve => { waiting.push(resolve) })
+  }) as unknown as typeof fetch
   const profile = (indexable: boolean) => new Response(JSON.stringify({ id: actor, type: 'Person', preferredUsername: run, indexable }), { headers: { 'content-type': 'application/activity+json' } })
   const until = async (count: number) => { for (let i = 0; i < 100 && asked < count; i++) await Bun.sleep(10) }
   const searchable = async () => (await db.select({ searchable: apActorCache.searchable }).from(apActorCache).where(eq(apActorCache.actorUri, actor)))[0]?.searchable

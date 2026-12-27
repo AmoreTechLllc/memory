@@ -21,6 +21,7 @@ import { type ApiLocale, localeFromHeaders, translate } from "../i18n"
 import { toPublicUser } from "../services/PodTokenService"
 import { chatIdentity } from "../services/ProviderAccount"
 import { encryptToken } from "../services/TokenVault"
+import { dropPodSignIn } from "../services/podSession"
 import { apiError } from "../errors"
 
 const ATPROTO_LINK_DEADLINE_MS = 1_500
@@ -78,8 +79,12 @@ async function startSession(
 ) {
   const [existing] = await db.select().from(users).where(eq(users.webId, provider.webId))
   const [dbUser] = existing
-    ? await db.update(users).set({ podToken: encryptToken(provider.token) })
-      .where(eq(users.webId, provider.webId)).returning()
+    ? await db.transaction(async tx => {
+      const updated = await tx.update(users).set({ podToken: encryptToken(provider.token) })
+        .where(eq(users.webId, provider.webId)).returning()
+      await dropPodSignIn(tx, existing.id)
+      return updated
+    })
     : await db.insert(users).values({
       name: fields.name,
       email: fields.email,

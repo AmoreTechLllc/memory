@@ -14,6 +14,7 @@ type DbLike = Record<string, unknown>
 function emptyQuery() {
   const chain: Record<string, unknown> = {
     from: () => chain,
+    leftJoin: () => chain,
     where: () => chain,
     limit: () => chain,
     then: (resolve: (value: unknown[]) => unknown) => Promise.resolve([]).then(resolve)
@@ -119,14 +120,21 @@ describe('requireRole', () => {
 
   // Answers the users lookup with the stored role; every other lookup (revoked sessions,
   // the Pod token) finds nothing.
+  // The one row, in the shape of either query: the role's, and the signed-in user's with the Pod sign-in.
+  function account(role: string) {
+    const row = { webId: 'https://pod.example/alice', role }
+    return { ...row, dbUser: { id: 42, name: 'alice', providerEndpoint: 'https://pod.example', podToken: null, ...row }, session: null }
+  }
+
   function roleQuery() {
     let table: unknown
     const chain: Record<string, unknown> = {
       from: (from: unknown) => { table = from; return chain },
+      leftJoin: () => chain,
       where: () => chain,
       limit: () => chain,
       then: (resolve: (value: unknown[]) => unknown) => Promise.resolve(
-        table === users && storedRole !== null ? [{ webId: 'https://pod.example/alice', role: storedRole }] : [],
+        table === users && storedRole !== null ? [account(storedRole)] : [],
       ).then(resolve),
     }
     return chain

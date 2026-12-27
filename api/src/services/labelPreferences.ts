@@ -20,6 +20,7 @@ import {
   type SubscribedLabeler,
 } from './moderationDecision'
 import { isLabelIdentifier } from './labelSyntax'
+import { podRequest } from './podRequest'
 
 export const LABELS_PATH = '/api/dashboard/apps/moderation/labels'
 export const ADULT_CONTENT_WEB_ONLY = 'ADULT_CONTENT_WEB_ONLY'
@@ -203,7 +204,7 @@ export async function callPodLabels(
   user: PodSession,
   method: 'GET' | 'PATCH',
   body?: unknown,
-  fetchImpl: FetchLike = fetch,
+  fetchImpl: FetchLike = podRequest,
 ): Promise<unknown> {
   const base = podBaseUrl(user)
   if (!base || !user.token) throw new PodLabelsError(401, 'POD_SESSION_MISSING', null)

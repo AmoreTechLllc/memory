@@ -95,6 +95,7 @@ import {
 } from '../services/labelPreferences'
 import { isStandardSite } from '../services/standardSite'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
+import { podRequest } from '../services/podRequest'
 import { apiError } from '../errors'
 
 type UnifiedFeedRow = {
@@ -252,7 +253,7 @@ async function fetchWithBackoff(url: string, init: RequestInit, timeoutMs = NETW
     const timeout = setTimeout(() => controller.abort(), timeoutMs)
 
     try {
-      const response = await fetch(url, { ...init, signal: controller.signal })
+      const response = await podRequest(url, { ...init, signal: controller.signal })
       clearTimeout(timeout)
 
       // Retry transient upstream failures; preserve immediate failure for client errors.
@@ -3284,7 +3285,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
               followedAuthorIds: followedIds ? [...followedIds] : undefined,
             }))
         }
-        const profile = authorIds.length && useCursorPaging
+        // Filtered to a hashtag, the page is of the posts Memory has: the profile it is opened from listed them already.
+        const profile = authorIds.length && useCursorPaging && !hashtag?.trim()
           ? await readAuthorRows({ uri: authorUri, did: authorDid, cursor: keysetCursor, read: readCandidates })
           : null
         let candidateRows = profile?.rows ?? await readCandidates()

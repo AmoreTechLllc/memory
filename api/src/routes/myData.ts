@@ -3,6 +3,7 @@ import { and, desc, eq, lt, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { posts } from '../db/schema'
 import { AtprotoRepoError, listOwnRecords } from '../services/AtprotoRepoReader'
+import { podRequest } from '../services/podRequest'
 import { apiError } from '../errors'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -121,7 +122,7 @@ const myDataPlugin = new Elysia({ name: 'my-data' })
       set.status = 409
       return apiError('CONFLICT', 'Memory could not work out where your Pod is')
     }
-    const response = await fetch(url, {
+    const response = await podRequest(url, {
       method: 'POST',
       headers: { Authorization: `Bearer ${user.token}`, Accept: 'application/zip' },
       redirect: 'error',

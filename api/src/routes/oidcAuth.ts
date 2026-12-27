@@ -7,8 +7,9 @@ import User from '../decorater/User'
 import { expiresAtOf, getTokenObject } from '../services/jwt'
 import { syncAtprotoIdentity } from '../services/WebIdProfileService'
 import { localeFromHeaders, translate } from '../i18n'
-import { toPublicUser } from '../services/PodTokenService'
+import { decryptPodTokenForUser, toPublicUser } from '../services/PodTokenService'
 import { encryptToken } from '../services/TokenVault'
+import { askTokenEndpoint, newDpopKey, storePodSignIn } from '../services/podSession'
 import { getMemoryAppUri } from '../services/ActivityPodsNotifications'
 import { isViablePodProvider } from '../types/enums'
 
@@ -18,6 +19,8 @@ import { isViablePodProvider } from '../types/enums'
  * Kept short so authentication latency stays acceptable.
  */
 const ATPROTO_LINK_DEADLINE_MS = 1_500
+/** The code exchange, the one call a sign-in can't do without. */
+const TOKEN_TIMEOUT_MS = 15_000
 const SERVER_SIDE_PROVIDER_HOST_FALLBACK = 'host.docker.internal'
 
 const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
@@ -104,32 +107,23 @@ const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
     try {
       const { metadata, resolvedProviderEndpoint } = await fetchOidcDiscovery(providerEndpoint)
 
-      const tokenBody = new URLSearchParams({
+      // The Pod ties the sign-in to this key (RFC 9449), which stays on this server.
+      const tokenEndpoint = rewriteUrlOrigin(metadata.token_endpoint, resolvedProviderEndpoint)
+      const dpopKey = newDpopKey()
+      const { status, body: tokens } = await askTokenEndpoint(tokenEndpoint, dpopKey, {
         grant_type: 'authorization_code',
         code,
         redirect_uri: redirectUri,
         client_id: clientId,
         code_verifier: codeVerifier
-      })
-
-      const tokens = await fetch(rewriteUrlOrigin(metadata.token_endpoint, resolvedProviderEndpoint), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded'
-        },
-        body: tokenBody
-      }).then(async response => {
-        if (!response.ok) {
-          throw new Error(await response.text())
-        }
-        return response.json() as Promise<{ access_token?: string; id_token?: string }>
-      })
+      }, TOKEN_TIMEOUT_MS)
+      if (status !== 200) throw new Error(`The token endpoint answered ${status}: ${String(tokens?.error ?? 'no reason given')}`)
 
       // ActivityPods authenticates app requests with the ID token (Solid-OIDC):
       // its solid-oidc service verifies that JWT and reads webid and azp from it.
       // The access token is opaque to the Pod, so it is never used as the Pod token.
-      const podToken = tokens.id_token
-      if (!podToken) {
+      const podToken = tokens?.id_token
+      if (typeof podToken !== 'string') {
         return fail(400, 'oidc.unusableAccessToken')
       }
 
@@ -143,24 +137,34 @@ const oidcAuthPlugin = new Elysia({ prefix: '/oidc-auth' })
       // Upsert the local user record keyed on WebID, and keep the Pod token
       // server-side (encrypted) so protected handlers can act on the user's Pod.
       const encryptedPodToken = encryptToken(podToken)
-      let dbUserRows = await db
-        .update(users)
-        .set({ podToken: encryptedPodToken })
-        .where(eq(users.webId, webId))
-        .returning()
-      if (dbUserRows.length === 0) {
-        dbUserRows = await db
-          .insert(users)
-          .values({
-            name: getNameFromWebId(webId),
-            email: `${Buffer.from(webId).toString('base64url')}@memory.local`,
-            webId,
-            providerEndpoint,
-            podToken: encryptedPodToken
-          })
+      let dbUser = await db.transaction(async tx => {
+        let [row] = await tx
+          .update(users)
+          .set({ podToken: encryptedPodToken })
+          .where(eq(users.webId, webId))
           .returning()
-      }
-      let dbUser = dbUserRows[0]
+        if (!row) {
+          [row] = await tx
+            .insert(users)
+            .values({
+              name: getNameFromWebId(webId),
+              email: `${Buffer.from(webId).toString('base64url')}@memory.local`,
+              webId,
+              providerEndpoint,
+              podToken: encryptedPodToken
+            })
+            .returning()
+        }
+        await storePodSignIn(tx, row.id, {
+          refreshToken: typeof tokens?.refresh_token === 'string' ? tokens.refresh_token : null,
+          dpopKey,
+          clientId,
+          tokenEndpoint,
+        })
+        return row
+      })
+      // Noted with its key, for the requests below that carry it.
+      await decryptPodTokenForUser(dbUser)
 
       // -----------------------------------------------------------------------
       // ATProto identity linking

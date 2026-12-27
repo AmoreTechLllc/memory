@@ -37,6 +37,25 @@ export const users = table('users', {
   check('users_role_check', sql`${t.role} IN ('user', 'moderator', 'admin')`),
 ])
 
+/**
+ * What renews an account's Pod sign-in (services/podSession.ts). Apart from users, whose rows are read and passed on
+ * in many places: nothing here may ever reach a browser.
+ */
+export const podSessions = table('pod_sessions', {
+  userId: integer('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  /** New with every sign-in, so a renewal of the last one never writes over it. */
+  sessionId: uuid('session_id').notNull(),
+  clientId: text('client_id').notNull(),
+  tokenEndpoint: text('token_endpoint').notNull(),
+  /** The account's private DPoP key, encrypted. */
+  dpopKey: text('dpop_key').notNull(),
+  /** The refresh token, encrypted. Null when the Pod gave none or it ended. */
+  refreshToken: text('refresh_token'),
+  /** Set while one server renews the sign-in. */
+  renewingUntil: timestamp('renewing_until', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
 export const usersRelations = relations(users, ({one}) => ({
   posts: one(posts),
 }))

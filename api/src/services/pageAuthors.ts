@@ -147,7 +147,9 @@ export function readSitePublication(origin: string, ask = askSitePublication): P
 }
 
 export const PAGE_AUTHOR_SOURCES: PageAuthorSources = {
-  ...SOURCES,
+  // Looked up when used: AccountProfiles and this file can be loaded in either order.
+  fetchJson: (url, accept) => SOURCES.fetchJson(url, accept),
+  blueskyProfile: actor => SOURCES.blueskyProfile(actor),
   record: async (did, collection, rkey) => {
     try {
       const value = (await repoJson(did, 'com.atproto.repo.getRecord', { collection, rkey }, MAX_RECORD_BYTES))?.value
@@ -183,12 +185,16 @@ export const PAGE_AUTHOR_SOURCES: PageAuthorSources = {
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
 
-async function fediverseAuthor(handle: string, host: string, sources: PageAuthorSources): Promise<PageAuthor | null> {
+const fediverseAuthor = (handle: string, host: string, sources: PageAuthorSources) =>
+  fediverseAccount(handle, actor => coversSite(actor, host), sources)
+
+/** A fediverse account by its handle, as its own server gives it, when its actor confirms what is claimed of it. */
+export async function fediverseAccount(handle: string, confirms: (actor: Json) => boolean, sources: ProfileSources): Promise<PageAuthor | null> {
   const parts = FEDI_HANDLE.exec(handle)
   const uri = parts && await webfinger(parts[1], parts[2], sources)
   if (!uri || !isPublicHttpUrl(uri)) return null
   const actor = await sources.fetchJson(uri, ACTOR_ACCEPT)
-  if (!actor || str(actor.id) !== uri || !coversSite(actor, host)) return null
+  if (!actor || str(actor.id) !== uri || !confirms(actor)) return null
   return fromActor(uri, actor, await linkedDid(actor, uri, sources))
 }
 
@@ -295,17 +301,18 @@ async function atmosphereAuthor(uri: string, page: URL, sources: PageAuthorSourc
     site = str((await sources.record(publication.did, PUBLICATION, publication.rkey))?.url)
   }
   if (!site || !isRecordOf(page, site, str(value.path))) return null
+  return accountOfDid(document.did, sources)
+}
 
-  const [view, linked] = await Promise.all([
-    sources.blueskyProfile(document.did),
-    linkedActor(document.did, sources),
-  ])
-  if (linked) return fromActor(linked.uri, linked.actor, document.did)
+/** A DID's account: the fediverse one when the two link to each other, else the one on Bluesky. */
+export async function accountOfDid(did: string, sources: ProfileSources): Promise<PageAuthor | null> {
+  const [view, linked] = await Promise.all([sources.blueskyProfile(did), linkedActor(did, sources)])
+  if (linked) return fromActor(linked.uri, linked.actor, did)
   const handle = str(view?.handle)
-  if (!view || !handle || str(view.did) !== document.did) return null
+  if (!view || !handle || str(view.did) !== did) return null
   return {
     uri: null,
-    did: document.did,
+    did,
     handle: `@${handle}`,
     name: (str(view.displayName) ?? handle).slice(0, 200),
     avatarUrl: actorImageUrl(view.avatar),
