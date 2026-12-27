@@ -17,6 +17,7 @@ const integration = test.skipIf(!enabled)
 // Letters only, so that it is one word however it is cut.
 const run = [...crypto.randomUUID().replace(/-/g, '').slice(0, 8)].map(digit => String.fromCharCode(97 + parseInt(digit, 16))).join('')
 const word = `nfl${run}`
+const capital = run[0]!.toUpperCase() + run.slice(1)
 const host = `https://${run}.example`
 const did = (name: string) => `did:plc:${run}${name}`
 const at = (name: string) => `at://${did(name)}/app.bsky.feed.post/1`
@@ -71,6 +72,14 @@ beforeAll(async () => {
     bluesky('title', 'Read on', { title: `${word} week nine` }),
     bluesky('caps', `Made in the US ${run}`),
     bluesky('lower', `They told us ${run}`),
+    bluesky('joined', `Playing final${run} all night`),
+    bluesky('apart', `Final ${run} is out`),
+    bluesky('camel', `#Final${capital} at last`, { hashtags: [`#final${run}`] }),
+    bluesky('swapped', `${run} final`),
+    bluesky('three', `the king of ${run} returns`),
+    ...['ada', 'bo'].map(name => bluesky(name, `#KingOf${capital}`, { hashtags: [`#kingof${run}`] })),
+    bluesky('alone', `#AnKor${capital}`, { hashtags: [`#ankor${run}`] }),
+    bluesky('alone-apart', `an kor ${run}`),
   ])
   await db.insert(posts).values([
     { authorId: me!.id, content: `<p>My ${word} pick</p>`, isPublic: true, objectUri: `${host}/mine` },
@@ -83,7 +92,7 @@ afterAll(async () => {
   await db.delete(posts).where(like(posts.objectUri, `${host}/%`))
   await db.delete(users).where(like(users.webId, `${host}/%`))
   await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `${host}/%`))
-  await db.delete(atPosts).where(inArray(atPosts.atUri, ['fan', 'title', 'caps', 'lower'].map(at)))
+  await db.delete(atPosts).where(inArray(atPosts.atUri, ['fan', 'title', 'caps', 'lower', 'joined', 'apart', 'camel', 'swapped', 'three', 'ada', 'bo', 'alone', 'alone-apart'].map(at)))
   await db.delete(apActorCache).where(like(apActorCache.actorUri, `${host}/%`))
 })
 
@@ -108,6 +117,17 @@ integration('several words count only one after the other', async () => {
   expect(await found(`week${run}`, `week ${word}`)).toEqual([])
   // Nothing that could be a word, or could break the query.
   for (const words of ['', '  ', '!!', "' | & :*"]) expect(await found(`week${run}`, words)).toEqual([])
+})
+
+integration('a phrase finds the same posts as a hashtag, joined, apart or capitalised', async () => {
+  const same = ['joined', 'apart', 'camel'].map(at).sort()
+  for (const words of [`#Final${capital}`, `Final${capital}`, `final${run}`, `final ${run}`, `FINAL ${run}`, `final-${run}`]) expect([words, await found(`final${run}`, words)]).toEqual([words, same])
+  expect((await hashtagActivity(`#final${run}`, `final${run}`)).posts).toBe(3)
+})
+
+integration('a hashtag written small is taken apart as others capitalise it, when more than one does', async () => {
+  expect(await found(`kingof${run}`, `kingof${run}`)).toEqual(['three', 'ada', 'bo'].map(at).sort())
+  expect(await found(`ankor${run}`, `ankor${run}`)).toEqual([at('alone')])
 })
 
 integration('its activity counts the week\'s posts, people and those of today', async () => {

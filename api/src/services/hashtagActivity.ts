@@ -2,6 +2,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../db/client'
 import { notCopyOfApPost, notCopyOfAtPost } from './bridgedCopies'
 import { matchesHashtag, type PostTable } from './hashtagMatch'
+import { hashtagSpellings } from './hashtagSpellings'
 
 /** Posts counted per table at most, so that a word everyone uses doesn't hold up the page. */
 const MOST = 5000
@@ -17,7 +18,8 @@ export interface HashtagActivity {
 
 /** What a hashtag's own timeline (its posts, and those with `words`) holds from the last 7 days, for everyone; `tag` as normalizeHashtag writes it. */
 export async function hashtagActivity(tag: string, words?: string): Promise<HashtagActivity> {
-  const holds = (table: PostTable, alias: SQL) => matchesHashtag(table, alias, { tags: [tag], words })
+  const spellings = words ? await hashtagSpellings(tag, words) : []
+  const holds = (table: PostTable, alias: SQL) => matchesHashtag(table, alias, { tags: [tag], words: spellings })
   const recent = (alias: SQL) => sql`${alias}.is_public = true AND ${alias}.created_at > now() - interval '7 days'`
   const { rows } = await db.execute(sql`
     WITH bluesky AS MATERIALIZED (

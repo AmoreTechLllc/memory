@@ -21,6 +21,7 @@
 import Elysia, { t } from 'elysia'
 import { blockersOf, blockOwnerOf, markBlocks, markedBy, type BlockedListMembers, type BlockOwner } from '../services/blockMarks'
 import { cacheApActorIfStale } from '../services/ApRemoteIngestionService'
+import { hashtagSpellings } from '../services/hashtagSpellings'
 import { matchesHashtag, taggedWith, type HashtagMatch, type PostTable } from '../services/hashtagMatch'
 import { notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
@@ -1528,7 +1529,7 @@ export async function queryFeedCandidates(params: {
   fetchLimit: number
   source?: string | null
   hashtag?: string | null
-  /** With `hashtag`: also posts that have these words (see hashtagMatch). */
+  /** With `hashtag`: also posts that have these words, or write the hashtag another way (see hashtagSpellings). */
   words?: string | null
   /** Posts with any of these hashtags (written as normalizeHashtag does); reposts of them are not added. */
   anyHashtag?: readonly string[]
@@ -1546,7 +1547,7 @@ export async function queryFeedCandidates(params: {
   // Not something that can be a hashtag: no post has it (and never every post, as with no filter).
   if (hashtag && !normalizedTag) return []
   const tags = normalizedTag ? [normalizedTag] : [...(anyHashtag ?? [])]
-  const wanted: HashtagMatch = { tags, words: normalizedTag ? words : null, viewerIds }
+  const wanted: HashtagMatch = { tags, words: normalizedTag && words ? await hashtagSpellings(normalizedTag, words) : [], viewerIds }
   const normalizedFollowed = followedAuthorIds
     ? [...new Set(followedAuthorIds.map(id => id.trim()).filter(id => id.length > 0))]
     : []
@@ -3022,7 +3023,7 @@ const feedQuery = t.Object({
   cursor: t.Optional(t.String({ minLength: 1, maxLength: 512, description: '`start` for the first page, then the previous response\'s `nextCursor`' })),
   source: t.Optional(t.Union([t.Literal('activitypods'), t.Literal('atproto'), t.Literal('all')])),
   hashtag: t.Optional(t.String({ minLength: 2, maxLength: 65 })),
-  /** With `hashtag`: also posts that have these words, one after the other. */
+  /** With `hashtag`: also posts that have these words, one after the other, joined or taken apart. */
   words: t.Optional(t.String({ maxLength: 100 })),
   mode: t.Optional(t.Union([t.Literal('chronological'), t.Literal('balanced'), t.Literal('following'), t.Literal('foryou')])),
   apWeight: t.Optional(t.Integer({ default: 50, minimum: 1, maximum: 99 })),
@@ -3420,7 +3421,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'the response is `{ items, nextCursor, hasMore }` and each next page passes `nextCursor` back as `cursor`. ' +
           'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
           '`mode=following` is the people the account follows; `mode=foryou` adds posts with the hashtags it follows (GET /hashtags/follows), where `viaHashtag` names the hashtag a post is there for. ' +
-          'With `hashtag` it is that hashtag\'s posts; `words` (such as `words=nfl` for #NFL) adds public posts that have those words, from the fediverse only by accounts that ask to be searchable. ' +
+          'With `hashtag` it is that hashtag\'s posts; `words` (such as `words=nfl` for #NFL) adds public posts that have those words, joined or taken apart (`FinalFantasy` finds "final fantasy" and the other way round), from the fediverse only by accounts that ask to be searchable. ' +
           'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show.'
       },
       ...signedIn,
