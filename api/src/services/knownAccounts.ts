@@ -4,25 +4,33 @@
  *
  * Every account is someone, known by its own id. Only for a few do independent sources agree on who: those get the
  * Wikidata item beside that id. One sign is never enough, since anyone can edit Wikidata, take a famous name or link to a
- * well known site:
- *  - an account Wikidata lists also has to be verified on Bluesky, or link to the person's own site or that of an
- *    organisation they belong to;
- *  - one it doesn't list has to be verified on Bluesky and share a fact with Wikidata or Wikipedia besides the name.
- * It always has to have the whole name, and to be the only one that fits.
+ * well known site or to someone else's LinkedIn page:
+ *  - an account Wikidata lists also has to be verified on Bluesky, or link to the person's own site or work pages or to
+ *    an organisation they belong to;
+ *  - one it doesn't list has to be verified on Bluesky and share such a fact with Wikidata or Wikipedia besides the
+ *    name, or prove control: its handle is the person's own domain or under their employer's, or their own site links
+ *    back to the profile;
+ *  - a fediverse account, Paper's among them, can also be one that the person's confirmed Bluesky account and it both
+ *    link to.
+ * It always has to have the whole name, and to be the only one that fits. What a pinned post links to counts like a
+ * link on the profile.
  *
  * Accounts nobody verified are never looked up, so neither Wikidata nor Wikipedia hears of the people who just use Paper.
  */
 import { and, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { entities, entityAccounts } from '../db/atBridgeSchema'
-import { isDid, publicProfile } from './AccountProfiles'
+import { isPublicHttpUrl } from '../utils/urlGuards'
+import { ACTOR_ACCEPT, FEDI_HANDLE, isDid, publicProfile } from './AccountProfiles'
+import { resolvePds } from './AtprotoRepoReader'
 import {
   asOverview, called, describe, type Entity, type EntityOverview, inTurn, peopleWithoutAccounts, readIntrosOf, timesInNews,
 } from './entities'
 import { accountOfDid, fediverseAccount, type PageAuthor } from './pageAuthors'
 import {
-  accountIds, actorLinksTo, blueskyLinksTo, candidates, hidden, inTime, isJson, type Json, only, readSite, SITE_SOURCES, siteHost, type SiteSources, str,
+  accountIds, actorAddresses, blueskyAddresses, candidates, hidden, htmlAddresses, inTime, isJson, type Json, only, readSite, SITE_SOURCES, siteHost, type SiteSources, str,
 } from './pageSite'
+import { identityOf, type ProfileIdentity, verifyLinks } from './profileLinks'
 import { frontPageHost } from './siteAccounts'
 import { mayAskWikidata } from './wikidata'
 import { findArticles } from './wikipediaNames'
@@ -37,13 +45,23 @@ export interface NamedAccounts {
   names?: Record<string, string>
   articles?: Record<string, string>
   intros?: Record<string, string>
+  profiles?: string[]
   tieSites?: string[]
   tieNames?: string[]
 }
 
 /** Why an account is taken for someone's: what each source says. */
-export type Signal = 'verified' | 'listed' | 'website' | 'organization' | 'article' | 'description'
+export type Signal = 'verified' | 'listed' | 'domain' | 'back-link' | 'website' | 'profile' | 'organization' | 'article' | 'description' | 'account'
 export interface Known { account: PageAuthor, signals: Signal[] }
+/** What takes more reading than the profile itself. */
+export interface Closer {
+  /** Addresses in the pinned posts. */
+  pinned?: string[]
+  /** Their own site, as Wikidata has it, links back to the profile. */
+  linkedBack?: boolean
+  /** The handle is on a domain that an organisation of theirs keeps for its own people. */
+  onTheirDomain?: boolean
+}
 
 /** Bluesky's trusted verifiers, or Bluesky itself, checked who this is. */
 export const isVerified = (view: Json): boolean => {
@@ -81,35 +99,161 @@ function sharesFacts({ names, intros }: NamedAccounts, bio: string): boolean {
 /** The organisations someone belongs to, by the domains only they can speak for. */
 const tieHosts = ({ tieSites }: NamedAccounts) => (tieSites ?? []).flatMap(site => (siteHost(site) && frontPageHost(site)) || [])
 
-function namesOrganization(named: NamedAccounts, view: Json): boolean {
-  const handle = str(view.handle).toLowerCase()
+/** One page has one spelling here: without www, the country of a LinkedIn address, a closing slash or a tracking query. */
+function pageKey(address: string): string | null {
+  try {
+    const url = new URL(address)
+    const host = url.hostname.toLowerCase().replace(/^www\./, '').replace(/^[a-z]{2,3}\.(?=linkedin\.com$)/, '')
+    const path = decodeURI(url.pathname).replace(/\/+$/, '')
+    const user = host === 'scholar.google.com' ? url.searchParams.get('user') : null
+    return `${host}${host === 'linkedin.com' || host === 'github.com' ? path.toLowerCase() : path}${user ? `?user=${user}` : ''}`
+  } catch {
+    return null
+  }
+}
+
+/** Which of someone's own pages these addresses have: their website, or where they show their work. */
+function pagesAmong(named: NamedAccounts, addresses: readonly string[]): Signal[] {
+  const keys = new Set(addresses.map(pageKey))
+  const has = (page: string) => { const key = pageKey(page); return key !== null && keys.has(key) }
+  const { site } = named
+  // A shared host's front page is nobody's own.
+  const own = !!site && (frontPageHost(site) ? siteHost(site) !== null : true) && has(site)
+  return [...own ? ['website' as const] : [], ...(named.profiles ?? []).some(page => has(`https://${page}`)) ? ['profile' as const] : []]
+}
+
+function namesOrganization(named: NamedAccounts, view: Json, addresses: readonly string[]): boolean {
   const bio = str(view.description)
   const said = ` ${wordsOf(bio).join(' ')} `
-  return tieHosts(named).some(host => blueskyLinksTo(host, view) || handle.endsWith(`.${host}`) || bio.toLowerCase().split(/[\s(),;|]+/).includes(`@${host}`))
+  return tieHosts(named).some(host => addresses.some(address => frontPageHost(address) === host) || bio.toLowerCase().split(/[\s(),;|]+/).includes(`@${host}`))
     || (named.tieNames ?? []).map(wordsOf).some(words => words.length > 1 && said.includes(` ${words.join(' ')} `))
 }
 
 /** What says that a Bluesky account is this one's; empty when that isn't enough. Exported for tests. */
-export function signalsOf(named: NamedAccounts, view: Json): Signal[] {
+export function signalsOf(named: NamedAccounts, view: Json, { pinned = [], linkedBack, onTheirDomain }: Closer = {}): Signal[] {
   const did = str(view.did)
   const handle = str(view.handle).toLowerCase()
   if (!isDid(did) || hidden(view)) return []
   const host = named.site && siteHost(named.site) ? frontPageHost(named.site) : null
   const listed = named.bluesky.some(entry => entry === did || entry.toLowerCase() === handle)
   const bio = str(view.description)
+  const addresses = [...blueskyAddresses(view), ...pinned]
   const signals: Signal[] = [
     ...isVerified(view) ? ['verified' as const] : [],
     ...listed ? ['listed' as const] : [],
-    ...host && (handle === host || blueskyLinksTo(host, view)) ? ['website' as const] : [],
-    ...namesOrganization(named, view) ? ['organization' as const] : [],
-    ...Object.values(named.articles ?? {}).some(address => bio.includes(address)) ? ['article' as const] : [],
+    ...(host && handle === host) || onTheirDomain ? ['domain' as const] : [],
+    ...linkedBack ? ['back-link' as const] : [],
+    ...pagesAmong(named, addresses),
+    ...namesOrganization(named, view, addresses) ? ['organization' as const] : [],
+    ...Object.values(named.articles ?? {}).some(address => bio.includes(address) || addresses.includes(address)) ? ['article' as const] : [],
     ...named.kind === 'person' && sharesFacts(named, bio) ? ['description' as const] : [],
   ]
   const has = (...some: Signal[]) => some.some(signal => signals.includes(signal))
   const enough = listed
-    ? mayBe(named, str(view.displayName), handle) && has('verified', 'website', 'organization')
-    : hasNameOf(named, str(view.displayName), handle) && has('verified') && has('website', 'organization', 'article', 'description')
+    ? mayBe(named, str(view.displayName), handle) && has('verified', 'domain', 'back-link', 'website', 'profile', 'organization')
+    : hasNameOf(named, str(view.displayName), handle)
+      && (has('domain', 'back-link') || (has('verified') && has('website', 'profile', 'organization', 'article', 'description')))
   return enough ? signals : []
+}
+
+/** Domains under which anyone can get a handle. Others are asked, but these also have handles whose accounts moved away. */
+const HANDLE_GIVERS = new Set(['bsky.social', 'blacksky.app', 'brid.gy', 'eurosky.social', 'northsky.social'])
+const JSON_ACCEPT = 'application/json'
+
+/** Whether a handle is under the domain of an organisation of theirs, and that domain isn't one that gives them to anyone. */
+async function onOwnDomain(named: NamedAccounts, view: Json, sources: SiteSources): Promise<boolean> {
+  const handle = str(view.handle).toLowerCase()
+  const host = named.kind === 'person' ? tieHosts(named).find(entry => handle.endsWith(`.${entry}`)) : undefined
+  if (!host || [...HANDLE_GIVERS].some(giver => host === giver || host.endsWith(`.${giver}`))) return false
+  const fetchJson = (url: string) => sources.fetchJson(url, JSON_ACCEPT)
+  const server = await resolvePds(str(view.did), fetchJson, async () => null).catch(() => null)
+  const domainsOf = async (origin: string) => {
+    const domains = (await fetchJson(`${origin}/xrpc/com.atproto.server.describeServer`).catch(() => null))?.availableUserDomains
+    return Array.isArray(domains) ? domains.map(domain => str(domain).toLowerCase().replace(/^\./, '')) : null
+  }
+  const [theirs, hosts] = await Promise.all([server ? domainsOf(server) : null, domainsOf(`https://${host}`)])
+  // Their own server has to say so; most organisations' websites are no such server and don't answer.
+  return !!theirs && ![...theirs, ...hosts ?? []].some(domain => domain && (handle.endsWith(`.${domain}`)))
+}
+
+/** The addresses a Bluesky post links to. */
+export function postAddresses(record: Json): string[] {
+  const facets = (Array.isArray(record.facets) ? record.facets : []).flatMap(facet => (isJson(facet) && Array.isArray(facet.features) ? facet.features : []))
+  const embed = isJson(record.embed) ? record.embed : {}
+  const external = [embed, isJson(embed.media) ? embed.media : {}].map(entry => (isJson(entry.external) ? entry.external.uri : null))
+  return [...facets.map(feature => (isJson(feature) ? feature.uri : null)), ...external].map(str).filter(address => /^https?:\/\//i.test(address))
+}
+
+async function linksBackTo(named: NamedAccounts, identity: ProfileIdentity, { readPage }: SiteSources): Promise<boolean> {
+  if (!named.site || !readPage || !isPublicHttpUrl(named.site)) return false
+  const [checked] = await verifyLinks([{ title: '', url: new URL(named.site).href, iconUrl: null, support: false }], identity, readPage)
+  return checked?.verified === true
+}
+
+/** The signs for a Bluesky account; looks further than its profile only when the name fits and the profile isn't enough. */
+async function examine(named: NamedAccounts, view: Json, sources: SiteSources): Promise<Signal[]> {
+  const signals = signalsOf(named, view)
+  if (signals.length || hidden(view) || !isDid(str(view.did)) || !mayBe(named, str(view.displayName), str(view.handle).toLowerCase())) return signals
+  const pin = isJson(view.pinnedPost) ? str(view.pinnedPost.uri) : ''
+  const [record, linkedBack, onTheirDomain] = await Promise.all([
+    pin.startsWith(`at://${str(view.did)}/`) && sources.post ? sources.post(pin).catch(() => null) : null,
+    linksBackTo(named, identityOf(null, view), sources).catch(() => false),
+    onOwnDomain(named, view, sources).catch(() => false),
+  ])
+  return signalsOf(named, view, { pinned: record ? postAddresses(record) : [], linkedBack, onTheirDomain })
+}
+
+const MAX_PINNED = 5
+/** The addresses in an actor's pinned posts, for those written by them and given in the list itself. */
+async function pinnedAddresses(actor: Json, sources: SiteSources): Promise<string[]> {
+  const uri = str(actor.id)
+  const address = str(actor.featured)
+  if (!isPublicHttpUrl(address) || new URL(address).host !== new URL(uri).host) return []
+  const collection = await sources.fetchJson(address, ACTOR_ACCEPT).catch(() => null)
+  const items = collection?.orderedItems ?? collection?.items
+  return (Array.isArray(items) ? items : []).slice(0, MAX_PINNED).flatMap(post => (isJson(post) && post.attributedTo === uri ? htmlAddresses(post.content) : []))
+}
+
+/** Handles of fediverse accounts named on a Bluesky profile: @mira@social.example, or https://social.example/@mira. */
+function fediverseHandles(view: Json): string[] {
+  const written = str(view.description).match(/@?[\w.~-]+@[\w.-]+\.[a-z]{2,}/gi) ?? []
+  const linked = blueskyAddresses(view).flatMap(address => {
+    try {
+      const { host, pathname } = new URL(address)
+      const user = /^\/@([\w.~-]+)\/?$/.exec(pathname)?.[1]
+      return user ? [`${user}@${host}`] : []
+    } catch { return [] }
+  })
+  return [...new Set([...linked, ...written].map(handle => handle.replace(/^@/, '')))].filter(handle => FEDI_HANDLE.test(handle)).slice(0, 3)
+}
+
+/** Someone's fediverse account, and why. `view` is their confirmed Bluesky account, when they have one. */
+async function fediverseOf(named: NamedAccounts, view: Json | null, sources: SiteSources): Promise<Known | null> {
+  const listed = new Set(candidates(named.mastodon).map(handle => handle.replace(/^@/, '').toLowerCase()))
+  const linked = view ? fediverseHandles(view) : []
+  const handles = [...new Set([...listed, ...linked.map(handle => handle.toLowerCase())])]
+  const hosts = tieHosts(named)
+  const found = await Promise.all(handles.map(async (handle): Promise<Known | null> => {
+    let actor: Json = {}
+    const account = await fediverseAccount(handle, read => { actor = read; return true }, sources).catch(() => null)
+    if (!account?.uri || !mayBe(named, account.name, account.handle)) return null
+    const identity = view ? identityOf(null, view) : null
+    const bluesky = new Set((identity?.pages ?? []).map(pageKey))
+    const signsIn = (addresses: string[]): Signal[] => {
+      const organization = named.kind === 'person' && hosts.some(host => addresses.some(address => frontPageHost(address) === host))
+      const ofBluesky = addresses.some(address => bluesky.has(pageKey(address)) || (identity?.domain && frontPageHost(address) === identity.domain))
+      return [...pagesAmong(named, addresses), ...organization ? ['organization' as const] : [], ...ofBluesky ? ['account' as const] : []]
+    }
+    const isListed = listed.has(handle)
+    const signs = signsIn(actorAddresses(actor))
+    // Their confirmed account names it, and so does Wikidata.
+    if (isListed && !signs.includes('account') && linked.some(name => name.toLowerCase() === handle)) signs.push('account')
+    if (!signs.length && isListed) signs.push(...signsIn(await pinnedAddresses(actor, sources)))
+    if (!signs.length && await linksBackTo(named, identityOf({ uri: account.uri, actor }, null), sources).catch(() => false)) signs.push('back-link')
+    // Not listed by Wikidata: only when both accounts link to each other.
+    return (isListed ? signs.length > 0 : signs.includes('account')) ? { account, signals: [...isListed ? ['listed' as const] : [], ...signs] } : null
+  }))
+  return only(found, ({ account }) => account.uri)
 }
 
 const isJapanese = (name: string) => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(name)
@@ -119,24 +263,30 @@ const searchName = ({ kind, names }: NamedAccounts): string | null => {
   return (kind === 'person' && (name.includes(' ') || isJapanese(name))) || (kind === 'organization' && name) ? name : null
 }
 
+const MAX_NAMESAKES = 5
+
 /** The confirmed account of someone or something, and why; null when there is none, or more than one. Exported for tests. */
 export async function readKnown(named: NamedAccounts, sources: SiteSources): Promise<Known | null> {
   const host = named.site && frontPageHost(named.site)
   const own = host && siteHost(named.site!) ? await readSite(host, sources).catch(() => null) : null
   if (own && mayBe(named, own.account.name, own.account.handle)) return { account: own.account, signals: ['website'] }
-  const hosts = [...host ? [host] : [], ...named.kind === 'person' ? tieHosts(named) : []]
-  const [listed, fediverse] = await Promise.all([
-    Promise.all(candidates(named.bluesky).map(actor => sources.blueskyProfile(actor).catch(() => null))),
-    hosts.length ? Promise.all(candidates(named.mastodon).map(handle => fediverseAccount(handle, actor => hosts.some(site => actorLinksTo(site, actor)), sources).catch(() => null))) : [],
-  ])
-  const confirmed = (views: (Json | null)[]) =>
-    only(views.map(view => (view && signalsOf(named, view).length ? view : null)), view => str(view.did))
+  const confirmed = async (views: (Json | null)[]) => only(
+    await Promise.all(views.map(async view => { const signals = view ? await examine(named, view, sources) : []; return view && signals.length ? { view, signals } : null })),
+    ({ view }) => str(view.did))
+  const profiles = (actors: string[]) => Promise.all(actors.map(actor => sources.blueskyProfile(actor).catch(() => null)))
+  const byName = async (name: string) => {
+    const fitting = (await sources.search!(name).catch(() => [])).filter(view => isDid(str(view.did)) && hasNameOf(named, str(view.displayName), str(view.handle)))
+    // What a search gives has no links and no pinned post.
+    return profiles(fitting.sort((x, y) => Number(isVerified(y)) - Number(isVerified(x))).slice(0, MAX_NAMESAKES).map(view => str(view.did)))
+  }
   const name = searchName(named)
-  const view = confirmed(listed) ?? (name && sources.search ? confirmed(await sources.search(name).catch(() => [])) : null)
-  const account = view && await accountOfDid(str(view.did), sources)
-  const other = only(fediverse.map(found => (found && mayBe(named, found.name, found.handle) ? found : null)), ({ uri }) => uri)
-  if (account) return { account: other && !account.uri ? { ...account, other } : account, signals: signalsOf(named, view) }
-  return other && { account: other, signals: ['listed', other && host && hosts.length === 1 ? 'website' : 'organization'] }
+  const found = await confirmed(await profiles(candidates(named.bluesky))) ?? (name && sources.search ? await confirmed(await byName(name)) : null)
+  const [account, fediverse] = await Promise.all([
+    found && accountOfDid(str(found.view.did), sources),
+    fediverseOf(named, found?.view ?? null, sources),
+  ])
+  if (account) return { account: fediverse && !account.uri ? { ...account, other: fediverse.account } : account, signals: found!.signals }
+  return fediverse
 }
 
 // ---- Kept
@@ -218,14 +368,14 @@ const WHO_SOURCES: WhoSources = {
 }
 
 /** Who a verified account is, by what is called so on Wikidata, else by the articles that say the name. Exported for tests. */
-export async function whoIs(view: Json, sources: WhoSources = WHO_SOURCES): Promise<{ item: string, signals: Signal[] } | null> {
+export async function whoIs(view: Json, sources: WhoSources = WHO_SOURCES, site: SiteSources = SITE_SOURCES): Promise<{ item: string, signals: Signal[] } | null> {
   const name = plainName(str(view.displayName))
   if (!isVerified(view) || hidden(view) || [...name].length < 2) return null
   const among = async (items: string[]) => {
     if (!items.length) return null
-    const fitting = (await sources.describe(items)).filter(({ kind }) => kind === 'person' || kind === 'organization')
-      .map(entity => ({ item: entity.item, signals: signalsOf(entity, view) })).filter(({ signals }) => signals.length)
-    return only(fitting, ({ item }) => item)
+    const beings = (await sources.describe(items)).filter(({ kind }) => kind === 'person' || kind === 'organization')
+    const fitting = await Promise.all(beings.map(async entity => ({ item: entity.item, signals: await examine(entity, view, site) })))
+    return only(fitting.map(found => (found.signals.length ? found : null)), ({ item }) => item)
   }
   return await among(await sources.called(name)) ?? await among(await sources.find(name))
 }

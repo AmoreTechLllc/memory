@@ -189,7 +189,7 @@ export function linksBack(html: string, pageUrl: string, pages: readonly string[
 
 export type ReadPage = (url: string) => Promise<{ html: string, finalUrl: string } | null>
 
-const readPage: ReadPage = async (url) => {
+export const readPage: ReadPage = async (url) => {
   try {
     const { response, finalUrl } = await secureFetch(url, {
       headers: { Accept: 'text/html, application/xhtml+xml' }, timeoutMs: PAGE_TIMEOUT_MS,

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Entity } from './entities'
-import { type NamedAccounts, plainName, readKnown, signalsOf, whoIs } from './knownAccounts'
+import { type NamedAccounts, plainName, postAddresses, readKnown, signalsOf, whoIs } from './knownAccounts'
 import type { SiteSources } from './pageSite'
 
 const DID = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'
@@ -55,6 +55,7 @@ test('a fediverse account Wikidata lists can link to their organisation instead 
 })
 
 test('who a verified account is comes from Wikidata\'s names, then from articles that say the name', async () => {
+  const who = (view: Record<string, unknown>, from: Parameters<typeof whoIs>[1]) => whoIs(view, from, sources([]))
   const entity = { ...named, item: 'Q1' } as unknown as Entity
   const namesake = { ...entity, item: 'Q2', tieSites: [] } as Entity
   const asked: string[] = []
@@ -62,13 +63,13 @@ test('who a verified account is comes from Wikidata\'s names, then from articles
     called: async (name: string) => { asked.push(name); return items }, find: async () => found,
     describe: async (wanted: string[]) => entities.filter(({ item }) => wanted.includes(item)),
   })
-  expect(await whoIs({ ...mira, displayName: 'Dr. Mira Solé ✨ (she/her)' }, from(['Q1', 'Q2'], [], [entity, namesake]))).toEqual({ item: 'Q1', signals: ['verified', 'organization'] })
+  expect(await who({ ...mira, displayName: 'Dr. Mira Solé ✨ (she/her)' }, from(['Q1', 'Q2'], [], [entity, namesake]))).toEqual({ item: 'Q1', signals: ['verified', 'organization'] })
   expect(asked).toEqual(['Mira Solé'])
-  expect(await whoIs(mira, from([], ['Q1'], [entity]))).toMatchObject({ item: 'Q1' })
-  expect(await whoIs(mira, from(['Q1', 'Q3'], [], [entity, { ...entity, item: 'Q3' }]))).toBeNull()
-  expect(await whoIs(mira, from(['Q1'], [], [{ ...entity, kind: 'work' }]))).toBeNull()
+  expect(await who(mira, from([], ['Q1'], [entity]))).toMatchObject({ item: 'Q1' })
+  expect(await who(mira, from(['Q1', 'Q3'], [], [entity, { ...entity, item: 'Q3' }]))).toBeNull()
+  expect(await who(mira, from(['Q1'], [], [{ ...entity, kind: 'work' }]))).toBeNull()
   asked.length = 0
-  expect(await whoIs({ ...mira, verification: undefined }, from(['Q1'], [], [entity]))).toBeNull()
+  expect(await who({ ...mira, verification: undefined }, from(['Q1'], [], [entity]))).toBeNull()
   expect(asked).toEqual([])
 })
 
@@ -76,4 +77,77 @@ test('a shown name loses what is around it', () => {
   expect(plainName(':verified: Mira Solé, PhD')).toBe('Mira Solé')
   expect(plainName('Prof. Jean-Luc O\'Neil 🇫🇷 | author')).toBe('Jean-Luc O\'Neil')
   expect(plainName('✨')).toBe('')
+})
+
+const PDS = 'https://pds.example'
+/** Servers that answer describeServer, and the DID document that names theirs. */
+const servers = (domains: Record<string, string[]>, more: Record<string, unknown> = {}) => async (url: string) => {
+  const { origin, pathname } = new URL(url)
+  if (url === `https://plc.directory/${DID}`) return { id: DID, service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: PDS }] }
+  if (pathname.endsWith('describeServer')) return domains[origin] ? { availableUserDomains: domains[origin] } : null
+  return (more[url] as Record<string, unknown> | undefined) ?? null
+}
+const unverified = { ...mira, verification: undefined, description: 'Reporter' }
+
+test('a handle under their employer\'s domain is proof without a check, unless anyone can get one there', async () => {
+  const reporter = { ...unverified, handle: 'mira.news.example' }
+  const employed = { ...named, tieSites: ['https://www.news.example/'] }
+  const known = (view: Record<string, unknown>, domains: Record<string, string[]>, who = employed) => readKnown(who, sources([view], { fetchJson: servers(domains) }))
+  expect(await known(reporter, { [PDS]: ['.pds.example'] })).toMatchObject({ account: { did: DID }, signals: ['domain'] })
+  // Their server gives these handles to anyone, or the employer's site does, or their server doesn't say.
+  expect(await known(reporter, { [PDS]: ['.news.example'] })).toBeNull()
+  expect(await known(reporter, { [PDS]: ['.pds.example'], 'https://news.example': ['.news.example'] })).toBeNull()
+  expect(await known(reporter, {})).toBeNull()
+  // Someone else there, another domain that ends alike, and a well-known giver of handles.
+  expect(await known({ ...reporter, displayName: 'Jon Bell', handle: 'jon.news.example' }, { [PDS]: [] })).toBeNull()
+  expect(await known({ ...reporter, handle: 'mira.fakenews.example' }, { [PDS]: [] })).toBeNull()
+  expect(await known({ ...reporter, handle: 'mirasole.blacksky.app' }, { [PDS]: [] }, { ...named, tieSites: ['https://blacksky.app/'] })).toBeNull()
+})
+
+test('their own site proves an account when it links back with rel="me", not when the account only links to it', async () => {
+  const site = 'https://university.example/~mira/'
+  const known = (html: string, view = unverified) => readKnown(named, sources([view], { fetchJson: servers({}), readPage: async url => ({ html, finalUrl: url }) }))
+  expect(await known(`<a rel="me" href="https://bsky.app/profile/${DID}">me</a>`)).toMatchObject({ signals: ['back-link'] })
+  expect(await known('<p>Hello</p>', { ...unverified, did: OTHER, description: site })).toBeNull()
+})
+
+test('a LinkedIn page, or a link in a pinned post, supports a check but never replaces it', async () => {
+  const worker = { ...named, profiles: ['linkedin.com/in/mira-sole'] }
+  const linkedIn = 'https://uk.linkedin.com/in/Mira-Sole/?trk=x'
+  expect(await readKnown(worker, sources([{ ...mira, description: linkedIn }]))).toMatchObject({ signals: ['verified', 'profile'] })
+  expect(await readKnown(worker, sources([{ ...unverified, description: linkedIn }]))).toBeNull()
+  expect(await readKnown(worker, sources([{ ...mira, description: 'https://linkedin.com/in/mira-sole-2' }]))).toBeNull()
+  const pin = `at://${DID}/app.bsky.feed.post/1`
+  const post = async (uri: string) => uri === pin ? { text: 'About me', facets: [{ features: [{ uri: linkedIn }] }] } : null
+  const quiet = { ...mira, description: 'Hello', pinnedPost: { uri: pin } }
+  expect(await readKnown(worker, sources([quiet], { post }))).toMatchObject({ signals: ['verified', 'profile'] })
+  expect(await readKnown(worker, sources([{ ...quiet, verification: undefined }], { post }))).toBeNull()
+  // Someone else's post says nothing about them.
+  expect(await readKnown(worker, sources([{ ...quiet, pinnedPost: { uri: `at://${OTHER}/app.bsky.feed.post/1` } }], { post: async () => ({ facets: [{ features: [{ uri: linkedIn }] }] }) }))).toBeNull()
+  expect(postAddresses({ facets: 'x', embed: { external: { uri: 'https://a.example/' } } })).toEqual(['https://a.example/'])
+})
+
+test('the confirmed account on one network leads to the one on the other when both link to each other', async () => {
+  const uri = 'https://social.example/users/mira'
+  const actor = { id: uri, type: 'Person', preferredUsername: 'mira', name: 'Mira Sole', inbox: `${uri}/inbox`, summary: `<a href="https://bsky.app/profile/${mira.handle}">Bluesky</a>` }
+  const both = (shown: Record<string, unknown>, who = named, more: Record<string, unknown> = {}) => readKnown(who, sources([{ ...mira, description: `${mira.description} https://social.example/@mira` }], {
+    fetchJson: async url => url.includes('webfinger') ? { subject: 'acct:mira@social.example', links: [{ rel: 'self', type: 'application/activity+json', href: uri }] } : url === uri ? shown : (more[url] as Record<string, unknown>) ?? null,
+  }))
+  expect((await both(actor))?.account).toMatchObject({ did: DID, other: { uri } })
+  // It doesn't link back: a friend's account, or one that is only named.
+  expect((await both({ ...actor, summary: '' }))?.account.other).toBeUndefined()
+  // Wikidata names it too.
+  expect((await both({ ...actor, summary: '' }, { ...named, mastodon: ['mira@social.example'] }))?.account.other).toMatchObject({ uri })
+  expect((await both({ ...actor, name: 'Jon Bell', preferredUsername: 'jon' }))?.account.other).toBeUndefined()
+})
+
+test('a listed fediverse account can show who it is in its pinned posts', async () => {
+  const uri = 'https://social.example/users/mira'
+  const actor = { id: uri, type: 'Person', preferredUsername: 'mira', name: 'Mira Sole', inbox: `${uri}/inbox`, featured: `${uri}/featured` }
+  const known = (by: string) => readKnown({ ...named, mastodon: ['mira@social.example'] }, sources([], {
+    fetchJson: async url => url.includes('webfinger') ? { subject: 'acct:mira@social.example', links: [{ rel: 'self', type: 'application/activity+json', href: uri }] }
+      : url === uri ? actor : url === actor.featured ? { orderedItems: [{ attributedTo: by, content: '<p>I work at <a href="https://institute.example">it</a></p>' }] } : null,
+  }))
+  expect(await known(uri)).toMatchObject({ account: { uri }, signals: ['listed', 'organization'] })
+  expect(await known('https://social.example/users/jon')).toBeNull()
 })

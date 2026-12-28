@@ -778,6 +778,8 @@ export const entities = table('entities', {
   mastodon: text('mastodon').array().notNull(),
   /** How many Wikipedias and sister projects have a page about it. */
   links: integer('links').notNull().default(0),
+  /** Their pages on LinkedIn, GitHub, ORCID and Google Scholar, without https. */
+  profiles: text('profiles').array().notNull().default([]),
   /** Websites and names of the organisations someone works for or founded. */
   tieSites: text('tie_sites').array().notNull().default([]),
   tieNames: text('tie_names').array().notNull().default([]),

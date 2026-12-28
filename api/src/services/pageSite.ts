@@ -16,6 +16,7 @@
 import { BlueskyAppViewClient } from './BlueskyAppViewClient'
 import { isDid, type ProfileSources } from './AccountProfiles'
 import { accountOfDid, fediverseAccount, PAGE_AUTHOR_SOURCES, type PageAuthor } from './pageAuthors'
+import { type ReadPage, readPage } from './profileLinks'
 import { frontPageHost, MAX_LISTED, siteAccountsOf, type SiteAccount } from './siteAccounts'
 
 const MAX_PACKS = 3
@@ -48,6 +49,10 @@ export interface SiteSources extends ProfileSources {
   listed(host: string): Promise<SiteAccount[]>
   /** Bluesky accounts found by a name. */
   search?(name: string): Promise<Json[]>
+  /** What a Bluesky post says. */
+  post?(uri: string): Promise<Json | null>
+  /** Reads a web page, to see whether it links back to a profile. */
+  readPage?: ReadPage
 }
 
 const appView = BlueskyAppViewClient.fromEnv()
@@ -58,6 +63,8 @@ export const SITE_SOURCES: SiteSources = {
   profiles: async dids => await appView.getProfiles(dids) as unknown as Json[],
   listed: siteAccountsOf,
   search: name => appView.searchActors(name),
+  post: uri => appView.getPostRecord(uri),
+  readPage,
 }
 
 export const isJson = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -81,18 +88,20 @@ export function siteHost(pageUrl: string): string | null {
   return !host.includes('.') || SHARED_SITES.has(host) ? null : host
 }
 
-/** Whether a profile's own text or links have the site's front page. A mention or a mail address is not a link to it. */
-function linksTo(host: string, texts: unknown[]): boolean {
-  return texts.some(text => typeof text === 'string' && text.slice(0, 20_000).split(/[\s<>"'()|,]+/).some(word => {
-    const address = word.replace(/[.;:!?]+$/, '')
-    return !address.startsWith('@') && frontPageHost(/^https?:\/\//i.test(address) ? address : `https://${address}`) === host
-  }))
-}
+/** The web addresses in a profile's own text or links. A mention or a mail address is none. */
+const addressesIn = (texts: unknown[]): string[] => texts.flatMap(text => (typeof text === 'string' ? text.slice(0, 20_000).split(/[\s<>"'()|,]+/) : []))
+  .map(word => word.replace(/[.;:!?]+$/, '')).filter(word => word.includes('.') && !word.startsWith('@'))
+  .map(address => (/^https?:\/\//i.test(address) ? address : `https://${address}`))
+/** Whether they have the site's front page. */
+const linksTo = (host: string, texts: unknown[]): boolean => addressesIn(texts).some(address => frontPageHost(address) === host)
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value])
-export const blueskyLinksTo = (host: string, view: Json) =>
-  linksTo(host, [view.website, view.description, ...listOf(view.links).map(link => isJson(link) ? link.url : null)])
-export const actorLinksTo = (host: string, actor: Json) =>
-  linksTo(host, [actor.summary, ...listOf(actor.attachment).flatMap(field => isJson(field) ? [field.value, field.href] : [])])
+const blueskyTexts = (view: Json) => [view.website, view.description, ...listOf(view.links).map(link => isJson(link) ? link.url : null)]
+const actorTexts = (actor: Json) => [actor.summary, ...listOf(actor.attachment).flatMap(field => isJson(field) ? [field.value, field.href] : [])]
+export const blueskyAddresses = (view: Json): string[] => addressesIn(blueskyTexts(view))
+export const actorAddresses = (actor: Json): string[] => addressesIn(actorTexts(actor))
+export const htmlAddresses = (html: unknown): string[] => addressesIn([html])
+export const blueskyLinksTo = (host: string, view: Json) => linksTo(host, blueskyTexts(view))
+export const actorLinksTo = (host: string, actor: Json) => linksTo(host, actorTexts(actor))
 
 /** The one value all of these share; null when there is none, or more than one. */
 export const only = <T>(values: (T | null)[], idOf: (value: T) => string | null): T | null => {

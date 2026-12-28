@@ -186,6 +186,17 @@ export class BlueskyAppViewClient {
     }
   }
 
+  /** What a post says: its record; null when it is gone or the AppView fails. */
+  async getPostRecord(atUri: string): Promise<Record<string, unknown> | null> {
+    try {
+      const data = await this.getJson<{ posts?: Array<{ uri?: unknown, record?: unknown } | null> }>(`/app.bsky.feed.getPosts?uris=${encodeURIComponent(atUri)}`)
+      const record = (Array.isArray(data?.posts) ? data.posts : []).find(post => post?.uri === atUri)?.record
+      return record && typeof record === 'object' && !Array.isArray(record) ? record as Record<string, unknown> : null
+    } catch {
+      return null
+    }
+  }
+
   /** The counts of up to 25 posts, by address. A deleted or hidden post is missing. Throws when the AppView fails. */
   async getPostCounts(atUris: readonly string[]): Promise<Map<string, BlueskyPostCounts>> {
     const uris = [...new Set(atUris)].slice(0, 25)

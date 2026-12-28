@@ -1,5 +1,5 @@
 {
-  "id": "0082c1ad-73b8-485a-af82-c6be4460abc6",
+  "id": "c6a65f2e-c29b-471b-9bae-b12ab3633dee",
   "prevId": "ae8784fd-3e07-489b-825a-0a017b5208a3",
   "version": "7",
   "dialect": "postgresql",
@@ -2956,6 +2956,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": 0
+        },
+        "profiles": {
+          "name": "profiles",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'"
         },
         "tie_sites": {
           "name": "tie_sites",

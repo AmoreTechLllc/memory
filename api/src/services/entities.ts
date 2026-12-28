@@ -58,6 +58,9 @@ export const namesQuery = (names: readonly string[]) => `${PREFIXES}SELECT DISTI
 
 const TIES = '(wdt:P108|wdt:P1416|^wdt:P112)'
 const MAX_TIES = 20
+/** LinkedIn, GitHub, ORCID and Google Scholar. */
+const PROFILE_SITES = [['P6634', 'linkedin.com/in/'], ['P2037', 'github.com/'], ['P496', 'orcid.org/'], ['P1960', 'scholar.google.com/citations?user=']] as const
+const MAX_PROFILES = 8
 
 /** What Wikidata says about these items, a fact per row. Exported for tests. */
 export const itemsQuery = (items: readonly string[]) => {
@@ -70,6 +73,8 @@ export const itemsQuery = (items: readonly string[]) => {
     ['died', '?item wdt:P570 ?value'], ['links', '?item wikibase:sitelinks ?value'],
     ['picture', '?item wdt:P18 ?value'], ['site', '?item wdt:P856 ?value'], ['bluesky', '?item wdt:P12361 ?value'], ['mastodon', '?item wdt:P4033 ?value'],
     // Who someone works for or belongs to, and what they founded.
+    // Their pages where people show their work, as the address without https.
+    ...PROFILE_SITES.map(([property, start]) => ['profile', `?item wdt:${property} ?id . BIND(CONCAT("${start}", STR(?id)) AS ?value)`] as const),
     ['tieSite', `?item ${TIES} ?of . ?of wdt:P856 ?value`], ['tieName', `?item ${TIES} ?of . ?of rdfs:label ?value ${spoken}`],
     ['place', '?item wdt:P31/wdt:P279* wd:Q56061 . BIND("" AS ?value)'], ['place', '?item wdt:P31/wdt:P279* wd:Q618123 . BIND("" AS ?value)'],
     ['organization', '?item wdt:P31/wdt:P279* wd:Q43229 . BIND("" AS ?value)'], ['work', '?item wdt:P31/wdt:P279* wd:Q17537576 . BIND("" AS ?value)'],
@@ -136,6 +141,7 @@ export function readItems(csv: string): Omit<Entity, 'readAt' | 'intros' | 'intr
       bluesky: [...new Set(values('bluesky').map(handle => handle.trim().replace(/^@/, '')).filter(handle => isDid(handle) || BLUESKY_HANDLE.test(handle.toLowerCase())))].slice(0, 5),
       mastodon: [...new Set(values('mastodon').map(handle => handle.trim()).filter(handle => FEDI_HANDLE.test(handle)))].slice(0, 5),
       links: Math.max(0, Math.floor(Number(values('links')[0] ?? 0)) || 0),
+      profiles: [...new Set(values('profile').filter(address => address.length <= 300 && isPublicHttpUrl(`https://${address}`)))].slice(0, MAX_PROFILES),
       tieSites: [...new Set(values('tieSite').filter(address => isPublicHttpUrl(address) && address.length <= 2048))].slice(0, MAX_TIES),
       tieNames: [...new Set(values('tieName').map(name => name.slice(0, 200)))].slice(0, MAX_TIES * 3),
     }
@@ -197,7 +203,7 @@ export async function describe(items: readonly string[], question: Ask = ask, pa
     await db.insert(entities).values(found).onConflictDoUpdate({
       target: entities.item,
       set: Object.fromEntries([...['kind', 'country', 'names', 'descriptions', 'articles', 'picture', 'site', 'bluesky', 'mastodon', 'links'].map(column => [column, sql.raw(`excluded.${column}`)]),
-        ['tieSites', sql`excluded.tie_sites`], ['tieNames', sql`excluded.tie_names`], ['readAt', sql`now()`]]),
+        ['profiles', sql`excluded.profiles`], ['tieSites', sql`excluded.tie_sites`], ['tieNames', sql`excluded.tie_names`], ['readAt', sql`now()`]]),
     })
     await Bun.sleep(pause)
   }
