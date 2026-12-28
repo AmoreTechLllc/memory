@@ -1,0 +1,168 @@
+import { connect, type Socket } from 'node:net'
+import type { ServerWebSocket } from 'bun'
+
+/**
+ * A tunnel for people's own keys. Some services a person can bring a key for refuse web pages, so the page can't ask
+ * them itself; and nobody but that person may have the key, this server and their Pod's host included. So the page
+ * speaks TLS with the service itself (Paper's src/lib/tunnel.ts), and this passes the sealed bytes on:
+ *
+ *   page  ── wss ──>  /v1/tunnel/api.openai.com:443  ── tcp ──>  api.openai.com:443
+ *
+ * What passes can't be read or changed here without the page noticing: it checks the service's certificate.
+ *
+ * Only for signed-in accounts, only to the services below, and with bounds that a few small requests fit well within,
+ * so it is of no use as a way to elsewhere. The first message is the session token (a URL or a header would end up in
+ * logs), answered with "ok" once the service is connected. Nothing of a tunnel is logged but that one failed to open.
+ *
+ * KEY_TUNNEL=off turns it off.
+ */
+
+/** Where a tunnel may lead: services that refuse web pages, and keep nothing of what they are sent. */
+export const TUNNEL_HOSTS: ReadonlySet<string> = new Set(['api.openai.com'])
+
+export const TUNNEL_LIMITS = {
+  /** For the token to arrive. */
+  signInMs: 10_000,
+  connectMs: 10_000,
+  /** Without a byte either way. */
+  idleMs: 30_000,
+  /** Altogether. */
+  openMs: 120_000,
+  bytesUp: 256 * 1024,
+  bytesDown: 1024 * 1024,
+  /** Open at once for one account, and opened in an hour. */
+  perAccount: 4,
+  perAccountHour: 600,
+  /** Open at once here. */
+  total: 500,
+}
+
+export interface TunnelData {
+  host: string
+  state: 'waiting' | 'signing-in' | 'open' | 'closed'
+  account?: number
+  socket?: Socket
+  up: number
+  down: number
+  idle?: ReturnType<typeof setTimeout>
+  end?: ReturnType<typeof setTimeout>
+}
+type Client = ServerWebSocket<TunnelData>
+
+const PATH = /\/tunnel\/([a-z0-9.-]{1,253}):443$/
+export const isTunnelPath = (pathname: string) => /^(\/v1)?\/tunnel(\/|$)/.test(pathname)
+
+/** The service a path leads to, or null: a tunnel leads nowhere else. */
+export function tunnelHost(pathname: string, env: Record<string, string | undefined> = process.env): string | null {
+  if ((env.KEY_TUNNEL ?? '').trim().toLowerCase() === 'off') return null
+  const host = PATH.exec(pathname)?.[1]
+  return host && TUNNEL_HOSTS.has(host) ? host : null
+}
+
+export const newTunnel = (host: string): TunnelData => ({ host, state: 'waiting', up: 0, down: 0 })
+
+interface Parts {
+  /** The account a session token belongs to, or null. */
+  accountOf: (token: string) => Promise<number | null>
+  open?: (host: string) => Socket
+  limits?: typeof TUNNEL_LIMITS
+  now?: () => number
+}
+
+export function tunnelHandler({ accountOf, open = host => connect({ host, port: 443 }), limits = TUNNEL_LIMITS, now = Date.now }: Parts) {
+  let total = 0
+  const held = new Map<number, number>()
+  const hours = new Map<number, { from: number, count: number }>()
+
+  /** A place for one more, given back when the tunnel closes. */
+  const take = (account: number): boolean => {
+    const at = now()
+    if (hours.size > 10_000) for (const [id, { from }] of hours) if (at - from >= 3_600_000) hours.delete(id)
+    const hour = hours.get(account)
+    const current = hour && at - hour.from < 3_600_000 ? hour : { from: at, count: 0 }
+    if (current.count >= limits.perAccountHour || (held.get(account) ?? 0) >= limits.perAccount) return false
+    hours.set(account, { ...current, count: current.count + 1 })
+    held.set(account, (held.get(account) ?? 0) + 1)
+    return true
+  }
+
+  /** Closes both ends, once. */
+  const shut = (client: Client, code = 1000, reason = '') => {
+    const { data } = client
+    if (data.state === 'closed') return
+    data.state = 'closed'
+    clearTimeout(data.idle)
+    clearTimeout(data.end)
+    data.socket?.destroy()
+    total--
+    if (data.account !== undefined) {
+      const left = (held.get(data.account) ?? 1) - 1
+      if (left > 0) held.set(data.account, left)
+      else held.delete(data.account)
+    }
+    client.close(code, reason)
+  }
+  const stir = (client: Client, ms = limits.idleMs) => {
+    clearTimeout(client.data.idle)
+    client.data.idle = setTimeout(() => shut(client, 1000, 'idle'), ms)
+  }
+
+  const signIn = async (client: Client, token: string) => {
+    const { data } = client
+    data.state = 'signing-in'
+    const account = await accountOf(token).catch(() => null)
+    // It can have closed meanwhile.
+    if (data.state !== 'signing-in') return
+    if (account === null) return shut(client, 4401, 'signed out')
+    if (!take(account)) return shut(client, 4429, 'too many')
+    data.account = account
+    stir(client, limits.connectMs)
+    const socket = open(data.host)
+    data.socket = socket
+    socket.setNoDelay(true)
+    socket.on('connect', () => {
+      if (data.state !== 'signing-in') return
+      data.state = 'open'
+      stir(client)
+      client.send('ok')
+    })
+    socket.on('data', bytes => {
+      if (data.state !== 'open') return
+      data.down += bytes.length
+      if (data.down > limits.bytesDown) return shut(client, 1009, 'too much')
+      stir(client)
+      client.send(new Uint8Array(bytes))
+    })
+    socket.on('error', () => {
+      if (data.state === 'signing-in') console.warn(`[tunnel] ${data.host} could not be reached`)
+      shut(client, 1011, 'unreachable')
+    })
+    socket.on('close', () => shut(client))
+  }
+
+  return {
+    // The token or one TLS record and its framing; Bun closes on more.
+    maxPayloadLength: 64 * 1024,
+    idleTimeout: 60,
+    open(client: Client) {
+      total++
+      client.data.end = setTimeout(() => shut(client, 1000, 'time is up'), limits.openMs)
+      stir(client, limits.signInMs)
+      if (total > limits.total) shut(client, 4429, 'too many')
+    },
+    message(client: Client, message: string | Buffer) {
+      const { data } = client
+      if (data.state === 'waiting' && typeof message === 'string' && message.length <= 16_384) return void signIn(client, message)
+      if (data.state === 'closed') return
+      // Bytes come only after "ok", and a word never after the token.
+      if (data.state !== 'open' || typeof message === 'string') return shut(client, 1008, 'unexpected')
+      data.up += message.length
+      if (data.up > limits.bytesUp) return shut(client, 1009, 'too much')
+      stir(client)
+      data.socket!.write(new Uint8Array(message))
+    },
+    close(client: Client) {
+      shut(client)
+    },
+  }
+}
