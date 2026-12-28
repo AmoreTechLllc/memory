@@ -136,6 +136,25 @@ export async function blockersOf(viewer: BlockOwner): Promise<Set<string>> {
   return blockers
 }
 
+/** Whether any of one person's ids (WebID, DID) blocks the viewer, here or on Bluesky; the viewer's own blocks don't count. */
+export async function blocksViewer(viewer: BlockOwner, ids: ReadonlyArray<string | null | undefined>): Promise<boolean> {
+  const theirs = ids.filter((id): id is string => !!id)
+  const own = [keyOf(viewer.webId), keyOf(viewer.did)]
+  if (!theirs.length || theirs.some(id => own.includes(keyOf(id)))) return false
+  const [blockers, here, onBluesky] = await Promise.all([
+    blockersOf(viewer),
+    memoryAccounts(theirs.map(keyOf)),
+    publiclyBlockedBy(viewer.did, theirs),
+  ])
+  return onBluesky.size > 0 || theirs.some(id => (here.get(keyOf(id)) ?? [keyOf(id)]).some(alias => blockers.has(alias)))
+}
+
+/** A list without the people who have a block between them and the user, whoever made it. */
+export async function withoutBlocked<T>(user: unknown, items: T[], idsOf: (item: T) => ReadonlyArray<string | null | undefined>): Promise<T[]> {
+  const blocked = await blockedAmong(user, items.flatMap(item => [...idsOf(item)]))
+  return blocked.size ? items.filter(item => !idsOf(item).some(id => !!id && blocked.has(id))) : items
+}
+
 /** Of these accounts (WebIDs or DIDs, as given), those with a block between them and the viewer, whoever made it, here or on Bluesky. */
 export async function blockedBetween(viewer: BlockOwner, ids: readonly string[]): Promise<Set<string>> {
   const own = new Set([keyOf(viewer.webId), keyOf(viewer.did)].filter(Boolean))

@@ -1,9 +1,9 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { db } from '../db/client'
-import { atPosts } from '../db/atBridgeSchema'
+import { atPosts, blockMarks } from '../db/atBridgeSchema'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
-import { blockedBetween } from '../services/blockMarks'
+import { blockedBetween, blocksViewer, markBlocks, withoutBlocked } from '../services/blockMarks'
 import { attachAnsweredPosts, moderateFeedRows } from './atBridge'
 import type { ViewerModerationState } from './atBridgeViewerProjection'
 
@@ -28,7 +28,23 @@ integration('someone who blocks the viewer on Bluesky is not shown, as author, a
   expect((await moderateFeedRows([row(blocker)], { ...viewed(), viewerKeys: new Set(['https://pod.example/me']) })).visible).toHaveLength(1)
   expect(spy).not.toHaveBeenCalled()
 
-  expect(await blockedBetween({ webId: null, did: viewer }, [blocker, other])).toEqual(new Set([blocker]))
+  const me = { webId: `https://pod.example/${id}`, did: viewer }
+  expect(await blockedBetween(me, [blocker, other])).toEqual(new Set([blocker]))
+  expect(await withoutBlocked({ webId: me.webId, atprotoDid: viewer }, [{ did: blocker }, { did: other }, { did: null }], person => [person.did])).toEqual([{ did: other }, { did: null }])
+
+  // Whether they block the viewer: not the other way round, and never the viewer's own account.
+  expect(await blocksViewer(me, [null, blocker])).toBe(true)
+  expect(await blocksViewer(me, [other])).toBe(false)
+  expect(await blocksViewer(me, [viewer, blocker])).toBe(false)
+  const there = { webId: `https://pod.example/there-${id}`, did: null }
+  try {
+    await markBlocks(me, [{ subjectProtocol: 'atproto', subjectCanonicalId: other }])
+    expect(await blocksViewer(me, [other])).toBe(false)
+    await markBlocks(there, [{ subjectProtocol: 'atproto', subjectCanonicalId: viewer }])
+    expect(await blocksViewer(me, [there.webId])).toBe(true)
+  } finally {
+    await db.delete(blockMarks).where(inArray(blockMarks.ownerWebId, [me.webId, there.webId]))
+  }
 
   try {
     await db.insert(atPosts).values({ authorDid: blocker, rkey: '1', atUri: `at://${blocker}/app.bsky.feed.post/1`, content: 'first', isPublic: true, createdAt: new Date() })
