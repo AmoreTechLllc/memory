@@ -7,6 +7,8 @@ import { AppRightMissingError, appRightMissing } from '../services/appRights'
 import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds } from './atBridge'
 import { authorArticles } from '../services/authorArticles'
+import { readerLanguages } from '../services/Explore'
+import { knownAs } from '../services/knownAccounts'
 import { accountFeatured, FeaturedUnavailable, pinnedPosts } from '../services/profileFeatured'
 import { COLLECTION_KINDS, CollectionsUnavailable, profileCollections } from '../services/ProfileCollections'
 import setupPlugin from './setup'
@@ -66,6 +68,23 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
         + 'links and facts (the profile\'s fields; /accounts/verified-links says which links are the person\'s), joinedAt, '
         + 'counts, protocol (activitypub, atproto or both, both sides of the link checked), locked, following, requested, the bell '
         + '(alerts) and who may turn it on (alertsAllow). 404 ACCOUNT_NOT_FOUND, also for someone who blocks the account.',
+    },
+  })
+  .get('/accounts/known-as', async ({ user, set, headers, query }: any) => {
+    try {
+      await requireOpenTo(user, query.id)
+      return { data: await knownAs(query.id, readerLanguages(headers['accept-language'])) }
+    } catch (error) {
+      return failWith(set, headers, error, 'known as')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ id: ACCOUNT_ID }),
+    detail: {
+      description: 'Who an account is, when Wikidata or Wikipedia and the account itself agree on it: { data: { id, name, description, kind, picture, photo, intro, '
+        + 'wikipedia, stories, signals } }, as in GET /explore/entity, which opens id, their Wikidata item. stories is how many trending pages of the last '
+        + 'days named them. signals say why: verified (on Bluesky), listed (by Wikidata), website, organization, article, description. null for everyone '
+        + 'else; for a verified account nobody asked about yet it can be there some minutes later. 404 ACCOUNT_NOT_FOUND.',
     },
   })
   .get('/accounts/verified-links', async ({ user, set, headers, query }: any) => {

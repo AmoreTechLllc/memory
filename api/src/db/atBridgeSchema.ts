@@ -752,7 +752,7 @@ export const siteAccounts = table('site_accounts', {
 /** What Wikidata calls a name, asked once for a while (services/entities.ts). Names of nothing well known have no items. */
 export const entityNames = table('entity_names', {
   name: varchar('name', { length: 128 }).primaryKey(),
-  items: jsonb('items').$type<{ item: string, links: number }[]>().notNull(),
+  items: jsonb('items').$type<{ item: string, links: number, main?: true }[]>().notNull(),
   readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
 })
 
@@ -776,8 +776,25 @@ export const entities = table('entities', {
   site: varchar('site', { length: 2048 }),
   bluesky: text('bluesky').array().notNull(),
   mastodon: text('mastodon').array().notNull(),
+  /** How many Wikipedias and sister projects have a page about it. */
+  links: integer('links').notNull().default(0),
+  /** Websites and names of the organisations someone works for or founded. */
+  tieSites: text('tie_sites').array().notNull().default([]),
+  tieNames: text('tie_names').array().notNull().default([]),
   readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
 })
+
+/** Which of them an account on the social web is, and why Paper thinks so (services/knownAccounts.ts). */
+export const entityAccounts = table('entity_accounts', {
+  /** The actor URI or the DID; someone on both networks has a row for each. */
+  account: varchar('account', { length: 2048 }).primaryKey(),
+  /** Null when it was looked for and isn't known to be any. */
+  item: varchar('item', { length: 16 }),
+  signals: text('signals').array().notNull(),
+  readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
+}, row => [
+  index('entity_accounts_item_idx').on(row.item),
+])
 
 /** Trending pages and what their headlines name, kept for some days: an entity's page lists its stories from here. */
 export const entityPages = table('entity_pages', {

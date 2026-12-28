@@ -36,3 +36,13 @@ test('an abbreviation has the letters of the name', () => {
   expect(abbreviates('AfD', ['Alternative für Deutschland'])).toBe(true)
   expect(abbreviates('ISL', ['Iceland', 'Islandia'])).toBe(false)
 })
+
+test('what a name means on Wikipedia settles it, and a capital beside an abbreviation doesn\'t hide it', () => {
+  const items: Record<string, NamedItem[]> = { Trump: [{ item: 'Q22686', links: 0, main: true }, { item: 'Q1', links: 70 }], US: [{ item: 'Q30', links: 400 }], ChatGPT: [{ item: 'Q2', links: 120 }], Etienne: [{ item: 'Q3', links: 200 }] }
+  const of = (headline: string) => namesIn(headline, phrase => items[phrase] ?? [], () => true).map(({ text }) => text)
+  expect(of('Why Trump is waiting')).toEqual(['Trump'])
+  expect(of('Will Trump wait?')).toEqual([])
+  expect(of('Markets fall as Trump waits')).toEqual(['Trump'])
+  expect(of('US Democrats Read Your ChatGPT Chats')).toEqual(['US', 'ChatGPT'])
+  expect(of('Etienne Schellhorn Resigns')).toEqual([])
+})

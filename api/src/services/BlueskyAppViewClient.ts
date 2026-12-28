@@ -147,6 +147,12 @@ export class BlueskyAppViewClient {
     }
   }
 
+  /** Accounts found by name, with their descriptions and verification. Throws when the AppView fails. */
+  async searchActors(name: string, limit = 25): Promise<Record<string, unknown>[]> {
+    const data = await this.getJson<{ actors?: unknown }>(`/app.bsky.actor.searchActors?${new URLSearchParams({ q: name, limit: String(limit) })}`)
+    return Array.isArray(data.actors) ? data.actors.filter((actor): actor is Record<string, unknown> => !!actor && typeof actor === 'object') : []
+  }
+
   /** Which of these handles (25 at most) belong to an account, in lower case. Throws when the AppView fails. */
   async getKnownHandles(handles: readonly string[]): Promise<Set<string>> {
     const asked = [...new Set(handles)].slice(0, 25)

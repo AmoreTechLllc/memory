@@ -49,27 +49,47 @@ export function namePhrases(headline: string): string[] {
 }
 
 /** An item called so, and how many Wikipedias and sister projects have a page about it. */
-export interface NamedItem { item: string, links: number }
+export interface NamedItem {
+  item: string
+  links: number
+  /** What the name means on Wikipedia, where Wikidata alone doesn't settle it. */
+  main?: true
+}
 
 /** A name of several words, or of three signs in Japanese, says more than one word does. */
 const JAPANESE_SIGN = /\p{Script=Han}|\p{Script=Katakana}/u
 const several = (phrase: string) => (JAPANESE_SIGN.test(phrase) ? [...phrase].length > 2 : phrase.includes(' '))
 const LEAST_LINKS = { several: 10, one: 60 }
+/** Whether something is known well enough for a headline to mean it by this name. */
+export const knownEnough = (phrase: string, links: number) => links >= LEAST_LINKS[several(phrase) ? 'several' : 'one']
 const CLEARLY = 3
 
 /** The item a phrase means; null when none is well known enough, or another could be meant. */
 export function meantBy(phrase: string, items: readonly NamedItem[]): string | null {
+  const main = items.find(item => item.main)
+  if (main) return main.item
   const [best, next] = [...items].sort((a, b) => b.links - a.links)
-  if (!best || best.links < LEAST_LINKS[several(phrase) ? 'several' : 'one']) return null
+  if (!best || !knownEnough(phrase, best.links)) return null
   return best.links >= CLEARLY * (next?.links ?? 1) ? best.item : null
 }
 
 /** A name in a headline, where it stands and what it means. */
 export interface FoundName { text: string, start: number, item: string }
 
+/** Written with a capital at the start of a headline, or in one that capitalises everything, and never part of a name. */
+const NOT_NAMES = new Set(('why how what when where who is are was were as after before if with without from by at on over under and or but not to '
+  + 'pourquoi comment quand après avant avec sans chez por qué cómo cuándo después antes con sin según '
+  + 'warum wie wann nach vor mit ohne bei como quando depois antes com sem').split(' '))
+
 /** Whether a word is part of a longer name nobody knows: "Etienne" in "Etienne Schellhorn" isn't Saint Etienne. */
-const insideName = (text: string, start: number, end: number) =>
-  /(?:^|\s)[\p{Lu}\p{Lt}][\p{L}\p{M}'’.-]*[ -]$/u.test(text.slice(0, start)) || /^[ -][\p{Lu}\p{Lt}]/u.test(text.slice(end))
+const insideName = (text: string, start: number, end: number) => {
+  const before = /(?:^|\s)([\p{Lu}\p{Lt}][\p{L}\p{M}'’.-]*)[ -]$/u.exec(text.slice(0, start))?.[1]
+  const after = /^[ -]([\p{Lu}\p{Lt}][\p{L}\p{M}'’.-]*)/u.exec(text.slice(end))?.[1]
+  return [before, after].some(word => word && !NOT_NAMES.has(word.toLowerCase()))
+}
+
+/** "US" or "ChatGPT": nobody is called so, so a capital beside it doesn't make it part of a person's name. */
+const neverInName = (phrase: string) => isAbbreviation(phrase) || /\p{Ll}\p{Lu}{2}/u.test(phrase)
 
 /** "CV" can be a country's code or a gang: an abbreviation is only a name when its letters are those of the name. */
 export function abbreviates(short: string, names: readonly string[]): boolean {
@@ -97,7 +117,7 @@ export function namesIn(headline: string, items: (phrase: string) => readonly Na
       const end = start + phrase.length
       if (taken.some(([from, to]) => start < to && end > from)) continue
       taken.push([start, end])
-      if (!phrase.includes(' ') && !JAPANESE_SIGN.test(phrase) && insideName(text, start, end)) continue
+      if (!phrase.includes(' ') && !JAPANESE_SIGN.test(phrase) && !neverInName(phrase) && insideName(text, start, end)) continue
       if (item && fit(item, phrase) && !names.some(name => name.item === item)) names.push({ text: phrase, start, item })
     }
   }

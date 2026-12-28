@@ -23,10 +23,12 @@ test('items are read with what apps show, and addresses are checked', () => {
     ['Q42', 'article', 'https://en.wikipedia.org/wiki/Ana'], ['Q42', 'article', 'https://evil.example/wiki/Ana'],
     ['Q42', 'picture', 'http://commons.wikimedia.org/wiki/Special:FilePath/Ana%20B.jpg'], ['Q42', 'site', 'javascript:alert(1)'],
     ['Q42', 'bluesky', 'ana.example'], ['Q42', 'bluesky', 'not one'], ['Q42', 'mastodon', 'ana@social.example'],
+    ['Q42', 'links', '27'], ['Q42', 'tieSite', 'https://institute.example/'], ['Q42', 'tieSite', 'nonsense'], ['Q42', 'tieName', 'Example Institute', 'en'],
   ))!
   expect(person).toEqual({
     item: 'Q42', kind: 'person', country: false, names: { en: 'Ana Beltrán' }, descriptions: { en: 'footballer' }, articles: { en: 'https://en.wikipedia.org/wiki/Ana' },
     picture: 'Ana B.jpg', site: null, bluesky: ['ana.example'], mastodon: ['ana@social.example'],
+    links: 27, tieSites: ['https://institute.example/'], tieNames: ['Example Institute'],
   })
 })
 

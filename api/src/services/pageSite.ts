@@ -40,12 +40,14 @@ export interface SitePack { uri: string, name: string, description: string }
 /** `did` is null for a site that is only on the fediverse. */
 export interface PageSite { host: string, did: string | null, account: PageAuthor, packs: SitePack[] }
 
-type Json = Record<string, unknown>
+export type Json = Record<string, unknown>
 export interface SiteSources extends ProfileSources {
   packs(did: string): Promise<Json[]>
   profiles(dids: string[]): Promise<Json[]>
   /** The accounts Wikidata gives for a site. */
   listed(host: string): Promise<SiteAccount[]>
+  /** Bluesky accounts found by a name. */
+  search?(name: string): Promise<Json[]>
 }
 
 const appView = BlueskyAppViewClient.fromEnv()
@@ -55,13 +57,14 @@ export const SITE_SOURCES: SiteSources = {
   packs: async did => (await appView.getActorCollection('starter-packs', did, { limit: 10 })).items,
   profiles: async dids => await appView.getProfiles(dids) as unknown as Json[],
   listed: siteAccountsOf,
+  search: name => appView.searchActors(name),
 }
 
-const isJson = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
-const str = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
-const hidden = (view: Json): boolean => (Array.isArray(view.labels) ? view.labels : []).some(label => isJson(label) && HIDDEN.has(str(label.val)))
+export const isJson = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
+export const str = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
+export const hidden = (view: Json): boolean => (Array.isArray(view.labels) ? view.labels : []).some(label => isJson(label) && HIDDEN.has(str(label.val)))
 
-async function inTime<T>(work: Promise<T>, otherwise: T): Promise<T> {
+export async function inTime<T>(work: Promise<T>, otherwise: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([work, new Promise<T>(resolve => { timer = setTimeout(() => resolve(otherwise), PATIENCE_MS) })])
@@ -86,19 +89,19 @@ function linksTo(host: string, texts: unknown[]): boolean {
   }))
 }
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value])
-const blueskyLinksTo = (host: string, view: Json) =>
+export const blueskyLinksTo = (host: string, view: Json) =>
   linksTo(host, [view.website, view.description, ...listOf(view.links).map(link => isJson(link) ? link.url : null)])
-const actorLinksTo = (host: string, actor: Json) =>
+export const actorLinksTo = (host: string, actor: Json) =>
   linksTo(host, [actor.summary, ...listOf(actor.attachment).flatMap(field => isJson(field) ? [field.value, field.href] : [])])
 
 /** The one value all of these share; null when there is none, or more than one. */
-const only = <T>(values: (T | null)[], idOf: (value: T) => string | null): T | null => {
+export const only = <T>(values: (T | null)[], idOf: (value: T) => string | null): T | null => {
   const found = values.filter((value): value is T => value !== null)
   return new Set(found.map(idOf)).size === 1 ? found[0]! : null
 }
 
 /** The different accounts to look at; none when there are too many to tell that only one is the site's. */
-const candidates = (accounts: string[]): string[] => {
+export const candidates = (accounts: string[]): string[] => {
   const different = [...new Set(accounts)]
   return different.length > MAX_LISTED ? [] : different
 }
@@ -160,67 +163,6 @@ export function pageSite(pageUrl: string, sources: SiteSources = SITE_SOURCES): 
     entry = fresh
   }
   return inTime(entry.site, null)
-}
-
-/** What Wikidata gives for a person, place or organisation: its website and the accounts to look at. */
-export interface NamedAccounts { item: string, site: string | null, bluesky: string[], mastodon: string[], kind?: string | null, names?: Record<string, string> }
-
-/** Bluesky's trusted verifiers, or Bluesky itself, checked who this is. */
-const isVerified = (view: Json): boolean => {
-  const verification = isJson(view.verification) ? view.verification : {}
-  return verification.verifiedStatus === 'valid' || verification.trustedVerifierStatus === 'valid'
-}
-
-const wordsOf = (text: string): string[] => text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
-
-/**
- * Whether an account can be this person's: it has their whole name, in any language, as its name or in its handle. The
- * website Wikidata gives for someone can be their employer's, and the account it lists can be someone else's.
- */
-function hasNameOf({ kind, names }: NamedAccounts, name: string, handle: string): boolean {
-  if (kind !== 'person') return true
-  const shown = new Set(wordsOf(name))
-  const joined = wordsOf(handle).join('')
-  return Object.values(names ?? {}).map(wordsOf).some(words => words.length > 0
-    && (words.every(word => shown.has(word)) || (words.length > 1 && joined.includes(words.join('')))))
-}
-
-/**
- * The account of someone or something Wikidata describes; null when none is confirmed. Anyone can edit Wikidata, so what
- * it lists needs a second proof: the account links to their website or is named as it, or Bluesky's verifiers checked
- * the very account listed. A person's account also has to have their name. Exported for tests.
- */
-export async function readNamedAccount(named: NamedAccounts, sources: SiteSources): Promise<PageAuthor | null> {
-  const { site, bluesky, mastodon } = named
-  const host = site && frontPageHost(site)
-  const own = host && siteHost(site) ? await readSite(host, sources).catch(() => null) : null
-  if (own && hasNameOf(named, own.account.name, own.account.handle)) return own.account
-  const [views, fediverse] = await Promise.all([
-    Promise.all(candidates(bluesky).map(actor => sources.blueskyProfile(actor).catch(() => null))),
-    host ? Promise.all(candidates(mastodon).map(handle => fediverseAccount(handle, actor => actorLinksTo(host, actor), sources).catch(() => null))) : [],
-  ])
-  const did = only(views.map(view => view && isDid(str(view.did)) && !hidden(view) && hasNameOf(named, str(view.displayName), str(view.handle)) && (isVerified(view) || (host && blueskyLinksTo(host, view))) ? str(view.did) : null), found => found)
-  const account = did ? await accountOfDid(did, sources) : null
-  const other = only(fediverse.map(found => found && hasNameOf(named, found.name, found.handle) ? found : null), ({ uri }) => uri)
-  return account && other && !account.uri ? { ...account, other } : account ?? other
-}
-
-const keptNamed = new Map<string, { until: number, account: Promise<PageAuthor | null> }>()
-
-/** The same, asked once for everyone and kept for some hours. */
-export function namedAccount(named: NamedAccounts, sources: SiteSources = SITE_SOURCES): Promise<PageAuthor | null> {
-  if (!named.site && !named.bluesky.length) return Promise.resolve(null)
-  let entry = keptNamed.get(named.item)
-  if (!entry || Date.now() >= entry.until) {
-    const fresh = { until: Date.now() + TTL_MS, account: Promise.resolve<PageAuthor | null>(null) }
-    const soon = () => { fresh.until = Date.now() + RETRY_MS; return null }
-    fresh.account = readNamedAccount(named, sources).then(account => account ?? soon(), soon)
-    keptNamed.delete(named.item)
-    if (keptNamed.size >= MAX_KEPT) keptNamed.delete(keptNamed.keys().next().value as string)
-    keptNamed.set(named.item, fresh)
-    entry = fresh
-  }
-  return inTime(entry.account, null)
 }
 
 /** Every id of an account, on both networks. */

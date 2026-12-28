@@ -2,14 +2,15 @@
 import { afterAll, expect, test } from 'bun:test'
 import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
-import { entityPage, lookUp, lookUpIntros, namesOf, notePages, trendNews } from './entities'
+import { keep, knownOf } from './knownAccounts'
+import { describe, entityPage, lookUp, lookUpIntros, namesOf, notePages, trendNews } from './entities'
 
 const withDatabase = process.env.ENTITIES_DB_TEST === '1' ? test : test.skip
 const Q = 'http://www.wikidata.org/entity/'
 const TITLE = 'Ana Beltrán leaves Rovers United'
 
 afterAll(async () => {
-  if (process.env.ENTITIES_DB_TEST === '1') await db.execute(sql`TRUNCATE entity_names, entities, entity_pages`)
+  if (process.env.ENTITIES_DB_TEST === '1') await db.execute(sql`TRUNCATE entity_names, entities, entity_pages, entity_accounts`)
 })
 
 withDatabase('names are asked for once, and pages that name them make their page and their trend', async () => {
@@ -21,11 +22,16 @@ withDatabase('names are asked for once, and pages that name them make their page
       .map(([item, ...rest]) => `${Q}${item},${rest.join(',')}\r\n`).join('')
   }
   const names = ['Ana Beltrán', 'Rovers United', 'Ana Rovers']
-  await lookUp(names, answer, 0)
+  const settled: string[] = []
+  const titles = async (_language: string, open: readonly string[]) => { settled.push(...open); return new Map<string, string>() }
+  await lookUp(names, answer, 0, titles)
   expect(asked).toHaveLength(2)
   expect(asked[1]).not.toContain('Q44')
-  await lookUp(names, answer, 0)
+  await lookUp(names, answer, 0, titles)
   expect(asked).toHaveLength(2)
+
+  // Only the name several are called is asked of Wikipedia.
+  expect([...new Set(settled)]).toEqual(['Ana Rovers'])
 
   const [named] = await namesOf([TITLE])
   expect(named!.map(({ entity }) => entity.item)).toEqual(['Q42', 'Q43'])
@@ -51,4 +57,33 @@ withDatabase('names are asked for once, and pages that name them make their page
   expect(await trendNews('AnaBeltrán', ['en'])).toMatchObject({ about: { id: 'Q42' }, stories: [{ url: page.url }], others: [{ id: 'Q43' }] })
   expect(await trendNews('leaves', ['en'])).toMatchObject({ about: null, stories: [{ url: page.url }] })
   expect(await trendNews('nothing', ['en'])).toEqual({ about: null, stories: [], others: [] })
+})
+
+withDatabase('Wikipedia settles a name, and a confirmed account gives its page and place without any news', async () => {
+  const answer = async (query: string) => query.includes('?name ?item ?links')
+    ? `name,item,links\r\nTrumpo,${Q}Q51,70\r\nTrumpo,${Q}Q52,65\r\n`
+    : 'item,fact,value,language\r\n' + ['Q51', 'Q53', 'Q54'].filter(item => query.includes(`wd:${item} `)).flatMap(item => [[item, 'kind', `${Q}Q5`, ''], [item, 'name', `Name ${item}`, 'en'], [item, 'links', item === 'Q54' ? '90' : '80', '']])
+      .map(([item, ...rest]) => `${Q}${item},${rest.join(',')}\r\n`).join('')
+  const names = async (title: string) => (await namesOf([title]))[0]!.map(({ entity }) => entity.item)
+  await expect(lookUp(['Trumpo'], async () => null, 0, async () => new Map())).rejects.toThrow('cut off')
+  await lookUp(['Trumpo'], answer, 0, async () => { throw new Error('busy') })
+  expect(await names('Markets fall as Trumpo waits')).toEqual([])
+  await db.execute(sql`UPDATE entity_names SET read_at = now() - interval '31 days'`)
+  await lookUp(['Trumpo'], answer, 0, async () => new Map([['Trumpo', 'Q53']]))
+  expect(await names('Markets fall as Trumpo waits')).toEqual(['Q53'])
+
+  await describe(['Q51', 'Q54'], answer, 0)
+  const uri = 'https://social.example/users/q51'
+  const did = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'
+  expect(await entityPage('Q51', ['en'])).toBeNull()
+  await keep('Q51', [uri, did], ['verified', 'organization'])
+  // Looked for from the other side in vain: it stays.
+  await keep(null, [did], [])
+  expect(await knownOf(null, did, ['en'])).toMatchObject({ id: 'Q51', name: 'Name Q51', stories: 0, signals: ['verified', 'organization'] })
+  expect((await entityPage('Q51', ['en']))?.page).toMatchObject({ id: 'Q51', stories: [] })
+  expect(await knownOf('https://social.example/users/x', null, ['en'])).toBeNull()
+
+  await notePages([{ url: 'https://news.example/three', title: 'Three', description: null, image: null, people: 3, items: ['Q53', 'Q54', 'Q51'] }])
+  expect((await entityPage('Q53', ['en']))?.page.others.map(({ id }) => id)).toEqual(['Q51', 'Q54'])
+  expect(await knownOf(uri, did, ['en'])).toMatchObject({ stories: 1 })
 })
