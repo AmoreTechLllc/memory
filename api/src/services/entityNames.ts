@@ -17,6 +17,21 @@ const CAPITAL = /^[\p{Lu}\p{Lt}\p{Lo}\p{N}]/u
 const LETTER = /\p{L}/u
 const JAPANESE = /[\p{Script=Hiragana}\p{Script=Katakana}]/u
 
+/**
+ * A headline without the site's own name at its end ("… | CBC News" on cbc.ca), which is who tells the story and not
+ * whom it is about. Only the end is cut, so places in the rest stay right.
+ */
+export function withoutSiteName(headline: string, url: string): string {
+  const end = /\s+[|–—-]\s+((?:(?!\s-\s)[^|–—]){2,40})$/u.exec(headline)
+  if (!end?.index) return headline
+  let host: string
+  try { host = new URL(url).hostname.toLowerCase().replace(/^www\./, '') } catch { return headline }
+  const letters = (text: string) => text.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+  const name = letters(end[1]!.replace(/^the\s+/i, '').replace(/\s+news$/i, ''))
+  const labels = host.split('.').slice(0, -1).map(letters)
+  return name.length > 1 && labels.some(label => label === name || label === `the${name}` || label === `${name}news`) ? headline.slice(0, end.index) : headline
+}
+
 /** Every phrase of a headline that could be a name. */
 export function namePhrases(headline: string): string[] {
   const text = headline.slice(0, MAX_HEADLINE).normalize('NFC')
