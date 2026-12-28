@@ -334,6 +334,24 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(ids(again)).toEqual([apPost('p1'), apPost('p2')])
   expect(ids(await packPage(pack, again.body.nextCursor))).toEqual([apPost('p3')])
   expect(packReads).toBe(1)
+  // A reply by one of them whom the reader follows stays that reply: the post it answers is by someone else.
+  const packed = `${author}-packed`
+  await db.insert(atRecords).values({
+    atUri: `${pod.url.origin}/${name}-follow`, authorDid: `${pod.url.origin}/${name}`, collection: 'canonical.follow', rkey: name,
+    record: { sourceAccountRef: { canonicalAccountId: `${pod.url.origin}/${name}` }, subject: { canonicalAccountId: packed } },
+  })
+  await db.insert(apRemotePosts).values([
+    { ...authored('p5'), authorWebId: `${author}-outside` },
+    { ...authored('p0'), authorWebId: packed, replyParentUri: apPost('p5'), replyRootUri: apPost('p5') },
+  ])
+  expect(ids(await packPage(pack, 'start', '10'))).toEqual(['p0', 'p1', 'p2', 'p3'].map(apPost))
+  // A block by the curator closes the pack at once, though its people are still kept.
+  const curator = { webId: 'https://a.example/users/curator', did: null }
+  await markBlocks(curator, [{ subjectProtocol: 'activitypub', subjectActorUri: `${pod.url.origin}/${name}` }])
+  expect((await packPage(pack)).status).toBe(404)
+  await markBlocks(curator, [])
+  expect((await packPage(pack)).status).toBe(200)
+  expect(packReads).toBe(1)
   expect((await packPage(emptyPack)).body).toEqual({ items: [], nextCursor: null, hasMore: false })
   expect((await packPage('https://a.example/gone')).status).toBe(404)
 

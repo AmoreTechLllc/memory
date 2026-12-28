@@ -109,27 +109,31 @@ export const setApproval = (user: User, body: Record<string, unknown>) => call<u
 export const viewPack = (user: User, uri: string) => call<unknown>(user, 'get', '/view', { searchParams: { uri } })
 
 const PACK_MEMBERS_KEPT_MS = 5 * 60_000
-const packMembersKept = new Map<string, { at: number, members: Promise<string[]> }>()
+const packMembersKept = new Map<string, { at: number, pack: Promise<{ curator: string | null, members: string[] }> }>()
 
 /**
  * The people in a pack the account may see, in its order (actor URIs and DIDs), for its posts. Kept a few minutes,
- * so that scrolling through the posts doesn't read the pack again for every page.
+ * so that scrolling through the posts doesn't read the pack again for every page. Whether a block stands between the
+ * account and the curator is asked each time: one made meanwhile closes the pack at once.
  */
-export function packMembers(user: User, uri: string): Promise<string[]> {
+export async function packMembers(user: User, uri: string): Promise<string[]> {
   const now = Date.now()
   for (const [key, kept] of packMembersKept) if (now - kept.at > PACK_MEMBERS_KEPT_MS) packMembersKept.delete(key)
   const key = `${user.getWebId()} ${uri}`
-  const kept = packMembersKept.get(key)
-  if (kept) return kept.members
-  const members = viewPack(user, uri).then(async (answer) => {
-    const pack = (answer as { data?: { curator?: string, members?: { id?: unknown }[] } } | null)?.data
-    // Posts of members who block the account are left out by the feed itself.
-    if (pack?.curator && (await blockedAmong(user, [pack.curator])).size) throw new StarterPacksError(404, 'NOT_FOUND')
-    const listed = pack?.members
-    return (Array.isArray(listed) ? listed : []).map(member => member.id).filter((id): id is string => typeof id === 'string')
-  })
-  packMembersKept.set(key, { at: now, members })
-  members.catch(() => packMembersKept.delete(key))
+  let kept = packMembersKept.get(key)
+  if (!kept) {
+    const pack = viewPack(user, uri).then((answer) => {
+      const read = (answer as { data?: { curator?: string, members?: { id?: unknown }[] } } | null)?.data
+      const listed = Array.isArray(read?.members) ? read.members : []
+      return { curator: read?.curator ?? null, members: listed.map(member => member.id).filter((id): id is string => typeof id === 'string') }
+    })
+    kept = { at: now, pack }
+    packMembersKept.set(key, kept)
+    pack.catch(() => packMembersKept.delete(key))
+  }
+  const { curator, members } = await kept.pack
+  // Posts of members with a block between them and the account are left out by the feed itself.
+  if (curator && (await blockedAmong(user, [curator])).size) throw new StarterPacksError(404, 'NOT_FOUND')
   return members
 }
 

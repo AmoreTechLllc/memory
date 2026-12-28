@@ -3611,7 +3611,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
 
         const bumpStartTime = Date.now()
-        const bumpedResults = await applyReplyThreadBumps(candidateRows, followsRead)
+        // A pack's posts are its people's own: a reply isn't swapped for the post of someone outside the pack.
+        const bumpedResults = inPack ? candidateRows : await applyReplyThreadBumps(candidateRows, followsRead)
         console.log('[AT Bridge /feed] Thread bumps applied', { duration: Date.now() - bumpStartTime, results: bumpedResults.length })
 
         // Every row, however it came in (a post, a repost from the candidates view, a followed reply's thread anchor),
