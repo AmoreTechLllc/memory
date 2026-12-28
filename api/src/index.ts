@@ -154,7 +154,10 @@ Bun.serve({
   idleTimeout: 30,
   fetch: (request, server) => {
     // A translation service may take longer to answer, and trying an own key asks it twice.
-    if (/\/translation(\/|$)/.test(new URL(request.url).pathname)) server.timeout(request, 80)
+    const { pathname } = new URL(request.url)
+    if (/\/translation(\/|$)/.test(pathname)) server.timeout(request, 80)
+    // Posting a video as a story waits for the Pod's media server (POST_STORY_TIMEOUT_MS), with nothing sent meanwhile.
+    if (request.method === 'POST' && pathname === `${API_PREFIX}/stories`) server.timeout(request, 210)
     return handleRequest(request)
   }
 })
