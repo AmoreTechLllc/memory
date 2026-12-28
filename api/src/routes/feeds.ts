@@ -6,9 +6,10 @@ import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { tagsForInterests } from '../interests'
 import {
-  exploreFeeds, feedInfo, feedPosts, MAX_FEED_CURSOR, MAX_FEED_INFO, MAX_FEED_POSTS, MAX_FEED_TOKEN, MAX_FEED_URI, mayReadFeeds, maySearchFeeds,
+  filterFeeds, type Feed, exploreFeeds, feedInfo, feedPosts, MAX_FEED_CURSOR, MAX_FEED_INFO, MAX_FEED_POSTS, MAX_FEED_TOKEN, MAX_FEED_URI, mayReadFeeds, maySearchFeeds,
   maySendFeedback, openCursor, sealCursor, searchFeeds, sendFeedback, tagsForFeeds, waitForPosts,
 } from '../services/Feeds'
+import { withoutBlocked } from '../services/blockMarks'
 import { withOriginalAccounts } from '../services/bridgedCopies'
 import { followedHashtags } from '../services/followedHashtags'
 import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
@@ -58,6 +59,8 @@ async function followedAmong(authors: readonly string[], followed: ReadonlySet<s
 const FEED_SHAPE = '{ uri, protocol, madeWith, name, description, avatarUrl, creator: { did, handle, name, avatarUrl }, service, likes, '
   + 'likesToday, category, video, personal, lastPostAt, takesFeedback }'
 
+const idsOfCreator = ({ creator }: Feed) => [creator.did]
+
 /** The Feeds page: finding custom feeds and reading one. The account's saved feeds are in savedFeeds.ts. */
 const feedsPlugin = new Elysia({ name: 'feeds' })
   .use(setupPlugin)
@@ -75,7 +78,7 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
         followedHashtags(user),
       ])
       const tags = tagsForFeeds(followedTags, interests.map(id => tagsForInterests([id])))
-      return { data: await exploreFeeds({ hidden: hidden ?? new Set(), followed, tags }) }
+      return { data: await filterFeeds(await exploreFeeds({ hidden: hidden ?? new Set(), followed, tags }), feeds => withoutBlocked(user, feeds, idsOfCreator)) }
     } catch (error) {
       return unavailable(set, headers, error, 'explore')
     }
@@ -97,7 +100,7 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
     if (!maySearchFeeds(user.userId)) return tooMany(set, headers)
     try {
       const { feeds, nextCursor } = await searchFeeds(q, query.cursor, await resolveHiddenSubjects(user) ?? new Set())
-      return { data: feeds, nextCursor }
+      return { data: await withoutBlocked(user, feeds, idsOfCreator), nextCursor }
     } catch (error) {
       return unavailable(set, headers, error, 'search')
     }

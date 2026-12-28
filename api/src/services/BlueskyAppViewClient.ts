@@ -156,6 +156,17 @@ export class BlueskyAppViewClient {
     return new Set((Array.isArray(data?.profiles) ? data.profiles : []).flatMap(profile => (typeof profile?.handle === 'string' ? [profile.handle.toLowerCase()] : [])))
   }
 
+  /** Which of these accounts (30 at most) block this one, on their own or through a list. Throws when the AppView fails. */
+  async getBlockersAmong(actor: string, others: readonly string[]): Promise<Set<string>> {
+    const asked = uniqueDids([...others]).slice(0, 30)
+    if (!asked.length) return new Set()
+    const data = await this.getJson<{ relationships?: Array<{ did?: unknown, blockedBy?: unknown, blockedByList?: unknown } | null> }>(
+      `/app.bsky.graph.getRelationships?actor=${encodeURIComponent(actor)}&${asked.map(did => `others=${encodeURIComponent(did)}`).join('&')}`)
+    if (!Array.isArray(data?.relationships)) throw new Error('Bluesky AppView gave no relationships')
+    return new Set(data.relationships
+      .flatMap(found => (typeof found?.did === 'string' && (found.blockedBy || found.blockedByList) ? [found.did] : [])))
+  }
+
   /** A post as the network has it now (its CID, and the thread it belongs to); null when it isn't there. */
   async getPost(atUri: string): Promise<{ uri: string, cid: string, replyRootUri: string | null } | null> {
     try {

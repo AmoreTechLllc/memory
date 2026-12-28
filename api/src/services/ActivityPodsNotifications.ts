@@ -10,6 +10,8 @@ import type { SelectUsers } from '../types'
 import { decryptPodTokenForUser } from './PodTokenService'
 import { getJwtSecret } from './jwtSecret'
 import { fetchThroughPod } from './podFetch'
+import { readOwnCollectionItem } from './podCollections'
+import { isAboutBlock, noteReceivedBlock } from './receivedBlocks'
 import { ingestApRemoteActivities } from './ApRemoteIngestionService'
 import { ACCESS_NEEDS_VERSION, MEMORY_ACCESS_NEEDS, MEMORY_SPECIAL_RIGHTS, findAccessNeed, getShapeRepositoryUrl } from './accessNeeds'
 
@@ -940,9 +942,13 @@ export async function processInboxNotification(userId: number, payload: Record<s
   // A notification Memory can never read is done with; only a failed read is worth another try.
   if (!isReadableInboxPayload(payload)) return true
   const activity = await resolveInboxActivity(recipientUser, payload)
-  if (!activity) return false
+  if (!activity) return noteUnreadableBlock(recipientUser, payload)
 
   let handled = true
+  await noteReceivedBlock(recipientUser.webId, activity).catch(err => {
+    handled = false
+    console.error('[InboxWebhook] block error:', err instanceof Error ? err.message : String(err))
+  })
   await persistDirectMessage(recipientUser, activity).catch(err => {
     handled = false
     console.error('[InboxWebhook] DM persist error:', err instanceof Error ? err.message : String(err))
@@ -955,6 +961,25 @@ export async function processInboxNotification(userId: number, payload: Record<s
     console.error('[InboxWebhook] feed ingest error:', err instanceof Error ? err.message : String(err))
   })
   return handled
+}
+
+/**
+ * A Block has an address that most servers (Mastodon among them) don't answer at, so it can only be read from the copy in
+ * the account's own inbox. Answers whether it was one of the kinds that say who blocks whom, and was noted.
+ */
+async function noteUnreadableBlock(user: SelectUsers, payload: Record<string, unknown>): Promise<boolean> {
+  try {
+    const uri = extractUriString(payload.object)
+    const token = uri ? await decryptPodTokenForUser(user) : null
+    if (!uri || !token) return false
+    const activity = await readOwnCollectionItem(user, token, getInboxTopicUri(user.webId), uri)
+    if (!activity || !toArrayValue(activity.type).some(type => type === 'Block' || type === 'Undo' || type === 'Follow')) return false
+    await noteReceivedBlock(user.webId, activity)
+    return true
+  } catch (error) {
+    console.warn('[InboxWebhook] could not read an inbox item from the inbox:', error instanceof Error ? error.message : error)
+    return false
+  }
 }
 
 /** True when the notification names an activity Memory could read: an Add of an embedded activity or of an http(s) URI. */
@@ -1131,8 +1156,12 @@ export async function recordNotificationDelivery(userId: number, payload: Record
   }
 }
 
+/** Nobody is told that someone blocked them. */
+const tellsOfBlock = (payload: unknown) => isAboutBlock(payload) || isAboutBlock(asRecord(payload)?.object)
+
 export async function listNotificationsForUser(userId: number) {
-  return db.select().from(notifications).where(eq(notifications.userId, userId)).orderBy(desc(notifications.createdAt)).limit(50)
+  const rows = await db.select().from(notifications).where(eq(notifications.userId, userId)).orderBy(desc(notifications.createdAt)).limit(50)
+  return rows.filter(row => !tellsOfBlock(row.payload))
 }
 
 export interface GroupedNotificationOptions {
@@ -1180,6 +1209,7 @@ export async function listGroupedNotificationsForUser(
   const groups = new Map<string, GroupAggregate>()
 
   for (const row of rows) {
+    if (tellsOfBlock(row.payload)) continue
     const payload = (row.payload && typeof row.payload === 'object')
       ? row.payload as Record<string, unknown>
       : {}
