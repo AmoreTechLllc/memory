@@ -24,6 +24,7 @@ import {
 import { AppRightMissingError, appRightMissing } from '../services/appRights'
 import { blockedAmong } from '../services/blockMarks'
 import { DiscoveryUnavailableError, popularKits } from '../services/Discovery'
+import { type PodImageRefusal, uploadPodImage } from '../services/podImages'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
@@ -90,6 +91,8 @@ const ACTOR = t.String({ minLength: 7, maxLength: 2048 })
 const PACK_URI = t.String({ minLength: 7, maxLength: 2048 })
 const ACTORS = t.Array(ACTOR, { minItems: 1, maxItems: 50 })
 const MAX_POPULAR_KITS = 12
+// What the Pod provider takes for a pack.
+const PACK_IMAGE_TYPES = /^image\/(png|jpeg|webp)$/
 const ID = t.String({ minLength: 1, maxLength: 200 })
 
 // The fields a pack takes; the provider checks each one again.
@@ -120,6 +123,18 @@ const starterPacksPlugin = new Elysia({ name: 'starterPacks' })
     ...signedIn,
     body: t.Object({ ...packFields, name: t.String({ minLength: 1, maxLength: 300 }), members: t.Optional(ACTORS) }),
     detail: { description: 'Creates a starter pack in the account\'s Pod. members: ActivityPub actor URIs or DIDs. Accounts here join (or are asked, if they approve by hand); accounts elsewhere are asked. Errors: 400 INVALID_PACK, 409 CONFLICT, 429 RATE_LIMITED.' },
+  })
+  .post('/starter-packs/images', async ({ user, request, body, set, headers }: any) => {
+    const refuse = ({ status, code, key }: PodImageRefusal) => {
+      set.status = status
+      return apiError(code, translate(localeFromHeaders(headers), key))
+    }
+    if (!user?.token || !user?.endpoint || !user?.userName) return refuse({ status: 401, code: 'POD_SESSION_EXPIRED', key: 'onboarding.podSessionExpired' })
+    const uploaded = await uploadPodImage({ request, body, user, name: 'pack', types: PACK_IMAGE_TYPES })
+    return 'code' in uploaded ? refuse(uploaded) : { url: uploaded.url }
+  }, {
+    ...signedIn,
+    detail: { description: 'Puts a picture for a pack into the account\'s Pod: { url }, to send as the pack\'s avatar or banner. Multipart field file; JPEG, PNG or WebP, up to MEMORY_PROFILE_IMAGE_MAX_BYTES (10 MB). Errors: 400 FILE_REQUIRED, 413 TOO_LARGE, 415 UNSUPPORTED_TYPE, 502 POD_UPLOAD_FAILED.' },
   })
   .get('/starter-packs/featuring-me', ({ user, set, headers }: any) => relay(set, headers, 'featuring-me', () => featuringMe(user)), {
     ...signedIn,
