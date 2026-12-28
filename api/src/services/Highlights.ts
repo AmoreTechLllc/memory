@@ -475,7 +475,6 @@ interface FeedItem {
   authorWebId: string
   contentSafety?: { sensitive?: boolean, contentWarning?: string | null } | null
   moderation?: { action?: string } | null
-  postType?: string | null
   media?: ReadonlyArray<{ type: string, url: string }> | null
 }
 
@@ -528,7 +527,9 @@ export async function highlightsFor<Item extends FeedItem>(
     const isMakers = (post: SharedPost) => makers.has(post.author)
     return [...entry.posts].sort((a, b) => Number(isFollowed(b)) - Number(isFollowed(a)) || Number(isMakers(b)) - Number(isMakers(a)) || b.reactions - a.reactions || b.at - a.at).slice(0, POSTS_TRIED)
   }
-  const visible = new Map((await reader.posts(tried.flatMap(entry => postsOf(entry).map(({ uri }) => uri)))).filter(plain)
+  /** The posts that are the article themselves, for its picture when its page has none, whoever's post is shown. */
+  const articlesOf = (entry: Entry) => (entry.image ? [] : entry.posts.filter(({ link }) => link?.article).slice(0, POSTS_TRIED))
+  const visible = new Map((await reader.posts([...new Set(tried.flatMap(entry => [...postsOf(entry), ...articlesOf(entry)].map(({ uri }) => uri)))])).filter(plain)
     .flatMap(item => [item.atUri, item.objectUri].flatMap(uri => (uri ? [[uri, item] as const] : []))))
 
   // One entry for each person and each show, so that nobody fills the carousel, and two for each site.
@@ -538,7 +539,8 @@ export async function highlightsFor<Item extends FeedItem>(
   const chosen = tried.sort((a, b) => Number(b.noticed) - Number(a.noticed) || b.score - a.score).flatMap((entry) => {
     const item = postsOf(entry).map(({ uri }) => visible.get(uri)).find(found => found && !authors.has(found.authorWebId)) ?? null
     if (!item && !entry.episode) return []
-    const image = entry.image ?? (item?.postType === 'article' ? item.media?.find(({ type, url }) => type === 'image' && url.startsWith('https://'))?.url : null)
+    const image = entry.image ?? articlesOf(entry).flatMap(({ uri }) => visible.get(uri)?.media ?? [])
+      .find(({ type, url }) => type === 'image' && url.startsWith('https://'))?.url
     if (!image) return []
     const site = entry.url ? new URL(entry.page?.url ?? entry.url).hostname.replace(/^www\./, '') : null
     if (site && (sites.get(site) ?? 0) >= 2) return []

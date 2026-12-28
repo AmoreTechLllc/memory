@@ -219,7 +219,25 @@ test('an article gets the cover its author gave it, or the picture of the post t
 
   const own = (url: string) => link(url, { link: { url, article: true, title: 'T' } })
   const media = [{ type: 'video', url: 'https://a.example/v.mp4' }, { type: 'image', url: 'https://a.example/text.jpg' }]
-  expect(await image([own('https://bare.example/b')], { postType: 'article', media })).toBe('https://a.example/text.jpg')
-  expect(await image([own('https://bare.example/c')], { postType: 'note', media })).toBeUndefined()
-  expect(await image([own('https://bare.example/d')], { postType: 'article', media: [] })).toBeUndefined()
+  expect(await image([own('https://bare.example/b')], { media })).toBe('https://a.example/text.jpg')
+  // A post that only links to a page doesn't lend it a picture.
+  expect(await image([link('https://bare.example/c', { link: { url: 'https://bare.example/c', title: 'T' } })], { media })).toBeUndefined()
+  expect(await image([own('https://bare.example/d')], { media: [] })).toBeUndefined()
+})
+
+test('an article keeps its picture whoever\'s post is shown, unless the reader may not see it', async () => {
+  const url = 'https://bare.example/e'
+  const article = link(url, { reactions: 0, link: { url, article: true, title: 'T' } })
+  // Enough others with more reactions that the article itself is not among the posts tried.
+  const sharers = Array.from({ length: 8 }, () => link(url, { reactions: 50 }))
+  const shown = async (hidden: string[]) => {
+    forgetHighlights()
+    return highlightsFor({
+      followed: new Set([sharers[0]!.author]), languages: [], limit: 5, hidden: new Set(),
+      posts: async uris => [article, ...sharers].filter(({ uri }) => uris.includes(uri) && !hidden.includes(uri))
+        .map(({ uri, author }) => ({ objectUri: uri, authorWebId: author, ...(uri === article.uri ? { media: [{ type: 'image', url: 'https://a.example/own.jpg' }] } : {}) })),
+    }, { load: async () => [article, ...sharers], episodes: async () => [], read: async address => page(address, { image: undefined }) })
+  }
+  expect(await shown([])).toMatchObject([{ image: 'https://a.example/own.jpg', item: { objectUri: sharers[0]!.uri } }])
+  expect(await shown([article.uri])).toEqual([])
 })
