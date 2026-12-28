@@ -22,6 +22,8 @@ import Elysia, { t } from 'elysia'
 import { blockersOf, blockOwnerOf, markBlocks, markedBy, withoutBlocked, type BlockedListMembers, type BlockOwner } from '../services/blockMarks'
 import { cacheApActorIfStale } from '../services/ApRemoteIngestionService'
 import { hashtagSpellings } from '../services/hashtagSpellings'
+import { blueskyVideo, CLIP_SECONDS, fediverseTooLong, fediverseVideo } from '../db/clipPosts'
+import { popularVideoUris } from '../services/popularVideos'
 import { matchesHashtag, taggedWith, type HashtagMatch, type PostTable } from '../services/hashtagMatch'
 import { COPIED_POST, notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
@@ -154,6 +156,8 @@ type UnifiedFeedRow = {
   feedSortAt?: Date | null
   /** For You: the followed hashtag (without the #) this post is there for, when nobody the viewer follows brought it. */
   viaHashtag?: string
+  /** Clips: the video is popular, so it is shown whatever its length. */
+  popularVideo?: boolean
 }
 
 type FeedItemType = 'post' | 'thread_summary'
@@ -1742,8 +1746,10 @@ export async function queryFeedCandidates(params: {
   keysetCursor?: FeedCursorPayload | null
   /** Only these posts, by object URI or at:// address; reposts of them are not added. */
   uris?: readonly string[]
+  /** Only posts with a video for Clips. */
+  clips?: ClipsWanted
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, words, anyHashtag, sinceDate, viewerIds, followedAuthorIds, keysetCursor, uris } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, sinceDate, viewerIds, followedAuthorIds, keysetCursor, uris, clips } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
@@ -1767,6 +1773,15 @@ export async function queryFeedCandidates(params: {
     atFilters.push(matchesHashtag('at_posts', sql`ap`, wanted))
     apFilters.push(matchesHashtag('posts', sql`p`, wanted))
     apRemoteFilters.push(matchesHashtag('ap_remote_posts', sql`apr`, wanted))
+  }
+  if (clips) {
+    atFilters.push(blueskyVideo(sql`ap.embeds`))
+    apRemoteFilters.push(fediverseVideo(sql`apr.attachments`))
+    // Bluesky's records don't say how long a video is, nor do most servers: Paper leaves out those that prove too long.
+    if (!clips.anyLength) apRemoteFilters.push(sql`(NOT ${fediverseTooLong(sql`apr.attachments`)} OR apr.object_uri = ANY(${sqlTextArray(clips.popular)}))`)
+    // Also those not marked processed yet, as in every feed: being shown is what has them read back (attachMemoryPostMedia).
+    apFilters.push(sql`EXISTS (SELECT 1 FROM media_attachments m WHERE m.post_id = p.id AND m.kind = 'video' AND m.state IN ('uploaded', 'processing', 'ready')
+      AND (${clips.anyLength} OR m.duration_ms IS NULL OR m.duration_ms <= ${CLIP_SECONDS * 1000} OR p.object_uri = ANY(${sqlTextArray(clips.popular)})))`)
   }
   if (sinceDate) {
     atFilters.push(sql`ap.created_at > ${sinceDate}`)
@@ -1987,8 +2002,10 @@ export async function queryFeedCandidates(params: {
   const postRows = rows.map(mapDbRowToFeedRow)
   if (uris || anyHashtag) return postRows
 
-  return mergeRepostRows(postRows, repostRows, fetchLimit)
+  return mergeRepostRows(postRows, clips ? await onlyClips(repostRows, clips, viewerIds) : repostRows, fetchLimit)
 }
+
+interface ClipsWanted { popular: readonly string[], anyLength: boolean }
 
 /**
  * For You: posts by the people someone follows (and their own, and what those people reposted) together with public
@@ -2000,9 +2017,11 @@ async function queryForYouCandidates(
   followedTags: ReadonlySet<string>,
 ): Promise<UnifiedFeedRow[]> {
   const tags = [...followedTags].map(normalizeHashtag).filter((tag): tag is string => !!tag)
-  const [byPeople, byTag] = await Promise.all([
+  const [byPeople, byTag, popular] = await Promise.all([
     followedIds.size ? queryFeedCandidates({ ...params, followedAuthorIds: [...followedIds] }) : [],
     tags.length ? queryFeedCandidates({ ...params, anyHashtag: tags }) : [],
+    // In Clips, For You has what is popular too.
+    params.clips?.popular.length ? queryFeedCandidates({ ...params, uris: params.clips.popular }) : [],
   ])
   const fromPeople = new Set(byPeople.map(canonicalFeedDedupeKey))
   const wanted = new Set(tags)
@@ -2010,7 +2029,15 @@ async function queryForYouCandidates(
     if (followedIds.has(row.authorWebId) || fromPeople.has(canonicalFeedDedupeKey(row))) return row
     const tag = row.hashtags.map(normalizeHashtag).find(name => name && wanted.has(name))
     return tag ? { ...row, viaHashtag: tag.slice(1) } : row
-  })].sort(compareFeedRowsNewestFirst)
+  }), ...popular].sort(compareFeedRowsNewestFirst)
+}
+
+/** Those of the posts that have a video for Clips. */
+async function onlyClips(rows: UnifiedFeedRow[], clips: ClipsWanted, viewerIds?: ReadonlySet<string>): Promise<UnifiedFeedRow[]> {
+  const uris = rows.map(getPostUri).filter((uri): uri is string => !!uri)
+  if (!uris.length) return []
+  const found = new Set((await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds, clips })).map(getPostUri))
+  return rows.filter(row => found.has(getPostUri(row)))
 }
 
 /** What the rows' reply counts are read for: each post itself, and the one its thread starts with. */
@@ -3304,6 +3331,8 @@ const feedQuery = t.Object({
   cursor: t.Optional(t.String({ minLength: 1, maxLength: 512, description: '`start` for the first page, then the previous response\'s `nextCursor`' })),
   source: t.Optional(t.Union([t.Literal('activitypods'), t.Literal('atproto'), t.Literal('all')])),
   hashtag: t.Optional(t.String({ minLength: 2, maxLength: 65 })),
+  /** Only posts with a video, for Clips. */
+  clips: t.Optional(t.BooleanString()),
   /** With `hashtag`: also posts that have these words, one after the other, joined or taken apart. */
   words: t.Optional(t.String({ maxLength: 100 })),
   mode: t.Optional(t.Union([t.Literal('chronological'), t.Literal('balanced'), t.Literal('following'), t.Literal('foryou')])),
@@ -3478,7 +3507,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/feed',
-    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, pack }, user, status }) => {
+    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, clips: clipsOnly, pack }, user, status }) => {
       const feedStartTime = Date.now()
       // One account's posts (its profile): its fediverse address and/or its Bluesky DID, newest first.
       const authorIds = [authorUri, authorDid].filter((id): id is string => typeof id === 'string' && id.length > 0)
@@ -3533,6 +3562,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
 
         const followedTags = await tagsRead
+        // What someone looks up (a hashtag, words, an account) may be of any length, and so may what is popular.
+        const clips: ClipsWanted | undefined = clipsOnly ? { popular: await popularVideoUris(), anyLength: Boolean(hashtag?.trim() || authorIds.length) } : undefined
         const readCandidates = async () => {
           const wanted = {
             fetchLimit,
@@ -3540,6 +3571,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             sinceDate,
             viewerIds: extractCurrentUserIds(user),
             keysetCursor,
+            clips,
           }
           return dedupeFeedRows(followedTags && followedIds
             ? await queryForYouCandidates(wanted, followedIds, followedTags)
@@ -3551,7 +3583,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             }))
         }
         // Filtered to a hashtag, the page is of the posts Memory has: the profile it is opened from listed them already.
-        const profile = authorIds.length && useCursorPaging && !hashtag?.trim()
+        const profile = authorIds.length && useCursorPaging && !hashtag?.trim() && !clips
           ? await readAuthorRows({ uri: authorUri, did: authorDid, cursor: keysetCursor, read: readCandidates })
           : null
         let candidateRows = profile?.rows ?? await readCandidates()
@@ -3612,7 +3644,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
         const bumpStartTime = Date.now()
         // A pack's posts are its people's own: a reply isn't swapped for the post of someone outside the pack.
-        const bumpedResults = inPack ? candidateRows : await applyReplyThreadBumps(candidateRows, followsRead)
+        // Clips is made of the videos themselves, never of the thread one was answered in.
+        const bumpedResults = inPack || clips ? candidateRows : await applyReplyThreadBumps(candidateRows, followsRead)
         console.log('[AT Bridge /feed] Thread bumps applied', { duration: Date.now() - bumpStartTime, results: bumpedResults.length })
 
         // Every row, however it came in (a post, a repost from the candidates view, a followed reply's thread anchor),
@@ -3692,6 +3725,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           await withAuthorProfiles(applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse)),
           localMedia,
         ), moderationState, extractCurrentUserIds(user)))
+        if (clips && !clips.anyLength) {
+          const popular = new Set(clips.popular)
+          for (const item of finalOutput) if (popular.has(getPostUri(item) ?? '')) item.popularVideo = true
+        }
         const nextCursor = useCursorPaging && hasMore && cursorRow
           ? encodeFeedCursor(cursorRow)
           : null
@@ -3737,6 +3774,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
           '`mode=following` is the people the account follows; `mode=foryou` adds posts with the hashtags it follows (GET /hashtags/follows), where `viaHashtag` names the hashtag a post is there for. ' +
           'With `hashtag` it is that hashtag\'s posts; `words` (such as `words=nfl` for #NFL) adds public posts that have those words, joined or taken apart (`FinalFantasy` finds "final fantasy" and the other way round), from the fediverse only by accounts that ask to be searchable. ' +
+          '`clips=true` gives only posts with a video, for Clips: up to 3 minutes where the length is known, and of any length with `hashtag`, `authorUri` or `authorDid` and for popular videos, which are marked `popularVideo`; For You then has popular videos too. ' +
           'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show. `arriving` says that newer or other posts of this page are still being taken in, so asking for it again shortly shows more. ' +
           'With `pack` it is the posts of the people in a starter pack, newest first, answered with the status GET /starter-packs/view has when the pack cannot be read.'
       },
