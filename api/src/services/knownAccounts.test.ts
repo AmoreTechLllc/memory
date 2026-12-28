@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Entity } from './entities'
-import { type NamedAccounts, plainName, postAddresses, readKnown, signalsOf, whoIs } from './knownAccounts'
+import { type NamedAccounts, namedAccount, plainName, postAddresses, readKnown, signalsOf, whoIs } from './knownAccounts'
 import type { SiteSources } from './pageSite'
 import { forgetLinkChecks } from './profileLinks'
 
@@ -135,6 +135,32 @@ test('their own site leads to accounts nobody lists, when each links to the othe
   forgetLinkChecks()
   expect(await readKnown(named, sources([unverified], { search: async () => [], fetchJson: servers({}), readPage: async url => ({ html: `<a rel="me" href="https://bsky.app/profile/${DID}">x</a>`, finalUrl: url }) })))
     .toMatchObject({ account: { did: DID }, signals: ['back-link'] })
+})
+
+test('an organisation\'s site that names someone who works there doesn\'t make their account the organisation\'s', async () => {
+  const uri = 'https://social.example/users/mira'
+  const page = 'https://social.example/@mira'
+  const site = 'https://institute.example/'
+  const place: NamedAccounts = { item: 'Q9', kind: 'organization', names: { en: 'Example Institute' }, site, bluesky: [], mastodon: [] }
+  const actor = { id: uri, url: page, type: 'Person', preferredUsername: 'mira', name: 'Mira Sole', inbox: `${uri}/inbox`, attachment: [{ type: 'PropertyValue', name: 'Work', value: `<a href="${site}" rel="me">work</a>` }] }
+  const known = (name: string) => {
+    forgetLinkChecks()
+    return readKnown(place, sources([], {
+      search: async () => [], readPage: async url => ({ html: `<a rel="me" href="${page}">Mira</a>`, finalUrl: url }),
+      fetchJson: async url => url.includes('webfinger') ? { subject: 'acct:mira@social.example', links: [{ rel: 'self', type: 'application/activity+json', href: uri }] } : url === uri ? { ...actor, name } : null,
+    }))
+  }
+  expect(await known('Mira Sole')).toBeNull()
+  expect(await known('Example Institute')).toMatchObject({ account: { uri } })
+})
+
+test('someone with one name whose only account is on the fediverse is looked at', async () => {
+  const uri = 'https://social.example/users/mira'
+  const actor = { id: uri, type: 'Person', preferredUsername: 'mira', name: 'Mira', inbox: `${uri}/inbox`, summary: '<a href="https://institute.example">work</a>' }
+  const single: NamedAccounts = { ...named, item: 'Q77', names: { en: 'Mira' }, site: null, mastodon: ['mira@social.example'] }
+  expect(await namedAccount(single, sources([], {
+    fetchJson: async url => url.includes('webfinger') ? { subject: 'acct:mira@social.example', links: [{ rel: 'self', type: 'application/activity+json', href: uri }] } : url === uri ? actor : null,
+  }))).toMatchObject({ uri })
 })
 
 test('a LinkedIn page, or a link in a pinned post, supports a check but never replaces it', async () => {

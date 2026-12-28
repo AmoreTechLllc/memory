@@ -251,7 +251,9 @@ async function fediverseOf(named: NamedAccounts, view: Json | null, onSite: read
   const found = await Promise.all(handles.map(async (handle): Promise<Known | null> => {
     let actor: Json = {}
     const account = await fediverseAccount(handle, read => { actor = read; return true }, sources).catch(() => null)
-    if (!account?.uri || !mayBe(named, account.name, account.handle)) return null
+    const isListed = listed.has(handle)
+    // An organisation's site also names its people, so one only found there or on Bluesky needs the name whoever it is.
+    if (!account?.uri || !(isListed ? mayBe : hasNameOf)(named, account.name, account.handle)) return null
     const identity = view ? identityOf(null, view) : null
     const bluesky = new Set((identity?.pages ?? []).map(pageKey))
     const signsIn = (addresses: string[]): Signal[] => {
@@ -259,7 +261,6 @@ async function fediverseOf(named: NamedAccounts, view: Json | null, onSite: read
       const ofBluesky = addresses.some(address => bluesky.has(pageKey(address)) || (identity?.domain && frontPageHost(address) === identity.domain))
       return [...pagesAmong(named, addresses), ...organization ? ['organization' as const] : [], ...ofBluesky ? ['account' as const] : []]
     }
-    const isListed = listed.has(handle)
     const signs = signsIn(actorAddresses(actor))
     // Their confirmed account names it, and so does Wikidata.
     if (isListed && !signs.includes('account') && linked.some(name => name.toLowerCase() === handle)) signs.push('account')
@@ -330,7 +331,7 @@ const keptNamed = new Map<string, { until: number, account: Promise<PageAuthor |
 
 /** The account of someone or something Wikidata describes, asked once for everyone and kept for some hours. */
 export function namedAccount(named: NamedAccounts, sources: SiteSources = SITE_SOURCES): Promise<PageAuthor | null> {
-  if (!named.site && !named.bluesky.length && !searchName(named)) return Promise.resolve(null)
+  if (!named.site && !named.bluesky.length && !named.mastodon.length && !searchName(named)) return Promise.resolve(null)
   let entry = keptNamed.get(named.item)
   if (!entry || Date.now() >= entry.until) {
     const fresh = { until: Date.now() + TTL_MS, account: Promise.resolve<PageAuthor | null>(null) }
