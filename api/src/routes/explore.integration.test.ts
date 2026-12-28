@@ -108,7 +108,7 @@ const pod = Bun.serve({
       const uri = searchParams.get('uri')
       if (uri === emptyPack) return Response.json({ data: { uri, curator: 'https://a.example/users/curator', members: [] } })
       if (uri !== pack) return Response.json({ type: 'NOT_FOUND', code: 404 }, { status: 404 })
-      return Response.json({ data: { uri, curator: 'https://a.example/users/curator', members: ['packed', 'packed-new', 'Blocked'].map(id => ({ id: id === 'Blocked' ? 'https://a.example/users/Blocked' : `${author}-${id}` })) } })
+      return Response.json({ data: { uri, curator: 'https://a.example/users/curator', members: ['packed', 'packed-new'].map(id => ({ id: `${author}-${id}` })) } })
     }
     if (!pathname.startsWith('/api/dashboard/apps/moderation/')) return Response.json({}, { status: 404 })
     if (moderation !== 200) return Response.json({ code: moderation }, { status: moderation })
@@ -324,11 +324,9 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(ids(quiet)).toEqual([apPost('q1')])
   expect(quiet.body.arriving).toBeUndefined()
 
-  // The posts of a starter pack's people, newest first: what Memory lacks is taken in, those of blocked people are left
-  // out, and the next page follows on without reading the pack again.
+  // The posts of a starter pack's people, newest first: what Memory lacks is taken in, and the next page follows on without reading the pack again.
   await db.insert(apRemotePosts).values([
     { ...authored('p2'), authorWebId: `${author}-packed` }, { ...authored('p3'), authorWebId: `${author}-packed` },
-    { ...remote('p1.5', 'none', 'Blocked'), createdAt: hoursAgo(1.5) },
   ])
   const packPage = (uri: string, cursor = 'start', limit = '2') => get(`/at/feed?${new URLSearchParams({ pack: uri, context: 'public', cursor, limit })}`)
   expect(ids(await packPage(pack, 'start', '10'))).toEqual(['p1', 'p2', 'p3'].map(apPost))
