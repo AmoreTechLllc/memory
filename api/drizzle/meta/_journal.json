@@ -183,6 +183,13 @@
       "when": 1798428464272,
       "tag": "0025_received_blocks",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798461477654,
+      "tag": "0026_clip_videos",
+      "breakpoints": true
     }
   ]
 }
