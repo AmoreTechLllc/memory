@@ -166,7 +166,7 @@ Bun.serve<TunnelData>({
     const { pathname } = new URL(request.url)
     if (isTunnelPath(pathname)) {
       const host = tunnelHost(pathname)
-      if (host && server.upgrade(request, { data: newTunnel(host) })) return
+      if (host && server.upgrade(request, { data: newTunnel(host, request.headers.get('x-real-ip') ?? server.requestIP(request)?.address ?? '') })) return
       return Response.json(apiError('NOT_FOUND', 'Route not found'), { status: 404 })
     }
     if (/\/translation(\/|$)/.test(pathname)) server.timeout(request, 80)

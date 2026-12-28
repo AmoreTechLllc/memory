@@ -35,7 +35,7 @@ function relay(limits: Partial<typeof TUNNEL_LIMITS> = {}, to = port) {
       },
       limits: { ...TUNNEL_LIMITS, ...limits },
     }),
-    fetch: (request, bun) => (bun.upgrade(request, { data: newTunnel('api.openai.com') }) ? undefined : new Response(null, { status: 400 })),
+    fetch: (request, bun) => (bun.upgrade(request, { data: newTunnel('api.openai.com', request.headers.get('x-real-ip') ?? '') }) ? undefined : new Response(null, { status: 400 })),
   })
   servers.push(server)
   return { url: `ws://127.0.0.1:${server.port}/`, asked }
@@ -116,8 +116,26 @@ test('an account opens so many an hour, and the server holds so many', async () 
   expect(await (await dial(hourly.url, 'good')).closed).toBe(4429)
 
   const full = relay({ total: 1 })
-  await dial(full.url)
-  expect(await (await dial(full.url)).closed).toBe(4429)
+  expect(await (await dial(full.url, 'good')).next(1)).toEqual(['ok'])
+  expect(await (await dial(full.url, 'other')).closed).toBe(4429)
+})
+
+test('those who don\'t sign in can\'t take the places of those who do', async () => {
+  const { url } = relay({ waitingPerAddress: 2, total: 1 })
+  const from = (address: string) => new WebSocket(url, { headers: { 'x-real-ip': address } } as any)
+  const closed = (socket: WebSocket) => new Promise<number>(done => { socket.onclose = event => done(event.code) })
+  const silent = [from('1.1.1.1'), from('1.1.1.1')]
+  await Promise.all(silent.map(socket => new Promise(done => { socket.onopen = done })))
+  expect(await closed(from('1.1.1.1'))).toBe(4429)
+  expect(await (await dial(url, 'good')).next(1)).toEqual(['ok'])
+  // Their places come back as they leave.
+  silent[0]!.close()
+  await closed(silent[0]!)
+  await Bun.sleep(20)
+  const next = from('1.1.1.1')
+  await new Promise(done => { next.onopen = done })
+  await Bun.sleep(20)
+  expect(next.readyState).toBe(WebSocket.OPEN)
 })
 
 test('too much either way, silence and time end it', async () => {

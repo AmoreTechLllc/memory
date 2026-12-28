@@ -22,7 +22,7 @@ export const TUNNEL_HOSTS: ReadonlySet<string> = new Set(['api.openai.com'])
 
 export const TUNNEL_LIMITS = {
   /** For the token to arrive. */
-  signInMs: 10_000,
+  signInMs: 3_000,
   connectMs: 10_000,
   /** Without a byte either way. */
   idleMs: 30_000,
@@ -33,12 +33,17 @@ export const TUNNEL_LIMITS = {
   /** Open at once for one account, and opened in an hour. */
   perAccount: 4,
   perAccountHour: 600,
-  /** Open at once here. */
+  /** Open at once here, signed in. */
   total: 500,
+  /** Not signed in yet, at once: from one address, and from all. They can't take the places of those who are. */
+  waitingPerAddress: 20,
+  waiting: 500,
 }
 
 export interface TunnelData {
   host: string
+  /** Where it comes from, to count those who haven't signed in. */
+  from: string
   state: 'waiting' | 'signing-in' | 'open' | 'closed'
   account?: number
   socket?: Socket
@@ -59,7 +64,7 @@ export function tunnelHost(pathname: string, env: Record<string, string | undefi
   return host && TUNNEL_HOSTS.has(host) ? host : null
 }
 
-export const newTunnel = (host: string): TunnelData => ({ host, state: 'waiting', up: 0, down: 0 })
+export const newTunnel = (host: string, from: string): TunnelData => ({ host, from, state: 'waiting', up: 0, down: 0 })
 
 interface Parts {
   /** The account a session token belongs to, or null. */
@@ -71,6 +76,8 @@ interface Parts {
 
 export function tunnelHandler({ accountOf, open = host => connect({ host, port: 443 }), limits = TUNNEL_LIMITS, now = Date.now }: Parts) {
   let total = 0
+  let waiting = 0
+  const addresses = new Map<string, number>()
   const held = new Map<number, number>()
   const hours = new Map<number, { from: number, count: number }>()
 
@@ -80,10 +87,19 @@ export function tunnelHandler({ accountOf, open = host => connect({ host, port: 
     if (hours.size > 10_000) for (const [id, { from }] of hours) if (at - from >= 3_600_000) hours.delete(id)
     const hour = hours.get(account)
     const current = hour && at - hour.from < 3_600_000 ? hour : { from: at, count: 0 }
-    if (current.count >= limits.perAccountHour || (held.get(account) ?? 0) >= limits.perAccount) return false
+    if (current.count >= limits.perAccountHour || (held.get(account) ?? 0) >= limits.perAccount || total >= limits.total) return false
     hours.set(account, { ...current, count: current.count + 1 })
     held.set(account, (held.get(account) ?? 0) + 1)
     return true
+  }
+
+  /** Counts one that hasn't signed in, or takes it off again. */
+  const wait = (from: string, by: 1 | -1) => {
+    waiting += by
+    const count = (addresses.get(from) ?? 0) + by
+    if (count > 0) addresses.set(from, count)
+    else addresses.delete(from)
+    return count
   }
 
   /** Closes both ends, once. */
@@ -94,8 +110,9 @@ export function tunnelHandler({ accountOf, open = host => connect({ host, port: 
     clearTimeout(data.idle)
     clearTimeout(data.end)
     data.socket?.destroy()
-    total--
-    if (data.account !== undefined) {
+    if (data.account === undefined) wait(data.from, -1)
+    else {
+      total--
       const left = (held.get(data.account) ?? 1) - 1
       if (left > 0) held.set(data.account, left)
       else held.delete(data.account)
@@ -116,6 +133,8 @@ export function tunnelHandler({ accountOf, open = host => connect({ host, port: 
     if (account === null) return shut(client, 4401, 'signed out')
     if (!take(account)) return shut(client, 4429, 'too many')
     data.account = account
+    wait(data.from, -1)
+    total++
     stir(client, limits.connectMs)
     const socket = open(data.host)
     data.socket = socket
@@ -145,10 +164,10 @@ export function tunnelHandler({ accountOf, open = host => connect({ host, port: 
     maxPayloadLength: 64 * 1024,
     idleTimeout: 60,
     open(client: Client) {
-      total++
+      const mine = wait(client.data.from, 1)
       client.data.end = setTimeout(() => shut(client, 1000, 'time is up'), limits.openMs)
       stir(client, limits.signInMs)
-      if (total > limits.total) shut(client, 4429, 'too many')
+      if (mine > limits.waitingPerAddress || waiting > limits.waiting) shut(client, 4429, 'too many')
     },
     message(client: Client, message: string | Buffer) {
       const { data } = client
