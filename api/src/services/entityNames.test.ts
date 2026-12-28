@@ -36,3 +36,31 @@ test('an abbreviation has the letters of the name', () => {
   expect(abbreviates('AfD', ['Alternative für Deutschland'])).toBe(true)
   expect(abbreviates('ISL', ['Iceland', 'Islandia'])).toBe(false)
 })
+
+test('what a name means on Wikipedia settles it, and a capital beside an abbreviation doesn\'t hide it', () => {
+  const items: Record<string, NamedItem[]> = { Trump: [{ item: 'Q22686', links: 0, main: true }, { item: 'Q1', links: 70 }], US: [{ item: 'Q30', links: 400 }], ChatGPT: [{ item: 'Q2', links: 120 }], Etienne: [{ item: 'Q3', links: 200 }] }
+  const of = (headline: string) => namesIn(headline, phrase => items[phrase] ?? [], () => true).map(({ text }) => text)
+  expect(of('Why Trump is waiting')).toEqual(['Trump'])
+  expect(of('Will Trump wait?')).toEqual([])
+  expect(of('Markets fall as Trump waits')).toEqual(['Trump'])
+  expect(of('US Democrats Read Your ChatGPT Chats')).toEqual(['US', 'ChatGPT'])
+  expect(of('Etienne Schellhorn Resigns')).toEqual([])
+  // Every word with a capital: what follows is what the person does, but another name before it still hides it.
+  expect(of('Trump Raises Tariffs')).toEqual(['Trump'])
+  expect(of('As Markets Fall, Trump Will Speak')).toEqual(['Trump'])
+  expect(of('Kevin Trump Raises Money')).toEqual([])
+  expect(of('Trump Winery Opens')).toEqual([])
+})
+
+test('a name is found as a word of its own, not inside another', () => {
+  const us = (phrase: string): NamedItem[] => (phrase === 'US' ? [{ item: 'Q30', links: 400 }] : [])
+  expect(namesIn('BUSINESS LEADERS URGE US ACTION', us, () => true)).toEqual([{ text: 'US', start: 22, item: 'Q30' }])
+  const nasa = (phrase: string): NamedItem[] => (phrase === 'NASA' ? [{ item: 'Q23548', links: 200 }] : [])
+  expect(namesIn('探査機をNASAが公開', nasa, () => true)).toHaveLength(1)
+})
+
+test('an abbreviation can be the name itself, and a name nothing settled means nothing', () => {
+  expect(abbreviates('IBM', ['IBM'])).toBe(true)
+  expect(abbreviates('CV', ['Cape Verde', 'Comando Vermelho'])).toBe(true)
+  expect(meantBy('Trump', [{ item: 'Q47883', links: 99, unsettled: true }, { item: 'Q1', links: 8 }])).toBeNull()
+})

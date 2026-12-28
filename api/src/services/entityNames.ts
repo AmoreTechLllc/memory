@@ -49,36 +49,79 @@ export function namePhrases(headline: string): string[] {
 }
 
 /** An item called so, and how many Wikipedias and sister projects have a page about it. */
-export interface NamedItem { item: string, links: number }
+export interface NamedItem {
+  item: string
+  links: number
+  /** What the name means on Wikipedia, where Wikidata alone doesn't settle it. */
+  main?: true
+  /** Set where nothing settles what the name means, so that a headline isn't linked by it. */
+  unsettled?: true
+}
 
 /** A name of several words, or of three signs in Japanese, says more than one word does. */
 const JAPANESE_SIGN = /\p{Script=Han}|\p{Script=Katakana}/u
 const several = (phrase: string) => (JAPANESE_SIGN.test(phrase) ? [...phrase].length > 2 : phrase.includes(' '))
 const LEAST_LINKS = { several: 10, one: 60 }
+/** Whether something is known well enough for a headline to mean it by this name. */
+export const knownEnough = (phrase: string, links: number) => links >= LEAST_LINKS[several(phrase) ? 'several' : 'one']
 const CLEARLY = 3
 
 /** The item a phrase means; null when none is well known enough, or another could be meant. */
 export function meantBy(phrase: string, items: readonly NamedItem[]): string | null {
+  const main = items.find(item => item.main)
+  if (main) return main.item
+  if (items.some(item => item.unsettled)) return null
   const [best, next] = [...items].sort((a, b) => b.links - a.links)
-  if (!best || best.links < LEAST_LINKS[several(phrase) ? 'several' : 'one']) return null
+  if (!best || !knownEnough(phrase, best.links)) return null
   return best.links >= CLEARLY * (next?.links ?? 1) ? best.item : null
 }
 
 /** A name in a headline, where it stands and what it means. */
 export interface FoundName { text: string, start: number, item: string }
 
-/** Whether a word is part of a longer name nobody knows: "Etienne" in "Etienne Schellhorn" isn't Saint Etienne. */
-const insideName = (text: string, start: number, end: number) =>
-  /(?:^|\s)[\p{Lu}\p{Lt}][\p{L}\p{M}'’.-]*[ -]$/u.test(text.slice(0, start)) || /^[ -][\p{Lu}\p{Lt}]/u.test(text.slice(end))
+/** Written with a capital at the start of a headline, or in one that capitalises everything, and never part of a name. */
+const NOT_NAMES = new Set(('why how what when where who is are was were as after before if with without from by at on over under and or but not to '
+  + 'pourquoi comment quand après avant avec sans chez por qué cómo cuándo después antes con sin según '
+  + 'warum wie wann nach vor mit ohne bei como quando depois antes com sem').split(' '))
 
-/** "CV" can be a country's code or a gang: an abbreviation is only a name when its letters are those of the name. */
+/**
+ * What English headlines say someone does. Where every word has a capital, one of these after a name is no surname:
+ * "Trump Raises Tariffs". Any other word there may be one, so the name is left out rather than linked to someone else.
+ */
+const HEADLINE_VERBS = new Set(('accepts accuses adds admits agrees announces approves asks attacks backs bans beats becomes begins blames blasts blocks '
+  + 'buys calls cancels claims confirms considers continues criticizes criticises cuts declares defeats defends delays demands denies dies drops eliminates '
+  + 'ends endorses expands expects explains extends faces fails fires gets gives goes has hints hires hits holds imposes insists invites joins '
+  + 'keeps kills launches leads leaves loses makes meets moves names needs nominates offers opens opposes orders outlines overturns pardons pauses picks plans pledges '
+  + 'postpones praises presses promises proposes pulls pushes raises reaches refuses rejects releases removes replaces reportedly resigns responds returns '
+  + 'reveals reverses rules says seeks sees sells sends sets shares shows signs slams speaks stops sues suggests suspends takes talks targets teases tells threatens '
+  + 'touts tries unveils urges vetoes visits vows wants warns weighs welcomes wins withdraws won will would could should can may might must').split(' '))
+
+/** Whether a word is part of a longer name nobody knows: "Etienne" in "Etienne Schellhorn" isn't Saint Etienne. */
+const insideName = (text: string, start: number, end: number) => {
+  const before = /(?:^|\s)([\p{Lu}\p{Lt}][\p{L}\p{M}'’.-]*)[ -]$/u.exec(text.slice(0, start))?.[1]
+  const after = /^[ -]([\p{Lu}\p{Lt}][\p{L}\p{M}'’.-]*)/u.exec(text.slice(end))?.[1]
+  const partOfName = (word: string | undefined) => !!word && !NOT_NAMES.has(word.toLowerCase())
+  return partOfName(before) || (partOfName(after) && !HEADLINE_VERBS.has(after!.toLowerCase()))
+}
+
+/** "US" or "ChatGPT": nobody is called so, so a capital beside it doesn't make it part of a person's name. */
+const neverInName = (phrase: string) => isAbbreviation(phrase) || /\p{Ll}\p{Lu}{2}/u.test(phrase)
+
+/** "CV" can be a country's code or a gang: an abbreviation is only a name when its letters are those of the name, or it is the name. */
 export function abbreviates(short: string, names: readonly string[]): boolean {
   const letters = short.replace(/[^\p{L}]/gu, '').toLowerCase()
   return names.some(name => {
+    if (name.replace(/[^\p{L}]/gu, '').toLowerCase() === letters) return true
     const words = name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
     return [words, words.filter(word => !SMALL.has(word) && word !== 'für')].some(kept => kept.map(word => word[0]).join('') === letters)
   })
 }
+/** Whether a phrase ends inside a longer word, as "US" does in "BUSINESS". Japanese has no spaces to tell. */
+const insideWord = (text: string, start: number, end: number) => {
+  const letter = (sign: string | undefined) => !!sign && /[\p{L}\p{M}\p{N}]/u.test(sign) && !JAPANESE_SIGN.test(sign) && !JAPANESE.test(sign)
+  return (letter(text[start - 1]) && letter(text[start])) || (letter(text[end - 1]) && letter(text[end]))
+}
+
 export const isAbbreviation = (phrase: string) => /^[\p{Lu}.]{2,5}$/u.test(phrase)
 
 /**
@@ -95,9 +138,9 @@ export function namesIn(headline: string, items: (phrase: string) => readonly Na
     const item = meantBy(phrase, called)
     for (let start = text.indexOf(phrase); start >= 0; start = text.indexOf(phrase, start + 1)) {
       const end = start + phrase.length
-      if (taken.some(([from, to]) => start < to && end > from)) continue
+      if (insideWord(text, start, end) || taken.some(([from, to]) => start < to && end > from)) continue
       taken.push([start, end])
-      if (!phrase.includes(' ') && !JAPANESE_SIGN.test(phrase) && insideName(text, start, end)) continue
+      if (!phrase.includes(' ') && !JAPANESE_SIGN.test(phrase) && !neverInName(phrase) && insideName(text, start, end)) continue
       if (item && fit(item, phrase) && !names.some(name => name.item === item)) names.push({ text: phrase, start, item })
     }
   }
