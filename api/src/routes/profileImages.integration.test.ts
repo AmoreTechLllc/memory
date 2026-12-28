@@ -7,6 +7,7 @@ import User from '../decorater/User'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
 import profilePlugin from './profile'
+import starterPacksPlugin from './starterPacks'
 import setupPlugin from './setup'
 
 const enabled = process.env.MEMORY_REPOST_DB_TEST === 'true'
@@ -53,6 +54,7 @@ const app = new Elysia({ aot: false })
     return jwt.sign(getTokenObject(user))
   })
   .use(profilePlugin)
+  .use(starterPacksPlugin)
 
 afterAll(async () => {
   pod?.stop(true)
@@ -62,7 +64,7 @@ afterAll(async () => {
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52])
 
 // Built by hand, as browsers and curl send it: Bun drops a part's type when it serialises its own FormData.
-const upload = (token: string, kind: string, bytes: Uint8Array, type: string) => {
+const upload = (token: string, kind: string, bytes: Uint8Array, type: string, path = `/profile/images/${kind}`) => {
   const boundary = 'memory-test-boundary'
   const head = new TextEncoder().encode(
     `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="picture.png"\r\nContent-Type: ${type}\r\n\r\n`)
@@ -71,7 +73,7 @@ const upload = (token: string, kind: string, bytes: Uint8Array, type: string) =>
   body.set(head, 0)
   body.set(bytes, head.length)
   body.set(tail, head.length + bytes.length)
-  return app.handle(new Request(`http://localhost/profile/images/${kind}`, {
+  return app.handle(new Request(`http://localhost${path}`, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': `multipart/form-data; boundary=${boundary}` },
     body,
@@ -100,6 +102,15 @@ integration('sets the photo and header on the public actor through the Pod', asy
   expect((await upload(token, 'attachment', PNG, 'image/png')).status).toBe(404)
   expect(uploads).toHaveLength(2)
 
+  // A starter pack's picture goes to the Pod too, where the pack can point to it; the profile stays as it is.
+  const packed = structuredClone(actor)
+  const forPack = await upload(token, 'pack', PNG, 'image/png', '/starter-packs/images')
+  expect(forPack.status).toBe(200)
+  expect(await forPack.json()).toEqual({ url: `${pod!.url.origin}/${name}/data/semapps/file/3` })
+  expect((await upload(token, 'pack', new TextEncoder().encode('GIF89a..........'), 'image/gif', '/starter-packs/images')).status).toBe(415)
+  expect(uploads).toHaveLength(3)
+  expect(actor).toEqual(packed)
+
   const saveName = () => app.handle(new Request('http://localhost/profile', {
     method: 'PUT',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -112,7 +123,7 @@ integration('sets the photo and header on the public actor through the Pod', asy
   const refusedPicture = await upload(token, 'icon', PNG, 'image/png')
   expect(refusedPicture.status).toBe(403)
   expect((await refusedPicture.json()).error.code).toBe('PROFILE_PERMISSION_NEEDED')
-  expect(removed).toEqual([`/${name}/data/semapps/file/3`])
+  expect(removed).toEqual([`/${name}/data/semapps/file/4`])
   const refusedName = await saveName()
   expect(refusedName.status).toBe(403)
   expect((await refusedName.json()).error).toMatchObject({ code: 'PROFILE_PERMISSION_NEEDED', message: expect.stringContaining('permission') })
