@@ -458,8 +458,7 @@ export async function whoIs(view: Json, sources: WhoSources = WHO_SOURCES, site:
 
 const MAX_LOOKING = 50
 const MAX_AHEAD = 10
-/** Not asked again for a while: after a refusal, after something else went wrong, and for an account nobody verified. */
-const REFUSED_MS = 30 * 60_000
+/** Not asked again for a while: after something went wrong (after a refusal much longer, see wikidata), and for an account nobody verified. */
 const FAILED_MS = 2 * 60_000
 const UNVERIFIED_MS = 60 * 60_000
 const looking = new Map<string, Promise<void>>()
@@ -490,9 +489,8 @@ function lookUpAccount(did: string, view?: Json): Promise<void> {
   if (running) return running
   if (!mayLook() || looking.size >= MAX_LOOKING || (unverified.get(did) ?? 0) > Date.now()) return Promise.resolve()
   const work = findOut(did, view).catch(error => {
-    const reason = error instanceof Error ? error.message : String(error)
-    restUntil = Date.now() + (/answered (?:403|429)/.test(reason) ? REFUSED_MS : FAILED_MS)
-    console.warn('[known accounts] could not ask who someone is:', reason)
+    restUntil = Date.now() + FAILED_MS
+    console.warn('[known accounts] could not ask who someone is:', error instanceof Error ? error.message : error)
   }).finally(() => { looking.delete(did) })
   looking.set(did, work)
   return work
