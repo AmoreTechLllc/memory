@@ -12,6 +12,7 @@ import { markBlocks } from '../services/blockMarks'
 import { encryptToken } from '../services/TokenVault'
 import atBridgePlugin, { queryFeedCandidates } from './atBridge'
 import explorePlugin from './explore'
+import starterPacksPlugin from './starterPacks'
 import setupPlugin from './setup'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
@@ -58,6 +59,10 @@ const sidecar = Bun.serve({
       if (actorUri === `${author}-busy` || actorUri === `${author}-quiet`) {
         return Response.json({ uris: [apPost(`${actorUri.slice(-4)}-gone`)], through: hoursAgo(90).toISOString(), more: false, read: true })
       }
+      if (actorUri === `${author}-packed-new`) {
+        setTimeout(async () => { await db.insert(apRemotePosts).values({ ...authored('p1'), authorWebId: actorUri }).onConflictDoNothing() }, 200)
+        return Response.json({ uris: [apPost('p1')], through: hoursAgo(1).toISOString(), more: false, read: true })
+      }
       if (actorUri !== author) return Response.json({ uris: [], through: null, more: false, read: false })
       const older = before && Date.parse(before) <= hoursAgo(2).getTime()
       const ids = older ? ['a3'] : before ? [] : firstStretch
@@ -70,6 +75,10 @@ const sidecar = Bun.serve({
       // As the sidecar does: answers first, and the posts arrive a moment later.
       setTimeout(async () => { await db.insert(apRemotePosts).values(remote('opened', openedTag, 'ada')) }, 300)
       return Response.json({ taken: 1 })
+    }
+    if (path.endsWith('/popular-kits')) {
+      const kit = { uri: 'https://loops.example/kits/1', protocol: 'ap', curator: 'https://loops.example/users/1', curatorHandle: '@kit@loops.example', name: 'Kites', members: 3, tags: ['kites'], avatar: 'https://cdn.example/1.png' }
+      return Response.json({ packs: [kit, { ...kit, uri: 'https://elsewhere.example/2' }] })
     }
     if (path.endsWith('/trending')) {
       return Response.json({ trends: [{ name: '#tides', tag: 'tides', people: 5, posts: 9, networks: ['ap', 'at'], source: 'relays' }] })
@@ -87,10 +96,20 @@ const sidecar = Bun.serve({
     ], partial: false })
   },
 })
+const pack = `https://a.example/${name}/pack`
+const emptyPack = `https://a.example/${name}/empty-pack`
+let packReads = 0
 const pod = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   fetch(request) {
-    const { pathname } = new URL(request.url)
+    const { pathname, searchParams } = new URL(request.url)
+    if (pathname === '/api/dashboard/starter-packs/view') {
+      packReads++
+      const uri = searchParams.get('uri')
+      if (uri === emptyPack) return Response.json({ data: { uri, curator: 'https://a.example/users/curator', members: [] } })
+      if (uri !== pack) return Response.json({ type: 'NOT_FOUND', code: 404 }, { status: 404 })
+      return Response.json({ data: { uri, curator: 'https://a.example/users/curator', members: ['packed', 'packed-new', 'Blocked'].map(id => ({ id: id === 'Blocked' ? 'https://a.example/users/Blocked' : `${author}-${id}` })) } })
+    }
     if (!pathname.startsWith('/api/dashboard/apps/moderation/')) return Response.json({}, { status: 404 })
     if (moderation !== 200) return Response.json({ code: moderation }, { status: moderation })
     if (pathname.endsWith('/blocks')) return Response.json({ data: [{ subjectCanonicalId: 'https://a.example/users/Blocked', subjectProtocol: 'activitypub' }] })
@@ -110,6 +129,7 @@ const app = new Elysia({ aot: false })
     return jwt.sign(getTokenObject(user))
   })
   .use(explorePlugin)
+  .use(starterPacksPlugin)
   .use(atBridgePlugin)
 
 let userId = 0
@@ -303,6 +323,25 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(Date.now() - quietStarted).toBeLessThan(1000)
   expect(ids(quiet)).toEqual([apPost('q1')])
   expect(quiet.body.arriving).toBeUndefined()
+
+  // The posts of a starter pack's people, newest first: what Memory lacks is taken in, those of blocked people are left
+  // out, and the next page follows on without reading the pack again.
+  await db.insert(apRemotePosts).values([
+    { ...authored('p2'), authorWebId: `${author}-packed` }, { ...authored('p3'), authorWebId: `${author}-packed` },
+    { ...remote('p1.5', 'none', 'Blocked'), createdAt: hoursAgo(1.5) },
+  ])
+  const packPage = (uri: string, cursor = 'start', limit = '2') => get(`/at/feed?${new URLSearchParams({ pack: uri, context: 'public', cursor, limit })}`)
+  expect(ids(await packPage(pack, 'start', '10'))).toEqual(['p1', 'p2', 'p3'].map(apPost))
+  const again = await packPage(pack)
+  expect(ids(again)).toEqual([apPost('p1'), apPost('p2')])
+  expect(ids(await packPage(pack, again.body.nextCursor))).toEqual([apPost('p3')])
+  expect(packReads).toBe(1)
+  expect((await packPage(emptyPack)).body).toEqual({ items: [], nextCursor: null, hasMore: false })
+  expect((await packPage('https://a.example/gone')).status).toBe(404)
+
+  // Loops' popular kits, only those at their curator's own server.
+  const kits = await get('/starter-packs/popular')
+  expect(kits.body.packs.map((kit: any) => [kit.uri, kit.avatar])).toEqual([['https://loops.example/kits/1', 'https://cdn.example/1.png']])
 
   // Pages of a feed follow on from each other, also when most of the newest posts are left out for the reader.
   const crowd = `crowd${name.slice(8)}`

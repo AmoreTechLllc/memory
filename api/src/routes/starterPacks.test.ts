@@ -8,10 +8,12 @@ test('the starter packs routes are part of the signed-in API', () => {
   expect(chain).toContain('.use(starterPacksPlugin)')
   const routes = (starterPacksPlugin as any).routes.map((route: any) => `${route.method} ${route.path}`)
   expect(routes).toEqual(expect.arrayContaining([
-    'GET /starter-packs', 'POST /starter-packs', 'GET /starter-packs/view', 'POST /starter-packs/people',
+    'GET /starter-packs', 'POST /starter-packs', 'GET /starter-packs/view', 'GET /starter-packs/popular', 'POST /starter-packs/people',
     'GET /starter-packs/:id', 'PATCH /starter-packs/:id', 'DELETE /starter-packs/:id',
     'POST /starter-packs/:id/members', 'DELETE /starter-packs/:id/members',
   ]))
+  // A pack's own id must not catch it.
+  expect(routes.indexOf('GET /starter-packs/popular')).toBeLessThan(routes.indexOf('GET /starter-packs/:id'))
 })
 
 test('every starter packs route needs a signed-in account', async () => {
