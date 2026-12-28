@@ -73,7 +73,7 @@ export function storyMediaPath(userId: number, id: string, now = Date.now()): st
 
 export function storyMediaTarget(token: string, now = Date.now()): { userId: number, id: string } | null {
   const [, payload, userId, id, day, signature] = /^((\d{1,10})\.([2-7a-z]{13})\.(\d{1,6}))\.([A-Za-z0-9_-]{32})$/.exec(token) ?? []
-  if (!payload || !signature || !timingSafeEqual(Buffer.from(signature), Buffer.from(signatureOf(payload)))) return null
+  if (!payload || !signature || !timingSafeEqual(new TextEncoder().encode(signature), new TextEncoder().encode(signatureOf(payload)))) return null
   return Number(day) >= Math.floor(now / DAY_MS) ? { userId: Number(userId), id: id! } : null
 }
 
