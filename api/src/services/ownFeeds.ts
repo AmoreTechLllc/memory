@@ -1,0 +1,108 @@
+/**
+ * The feeds a person makes: their Pod keeps the rules (what goes in, what stays out), Memory finds the posts. Pure
+ * matching here, over posts of both networks; the routes are in routes/ownFeeds.ts.
+ *
+ * What goes in is looked up in the database, as a hashtag's timeline is: a word finds the word, the phrase and the
+ * hashtag, on the fediverse only by authors who allow that. What stays out is applied last, to everything a post
+ * shows (its quote, the post it answers, its link, its pictures' descriptions), so that it always wins.
+ */
+import { normalizeHashtag } from '../utils/hashtags'
+import { plainText } from '../utils/plainText'
+import { withCopiesOf, withOriginalAccounts } from './bridgedCopies'
+import { apart, hashtagSpellings } from './hashtagSpellings'
+
+export type FeedEntry = { type: 'word', value: string } | { type: 'account', value: string, handle?: string }
+export interface FeedRules { include: FeedEntry[], exclude: FeedEntry[] }
+export interface FeedMatch { tags: string[], words: string[], authorIds: string[] }
+
+/** The hashtag of a name: "Final Fantasy" is #finalfantasy. Null when it can't be one. The Pod does the same. */
+export const tagOf = (word: string): string | null => normalizeHashtag(word.normalize('NFKC').replace(/[^\p{L}\p{M}\p{N}_]+/gu, ''))
+
+/** What to look up for what goes into a feed. */
+export async function feedMatch(include: readonly FeedEntry[], spellings = hashtagSpellings): Promise<FeedMatch> {
+  const words = include.flatMap(entry => entry.type === 'word' ? entry.value : [])
+  const tags = words.map(tagOf)
+  const found = await Promise.all(words.map((word, index) => {
+    const tag = tags[index]
+    return tag ? spellings(tag, word) : [apart(word)].filter(Boolean)
+  }))
+  return {
+    tags: [...new Set(tags.filter((tag): tag is string => !!tag))],
+    words: [...new Set(found.flat())],
+    authorIds: [...withOriginalAccounts(include.flatMap(entry => entry.type === 'account' ? entry.value : []))],
+  }
+}
+
+/** A post as far as the rules look at it. */
+export interface MatchedPost {
+  content: string
+  title?: string | null
+  summary?: string | null
+  hashtags?: readonly string[] | null
+  authorWebId: string
+  media?: readonly { alt?: string | null }[]
+  linkCard?: { url?: string | null, title?: string | null, description?: string | null }
+  quoted?: { post: MatchedPost | null }
+  answered?: { post: MatchedPost | null }
+}
+
+/** Scripts written without spaces between words, where a word is found anywhere in the text. */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u
+const LONGEST_READ = 100_000
+
+const wordsIn = (text: string): string[] => text.slice(0, LONGEST_READ).normalize('NFKC').match(/[\p{L}\p{M}\p{N}]+/gu) ?? []
+
+interface Read { words: string[], lower: string[], tags: Set<string> }
+
+const read = (texts: readonly (string | null | undefined)[], hashtags: readonly string[] = []): Read => {
+  const words = texts.flatMap(text => text ? wordsIn(text) : [])
+  return { words, lower: words.map(word => word.toLowerCase()), tags: new Set(hashtags.map(tag => wordsIn(tag).join('').toLowerCase())) }
+}
+
+const ownTexts = (post: MatchedPost) => [post.title, plainText(post.content, LONGEST_READ)]
+
+/** Whether a text has the word: joined, apart or as a hashtag, never as part of another word. */
+function has({ words, lower, tags }: Read, value: string): boolean {
+  const wanted = wordsIn(value).join('')
+  const key = wanted.toLowerCase()
+  if (!key) return false
+  if (tags.has(key)) return true
+  if (UNSPACED.test(key)) return lower.join(' ').includes(key)
+  // "IT" and "US" are also everyday words: written small they say nothing. As in a hashtag's timeline.
+  const inCapitals = /^[a-z]{1,2}$/.test(key)
+  return lower.some((first, start) => {
+    if (!key.startsWith(first)) return false
+    let joined = ''
+    for (let at = start; at < lower.length && joined.length < key.length; at++) joined += lower[at]
+    return joined === key && (!inCapitals || words[start] === key.toUpperCase())
+  })
+}
+
+/** Which of what goes in a post is there for: the first entry that fits, to say so with the post. */
+export function becauseOf(include: readonly FeedEntry[]): (post: MatchedPost) => FeedEntry | null {
+  const accounts = include.map(entry => entry.type === 'account' ? withOriginalAccounts([entry.value]) : null)
+  return (post) => {
+    const text = read(ownTexts(post), post.hashtags ?? [])
+    return include.find((entry, index) => entry.type === 'account' ? accounts[index]!.has(post.authorWebId) : has(text, entry.value)) ?? null
+  }
+}
+
+/** Whether a post stays out: by its author or a word anywhere in what it shows, its quote and the post it answers included. */
+export function staysOut(exclude: readonly FeedEntry[]): (post: MatchedPost) => boolean {
+  const words = exclude.flatMap(entry => entry.type === 'word' ? entry.value : [])
+  // Both network's sides of an account, however its address is written.
+  const accounts = withCopiesOf(exclude.flatMap(entry => entry.type === 'account' ? [entry.value, entry.value.toLowerCase()] : []))
+  const out = (post: MatchedPost): boolean => {
+    if (accounts.has(post.authorWebId) || accounts.has(post.authorWebId.toLowerCase())) return true
+    if (words.length) {
+      const { linkCard } = post
+      const text = read([
+        ...ownTexts(post), post.summary, ...(post.media ?? []).map(item => item.alt),
+        linkCard?.title, linkCard?.description,
+      ], post.hashtags ?? [])
+      if (words.some(word => has(text, word))) return true
+    }
+    return [post.quoted?.post, post.answered?.post].some(shown => !!shown && out(shown))
+  }
+  return exclude.length ? out : () => false
+}
