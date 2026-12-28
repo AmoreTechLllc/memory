@@ -14,6 +14,8 @@ const MAX_YOUTUBE_BYTES = 1_500_000
 const NETWORK_TIMEOUT_MS = 4500
 /** For a page's whole answer, its body included. */
 const PAGE_TIMEOUT_MS = 9000
+/** For whether a video has a larger still; without an answer the named one stands. */
+const STILL_TIMEOUT_MS = 2000
 /** How long a preview waits for its page's authors to be confirmed; later ones are there for the next reader. */
 const AUTHORS_WAIT_MS = 4000
 /** The same for a page that says nothing about its author, where one is only found now and then. */
@@ -222,6 +224,27 @@ function quotedText(html: string): string | null {
   return sanitizeText(paragraph?.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, ''))
 }
 
+/**
+ * YouTube names a 480 pixel wide still with black bars. Most videos have one of 1280 pixels without them, and many of the
+ * others one of 640; which ones only asking tells. Exported for tests.
+ */
+export async function bestYouTubeStill(named: string, exists = stillExists): Promise<string> {
+  if (!/^https:\/\/i\d?\.ytimg\.com\/vi\/[\w-]+\/hqdefault\.jpg$/.test(named)) return named
+  const larger = ['maxresdefault', 'sddefault'].map(name => named.replace(/hqdefault(?=\.jpg$)/, name))
+  const found = await Promise.all(larger.map(exists))
+  return larger.find((_, index) => found[index]) ?? named
+}
+
+async function stillExists(url: string): Promise<boolean> {
+  try {
+    const { response } = await secureFetch(url, { method: 'HEAD', timeoutMs: STILL_TIMEOUT_MS, skipSafeBrowsing: true })
+    await response.body?.cancel().catch(() => undefined)
+    return response.ok
+  } catch {
+    return false
+  }
+}
+
 /** What a site's oEmbed answer says, as a preview; null when it says too little. */
 export function previewOfOembed(url: string, found: Record<string, unknown>, kind?: 'video'): LinkPreviewResult | null {
   const said = (key: string) => sanitizeText(typeof found[key] === 'string' ? found[key] : null)
@@ -251,7 +274,8 @@ export function previewOfOembed(url: string, found: Record<string, unknown>, kin
 async function askedPreview(url: string): Promise<LinkPreviewResult | null> {
   const site = oembedOf(url)
   const answer = site && await askOembed(site.ask)
-  return answer ? previewOfOembed(url, answer, site.kind) : null
+  const preview = answer ? previewOfOembed(url, answer, site.kind) : null
+  return preview?.image ? { ...preview, image: await bestYouTubeStill(preview.image) } : preview
 }
 
 /** The preview with its page's confirmed authors, or as it is when that takes too long. */
