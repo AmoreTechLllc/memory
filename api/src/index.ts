@@ -20,7 +20,7 @@ import { expectOwnChange, handleNotingOwnChange } from './services/ownChanges'
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
 import { assertJwtSecretReadyForProduction } from './services/jwtSecret'
 import { sessionFromHeaders, signInFromHeaders } from './services/session'
-import { isTunnelPath, newTunnel, tunnelHandler, tunnelHost, type TunnelData } from './services/keyTunnel'
+import { isTunnelPath, newTunnel, tunnelFrom, tunnelHandler, tunnelHost, type TunnelData } from './services/keyTunnel'
 import { apiError, invalidJsonResponse, normalizeErrorResponse, toApiError, withoutEmptyJsonBody } from './errors'
 import { API_PREFIX, DOCS_PATH, isProtocolPath, withApiPrefix } from './apiPrefix'
 
@@ -166,7 +166,7 @@ Bun.serve<TunnelData>({
     const { pathname } = new URL(request.url)
     if (isTunnelPath(pathname)) {
       const host = tunnelHost(pathname)
-      if (host && server.upgrade(request, { data: newTunnel(host, request.headers.get('x-real-ip') ?? server.requestIP(request)?.address ?? '') })) return
+      if (host && server.upgrade(request, { data: newTunnel(host, tunnelFrom(request, server.requestIP(request)?.address)) })) return
       return Response.json(apiError('NOT_FOUND', 'Route not found'), { status: 404 })
     }
     if (/\/translation(\/|$)/.test(pathname)) server.timeout(request, 80)

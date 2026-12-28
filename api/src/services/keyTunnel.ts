@@ -64,6 +64,15 @@ export function tunnelHost(pathname: string, env: Record<string, string | undefi
   return host && TUNNEL_HOSTS.has(host) ? host : null
 }
 
+/**
+ * Whom a connection comes from. The header is believed only where a proxy that writes it itself is in front: on Railway,
+ * or where TRUST_REAL_IP=true says so. Anyone who reaches this directly could write another one each time.
+ */
+export function tunnelFrom(request: Request, peer: string | undefined, env: Record<string, string | undefined> = process.env): string {
+  const proxied = Boolean(env.RAILWAY_ENVIRONMENT_ID) || env.TRUST_REAL_IP === 'true'
+  return (proxied && request.headers.get('x-real-ip')) || (peer ?? '')
+}
+
 export const newTunnel = (host: string, from: string): TunnelData => ({ host, from, state: 'waiting', up: 0, down: 0 })
 
 interface Parts {

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, expect, test } from 'bun:test'
 import { connect, createServer, type Socket } from 'node:net'
-import { TUNNEL_LIMITS, isTunnelPath, newTunnel, tunnelHandler, tunnelHost, type TunnelData } from './keyTunnel'
+import { TUNNEL_LIMITS, isTunnelPath, newTunnel, tunnelFrom, tunnelHandler, tunnelHost, type TunnelData } from './keyTunnel'
 
 /** A stand-in for the service: it echoes, and says "bye" and closes on "quit". */
 const reached: string[] = []
@@ -69,6 +69,14 @@ test('it leads to the services listed and nowhere else', () => {
   expect(tunnelHost('/v1/tunnel/api.openai.com:443', { KEY_TUNNEL: 'off' })).toBeNull()
   expect(isTunnelPath('/v1/tunnel/x') && isTunnelPath('/tunnel/x')).toBe(true)
   expect(isTunnelPath('/v1/tunnels') || isTunnelPath('/v1/posts/tunnel/x')).toBe(false)
+})
+
+test('the address in a header counts only behind a proxy that writes it', () => {
+  const request = new Request('http://x/', { headers: { 'x-real-ip': '1.1.1.1' } })
+  expect(tunnelFrom(request, '9.9.9.9', {})).toBe('9.9.9.9')
+  expect(tunnelFrom(request, '9.9.9.9', { RAILWAY_ENVIRONMENT_ID: 'x' })).toBe('1.1.1.1')
+  expect(tunnelFrom(request, '9.9.9.9', { TRUST_REAL_IP: 'true' })).toBe('1.1.1.1')
+  expect(tunnelFrom(new Request('http://x/'), '9.9.9.9', { TRUST_REAL_IP: 'true' })).toBe('9.9.9.9')
 })
 
 test('bytes pass both ways once signed in, and the service closing closes it', async () => {
