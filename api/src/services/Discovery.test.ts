@@ -30,9 +30,11 @@ describe('pack suggestions from the sidecar', () => {
     expect(toPackSuggestion({
       uri: 'https://pods.example/alice/data/starter-packs/ai', protocol: 'ap', curator: 'https://pods.example/alice',
       name: 'AI  researchers', description: 'People who write about AI', members: 12, joined: null, tags: ['ai', 'BAD TAG'],
+      avatar: 'https://cdn.example/a.png', banner: 'javascript:alert(1)',
     })).toEqual({
       uri: 'https://pods.example/alice/data/starter-packs/ai', protocol: 'ap', curator: 'https://pods.example/alice',
       curatorHandle: null, name: 'AI researchers', description: 'People who write about AI', members: 12, joined: null, tags: ['ai'],
+      avatar: 'https://cdn.example/a.png', banner: null,
     })
     expect(toPackSuggestion({
       uri: 'at://did:plc:abc/app.bsky.graph.starterpack/3mpack', protocol: 'at', curator: 'did:plc:abc', curatorHandle: 'abc.example', name: 'Birders', joined: 40,

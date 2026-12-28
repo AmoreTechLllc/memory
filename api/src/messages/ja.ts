@@ -183,6 +183,7 @@ export const ja: Record<string, string> = {
   'onboarding.providerUnavailable': 'Podプロバイダーが応答しませんでした。数分後にもう一度お試しください',
   'onboarding.suggestionsUnavailable': '現在、おすすめは利用できません。しばらくしてからもう一度お試しください。',
   'starterPacks.notFound': 'このスターターパックは利用できません',
+  'starterPacks.notOnBluesky': 'あなたのアカウントはまだBlueskyにないため、ここからこのパックを抜けることはできません',
   'starterPacks.invalid': 'スターターパックの内容に無効な項目があります',
   'starterPacks.busy': 'このスターターパックは変更中です。しばらくしてからもう一度お試しください',
   'starterPacks.rateLimited': 'スターターパックの変更回数が多すぎます。後でもう一度お試しください',
