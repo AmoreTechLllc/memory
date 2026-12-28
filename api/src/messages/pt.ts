@@ -183,6 +183,7 @@ export const pt: Record<string, string> = {
   'onboarding.providerUnavailable': 'O provedor do seu Pod não respondeu. Tente de novo em alguns minutos',
   'onboarding.suggestionsUnavailable': 'As sugestões não estão disponíveis agora. Tente de novo daqui a pouco.',
   'starterPacks.notFound': 'Este pacote inicial não está disponível',
+  'starterPacks.notOnBluesky': 'Sua conta ainda não está no Bluesky, então não pode sair deste pacote por aqui',
   'starterPacks.invalid': 'Alguns detalhes deste pacote inicial não são válidos',
   'starterPacks.busy': 'Este pacote inicial está sendo alterado. Tente de novo daqui a pouco',
   'starterPacks.rateLimited': 'Muitas alterações em pacotes iniciais por enquanto. Tente de novo mais tarde',

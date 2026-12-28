@@ -12,6 +12,7 @@ import { podKy as ky } from './podRequest'
 import type User from '../decorater/User'
 import { providerOrigin } from './ProviderAccount'
 import { missingRightIn } from './appRights'
+import { blockedAmong } from './blockMarks'
 
 const TIMEOUT_MS = 15_000
 const PROFILES_TIMEOUT_MS = 10_000
@@ -85,25 +86,66 @@ const packId = (id: string) => {
   return encodeURIComponent(id)
 }
 
+/** A change to who is in a pack, or to the pack itself: whom it had is not kept past it. */
+async function change(user: User, method: Method, path: string, options: { json?: unknown } = {}): Promise<unknown> {
+  try {
+    return await call<unknown>(user, method, path, options)
+  } finally {
+    const own = `${user.getWebId()} `
+    for (const key of packMembersKept.keys()) if (key.startsWith(own)) packMembersKept.delete(key)
+  }
+}
+
 export const listMine = (user: User) => call<unknown>(user, 'get', '/')
 export const getMine = async (user: User, id: string) => call<unknown>(user, 'get', `/${packId(id)}`)
 export const createPack = (user: User, body: Record<string, unknown>) => call<unknown>(user, 'post', '/', { json: body })
 export const updatePack = async (user: User, id: string, body: Record<string, unknown>) =>
-  call<unknown>(user, 'patch', `/${packId(id)}`, { json: body })
-export const removePack = async (user: User, id: string) => call<unknown>(user, 'delete', `/${packId(id)}`)
+  change(user, 'patch', `/${packId(id)}`, { json: body })
+export const removePack = async (user: User, id: string) => change(user, 'delete', `/${packId(id)}`)
 export const addMembers = async (user: User, id: string, actorUris: string[]) =>
-  call<unknown>(user, 'post', `/${packId(id)}/members`, { json: { actorUris } })
+  change(user, 'post', `/${packId(id)}/members`, { json: { actorUris } })
 export const removeMembers = async (user: User, id: string, actorUris: string[]) =>
-  call<unknown>(user, 'delete', `/${packId(id)}/members`, { json: { actorUris } })
+  change(user, 'delete', `/${packId(id)}/members`, { json: { actorUris } })
 export const featuringMe = (user: User) => call<unknown>(user, 'get', '/featuring-me')
 export const listRequests = (user: User) => call<unknown>(user, 'get', '/requests')
 export const answerRequest = (user: User, answer: 'accept' | 'decline', packUri: string) =>
-  call<unknown>(user, 'post', `/requests/${answer}`, { json: { packUri } })
-export const removeMe = (user: User, packUri: string) => call<unknown>(user, 'post', '/remove-me', { json: { packUri } })
+  change(user, 'post', `/requests/${answer}`, { json: { packUri } })
+/** `undo` is for a Bluesky pack: it takes the account's public opt-out from it away again. */
+export const removeMe = (user: User, packUri: string, undo = false) =>
+  change(user, 'post', '/remove-me', { json: { packUri, ...(undo ? { undo } : {}) } })
 export const getApproval = (user: User) => call<unknown>(user, 'get', '/settings')
 export const setApproval = (user: User, body: Record<string, unknown>) => call<unknown>(user, 'put', '/settings', { json: body })
 /** Any pack the account may see, here or from its origin, with the account's own blocks applied by the provider. */
 export const viewPack = (user: User, uri: string) => call<unknown>(user, 'get', '/view', { searchParams: { uri } })
+
+const PACK_MEMBERS_KEPT_MS = 5 * 60_000
+const packMembersKept = new Map<string, { at: number, pack: Promise<{ curator: string | null, members: string[] }> }>()
+
+/**
+ * The people in a pack the account may see, in its order (actor URIs and DIDs), for its posts. Kept a few minutes,
+ * so that scrolling through the posts doesn't read the pack again for every page. Whether a block stands between the
+ * account and the curator is asked each time: one made meanwhile closes the pack at once.
+ */
+export async function packMembers(user: User, uri: string): Promise<string[]> {
+  const now = Date.now()
+  for (const [key, kept] of packMembersKept) if (now - kept.at > PACK_MEMBERS_KEPT_MS) packMembersKept.delete(key)
+  const key = `${user.getWebId()} ${uri}`
+  let kept = packMembersKept.get(key)
+  if (!kept) {
+    const pack = viewPack(user, uri).then((answer) => {
+      const read = (answer as { data?: { curator?: string, members?: { id?: unknown }[] } } | null)?.data
+      const listed = Array.isArray(read?.members) ? read.members : []
+      return { curator: read?.curator ?? null, members: listed.map(member => member.id).filter((id): id is string => typeof id === 'string') }
+    })
+    kept = { at: now, pack }
+    packMembersKept.set(key, kept)
+    pack.catch(() => packMembersKept.delete(key))
+  }
+  const { curator, members } = await kept.pack
+  // Posts of members with a block between them and the account are left out by the feed itself.
+  if (curator && (await blockedAmong(user, [curator])).size) throw new StarterPacksError(404, 'NOT_FOUND')
+  return members
+}
 
 export interface PackPerson {
   protocol: 'ap' | 'at'

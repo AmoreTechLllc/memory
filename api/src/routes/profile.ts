@@ -14,10 +14,8 @@ import { getFeaturedHashtags, ProviderAccountError, putFeaturedHashtags } from '
 import { normalizeHashtag } from '../utils/hashtags'
 import { fediHandle, forgetProfile } from '../services/AccountProfiles'
 import { actorDetails, MAX_LINKS, ProfileLinkInvalid, withLinks } from '../services/profileLinks'
-import { buildPrivateMediaSlug, chooseMediaType, normalizeMediaType, sniffMediaType } from '../services/MediaAttachments'
-import { isProfileImageKind, parseProfileImageLimit, PROFILE_IMAGE_MEDIA_TYPES, withProfileImage } from '../profileImages'
-
-const MAX_PROFILE_IMAGE_BYTES = parseProfileImageLimit(process.env.MEMORY_PROFILE_IMAGE_MAX_BYTES)
+import { isProfileImageKind, PROFILE_IMAGE_MEDIA_TYPES, withProfileImage } from '../profileImages'
+import { uploadPodImage } from '../services/podImages'
 
 const PERMISSION_NEEDED_NOTE = '403 PROFILE_PERMISSION_NEEDED while the person has not let Memory change their profile on their Pod.'
 
@@ -341,29 +339,8 @@ const profilePlugin = new Elysia({ name: 'profile' })
       }
       if (!isProfileImageKind(params.kind)) return fail(404, 'NOT_FOUND', 'profile.imageKindUnknown')
       if (!user?.token || !user?.endpoint || !user?.userName) return fail(401, 'UNAUTHORIZED', 'common.mustBeSignedIn')
-      if (!(request.headers.get('content-type') || '').toLowerCase().includes('multipart/form-data')) {
-        return fail(415, 'MULTIPART_REQUIRED', 'media.upload.multipartRequired')
-      }
-      // Elysia parses a multipart body itself once a route reads it; the file is its `file` field.
-      const file: unknown = body && typeof body === 'object' ? (body as Record<string, unknown>).file : null
-      if (body === undefined || body === null) return fail(400, 'INVALID_BODY', 'media.upload.invalidBody')
-      if (!(file instanceof File)) return fail(400, 'FILE_REQUIRED', 'profile.imageRequired')
-      if (file.size <= 0 || file.size > MAX_PROFILE_IMAGE_BYTES) return fail(413, 'TOO_LARGE', 'profile.imageTooLarge')
-
-      const bytes = await file.arrayBuffer()
-      // The bytes decide the type: only a recognised image is taken, and a declared type has to agree with it,
-      // so a file labelled image/png that is really something else (an SVG, HTML) is refused.
-      const sniffed = sniffMediaType(new Uint8Array(bytes))
-      const mediaType = sniffed ? chooseMediaType(normalizeMediaType(file.type), sniffed) : null
-      if (!mediaType || !PROFILE_IMAGE_MEDIA_TYPES.test(mediaType)) return fail(415, 'UNSUPPORTED_TYPE', 'profile.imageUnsupported')
-
-      let uploaded: { url: string, mediaType: string }
-      try {
-        uploaded = await ActivityPod.uploadMedia(user, new File([bytes], file.name || params.kind, { type: mediaType }), buildPrivateMediaSlug(mediaType))
-      } catch (error) {
-        console.error('Error while uploading a profile image to the pod:', error)
-        return fail(502, 'POD_UPLOAD_FAILED', 'media.upload.failed')
-      }
+      const uploaded = await uploadPodImage({ request, body, user, name: params.kind, types: PROFILE_IMAGE_MEDIA_TYPES })
+      if ('code' in uploaded) return fail(uploaded.status, uploaded.code, uploaded.key)
 
       try {
         // The Pod takes a whole profile, so the change is made to what it has now.

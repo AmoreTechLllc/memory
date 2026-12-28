@@ -27,8 +27,13 @@ integration('someone whose server says they block the account is out of packs, w
   }
   const pod = Bun.serve({
     port: 0,
-    fetch(request) {
+    async fetch(request) {
       const url = new URL(request.url)
+      if (url.pathname.endsWith('/members')) {
+        const { actorUris } = await request.json() as { actorUris: string[] }
+        return Response.json({ data: { id: 'p' }, members: actorUris.map(actorUri => ({ actorUri, result: 'accepted' })) })
+      }
+      if (url.pathname.endsWith('/p')) return Response.json({ data: { id: 'p' } })
       const pack = url.pathname.endsWith('/view') ? packs[url.searchParams.get('uri')!.split('/').at(-1)!] : null
       return pack ? Response.json({ data: pack }) : Response.json({}, { status: 404 })
     },
@@ -68,6 +73,11 @@ integration('someone whose server says they block the account is out of packs, w
     await noteReceivedBlock(me, { type: 'Block', id: `${actor}#block`, actor, object: me })
     expect((await pack('mine')).body.data.members).toEqual([{ id: otherDid }])
     expect((await pack('theirs')).status).toBe(404)
+    // Nor are they put in a pack of the account's; what became of each person reaches the app.
+    const refused = { actorUri: actor, result: 'refused', reason: 'blocked' }
+    expect((await ask('/starter-packs/p/members', { actorUris: [actor, otherDid] })).body)
+      .toEqual({ data: { id: 'p' }, members: [{ actorUri: otherDid, result: 'accepted' }, refused] })
+    expect((await ask('/starter-packs/p/members', { actorUris: [actor] })).body).toEqual({ data: { id: 'p' }, members: [refused] })
     for (const list of lists) expect(await authors(list)).toEqual([otherDid])
     const stories = (await ask('/at/stories?mode=all')).body.groups.map((group: any) => group.actor.did)
     expect(stories).not.toContain(blockerDid)
