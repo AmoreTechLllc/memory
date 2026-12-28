@@ -2,7 +2,7 @@ import { afterAll, expect, test } from 'bun:test'
 import { Elysia } from 'elysia'
 import { eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'
-import { users } from '../db/schema'
+import { mediaAttachments, posts as ownPosts, users } from '../db/schema'
 import { apRemotePosts, atPosts, atRecords } from '../db/atBridgeSchema'
 import User from '../decorater/User'
 import { ingestApRemoteActivities } from '../services/ApRemoteIngestionService'
@@ -48,6 +48,7 @@ const app = new Elysia({ aot: false })
 let userId = 0
 const before = { url: process.env.FEDIFY_SIDECAR_URL, token: process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN }
 const remote = ['short', 'long', 'long-popular', 'note', 'picture'].map(uri)
+const own = ['own-uploaded', 'own-long', 'own-failed'].map(uri)
 const posts = ['video', 'gif', 'words', 'quoting', 'array'].map(bluesky)
 afterAll(async () => {
   pod?.stop(true)
@@ -61,6 +62,10 @@ afterAll(async () => {
   await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, remote))
   await db.delete(atPosts).where(inArray(atPosts.atUri, posts))
   await db.delete(atRecords).where(inArray(atRecords.atUri, [follow, repost]))
+  if (userId) {
+    await db.delete(mediaAttachments).where(eq(mediaAttachments.userId, userId))
+    await db.delete(ownPosts).where(eq(ownPosts.authorId, userId))
+  }
   if (userId) await db.delete(users).where(eq(users.id, userId))
 })
 
@@ -107,9 +112,14 @@ test.skipIf(!enabled)('clips=true: the videos of a feed, short unless popular or
     blueskyPost('quoting', { $type: 'app.bsky.embed.recordWithMedia', media: { $type: 'app.bsky.embed.video', video: {} } }),
     blueskyPost('array', [{ mediaType: 'video/mp4', cid: 'x' }]),
   ])
+  // Made in Memory: one the pipeline has not marked processed yet, one too long, and one that failed.
+  for (const [id, state, durationMs] of [['own-uploaded', 'uploaded', null], ['own-long', 'ready', 1_500_000], ['own-failed', 'failed', null]] as const) {
+    const [made] = await db.insert(ownPosts).values({ content: id, isPublic: true, authorId: userId, objectUri: uri(id), createdAt: published() }).returning()
+    await db.insert(mediaAttachments).values({ userId, postId: made!.id, state, durationMs, kind: 'video', sourceUrl: `${uri(id)}.mp4`, sourceMediaType: 'video/mp4', sourceSize: 1000 })
+  }
 
   const token = await (await app.handle(new Request(`http://localhost/token?id=${userId}`))).text()
-  const mine = new Set([...remote, ...posts])
+  const mine = new Set([...remote, ...posts, ...own])
   const feed = async (query: string) => {
     const seen: string[] = []
     const popular: string[] = []
@@ -129,10 +139,10 @@ test.skipIf(!enabled)('clips=true: the videos of a feed, short unless popular or
   }
   // Newest first, across both networks. The reposted post without a video isn't brought in.
   expect(await feed('mode=chronological')).toEqual({
-    seen: [uri('short'), uri('long-popular'), bluesky('video'), bluesky('quoting'), bluesky('array')], popular: [uri('long-popular')],
+    seen: [uri('short'), uri('long-popular'), bluesky('video'), bluesky('quoting'), bluesky('array'), uri('own-uploaded')], popular: [uri('long-popular')],
   })
-  expect((await feed('mode=following')).seen).toEqual([uri('short')])
-  expect((await feed('mode=foryou')).seen).toEqual([uri('short'), uri('long-popular')])
+  expect((await feed('mode=following')).seen).toEqual([uri('short'), uri('own-uploaded')])
+  expect((await feed('mode=foryou')).seen).toEqual([uri('short'), uri('long-popular'), uri('own-uploaded')])
   // Looked up: of any length.
   expect((await feed(`mode=chronological&hashtag=${tag}`)).seen).toEqual([uri('short'), uri('long'), uri('long-popular')])
   expect((await feed(`authorUri=${encodeURIComponent(ada)}`)).seen).toEqual([uri('short'), uri('long')])

@@ -1778,7 +1778,8 @@ export async function queryFeedCandidates(params: {
     apRemoteFilters.push(fediverseVideo(sql`apr.attachments`))
     // Bluesky's records don't say how long a video is, nor do most servers: Paper leaves out those that prove too long.
     if (!clips.anyLength) apRemoteFilters.push(sql`(NOT ${fediverseTooLong(sql`apr.attachments`)} OR apr.object_uri = ANY(${sqlTextArray(clips.popular)}))`)
-    apFilters.push(sql`EXISTS (SELECT 1 FROM media_attachments m WHERE m.post_id = p.id AND m.kind = 'video' AND m.state = 'ready'
+    // Also those not marked processed yet, as in every feed: being shown is what has them read back (attachMemoryPostMedia).
+    apFilters.push(sql`EXISTS (SELECT 1 FROM media_attachments m WHERE m.post_id = p.id AND m.kind = 'video' AND m.state IN ('uploaded', 'processing', 'ready')
       AND (${clips.anyLength} OR m.duration_ms IS NULL OR m.duration_ms <= ${CLIP_SECONDS * 1000} OR p.object_uri = ANY(${sqlTextArray(clips.popular)})))`)
   }
   if (sinceDate) {
