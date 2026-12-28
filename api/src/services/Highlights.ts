@@ -11,11 +11,12 @@
 import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { isPublicHttpUrl } from '../utils/urlGuards'
-import { atprotoFeedMedia, atprotoLinkCard, fullSize, GIF_HOSTS } from './AtprotoMedia'
+import { atprotoFeedMedia, atprotoLinkCard, documentCover, fullSize, GIF_HOSTS } from './AtprotoMedia'
 import { combinedCounts, readPostReadings } from './bothNetworks'
 import { originalsOfCopies } from './bridgedCopies'
 import { popularPosts } from './Explore'
 import { fetchLinkPreview, type LinkPreviewResult } from './LinkPreviewService'
+import type { PageAuthor } from './pageAuthors'
 import { platformEpisodes, type PlatformEpisode } from './Podcasts'
 import { kindOfAddress, PODCAST_HOSTS_PATTERN, type PageKind } from './pageKind'
 
@@ -33,6 +34,9 @@ const STALE_MS = 12 * 60 * 60_000
 /** How long the making of a pool waits for its pages. The rest are there for the next one. */
 const PAGES_WAIT_MS = 4_000
 const PAGE_KEPT_MS = 6 * HOUR_MS
+/** How often a page is read until its authors are known, and how long confirming them may take. */
+const AUTHOR_TRIES = 3
+const AUTHOR_RETRY_MS = 60_000
 const PAGES_KEPT = 1_000
 const PAGES_AT_ONCE = 6
 /** Pages read ahead for a pool, of each kind the addresses tell. */
@@ -53,7 +57,7 @@ export interface SharedPost {
   /** The post's own video. */
   video?: { poster: string }
   /** The page it leads to, with what the post itself says about it. */
-  link?: { url: string, title?: string, description?: string, image?: string }
+  link?: { url: string, title?: string, description?: string, image?: string, article?: true }
 }
 
 export interface Entry {
@@ -65,6 +69,8 @@ export interface Entry {
   description: string | null
   image: string | null
   posts: SharedPost[]
+  /** A post here is the article itself (Standard.site, or a blog on the fediverse), whatever its page says it is. */
+  article?: true
   /** The same episode on a podcast platform, and its place among those (0 is the best). */
   episode?: PlatformEpisode & { place: number }
 }
@@ -78,6 +84,9 @@ export interface Highlight<Item> {
   /** The site's name for people: its host without www. */
   site: string | null
   article: boolean
+  /** Who made the page: the accounts that confirm it, else the name the page gives. Whoever shares it is in `item`. */
+  authors: PageAuthor[]
+  authorName: string | null
   show: string | null
   audio: string | null
   durationSeconds: number | null
@@ -160,6 +169,7 @@ export async function sharedPosts(): Promise<SharedPost[]> {
           ORDER BY ingested_at DESC LIMIT ${MAX_ROWS}
         )
         SELECT found.*,
+          CASE WHEN post_type = 'article' THEN (SELECT jsonb_build_object('coverImage', r.record -> 'coverImage') FROM at_records r WHERE r.at_uri = found.at_uri AND r.is_active) END AS record,
           GREATEST(stated, (SELECT count(*) FROM at_records r WHERE r.record #>> '{subject,uri}' = found.at_uri AND r.is_active)::int
           + (SELECT count(*) FROM at_posts reply WHERE reply.reply_root_uri = found.at_uri)::int) AS reactions
         FROM found`),
@@ -184,9 +194,12 @@ export async function sharedPosts(): Promise<SharedPost[]> {
     ]
   }) as unknown as [{ rows: Row[] }, { rows: Row[] }, { rows: Row[] }]
 
+  // Lemmy and its like list links to anyone's page as articles, so a page elsewhere is only a link.
+  const isItself = (uri: string, url: string) => uri.startsWith('at://') || new URL(uri).host === new URL(url).host
   const article = (row: Row) => {
     const url = row.post_type === 'article' ? sharedPage(row.canonical_url) : null
-    return url ? { url, ...(text(row.title) ? { title: text(row.title) } : {}) } : undefined
+    const cover = documentCover(text(row.author_did), row.record)
+    return url ? { url, ...(isItself(text(row.at_uri) || text(row.object_uri), url) ? { article: true as const } : {}), ...(cover ? { image: cover } : {}), ...(text(row.title) ? { title: text(row.title) } : {}) } : undefined
   }
   const shared = [
     ...bluesky!.rows.map((row): SharedPost => {
@@ -285,6 +298,7 @@ export function entriesOf(posts: SharedPost[]): Entry[] {
     entry.title ??= title ?? null
     entry.description ??= description ?? null
     entry.image ??= image ?? null
+    if (post.link.article) entry.article = true
     entry.posts.push(post)
     entries.set(key, entry)
   }
@@ -328,7 +342,7 @@ const noticed = (entry: Entry) => Boolean(entry.episode) || peopleOf(entry) > 1 
 // --- Pages -----------------------------------------------------------------------------------------------------
 
 type ReadPage = (url: string) => Promise<LinkPreviewResult>
-const pages = new Map<string, { page: LinkPreviewResult | null, at: number }>()
+const pages = new Map<string, { page: LinkPreviewResult | null, at: number, tries: number }>()
 const reading = new Map<string, Promise<void>>()
 let queue: Array<() => void> = []
 
@@ -339,16 +353,22 @@ function pageOf(entry: Entry): LinkPreviewResult | null | undefined {
 
 function readPage(entry: Entry, read: ReadPage): Promise<void> {
   // A platform's episode comes with everything its slide needs.
-  if (!entry.url || entry.episode || pageOf(entry) !== undefined) return Promise.resolve()
+  if (!entry.url || entry.episode) return Promise.resolve()
+  const known = pageOf(entry)
+  // Confirming who made a page can take longer than its preview waits, and the preview has them once that is done. So
+  // a page without authors is asked for again, a few times and not while they may still be looked up.
+  const last = pages.get(entry.key)
+  const again = Boolean(known && last && !known.authors?.length && last.tries < AUTHOR_TRIES && Date.now() - last.at >= AUTHOR_RETRY_MS)
+  if (known !== undefined && !again) return Promise.resolve()
   const already = reading.get(entry.key)
   if (already) return already
   const url = entry.url
   const run = (async () => {
     if (reading.size >= PAGES_AT_ONCE) await new Promise<void>(resolve => queue.push(resolve))
     // One that can't be read is left alone as long as one that can: many sites refuse servers.
-    const page = await read(url).catch(() => null)
+    const page = await read(url).catch(() => null) ?? known ?? null
     pages.delete(entry.key)
-    pages.set(entry.key, { page, at: Date.now() })
+    pages.set(entry.key, { page, at: Date.now(), tries: again && last ? last.tries + 1 : 1 })
     if (pages.size > PAGES_KEPT) pages.delete(pages.keys().next().value as string)
   })().finally(() => {
     reading.delete(entry.key)
@@ -367,15 +387,21 @@ async function readPages(entries: Entry[], read: ReadPage, waitMs: number): Prom
   clearTimeout(timer)
 }
 
-/** The entry with what its page says; null when it can't be shown: for adults only, or without a title or picture. */
+/**
+ * The entry with what its page says; null when it can't be shown: for adults only, or without a title or picture. An
+ * article may still get the picture of the post that is that article.
+ */
 function complete(entry: Entry): (Entry & { page: LinkPreviewResult | null }) | null {
   const page = pageOf(entry) ?? null
   if (page?.facts?.adult) return null
   if (entry.episode) return { ...entry, page: null }
   const said = page?.facts?.kind
   const title = page?.title && page.title !== page.domain ? page.title : entry.title
-  const image = [page?.image, entry.image].find(address => address?.startsWith('https://') && isPublicHttpUrl(address)) ?? null
-  if (!image || (entry.url && !title)) return null
+  // The cover its author chose comes first: many sites make a picture of the title for sharing.
+  const makers = new Set(page?.authors?.flatMap(idsOf))
+  const cover = entry.posts.find(({ author, link }) => link?.article && link.image && makers.has(author))?.link?.image
+  const image = [cover, page?.image, entry.image].find(address => address?.startsWith('https://') && isPublicHttpUrl(address)) ?? null
+  if ((!image && !entry.article) || (entry.url && !title)) return null
   return { ...entry, kind: said ? kindOf(said) : entry.kind, title, description: page?.description ?? entry.description, image, page }
 }
 
@@ -449,6 +475,7 @@ interface FeedItem {
   authorWebId: string
   contentSafety?: { sensitive?: boolean, contentWarning?: string | null } | null
   moderation?: { action?: string } | null
+  media?: ReadonlyArray<{ type: string, url: string }> | null
 }
 
 /** A slide has no room for a warning or a cover, so a post that needs one is left to the feeds. */
@@ -464,6 +491,9 @@ export interface Reader<Item> {
   /** The accounts hidden for the reader; null when that can't be told now. */
   hidden: ReadonlySet<string> | null
 }
+
+/** Every id a page's author can post under. */
+const idsOf = ({ uri, did, other }: PageAuthor) => [uri, did, other?.uri, other?.did].filter((id): id is string => Boolean(id))
 
 export async function highlightsFor<Item extends FeedItem>(
   reader: Reader<Item>,
@@ -482,6 +512,8 @@ export async function highlightsFor<Item extends FeedItem>(
   const showable = ranked.flatMap(({ entry, followed, score }) => {
     const whole = complete(entry)
     const publisher = entry.episode?.account?.id.toLowerCase()
+    // Nor is an article by someone the reader hides, whoever shares it.
+    if (whole?.page?.authors?.flatMap(idsOf).some(id => reader.hidden?.has(id.toLowerCase()))) return []
     if (!whole || (publisher && (!reader.hidden || reader.hidden.has(publisher)))) return []
     const written = entry.episode?.langs ?? [whole.page?.facts?.language ?? []].flat()
     const readable = !written.length || !reader.languages.length || written.some(language => reader.languages.includes(language))
@@ -489,9 +521,15 @@ export async function highlightsFor<Item extends FeedItem>(
   }).sort((a, b) => Number(b.noticed) - Number(a.noticed) || b.score - a.score)
 
   const tried = (['link', 'podcast', 'video'] as const).flatMap(kind => showable.filter(entry => entry.kind === kind).slice(0, TRIED[kind]))
-  /** Those by people the reader follows first, then the ones with most reactions. */
-  const postsOf = (entry: Entry) => [...entry.posts].sort((a, b) => Number(isFollowed(b)) - Number(isFollowed(a)) || b.reactions - a.reactions || b.at - a.at).slice(0, POSTS_TRIED)
-  const visible = new Map((await reader.posts(tried.flatMap(entry => postsOf(entry).map(({ uri }) => uri)))).filter(plain)
+  /** Those by people the reader follows first, then its author's own, then the ones with most reactions. */
+  const postsOf = (entry: Entry & { page: LinkPreviewResult | null }) => {
+    const makers = new Set(entry.page?.authors?.flatMap(idsOf))
+    const isMakers = (post: SharedPost) => makers.has(post.author)
+    return [...entry.posts].sort((a, b) => Number(isFollowed(b)) - Number(isFollowed(a)) || Number(isMakers(b)) - Number(isMakers(a)) || b.reactions - a.reactions || b.at - a.at).slice(0, POSTS_TRIED)
+  }
+  /** The posts that are the article themselves, for its picture when its page has none, whoever's post is shown. */
+  const articlesOf = (entry: Entry) => (entry.image ? [] : entry.posts.filter(({ link }) => link?.article).slice(0, POSTS_TRIED))
+  const visible = new Map((await reader.posts([...new Set(tried.flatMap(entry => [...postsOf(entry), ...articlesOf(entry)].map(({ uri }) => uri)))])).filter(plain)
     .flatMap(item => [item.atUri, item.objectUri].flatMap(uri => (uri ? [[uri, item] as const] : []))))
 
   // One entry for each person and each show, so that nobody fills the carousel, and two for each site.
@@ -501,6 +539,9 @@ export async function highlightsFor<Item extends FeedItem>(
   const chosen = tried.sort((a, b) => Number(b.noticed) - Number(a.noticed) || b.score - a.score).flatMap((entry) => {
     const item = postsOf(entry).map(({ uri }) => visible.get(uri)).find(found => found && !authors.has(found.authorWebId)) ?? null
     if (!item && !entry.episode) return []
+    const image = entry.image ?? articlesOf(entry).flatMap(({ uri }) => visible.get(uri)?.media ?? [])
+      .find(({ type, url }) => type === 'image' && url.startsWith('https://'))?.url
+    if (!image) return []
     const site = entry.url ? new URL(entry.page?.url ?? entry.url).hostname.replace(/^www\./, '') : null
     if (site && (sites.get(site) ?? 0) >= 2) return []
     const facts = entry.page?.facts
@@ -514,9 +555,12 @@ export async function highlightsFor<Item extends FeedItem>(
       url: entry.url,
       title: entry.title,
       description: entry.description,
-      image: entry.image!,
+      image,
       site,
-      article: facts?.kind === 'article',
+      article: entry.kind === 'link' && (facts?.kind === 'article' || entry.article === true),
+      // Whether the reader hides them can't be told without their blocks.
+      authors: reader.hidden ? entry.page?.authors ?? [] : [],
+      authorName: entry.page?.authorName ?? null,
       show,
       audio: entry.episode?.audio ?? facts?.audio ?? null,
       durationSeconds: entry.episode?.durationSeconds ?? facts?.durationSeconds ?? null,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { atprotoFeedMedia, atprotoLinkCard, atprotoTextLinks, atprotoGif } from './AtprotoMedia'
+import { atprotoFeedMedia, atprotoLinkCard, atprotoTextLinks, atprotoGif, documentCover } from './AtprotoMedia'
 
 const did = 'did:plc:ewvi7nxzyoun6zhxrhs64oiz'
 const cid = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
@@ -25,6 +25,14 @@ describe('Bluesky media for the feed', () => {
     const quote = { $type: 'app.bsky.embed.recordWithMedia', record: { record: { uri: 'at://x' } }, media: videoEmbed }
     expect(atprotoFeedMedia(did, quote)).toHaveLength(1)
     expect(atprotoFeedMedia(did, { $type: 'app.bsky.embed.record', record: { uri: 'at://x' } })).toEqual([])
+  })
+
+  it("reads a Standard.site article's cover", () => {
+    const cover = { ...blob(), mimeType: 'image/png' }
+    expect(documentCover(did, { coverImage: cover })).toBe(picture)
+    expect(documentCover(did, { coverImage: { ...cover, mimeType: 'image/svg+xml' } })).toBeNull()
+    expect(documentCover('https://a.example/ada', { coverImage: cover })).toBeNull()
+    expect(documentCover(did, {})).toBeNull()
   })
 
   it("reads the sidecar's attachments", () => {
