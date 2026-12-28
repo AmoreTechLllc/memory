@@ -70,6 +70,18 @@ describe('profile directory', () => {
     expect((await profilesOf([CAROL])).get(CAROL)).toEqual(carol)
   })
 
+  it('waits longer for a name than for a picture', async () => {
+    const readActor = async () => { await Bun.sleep(80) }
+    const took = async (known: KnownProfile[]) => {
+      const { sources } = fake({ readActor }, new Map(known.map((profile): [string, KnownProfile] => [CAROL, profile])))
+      const started = Date.now()
+      await createProfileDirectory(sources, 1000, 10)([CAROL])
+      return Date.now() - started
+    }
+    expect(await took([{ ...carol, avatar: null }])).toBeLessThan(60)
+    expect(await took([])).toBeGreaterThanOrEqual(75)
+  })
+
   it('a network that fails costs only what it would have added', async () => {
     const { sources } = fake({ readBluesky: async () => { throw new Error('down') } })
     const found = await createProfileDirectory(sources)([ADA, CAROL])

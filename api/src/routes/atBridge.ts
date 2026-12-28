@@ -3472,26 +3472,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const queryDuration = Date.now() - queryStartTime
         console.log('[AT Bridge /feed] Query executed', { duration: queryDuration, rows: candidateRows.length })
 
-        // Resolve handles for AT rows whose author_name is still a raw DID.
-        const unresolvedDids = [...new Set(
-          candidateRows
-            .filter(r => r.source === 'atproto' && r.authorName === r.authorWebId && r.authorWebId.startsWith('did:'))
-            .map(r => r.authorWebId),
-        )]
-        if (unresolvedDids.length > 0) {
-          try {
-            const handleMap = await handlesOf(unresolvedDids)
-            if (handleMap.size > 0) {
-              for (const row of candidateRows) {
-                const resolved = handleMap.get(row.authorWebId)
-                if (resolved) row.authorName = resolved
-              }
-            }
-          } catch (err) {
-            console.warn('[AT Bridge] Inline handle resolution failed:', err)
-          }
-        }
-
+        // Authors without a name yet get theirs with their pictures below, once it is known which posts are shown: reading
+        // those of every candidate would hold the page up for people who aren't on it.
         const bumpStartTime = Date.now()
         const bumpedResults = await applyReplyThreadBumps(candidateRows, followsRead)
         console.log('[AT Bridge /feed] Thread bumps applied', { duration: Date.now() - bumpStartTime, results: bumpedResults.length })
@@ -3500,6 +3482,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // has its author's flags, its media (Memory's own posts and Bluesky embeds) and its labels read before
         // anything is decided, so a labelled or sensitive image post is blurred or left out whichever way it arrived.
         const moderationState = await moderationRead
+        const moderationReadAt = Date.now()
         let localMedia: Map<number, FeedMediaItem[]> | null = new Map()
         const shownOf = async (rows: UnifiedFeedRow[]): Promise<ModerationReadyRow[]> => {
           const { visible, flagged, media } = await moderateFeedRows(rows, moderationState)
@@ -3553,6 +3536,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const output = useCursorPaging && !keepsOrder
           ? buildBalancedFeed(pageRows, pageRows.length, 0, normalizedApWeight, normalizedAtWeight)
           : pageRows
+        const pageChosenAt = Date.now()
         // The oldest post on the page, by the same order the cursor compares with.
         const cursorRow = useCursorPaging ? pageRows[pageRows.length - 1] : undefined
 
@@ -3581,6 +3565,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         console.log('[AT Bridge /feed] Response ready', {
           items: finalOutput.length,
           totalDuration,
+          // Where the time went: until the viewer's settings were here, choosing the posts, and what is shown with them.
+          settingsAt: moderationReadAt - feedStartTime,
+          choosing: pageChosenAt - moderationReadAt,
+          details: Date.now() - pageChosenAt,
           timeline: timelineMode,
           source: source ?? 'all',
           hasMore,
