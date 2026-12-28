@@ -19,11 +19,11 @@
  */
 
 import Elysia, { t } from 'elysia'
-import { blockersOf, blockOwnerOf, markBlocks, markedBy, type BlockedListMembers, type BlockOwner } from '../services/blockMarks'
+import { blockersOf, blockOwnerOf, markBlocks, markedBy, withoutBlocked, type BlockedListMembers, type BlockOwner } from '../services/blockMarks'
 import { cacheApActorIfStale } from '../services/ApRemoteIngestionService'
 import { hashtagSpellings } from '../services/hashtagSpellings'
 import { matchesHashtag, taggedWith, type HashtagMatch, type PostTable } from '../services/hashtagMatch'
-import { notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
+import { COPIED_POST, notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { profilesOf, storedProfilesOf, withAuthorProfiles } from '../services/profileDirectory'
@@ -47,6 +47,8 @@ import {
   getPostUri,
   getThreadRootUri,
   groupRepliesByPost,
+  hiddenReasonOf,
+  hidesAccount,
   isRowHiddenForViewer as isRowHiddenForViewerUnprepared,
   rowAuthorDid,
   type ModerationVisibilityAction,
@@ -54,6 +56,7 @@ import {
   type FilterContext,
   type ModerationWarning,
   type PublicLabel,
+  type HiddenReason,
   type ViewerModerationState,
   type ViewerThreadMetrics,
 } from './atBridgeViewerProjection'
@@ -78,7 +81,8 @@ import { followBlocks } from '../services/blockSweep'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, listSubscriptionsOf, type ListRead } from '../services/moderationListMembers'
 import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
 import { FIRST_SCREEN } from '../services/Explore'
-import { attachOriginCounts, type CountsOptions, type StatedCounts } from '../services/originCounts'
+import { attachOriginCounts, isOwnPost, type CountsOptions, type StatedCounts } from '../services/originCounts'
+import { publiclyBlockedBy } from '../services/publicBlocks'
 import { requestConversationRefresh } from '../services/conversationRefresh'
 import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
@@ -99,6 +103,7 @@ import { isStandardSite } from '../services/standardSite'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
 import { podRequest } from '../services/podRequest'
 import { readMissingParents } from '../services/threadParents'
+import { asShown, readContinuation, readThreadTree, type ThreadTree } from '../services/threadTree'
 import { apiError } from '../errors'
 import { localeFromHeaders } from '../i18n'
 import { AppRightMissingError, appRightMissing, rightMissingAnswer } from '../services/appRights'
@@ -173,7 +178,15 @@ type UnifiedFeedResponseItem = Omit<UnifiedFeedRow, 'feedSortAt'> & {
   sharedFeedUri?: string
   /** On a reply: whom it answers, when Memory has that post and the viewer may see it. */
   replyTo?: ReplyTarget
+  /**
+   * On a reply shown without its thread: the post it answers, as the viewer sees it (like `quoted`, one level). `post`
+   * is null when it can't be shown, and `hidden` says why in words the viewer may know.
+   */
+  answered?: { uri: string, post: UnifiedFeedResponseItem | null, hidden?: HiddenReason }
 }
+
+/** Opening a thread on a post written here asks for at most this many of its answers' branches. */
+const MOST_BRANCHES_REFRESHED = 3
 
 type ThreadContextResponse = {
   rootUri: string
@@ -181,6 +194,7 @@ type ThreadContextResponse = {
   items: UnifiedFeedResponseItem[]
   /** Older replies of the thread that `items` answer: they come again with their own page. */
   parents: UnifiedFeedResponseItem[]
+  continuation: string[] | null
   nextCursor: string | null
   hasMore: boolean
   replyCount: number
@@ -458,7 +472,7 @@ export async function attachQuotedPosts(
       items = page.map((item) => {
         const feed = feeds.get(addressOf(item) ?? '')
         const maker = normalizeModerationSubjectKey(parseAtUri(feed ?? '')?.did)
-        return feed && maker && !state?.hiddenSubjectKeys.has(maker) ? { ...item, sharedFeedUri: feed } : item
+        return feed && maker && !(state && hidesAccount(state, maker)) ? { ...item, sharedFeedUri: feed } : item
       })
     }
     if (quotes.size === 0) return items
@@ -491,16 +505,17 @@ export async function replyTargetsOf(
 ): Promise<Map<string, ReplyTarget>> {
   const found = dedupeFeedRows(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }))
   const { visible } = await moderateFeedRows(found, state)
-  return new Map((await withAuthorProfiles(visible.map(mapFeedItemForResponse))).flatMap((post) => {
-    const target = {
-      authorId: post.authorWebId,
-      authorName: post.authorName,
-      authorHandle: post.authorHandle ?? null,
-      mentions: post.source === 'activitypods' ? mentionsIn(post.content) : [],
-    }
-    return [post.atUri, post.objectUri].flatMap(uri => uri ? [[uri, { uri, ...target }] as const] : [])
-  }))
+  return new Map((await withAuthorProfiles(visible.map(mapFeedItemForResponse)))
+    .flatMap(post => [post.atUri, post.objectUri].flatMap(uri => uri ? [[uri, targetOf(uri, post)] as const] : [])))
 }
+
+const targetOf = (uri: string, post: UnifiedFeedResponseItem): ReplyTarget => ({
+  uri,
+  authorId: post.authorWebId,
+  authorName: post.authorName,
+  authorHandle: post.authorHandle ?? null,
+  mentions: post.source === 'activitypods' ? mentionsIn(post.content) : [],
+})
 
 /** replyTargetsOf for Activity and Stories, with the viewer's own blocks, mutes, filters and labels. */
 export async function visibleReplyTargets(user: any, uris: string[]): Promise<Map<string, ReplyTarget>> {
@@ -508,9 +523,43 @@ export async function visibleReplyTargets(user: any, uris: string[]): Promise<Ma
 }
 
 /**
- * Adds whom the replies among these answer, for lists that show them without their thread. A post the viewer hides
- * names nobody, and a failed read leaves the names out; it never takes the page down.
+ * Adds the posts that the replies among these answer, and by whom they are, for lists that show replies without their
+ * thread. A post the viewer hides names nobody and says why it is missing; one Memory doesn't have is asked for. A
+ * failed read leaves all of it out; it never takes the page down.
  */
+export async function attachAnsweredPosts(
+  items: UnifiedFeedResponseItem[],
+  state: ViewerModerationState | null,
+  viewerIds: ReadonlySet<string>,
+): Promise<UnifiedFeedResponseItem[]> {
+  const uris = [...new Set(items.flatMap(item => item.replyParentUri ?? []))]
+  if (uris.length === 0) return items
+  try {
+    const found = dedupeFeedRows(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }))
+    const { visible, hidden, media } = await moderateFeedRows(found, state)
+    const posts = await attachPostMedia(await withAuthorProfiles(visible.map(mapFeedItemForResponse)), media)
+    const byUri = new Map(posts.flatMap(post => [post.atUri, post.objectUri].flatMap(uri => uri ? [[uri, post] as const] : [])))
+    const reasons = new Map(hidden.flatMap(row => [row.atUri, row.objectUri].flatMap(uri => uri ? [[uri, hiddenReasonOf(row, state)] as const] : [])))
+    const missing = uris.filter(uri => !byUri.has(uri) && !reasons.has(uri))
+    if (missing.length) {
+      void takeInQuotedPosts(missing)
+        .catch(error => console.warn('[AT Bridge] Answered posts could not be asked for:', error instanceof Error ? error.message : error))
+    }
+    return items.map((item) => {
+      const uri = item.replyParentUri
+      if (!uri) return item
+      const post = byUri.get(uri)
+      return post
+        ? { ...item, replyTo: targetOf(uri, post), answered: { uri, post } }
+        : { ...item, answered: { uri, post: null, hidden: reasons.get(uri) ?? { reason: 'unavailable' as const } } }
+    })
+  } catch (error) {
+    console.warn('[AT Bridge] The posts replies answer are unavailable:', error)
+    return items
+  }
+}
+
+/** Adds only whom the replies among these answer, for a post that is itself shown inside another. */
 export async function attachReplyTargets(
   items: UnifiedFeedResponseItem[],
   state: ViewerModerationState | null,
@@ -530,13 +579,16 @@ export async function attachReplyTargets(
   }
 }
 
-/** The posts these quote and whom they answer, read side by side. */
+/** The posts these quote and the posts they answer, read side by side. */
 async function attachContext(...[items, state, viewerIds]: Parameters<typeof attachQuotedPosts>): Promise<UnifiedFeedResponseItem[]> {
   const [quoting, answering] = await Promise.all([
     attachQuotedPosts(items, state, viewerIds),
-    attachReplyTargets(items, state, viewerIds),
+    attachAnsweredPosts(items, state, viewerIds),
   ])
-  return quoting.map((item, index) => answering[index].replyTo ? { ...item, replyTo: answering[index].replyTo } : item)
+  return quoting.map((item, index) => {
+    const { replyTo, answered } = answering[index]
+    return answered ? { ...item, ...(replyTo ? { replyTo } : {}), answered } : item
+  })
 }
 
 /**
@@ -631,12 +683,12 @@ function filterViewerModeratedRows<T extends UnifiedFeedRow>(
 }
 
 /** Takes the people the viewer hides (or who block them) off each post's list of reposters. */
-export function withoutHiddenReposters(rows: UnifiedFeedRow[], state: ViewerModerationState | null): UnifiedFeedRow[] {
+export function withoutHiddenReposters<T extends UnifiedFeedRow>(rows: T[], state: ViewerModerationState | null): T[] {
   if (!state) return rows
   return rows.map((row) => {
     const group = row.repostGroup
     if (!group) return row
-    const actors = group.actors.filter(actor => !state.hiddenSubjectKeys.has(actor.actorId.trim().toLowerCase()))
+    const actors = group.actors.filter(actor => !hidesAccount(state, actor.actorId.trim().toLowerCase()))
     const removed = group.actors.length - actors.length
     if (!removed) return row
     const count = Math.max(0, group.count - removed)
@@ -655,12 +707,14 @@ export function withoutHiddenReposters(rows: UnifiedFeedRow[], state: ViewerMode
 export async function moderateFeedRows(
   rows: UnifiedFeedRow[],
   state: ViewerModerationState | null,
-): Promise<{ visible: ModerationReadyRow[]; flagged: number; media: Map<number, FeedMediaItem[]> | null }> {
-  const { rows: prepared, media } = await prepareRowsForModeration(withoutHiddenReposters(rows, state))
+): Promise<{ visible: ModerationReadyRow[]; hidden: ModerationReadyRow[]; flagged: number; media: Map<number, FeedMediaItem[]> | null }> {
+  const [{ rows: ready, media }] = await Promise.all([prepareRowsForModeration(rows), attachPublicBlocks(rows, state)])
+  const prepared = withoutHiddenReposters(ready, state)
   await attachPageLabels(prepared, state)
   const flagged = flagRowsForViewer(prepared, state)
   const { visible } = filterViewerModeratedRows(flagged, state)
-  return { visible, flagged: flagged.length, media }
+  const shown = new Set(visible)
+  return { visible, hidden: flagged.filter(row => !shown.has(row)), flagged: flagged.length, media }
 }
 
 /**
@@ -846,14 +900,16 @@ async function hiddenSubjectsOf(
   mutes: Array<Record<string, unknown>>,
   baseUrl: string,
   accessToken: string,
-): Promise<{ hidden: Set<string>; blockedLists: BlockedListMembers }> {
-  const hidden = new Set<string>()
+): Promise<{ blocked: Set<string>; muted: Set<string>; blockedLists: BlockedListMembers }> {
+  // An app's settings-only entry hides an account without blocking it.
+  const enforced = blocks.filter(item => normalizeString(item.enforcement) !== 'settings-only')
+  const [blocked, muted] = [new Set<string>(), new Set<string>()]
   for (const item of [...blocks, ...mutes]) {
     if (LIST_PROTOCOLS.has(normalizeString(item.subjectProtocol) ?? '')) continue
     // A person entered as @name@server is known by the actor the Pod found for them.
     for (const id of [item.subjectCanonicalId, item.subjectActorUri, item.subjectDid]) {
       const key = normalizeModerationSubjectKey(id)
-      if (key) hidden.add(key)
+      if (key) (enforced.includes(item) ? blocked : muted).add(key)
     }
   }
   // Lists the account mutes or blocks: their members are hidden as single mutes and blocks are.
@@ -868,13 +924,13 @@ async function hiddenSubjectsOf(
     )
     return { keys, complete }
   }
-  const enforced = blocks.filter(item => normalizeString(item.enforcement) !== 'settings-only')
   const [blockedLists, otherLists] = await Promise.all([
     membersOf(enforced),
     membersOf([...mutes, ...blocks.filter(item => !enforced.includes(item))]),
   ])
-  for (const { keys } of [blockedLists, otherLists]) for (const key of keys) hidden.add(key)
-  return { hidden, blockedLists }
+  for (const key of blockedLists.keys) blocked.add(key)
+  for (const key of otherLists.keys) muted.add(key)
+  return { blocked, muted, blockedLists }
 }
 
 /** The people who block the viewer. Without an answer from the database only the viewer's own blocks apply. */
@@ -894,8 +950,8 @@ async function hiddenBothWays(
   mutes: Array<Record<string, unknown>>,
   baseUrl: string,
   accessToken: string,
-): Promise<Set<string>> {
-  const [{ hidden }, blockers] = await Promise.all([
+): Promise<{ all: Set<string>; muted: Set<string> }> {
+  const [{ blocked, muted }, blockers] = await Promise.all([
     hiddenSubjectsOf(blocks, mutes, baseUrl, accessToken).then(async (answer) => {
       await markBlocks(viewer, blocks, answer.blockedLists).catch((error) => {
         console.warn('[AT Bridge] could not note the viewer\'s blocks:', error instanceof Error ? error.message : error)
@@ -905,8 +961,14 @@ async function hiddenBothWays(
     readBlockers(viewer),
   ])
   // The marks also hold the other id of a blocked account that is on Memory, whose post may be shown under either.
-  const named = withCopiesOf([...hidden, ...blockers])
-  return markedBy(viewer).then(marked => marked.with(named), () => named)
+  const marked = await markedBy(viewer).catch(() => null)
+  const withMarks = (named: Set<string>) => marked?.with(named) ?? named
+  const [blockedCopies, mutedCopies] = [withMarks(withCopiesOf([...blocked, ...blockers])), withCopiesOf(muted)]
+  return {
+    all: withMarks(new Set([...blockedCopies, ...mutedCopies])),
+    // Someone with a block between them and the viewer reads as blocked, not as muted.
+    muted: new Set([...mutedCopies].filter(key => !blockedCopies.has(key))),
+  }
 }
 
 /**
@@ -953,7 +1015,7 @@ export async function resolveHiddenSubjects(user: ModerationUser): Promise<Set<s
   try {
     if (baseUrl && accessToken) {
       const [blocks, mutes] = await Promise.all([fetchViewerDashboardList(user, 'blocks'), fetchViewerDashboardList(user, 'mutes')])
-      return await hiddenBothWays(viewer, blocks, mutes, baseUrl, accessToken)
+      return (await hiddenBothWays(viewer, blocks, mutes, baseUrl, accessToken)).all
     }
   } catch (error) {
     if (!(error instanceof ViewerModerationLookupError && error.status === 403)) throw error
@@ -980,7 +1042,8 @@ async function moderationWithoutPod(user: ModerationUser): Promise<ViewerModerat
   try {
     const [blockers, marked] = await Promise.all([blockersOf(viewer), markedBy(viewer)])
     const hiddenSubjectKeys = marked.with(withCopiesOf([...(last?.hiddenSubjectKeys ?? []), ...blockers]))
-    if (last) return { ...last, hiddenSubjectKeys }
+    // Who blocks them on Bluesky is read anew with each page.
+    if (last) return { ...last, hiddenSubjectKeys, publicBlockers: undefined }
     return { hiddenSubjectKeys, filters: [], sensitiveMediaAction: 'warn', expandContentWarnings: false, labelSettings: null, viewerKeys }
   } catch (error) {
     console.warn('[AT Bridge] noted blocks unavailable:', error instanceof Error ? error.message : error)
@@ -1008,7 +1071,7 @@ async function resolveViewerModerationState(
   ])
 
   const viewer = blockOwnerOf(user)
-  const hiddenSubjectKeys = await hiddenBothWays(viewer, blocks, mutes, baseUrl, accessToken)
+  const { all: hiddenSubjectKeys, muted: mutedKeys } = await hiddenBothWays(viewer, blocks, mutes, baseUrl, accessToken)
 
   // A Pod without the labels route (or one that didn't answer in time): the older sensitive-media preference.
   const sensitiveMediaAction = labelSettings
@@ -1026,6 +1089,7 @@ async function resolveViewerModerationState(
 
   const state: ViewerModerationState = {
     hiddenSubjectKeys,
+    mutedKeys,
     filters: filters
       .map(filter => normalizeViewerFilter(filter))
       .filter((value): value is ViewerModerationFilter => value !== null),
@@ -1109,6 +1173,15 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
     console.warn('[AT Bridge] Content safety unavailable:', error)
     return rows
   }
+}
+
+/** Notes in the state who among these rows' authors and reposters blocks the viewer on Bluesky, added to those of earlier rows. */
+export async function attachPublicBlocks(rows: readonly UnifiedFeedRow[], state: ViewerModerationState | null): Promise<void> {
+  const viewerDid = [...state?.viewerKeys ?? []].find(key => key.startsWith('did:'))
+  if (!state || !viewerDid) return
+  const people = rows.flatMap(row => [rowAuthorDid(row) ?? row.authorWebId, ...(row.repostGroup?.actors ?? []).map(actor => actor.actorId.trim())])
+  const blockers = await publiclyBlockedBy(viewerDid, people)
+  if (blockers.size) state.publicBlockers = new Set([...state.publicBlockers ?? [], ...withCopiesOf([...blockers].map(id => id.toLowerCase()))])
 }
 
 /**
@@ -1944,16 +2017,19 @@ async function queryForYouCandidates(
 async function readThreadParents(
   page: ModerationReadyRow[],
   rootRow: Pick<UnifiedFeedRow, 'atUri' | 'objectUri'> | undefined,
-  rootUri: string,
+  tree: ThreadTree,
   moderationState: ViewerModerationState | null,
   user: Parameters<typeof extractCurrentUserIds>[0],
+  /** What the first post's author adds to it, which the thread starts with. */
+  continuation: string[],
 ): Promise<{ rows: ModerationReadyRow[]; media: Map<number, FeedMediaItem[]> | null }> {
   try {
-    const rootUris = [...new Set([rootUri, rootRow?.atUri, rootRow?.objectUri].filter((uri): uri is string => !!uri))]
-    const found = await readMissingParents<UnifiedFeedRow>(page, rootUris, uris =>
+    const rootUris = [...new Set([...tree.roots, rootRow?.atUri, rootRow?.objectUri].filter((uri): uri is string => !!uri))]
+    const found = await readMissingParents<UnifiedFeedRow>(page, rootUris, async uris =>
       // A post written here and its copy share an address.
-      queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds: extractCurrentUserIds(user) }))
-    const { rows, media } = await prepareRowsForModeration(found)
+      asShown(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds: extractCurrentUserIds(user) }), tree),
+    tree.answers && new Set(tree.answers), continuation)
+    const [{ rows, media }] = await Promise.all([prepareRowsForModeration(found), attachPublicBlocks(found, moderationState)])
     await attachPageLabels(rows, moderationState)
     return { rows: rows.filter(row => !rowHiddenForViewer(row, moderationState)), media }
   } catch (error) {
@@ -1966,9 +2042,16 @@ function countedUris(rows: UnifiedFeedRow[]): string[] {
   return rows.flatMap(row => [getThreadRootUri(row), getPostUri(row)]).filter((value): value is string => !!value)
 }
 
+/** The rows of an opened thread; by its first post alone when it has too many answers to walk through. */
+const inThreadTree = ({ roots, answers }: ThreadTree): SQL => answers
+  ? answers.length ? sql`${unifiedFeedCandidatesView.candidateUri} = ANY(${sqlTextArray(answers)})` : sql`false`
+  : or(inArray(unifiedFeedCandidatesView.replyRootUri, roots), inArray(unifiedFeedCandidatesView.replyParentUri, roots))!
+
 async function loadViewerThreadMetricsByRootUri(
   rootUris: string[],
   moderationState: ViewerModerationState | null,
+  /** The opened thread, whose answers on both networks count for its first post. */
+  tree?: ThreadTree,
 ): Promise<Map<string, ViewerThreadMetrics>> {
   const uniqueRootUris = [...new Set(rootUris.map(uri => uri.trim()).filter(uri => uri.length > 0))]
   const metricsByRootUri = new Map<string, ViewerThreadMetrics>()
@@ -1977,26 +2060,32 @@ async function loadViewerThreadMetricsByRootUri(
     return metricsByRootUri
   }
 
-  const replyRows = (await db
+  // Opened at an answer, a thread's first post is outside the tree, and still counts everything under it.
+  const inTree = new Set([...(tree?.roots ?? []), ...(tree?.answers ?? [])])
+  const elsewhere = uniqueRootUris.filter(uri => !inTree.has(uri))
+  const foundRows = (await db
     .select()
     .from(unifiedFeedCandidatesView)
     .where(
       and(
         or(
-          inArray(unifiedFeedCandidatesView.replyRootUri, uniqueRootUris),
-          inArray(unifiedFeedCandidatesView.replyParentUri, uniqueRootUris),
+          tree && inThreadTree(tree),
+          elsewhere.length ? inArray(unifiedFeedCandidatesView.replyRootUri, elsewhere) : undefined,
+          elsewhere.length ? inArray(unifiedFeedCandidatesView.replyParentUri, elsewhere) : undefined,
         ),
         eq(unifiedFeedCandidatesView.isPublic, true),
         notEchoOfOwnPost(unifiedFeedCandidatesView),
       ),
     )
     .orderBy(desc(unifiedFeedCandidatesView.createdAt), desc(unifiedFeedCandidatesView.id))) as UnifiedFeedRow[]
+  const replyRows = tree ? asShown(foundRows, tree) : foundRows
 
   // Replies a setting or a labeler hides aren't counted: their safety, media and labels are read first, at once
   // (labels only for replies the page hasn't already looked up, at most MAX_METRIC_LABEL_ROWS of them).
   const [{ rows: preparedReplyRows }, { labelsIncomplete }] = await Promise.all([
     prepareRowsForModeration(replyRows),
     attachMetricRowLabels(replyRows, moderationState),
+    attachPublicBlocks(replyRows, moderationState),
   ])
   if (labelsIncomplete) {
     console.warn('[AT Bridge] Thread metrics counted some replies without labels', { replies: replyRows.length, cap: MAX_METRIC_LABEL_ROWS })
@@ -2004,6 +2093,14 @@ async function loadViewerThreadMetricsByRootUri(
   const visibleRows = preparedReplyRows.filter(row => !rowHiddenForViewer(row, moderationState))
   for (const [uri, rows] of groupRepliesByPost(visibleRows, uniqueRootUris)) {
     metricsByRootUri.set(uri, buildViewerThreadMetrics(rows))
+  }
+  // The opened post counts what is listed under it, also an answer to one that is hidden from this viewer.
+  if (tree?.answers) {
+    const answers = new Set(tree.answers)
+    const opened = tree.roots[0]!
+    const counted = new Set(groupRepliesByPost(visibleRows, [opened]).get(opened))
+    for (const row of visibleRows) if (answers.has(getPostUri(row) ?? '')) counted.add(row)
+    metricsByRootUri.set(opened, buildViewerThreadMetrics([...counted]))
   }
 
   return metricsByRootUri
@@ -3641,10 +3738,21 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           ? (await queryFeedCandidates({ fetchLimit: 1, source: 'activitypods', uris: [normalizedRootUri], viewerIds: new Set([user.getWebId()]) }))[0]
           : undefined)
 
-        // A remote ActivityPub thread (or one Memory hasn't seen): have the sidecar read it again from
-        // its origin, replies and counts included. They show on the next read; this read doesn't wait.
-        if (!threadCursor && (!rootRow || (rootRow.source === 'activitypods' && rootRow.authorId == null))) {
-          requestConversationRefresh(normalizedRootUri)
+        const tree: ThreadTree = await readThreadTree(normalizedRootUri).catch((error) => {
+          console.warn('[AT Bridge] Thread read by its first post alone:', error)
+          return { roots: [normalizedRootUri], answers: null, shownAs: new Map() }
+        })
+
+        // Have the sidecar read the thread again from where it lives, replies and counts included, on both networks
+        // when the post is on both. They show on the next read; this read doesn't wait.
+        if (!threadCursor) {
+          const writtenHere = rootRow?.authorId != null
+          for (const uri of tree.roots) {
+            const isTwin = uri !== normalizedRootUri
+            // The bridge's copy has no thread of its own, and our Pods send Memory theirs as it happens.
+            if (isTwin && uri.startsWith(COPIED_POST)) continue
+            if (uri.startsWith('at://') || (isTwin ? !(await isOwnPost(uri)) : !writtenHere)) requestConversationRefresh(uri)
+          }
         }
 
         const moderationState = await safeResolveViewerModerationState(user, 'thread', 'thread')
@@ -3664,10 +3772,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
         while (visibleRows.length < limit + 1 && scannedRows < maxScannedRows) {
           const threadFilters: SQL[] = [
-            or(
-              eq(unifiedFeedCandidatesView.replyRootUri, normalizedRootUri),
-              eq(unifiedFeedCandidatesView.replyParentUri, normalizedRootUri),
-            )!,
+            inThreadTree(tree),
             eq(unifiedFeedCandidatesView.isPublic, true),
             notEchoOfOwnPost(unifiedFeedCandidatesView),
           ]
@@ -3697,14 +3802,15 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           // Replies a label or setting hides are left out as muted ones are: their safety, media and labels are
           // read first, so a sensitive reply with media under "hide" is left out rather than taking a slot.
           // Labels go after: they are read by each post's CID, which the safety read fills in.
-          const { rows: batch, media: batchMedia } = await prepareRowsForModeration(fetched)
+          const found = asShown(fetched, tree)
+          const [{ rows: batch, media: batchMedia }] = await Promise.all([prepareRowsForModeration(found), attachPublicBlocks(found, moderationState)])
           await attachPageLabels(preparedRoot && scannedRows === 0 ? [preparedRoot, ...batch] : batch, moderationState)
           if (batchMedia && replyMedia) for (const [id, items] of batchMedia) replyMedia.set(id, items)
           else replyMedia = null
 
-          scannedRows += batch.length
+          scannedRows += fetched.length
 
-          const lastBatchCursor = encodeFeedCursor(batch[batch.length - 1])
+          const lastBatchCursor = encodeFeedCursor(fetched[fetched.length - 1])
           queryCursor = lastBatchCursor ? decodeFeedCursor(lastBatchCursor) : null
 
           for (const row of batch) {
@@ -3717,20 +3823,26 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             }
           }
 
-          if (batch.length < batchSize) {
+          if (fetched.length < batchSize) {
             exhausted = true
             break
           }
         }
 
         const visiblePage = visibleRows.slice(0, limit)
+        // Answers on a server that doesn't tell ours about theirs: their branches are read again too, the newest first.
+        if (!threadCursor && rootRow?.authorId != null) {
+          visiblePage.filter(row => row.source === 'activitypods' && row.authorId == null && row.objectUri && !row.objectUri.startsWith(COPIED_POST))
+            .slice(0, MOST_BRANCHES_REFRESHED).forEach(row => requestConversationRefresh(row.objectUri!))
+        }
         hasMore = visibleRows.length > limit || (!exhausted && visiblePage.length > 0)
         const nextCursor = hasMore && visiblePage.length > 0
           ? encodeFeedCursor(visiblePage[visiblePage.length - 1])
           : null
 
+        const continuation = threadCursor ? null : await readContinuation(tree).catch(() => null)
         // The replies these answer that are further back, so that an answer can show under what it answers.
-        const parents = await readThreadParents(visiblePage, rootRow, normalizedRootUri, moderationState, user)
+        const parents = await readThreadParents(visiblePage, rootRow, tree, moderationState, user, continuation ?? [])
         for (const [id, items] of parents.media ?? []) replyMedia?.set(id, items)
         if (!parents.media) replyMedia = null
         const pageWithParents = [...visiblePage, ...parents.rows]
@@ -3739,11 +3851,12 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // media (Memory's own posts, Bluesky embeds) was read before the hide decision, so blur filters see it too.
         const markedReplies = { rows: pageWithParents, media: replyMedia }
 
-        const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri, ...countedUris(pageWithParents)], moderationState)
+        const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri, ...countedUris(pageWithParents)], moderationState, tree)
         const threadMetrics = metricsByRootUri.get(normalizedRootUri) ?? buildViewerThreadMetrics([])
 
         // Opened directly, the root is never left out for a label: it stays reachable, behind a cover.
         if (preparedRoot && !moderationState?.labelIndex) await attachPageLabels([preparedRoot], moderationState)
+        if (preparedRoot) await attachPublicBlocks([preparedRoot], moderationState)
         const visibleRoot = preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
           ? (await withOriginCounts(await attachContext(await attachPostMedia(await withAuthorProfiles([
               mapFeedItemForResponse({ ...flagRowsForViewer([preparedRoot], moderationState, 'view')[0], replyCount: threadMetrics.replyCount }),
@@ -3760,6 +3873,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           root: visibleRoot,
           items: replies.slice(0, visiblePage.length),
           parents: replies.slice(visiblePage.length),
+          continuation,
           nextCursor,
           hasMore,
           // A remote root's origin may know more replies than Memory has: the larger total stands.
@@ -3776,7 +3890,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
     },
     {
       query: threadQuery,
-      detail: { description: 'Returns paginated thread context for a root URI: `items` are its replies, newest first, and `parents` the older ones that these answer, which come again with their own page' },
+      detail: { description: 'Returns paginated thread context for a root URI: `items` are its replies, newest first, and `parents` the older ones that these answer, which come again with their own page; `continuation` names the replies in which the author of the first post goes on, in order' },
       ...signedIn,
       response: {
         200: t.Object({
@@ -3784,6 +3898,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           root: t.Union([t.Null(), threadItemSchema]),
           items: t.Array(threadItemSchema),
           parents: t.Array(threadItemSchema),
+          /** What the first post's author adds to it themselves, in order; null on later pages and when it isn't known. */
+          continuation: t.Union([t.Array(t.String()), t.Null()]),
           nextCursor: t.Union([t.String(), t.Null()]),
           hasMore: t.Boolean(),
           replyCount: t.Number(),
@@ -4568,7 +4684,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/posts',
-    async ({ query: { limit, offset, hashtag } }) => {
+    async ({ user, query: { limit, offset, hashtag } }) => {
       try {
         const conditions = [eq(atPosts.isPublic, true)]
 
@@ -4614,7 +4730,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
         const results = await query.orderBy(desc(atPosts.createdAt)).limit(limit).offset(offset)
 
-        return results
+        return await withoutBlocked(user, results, row => [row.authorDid])
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT posts:', err)
         throw new Error('Failed to fetch AT posts')
@@ -4632,7 +4748,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/records',
-    async ({ query: { limit, offset, collection, did, family, recordType, search, includeRaw } }) => {
+    async ({ user, query: { limit, offset, collection, did, family, recordType, search, includeRaw } }) => {
       try {
         const conditions = [eq(atRecords.isActive, true)]
 
@@ -4677,7 +4793,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           .limit(limit)
           .offset(offset)
 
-        return rows.map(row => mapRecordForResponse(row, includeRaw ?? false))
+        return (await withoutBlocked(user, rows, row => [row.authorDid])).map(row => mapRecordForResponse(row, includeRaw ?? false))
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT records:', err)
         throw new Error('Failed to fetch AT records')

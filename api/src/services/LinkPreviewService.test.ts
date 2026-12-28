@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { fetchLinkPreview, readMetaTags, sanitizeHttpUrl } from './LinkPreviewService'
+import { bestYouTubeStill, fetchLinkPreview, readMetaTags, sanitizeHttpUrl } from './LinkPreviewService'
 
 describe('sanitizeHttpUrl', () => {
   test('accepts ordinary http(s) URLs', () => {
@@ -83,6 +83,19 @@ describe('readMetaTags', () => {
   test('decodes entities once, and keeps the first of two', () => {
     const tags = readMetaTags('<meta property="og:title" content="Caf&#xe9; &amp;amp; &#8217;s"><meta property="og:title" content="Second">')
     expect(tags.get('og:title')).toBe('Café &amp; ’s')
+  })
+})
+
+describe('bestYouTubeStill', () => {
+  const still = (name: string) => `https://i.ytimg.com/vi/dQw4w9WgXcQ/${name}.jpg`
+
+  test('takes the largest still a video has, and asks nothing about other pictures', async () => {
+    const having = (...names: string[]) => async (url: string) => names.some(name => url === still(name))
+    expect(await bestYouTubeStill(still('hqdefault'), having('maxresdefault', 'sddefault'))).toBe(still('maxresdefault'))
+    expect(await bestYouTubeStill(still('hqdefault'), having('sddefault'))).toBe(still('sddefault'))
+    expect(await bestYouTubeStill(still('hqdefault'), having())).toBe(still('hqdefault'))
+    const other = 'https://a.example/vi/x/hqdefault.jpg'
+    expect(await bestYouTubeStill(other, async () => true)).toBe(other)
   })
 })
 

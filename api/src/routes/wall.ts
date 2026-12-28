@@ -23,6 +23,7 @@ import ActivityPod from '../services/ActivityPod'
 import { buildOutboxPost } from '../postPayload'
 import { localeFromHeaders, translate } from '../i18n'
 import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm'
+import { blockOwnerOf, blockedBetween } from '../services/blockMarks'
 import { mergeHashtags } from '../utils/hashtags'
 
 const WALL_POST_CHAR_LIMIT = 500
@@ -256,6 +257,12 @@ const wallPlugin = new Elysia({ name: 'wall' })
         .limit(1)
 
       if (!targetUser) {
+        set.status = 404
+        return translate(locale, 'wall.targetNotFound')
+      }
+
+      // A block either way: as if nobody were there.
+      if ((await blockedBetween(blockOwnerOf(user), [targetUser.webId])).size) {
         set.status = 404
         return translate(locale, 'wall.targetNotFound')
       }
