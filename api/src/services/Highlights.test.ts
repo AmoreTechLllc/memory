@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from 'bun:test'
+import { beforeEach, expect, setSystemTime, test } from 'bun:test'
 import { entriesOf, firstPageIn, forgetHighlights, highlightsFor, mixKinds, pageKey, scoreOf, sharedPage, withEpisodes, withPopularity, type SharedPost } from './Highlights'
 import type { LinkPreviewResult } from './LinkPreviewService'
 import { toEpisode, type PlatformEpisode } from './Podcasts'
@@ -173,17 +173,34 @@ test('a page says who made it, whoever shares it, and its author\'s own post is 
   expect((await show(posts, { read, unknownBlocks: true })).find(entry => entry.url === url)!.authors).toEqual([])
 })
 
-test('authors that are confirmed only after the page was read are asked for once more', async () => {
-  const url = 'https://blog.example/late'
+test('authors that are confirmed only after the page was read are asked for again, later and a few times', async () => {
+  const start = Date.now()
   const followed = post().author
-  let reads = 0
-  const read = async (address: string) => page(address, ++reads > 1 ? { authors: [author('bob')] } : {})
-  const posts = [link(url, { author: followed })]
-  expect((await show(posts, { read, followed: [followed] }))[0]!.authors).toEqual([])
-  await Bun.sleep(5)
-  expect((await show(posts, { read, followed: [followed] }))[0]!.authors).toMatchObject([{ name: 'bob' }])
-  await show(posts, { read, followed: [followed] })
-  expect(reads).toBe(2)
+  const reader = { followed: [followed] }
+  /** The authors shown at each of these minutes, when they are confirmed at the given read. */
+  const over = async (minutes: number[], confirmedAt: number) => {
+    forgetHighlights()
+    let reads = 0
+    const read = async (address: string) => page(address, ++reads >= confirmedAt ? { authors: [author('bob')] } : {})
+    const posts = [link('https://blog.example/late', { author: followed })]
+    const shown: number[] = []
+    for (const minute of minutes) {
+      setSystemTime(start + minute * 60_000)
+      shown.push((await show(posts, { read, ...reader }))[0]!.authors.length)
+      await Bun.sleep(5)
+    }
+    return { shown, reads }
+  }
+  try {
+    // Not at once, while they may still be looked up.
+    expect(await over([0, 0, 0.5], 2)).toEqual({ shown: [0, 0, 0], reads: 1 })
+    expect(await over([0, 2, 2, 4], 2)).toEqual({ shown: [0, 0, 1, 1], reads: 2 })
+    // One that is late again gets another.
+    expect(await over([0, 2, 4, 4], 3)).toEqual({ shown: [0, 0, 0, 1], reads: 3 })
+    expect(await over([0, 2, 4, 6, 8, 10], 9)).toEqual({ shown: [0, 0, 0, 0, 0, 0], reads: 3 })
+  } finally {
+    setSystemTime()
+  }
 })
 
 test('an article gets the cover its author gave it, or the picture of the post that is the article', async () => {

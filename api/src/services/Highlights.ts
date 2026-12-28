@@ -34,6 +34,9 @@ const STALE_MS = 12 * 60 * 60_000
 /** How long the making of a pool waits for its pages. The rest are there for the next one. */
 const PAGES_WAIT_MS = 4_000
 const PAGE_KEPT_MS = 6 * HOUR_MS
+/** How often a page is read until its authors are known, and how long confirming them may take. */
+const AUTHOR_TRIES = 3
+const AUTHOR_RETRY_MS = 60_000
 const PAGES_KEPT = 1_000
 const PAGES_AT_ONCE = 6
 /** Pages read ahead for a pool, of each kind the addresses tell. */
@@ -339,7 +342,7 @@ const noticed = (entry: Entry) => Boolean(entry.episode) || peopleOf(entry) > 1 
 // --- Pages -----------------------------------------------------------------------------------------------------
 
 type ReadPage = (url: string) => Promise<LinkPreviewResult>
-const pages = new Map<string, { page: LinkPreviewResult | null, at: number, again?: true }>()
+const pages = new Map<string, { page: LinkPreviewResult | null, at: number, tries: number }>()
 const reading = new Map<string, Promise<void>>()
 let queue: Array<() => void> = []
 
@@ -352,9 +355,10 @@ function readPage(entry: Entry, read: ReadPage): Promise<void> {
   // A platform's episode comes with everything its slide needs.
   if (!entry.url || entry.episode) return Promise.resolve()
   const known = pageOf(entry)
-  // Confirming who made a page can take longer than its preview waits. It is known soon after, so a page without
-  // authors is asked for once more.
-  const again = Boolean(known && !known.authors?.length && !pages.get(entry.key)?.again)
+  // Confirming who made a page can take longer than its preview waits, and the preview has them once that is done. So
+  // a page without authors is asked for again, a few times and not while they may still be looked up.
+  const last = pages.get(entry.key)
+  const again = Boolean(known && last && !known.authors?.length && last.tries < AUTHOR_TRIES && Date.now() - last.at >= AUTHOR_RETRY_MS)
   if (known !== undefined && !again) return Promise.resolve()
   const already = reading.get(entry.key)
   if (already) return already
@@ -364,7 +368,7 @@ function readPage(entry: Entry, read: ReadPage): Promise<void> {
     // One that can't be read is left alone as long as one that can: many sites refuse servers.
     const page = await read(url).catch(() => null) ?? known ?? null
     pages.delete(entry.key)
-    pages.set(entry.key, { page, at: Date.now(), ...(again ? { again } : {}) })
+    pages.set(entry.key, { page, at: Date.now(), tries: again && last ? last.tries + 1 : 1 })
     if (pages.size > PAGES_KEPT) pages.delete(pages.keys().next().value as string)
   })().finally(() => {
     reading.delete(entry.key)
