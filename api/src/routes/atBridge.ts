@@ -82,6 +82,7 @@ import { addressOf, quotesOf, takeInQuotedPosts, withoutQuoteLine } from '../ser
 import { followBlocks } from '../services/blockSweep'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, listSubscriptionsOf, type ListRead } from '../services/moderationListMembers'
 import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
+import { packMembers, StarterPacksError } from '../services/StarterPacks'
 import { FIRST_SCREEN } from '../services/Explore'
 import { attachOriginCounts, isOwnPost, type CountsOptions, type StatedCounts } from '../services/originCounts'
 import { publiclyBlockedBy } from '../services/publicBlocks'
@@ -3321,6 +3322,9 @@ const recordsQuery = t.Object({
   includeRaw: t.Optional(t.Boolean({ default: false })),
 })
 
+/** For the posts of a starter pack Memory has little of, how many of its people are looked up. */
+const PACK_PEOPLE_READ = 8
+
 const feedQuery = t.Object({
   limit: t.Integer({ default: 20, maximum: 50, minimum: 1 }),
   offset: t.Integer({ default: 0, minimum: 0 }),
@@ -3343,6 +3347,8 @@ const feedQuery = t.Object({
   authorUri: t.Optional(t.String({ minLength: 9, maxLength: 2048, pattern: '^https://' })),
   /** Only this account's posts: its Bluesky DID. */
   authorDid: t.Optional(t.String({ minLength: 8, maxLength: 512, pattern: '^did:(plc|web):[A-Za-z0-9.%:-]+$' })),
+  /** Only posts of the people in this starter pack, newest first (its address, as GET /starter-packs/view takes it). */
+  pack: t.Optional(t.String({ minLength: 7, maxLength: 2048 })),
 })
 
 /**
@@ -3501,7 +3507,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/feed',
-    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, clips: clipsOnly }, user, status }) => {
+    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, clips: clipsOnly, pack }, user, status }) => {
       const feedStartTime = Date.now()
       // One account's posts (its profile): its fediverse address and/or its Bluesky DID, newest first.
       const authorIds = [authorUri, authorDid].filter((id): id is string => typeof id === 'string' && id.length > 0)
@@ -3526,7 +3532,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // Awaited only when a post is a reply; a failure is thrown there.
         followsRead.catch(() => undefined)
         // One hashtag's posts are not a For You of their own.
-        const timelineMode: TimelineMode = authorIds.length ? 'chronological' : mode === 'foryou' && hashtag?.trim() ? 'balanced' : mode ?? 'balanced'
+        const timelineMode: TimelineMode = authorIds.length || pack ? 'chronological' : mode === 'foryou' && hashtag?.trim() ? 'balanced' : mode ?? 'balanced'
         const tagsRead = timelineMode === 'foryou' ? followedHashtags(user) : null
         const normalizedApWeight = apWeight ?? 50
         const normalizedAtWeight = atWeight ?? 50
@@ -3541,13 +3547,15 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           ? (() => { const d = new Date(since); return isNaN(d.getTime()) ? null : d })()
           : null
 
+        const inPack = pack && !authorIds.length ? await packMembers(user, pack) : null
         const followedIds = authorIds.length
           ? new Set(authorIds)
+          : inPack ? withOriginalAccounts(new Set(inPack))
           : timelineMode === 'following' || timelineMode === 'foryou'
             // The person's own posts are in their Following and For You too, as on Mastodon and Bluesky.
             ? new Set([...withOriginalAccounts(await followsRead), ...extractCurrentUserIds(user)])
             : null
-        if (timelineMode === 'following' && (!followedIds || followedIds.size === 0)) {
+        if ((timelineMode === 'following' || inPack) && (!followedIds || followedIds.size === 0)) {
           return useCursorPaging
             ? ({ items: [], nextCursor: null, hasMore: false } as FeedPageResponse)
             : []
@@ -3579,6 +3587,19 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           ? await readAuthorRows({ uri: authorUri, did: authorDid, cursor: keysetCursor, read: readCandidates })
           : null
         let candidateRows = profile?.rows ?? await readCandidates()
+        if (inPack && startsCursorPaging && candidateRows.length < limit) {
+          // Memory has little of these people: the first of them have their newest posts taken in, for a few seconds.
+          const taking = Promise.all(inPack.slice(0, PACK_PEOPLE_READ).map(id => takeInAuthorPosts(id.startsWith('did:') ? { did: id } : { actorUri: id })))
+          let done = false
+          void taking.then(() => { done = true })
+          const started = Date.now()
+          for (let after = 0; Date.now() - started < 6000 && candidateRows.length < FIRST_SCREEN;) {
+            await Bun.sleep(400)
+            candidateRows = await readCandidates()
+            // The last of them are still on their way when the sidecar answers.
+            if (done && ++after > 4) break
+          }
+        }
         // Someone opened a hashtag Memory has little or nothing of: the sidecar takes recent posts in from both networks.
         const openedTag = (filterContext === 'search' || words) && startsCursorPaging && !authorIds.length && hashtag ? normalizeHashtag(hashtag)?.slice(1) : null
         if (openedTag && candidateRows.length < limit) {
@@ -3622,8 +3643,9 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
 
         const bumpStartTime = Date.now()
+        // A pack's posts are its people's own: a reply isn't swapped for the post of someone outside the pack.
         // Clips is made of the videos themselves, never of the thread one was answered in.
-        const bumpedResults = clips ? candidateRows : await applyReplyThreadBumps(candidateRows, followsRead)
+        const bumpedResults = inPack || clips ? candidateRows : await applyReplyThreadBumps(candidateRows, followsRead)
         console.log('[AT Bridge /feed] Thread bumps applied', { duration: Date.now() - bumpStartTime, results: bumpedResults.length })
 
         // Every row, however it came in (a post, a repost from the candidates view, a followed reply's thread anchor),
@@ -3735,6 +3757,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return finalOutput
       } catch (err) {
         const totalDuration = Date.now() - feedStartTime
+        // The pack is gone, not for this reader or can't be read right now.
+        if (err instanceof StarterPacksError) return status(err.status, 'This starter pack cannot be read')
         console.error('[AT Bridge /feed] Error after', totalDuration, 'ms:', err)
         console.error('[AT Bridge] Failed to fetch unified feed:', err)
         throw new Error('Failed to fetch unified feed')
@@ -3751,7 +3775,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           '`mode=following` is the people the account follows; `mode=foryou` adds posts with the hashtags it follows (GET /hashtags/follows), where `viaHashtag` names the hashtag a post is there for. ' +
           'With `hashtag` it is that hashtag\'s posts; `words` (such as `words=nfl` for #NFL) adds public posts that have those words, joined or taken apart (`FinalFantasy` finds "final fantasy" and the other way round), from the fediverse only by accounts that ask to be searchable. ' +
           '`clips=true` gives only posts with a video, for Clips: up to 3 minutes where the length is known, and of any length with `hashtag`, `authorUri` or `authorDid` and for popular videos, which are marked `popularVideo`; For You then has popular videos too. ' +
-          'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show. `arriving` says that newer or other posts of this page are still being taken in, so asking for it again shortly shows more.'
+          'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show. `arriving` says that newer or other posts of this page are still being taken in, so asking for it again shortly shows more. ' +
+          'With `pack` it is the posts of the people in a starter pack, newest first, answered with the status GET /starter-packs/view has when the pack cannot be read.'
       },
       ...signedIn,
     },
