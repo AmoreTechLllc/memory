@@ -26,7 +26,7 @@ import { isPublicHttpUrl } from '../utils/urlGuards'
 import { ACTOR_ACCEPT, FEDI_HANDLE, isDid, publicProfile } from './AccountProfiles'
 import { resolvePds } from './AtprotoRepoReader'
 import {
-  asOverview, called, describe, type Entity, type EntityOverview, inTurn, peopleWithoutAccounts, readIntrosOf, timesInNews,
+  articlesNow, asOverview, calledNow, describeNow, type Entity, type EntityOverview, peopleWithoutAccounts, timesInNews,
 } from './entities'
 import { accountOfDid, fediverseAccount, type PageAuthor } from './pageAuthors'
 import {
@@ -35,7 +35,6 @@ import {
 import { identityOf, type ProfileIdentity, profilesNamedOn, verifyLinks } from './profileLinks'
 import { frontPageHost } from './siteAccounts'
 import { mayAskWikidata } from './wikidata'
-import { findArticles } from './wikipediaNames'
 
 /** What Wikidata and Wikipedia give for someone: names, website, ties, and the accounts to look at. */
 export interface NamedAccounts {
@@ -390,8 +389,8 @@ const RETRY_MS = 30 * 60 * 1000
 const MAX_KEPT = 5_000
 const keptNamed = new Map<string, { until: number, account: Promise<PageAuthor | null> }>()
 
-/** The account of someone or something Wikidata describes, asked once for everyone and kept for some hours. */
-export function namedAccount(named: NamedAccounts, sources: SiteSources = SITE_SOURCES): Promise<PageAuthor | null> {
+/** The account of someone or something Wikidata describes, asked once for everyone and kept for some hours; undefined while it is still being looked for. */
+export function namedAccount(named: NamedAccounts, sources: SiteSources = SITE_SOURCES, patience?: number): Promise<PageAuthor | null | undefined> {
   if (!named.site && !named.bluesky.length && !named.mastodon.length && !searchName(named)) return Promise.resolve(null)
   let entry = keptNamed.get(named.item)
   if (!entry || Date.now() >= entry.until) {
@@ -408,7 +407,7 @@ export function namedAccount(named: NamedAccounts, sources: SiteSources = SITE_S
     keptNamed.set(named.item, fresh)
     entry = fresh
   }
-  return inTime(entry.account, null)
+  return inTime<PageAuthor | null | undefined>(entry.account, undefined, patience)
 }
 
 const PEOPLE_AT_ONCE = 20
@@ -442,17 +441,7 @@ export function plainName(shown: string): string {
 }
 
 interface WhoSources { called(name: string): Promise<string[]>, find(name: string): Promise<string[]>, describe(items: string[]): Promise<Entity[]> }
-const WHO_SOURCES: WhoSources = {
-  called: name => inTurn(() => called(name)),
-  find: name => inTurn(() => findArticles(name)),
-  describe: items => inTurn(async () => {
-    const found = [...(await describe(items)).values()]
-    const unread = found.filter(({ kind, introsReadAt }) => kind === 'person' && !introsReadAt)
-    if (!unread.length) return found
-    await readIntrosOf(unread)
-    return [...(await describe(items)).values()]
-  }),
-}
+const WHO_SOURCES: WhoSources = { called: calledNow, find: articlesNow, describe: describeNow }
 
 /** Who a verified account is, by what is called so on Wikidata, else by the articles that say the name. Exported for tests. */
 export async function whoIs(view: Json, sources: WhoSources = WHO_SOURCES, site: SiteSources = SITE_SOURCES): Promise<{ item: string, signals: Signal[] } | null> {
@@ -467,38 +456,69 @@ export async function whoIs(view: Json, sources: WhoSources = WHO_SOURCES, site:
   return await among(await sources.called(name)) ?? await among(await sources.find(name))
 }
 
-const waiting = new Set<string>()
-const MAX_WAITING = 200
-const REST_MS = 30 * 60_000
-let working = false
+const MAX_LOOKING = 50
+const MAX_AHEAD = 10
+/** Not asked again for a while: after a refusal, after something else went wrong, and for an account nobody verified. */
+const REFUSED_MS = 30 * 60_000
+const FAILED_MS = 2 * 60_000
+const UNVERIFIED_MS = 60 * 60_000
+const looking = new Map<string, Promise<void>>()
+const unverified = new Map<string, number>()
 let restUntil = 0
 
-function whoIsBehind(did: string): void {
-  if (!mayAskWikidata() || Date.now() < restUntil || waiting.size >= MAX_WAITING) return
-  waiting.add(did)
-  if (working) return
-  working = true
-  void (async () => {
-    try {
-      for (const next of waiting) {
-        const view = await SITE_SOURCES.blueskyProfile(next)
-        if (view && isVerified(view)) {
-          const { sources, unsure } = watched(SITE_SOURCES)
-          const known = await whoIs(view, WHO_SOURCES, sources)
-          // Someone in the news may have been found from the other side meanwhile, with their account on both networks.
-          const ids = accountIds(await accountOfDid(next, SITE_SOURCES) ?? { did: next, uri: null } as PageAuthor)
-          await keep(known?.item ?? null, ids, known?.signals ?? [], unsure())
-        }
-        waiting.delete(next)
-      }
-    } catch (error) {
-      restUntil = Date.now() + REST_MS
-      waiting.clear()
-      console.warn('[known accounts] could not ask who someone is:', error instanceof Error ? error.message : error)
-    } finally {
-      working = false
-    }
-  })()
+const mayLook = () => mayAskWikidata() && Date.now() >= restUntil
+
+async function findOut(did: string, given?: Json): Promise<void> {
+  const view = given ?? await SITE_SOURCES.blueskyProfile(did)
+  if (!view) return
+  if (!isVerified(view)) {
+    if (unverified.size >= MAX_KEPT) unverified.delete(unverified.keys().next().value as string)
+    unverified.set(did, Date.now() + UNVERIFIED_MS)
+    return
+  }
+  const started = Date.now()
+  const { sources, unsure } = watched(SITE_SOURCES)
+  // Someone in the news may have been found from the other side meanwhile, with their account on both networks.
+  const [known, account] = await Promise.all([whoIs(view, WHO_SOURCES, sources), accountOfDid(did, SITE_SOURCES)])
+  await keep(known?.item ?? null, accountIds(account ?? { did, uri: null } as PageAuthor), known?.signals ?? [], unsure())
+  console.info('[known accounts] looked up', { found: known !== null, tookMs: Date.now() - started })
+}
+
+/** Finds out who a verified account is and keeps it; asked for the same one again meanwhile, it is the same work. */
+function lookUpAccount(did: string, view?: Json): Promise<void> {
+  const running = looking.get(did)
+  if (running) return running
+  if (!mayLook() || looking.size >= MAX_LOOKING || (unverified.get(did) ?? 0) > Date.now()) return Promise.resolve()
+  const work = findOut(did, view).catch(error => {
+    const reason = error instanceof Error ? error.message : String(error)
+    restUntil = Date.now() + (/answered (?:403|429)/.test(reason) ? REFUSED_MS : FAILED_MS)
+    console.warn('[known accounts] could not ask who someone is:', reason)
+  }).finally(() => { looking.delete(did) })
+  looking.set(did, work)
+  return work
+}
+
+const rowsOf = (ids: readonly string[]) => db.select().from(entityAccounts).where(and(inArray(entityAccounts.account, [...ids]), gt(entityAccounts.readAt, recent(FOUND_DAYS))))
+/** Whether this says who it is, or that nobody was found not long ago. */
+const stillCounts = ({ item, readAt }: typeof entityAccounts.$inferSelect) => item !== null || readAt.getTime() > Date.now() - NONE_DAYS * 86_400_000
+
+let ahead: Promise<void> = Promise.resolve()
+let aheadCount = 0
+/**
+ * Finds out who the verified ones of these accounts are before anyone opens them, one after the other. `dids` are what a
+ * search found first, and Wikidata only hears the names of those Bluesky's verifiers checked. Never throws.
+ */
+export function lookAhead(dids: readonly string[]): void {
+  const open = [...new Set(dids)].filter(did => isDid(did) && !looking.has(did) && !((unverified.get(did) ?? 0) > Date.now()))
+  if (!open.length || !mayLook() || aheadCount >= MAX_AHEAD) return
+  aheadCount += 1
+  ahead = ahead.then(async () => {
+    const known = new Set((await rowsOf(open)).filter(stillCounts).map(({ account }) => account))
+    const unknown = open.filter(did => !known.has(did))
+    if (!unknown.length) return
+    for (const view of await SITE_SOURCES.profiles(unknown)) if (isDid(str(view.did))) await lookUpAccount(str(view.did), view)
+  }).catch(error => console.warn('[known accounts] could not look ahead:', error instanceof Error ? error.message : error))
+    .finally(() => { aheadCount -= 1 })
 }
 
 export interface KnownAs extends EntityOverview {
@@ -507,26 +527,33 @@ export interface KnownAs extends EntityOverview {
   signals: string[]
 }
 
-/** Who an account is, as far as that is known; a verified one nobody asked about yet is looked up behind. */
-export async function knownAs(id: string, languages: readonly string[]): Promise<KnownAs | null> {
+/** `pending`: it is still being looked up, so asking again soon gives the answer. */
+export interface KnownAnswer { known: KnownAs | null, pending: boolean }
+
+/** How long the first one to open an account's profile waits for who it is; the profile itself doesn't wait. */
+const FIRST_LOOK_MS = 8_000
+
+/** Who an account is; a verified one nobody asked about yet is looked up first. */
+export async function knownAs(id: string, languages: readonly string[]): Promise<KnownAnswer> {
   const { uri, did } = await publicProfile(id)
   return knownOf(uri, did, languages)
 }
 
 /** The same, for an account's ids on both networks. Exported for tests. */
-export async function knownOf(uri: string | null, did: string | null, languages: readonly string[]): Promise<KnownAs | null> {
+export async function knownOf(uri: string | null, did: string | null, languages: readonly string[], lookUp = lookUpAccount, patience = FIRST_LOOK_MS): Promise<KnownAnswer> {
   const ids = [uri, did].filter((entry): entry is string => !!entry)
-  const rows = await db.select().from(entityAccounts).where(and(inArray(entityAccounts.account, ids), gt(entityAccounts.readAt, recent(FOUND_DAYS))))
-  const row = rows.find(({ item }) => item)
-  if (!row?.item) {
-    const asked = rows.some(({ readAt }) => readAt.getTime() > Date.now() - NONE_DAYS * 86_400_000)
-    if (did && !asked) whoIsBehind(did)
-    return null
+  let rows = await rowsOf(ids)
+  let pending = false
+  if (did && !rows.some(stillCounts)) {
+    pending = !await inTime(lookUp(did).then(() => true), false, patience)
+    if (!pending) rows = await rowsOf(ids)
   }
+  const row = rows.find(({ item }) => item)
+  if (!row?.item) return { known: null, pending }
   const [entity, stories] = await Promise.all([describeKept(row.item), timesInNews(row.item)])
   // Looked at again behind the reader from time to time, as a check can be withdrawn.
   if (entity && row.readAt.getTime() < Date.now() - CHECK_AGAIN_MS) void namedAccount(entity)
-  return entity && { ...asOverview(entity, languages), stories, signals: row.signals }
+  return { known: entity && { ...asOverview(entity, languages), stories, signals: row.signals }, pending: false }
 }
 
 /** Never asks Wikidata: a reader is waiting. */

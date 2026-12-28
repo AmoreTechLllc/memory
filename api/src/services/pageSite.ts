@@ -71,10 +71,10 @@ export const isJson = (value: unknown): value is Json => !!value && typeof value
 export const str = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
 export const hidden = (view: Json): boolean => (Array.isArray(view.labels) ? view.labels : []).some(label => isJson(label) && HIDDEN.has(str(label.val)))
 
-export async function inTime<T>(work: Promise<T>, otherwise: T): Promise<T> {
+export async function inTime<T>(work: Promise<T>, otherwise: T, patience = PATIENCE_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await Promise.race([work, new Promise<T>(resolve => { timer = setTimeout(() => resolve(otherwise), PATIENCE_MS) })])
+    return await Promise.race([work, new Promise<T>(resolve => { timer = setTimeout(() => resolve(otherwise), patience) })])
   } catch {
     return otherwise
   } finally {

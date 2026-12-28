@@ -15,7 +15,7 @@ import { abbreviates, type FoundName, isAbbreviation, knownEnough, meantBy, type
 import { BLUESKY_HANDLE, MAX_LISTED, parseCsv } from './siteAccounts'
 import { byStory, type Coverage } from './newsStories'
 import { askWikidata, mayAskWikidata } from './wikidata'
-import { askTitles, type AskTitles, mainMeanings } from './wikipediaNames'
+import { askTitles, type AskTitles, findArticles, mainMeanings } from './wikipediaNames'
 import { ARTICLES_PER_QUESTION, askIntros, type AskIntros, titleOf } from './wikipediaIntros'
 
 export type EntityKind = 'person' | 'place' | 'organization' | 'work' | 'event'
@@ -170,6 +170,26 @@ function pictureName(address: string): string | null {
 type Ask = (query: string) => Promise<string | null>
 const ask: Ask = query => askWikidata('PaperEntities', query, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES })
 
+/** Does one thing after the other, in the order they came. */
+function line() {
+  let turn: Promise<unknown> = Promise.resolve()
+  return <T>(work: () => Promise<T>): Promise<T> => {
+    const mine = turn.then(work)
+    turn = mine.catch(() => undefined)
+    return mine
+  }
+}
+/**
+ * Wikimedia wants a client to ask one thing after the other. The long work for headlines, with its pauses, has one line,
+ * and the few short questions about an account someone just opened have their own, so at most two are asked at a time.
+ */
+const inTurn = line()
+const forReader = line()
+const READER_TIMEOUT_MS = 15_000
+const askNow: Ask = query => forReader(() => askWikidata('PaperEntities', query, { timeoutMs: READER_TIMEOUT_MS, maxBytes: MAX_BYTES }))
+const askTitlesNow: AskTitles = (language, titles) => forReader(() => askTitles(language, titles))
+const askIntrosNow: AskIntros = (language, titles) => forReader(() => askIntros(language, titles))
+
 const waiting = new Set<string>()
 let working: Promise<void> | null = null
 let restUntil = 0
@@ -246,6 +266,11 @@ const unsettled = (items: readonly NamedItem[]): NamedItem[] => items.map((item,
 
 /** Asks for names and then for what they mean. Exported for tests. */
 export async function lookUp(names: readonly string[], question: Ask = ask, pause = PAUSE_MS, titles: AskTitles = askTitles): Promise<void> {
+  await describe(meantItems(await nameItems(names, question, pause, titles)), question, pause)
+}
+
+/** Everything called by each of these names, asked for where it isn't kept. */
+async function nameItems(names: readonly string[], question: Ask, pause: number, titles: AskTitles): Promise<Map<string, NamedItem[]>> {
   const known = await keptNames(names)
   const open = names.filter(name => !known.has(name))
   for (let at = 0; at < open.length; at += NAMES_PER_QUESTION) {
@@ -263,21 +288,24 @@ export async function lookUp(names: readonly string[], question: Ask = ask, paus
     for (const name of batch) known.set(name, items.get(name) ?? [])
     await Bun.sleep(pause)
   }
-  await describe(meantItems(known), question, pause)
+  return known
 }
 
-/** Everything called so, the best known first, asked for where it isn't kept. */
-export async function called(name: string): Promise<string[]> {
-  await lookUp([name])
-  return ((await keptNames([name])).get(name) ?? []).map(({ item }) => item)
+/** Everything called so, the best known first, for someone a reader looks at. */
+export async function calledNow(name: string): Promise<string[]> {
+  return ((await nameItems([name], askNow, 0, askTitlesNow)).get(name) ?? []).map(({ item }) => item)
 }
 
-let turn: Promise<unknown> = Promise.resolve()
-/** Wikimedia wants one question at a time from a client, so all work that asks it something waits for the one before. */
-export function inTurn<T>(work: () => Promise<T>): Promise<T> {
-  const mine = turn.then(work)
-  turn = mine.catch(() => undefined)
-  return mine
+/** Articles that say this name, for someone a reader looks at. */
+export const articlesNow = (name: string): Promise<string[]> => forReader(() => findArticles(name))
+
+/** What these items are, with the first paragraphs about people, for someone a reader looks at. */
+export async function describeNow(items: readonly string[]): Promise<Entity[]> {
+  const found = [...(await describe(items, askNow, 0)).values()]
+  const unread = found.filter(({ kind, introsReadAt }) => kind === 'person' && !introsReadAt)
+  if (!unread.length) return found
+  await readIntrosOf(unread, askIntrosNow, 0)
+  return [...(await keptEntities(items)).values()]
 }
 
 function lookUpBehind(names: readonly string[]): void {

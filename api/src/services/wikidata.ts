@@ -1,6 +1,6 @@
 /**
- * Questions to Wikidata's query service. One at a time and with a pause between them, naming who asks, as Wikimedia
- * wants it; after a refusal it is left alone for a while. Only names from public headlines are ever sent, never who reads.
+ * Questions to Wikidata's query service, naming who asks, as Wikimedia wants it; after a refusal it is left alone for a
+ * while. Only names from public headlines and of verified accounts are ever sent, never who reads.
  */
 import { readTextCapped } from '../utils/readJsonBodyCapped'
 import { secureFetch } from '../utils/secureFetch'
