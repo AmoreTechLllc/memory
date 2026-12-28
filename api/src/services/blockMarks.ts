@@ -1,9 +1,10 @@
 import { createHash, createHmac } from 'node:crypto'
 import { and, eq, inArray, or, sql } from 'drizzle-orm'
 import { db } from '../db/client'
-import { blockMarks } from '../db/atBridgeSchema'
+import { blockMarks, receivedBlocks } from '../db/atBridgeSchema'
 import { users } from '../db/schema'
 import { getJwtSecret } from './jwtSecret'
+import { publiclyBlockedBy } from './publicBlocks'
 
 /**
  * A block hides two people from each other. The blocker's side comes from their Pod with every request; the blocked
@@ -37,6 +38,8 @@ const checked = new Map<string, { digest: string; at: number }>()
 
 const keyOf = (value: unknown) => (typeof value === 'string' ? value.trim().toLowerCase() : '')
 const hashOf = (key: string) => createHmac('sha256', getJwtSecret()).update(`block-mark:${key}`).digest('hex')
+/** How marks and received blocks name the account that is blocked. */
+export const subjectHashOf = (id: string) => hashOf(keyOf(id))
 
 function batches<T>(items: readonly T[]): T[][] {
   const out: T[][] = []
@@ -121,13 +124,18 @@ export async function markBlocks(
   if (checked.size > MAX_REMEMBERED) checked.delete(checked.keys().next().value!)
 }
 
-/** The Memory accounts that block this viewer, by WebID and DID in lower case. */
+/** The accounts known to block this viewer, by WebID or actor and DID in lower case: those that use Memory, and those whose server said so. */
 export async function blockersOf(viewer: BlockOwner): Promise<Set<string>> {
   const hashes = [keyOf(viewer.webId), keyOf(viewer.did)].filter(Boolean).map(hashOf)
   const blockers = new Set<string>()
   if (!hashes.length) return blockers
-  const rows = await db.select({ webId: blockMarks.ownerWebId, did: blockMarks.ownerDid })
-    .from(blockMarks).where(inArray(blockMarks.subjectHash, hashes))
+  const [rows, received] = await Promise.all([
+    db.select({ webId: blockMarks.ownerWebId, did: blockMarks.ownerDid })
+      .from(blockMarks).where(inArray(blockMarks.subjectHash, hashes)),
+    db.select({ blocker: receivedBlocks.blocker })
+      .from(receivedBlocks).where(and(inArray(receivedBlocks.subjectHash, hashes), eq(receivedBlocks.undone, false))),
+  ])
+  for (const { blocker } of received) blockers.add(blocker)
   for (const row of rows) {
     blockers.add(row.webId)
     if (row.did) blockers.add(row.did)
@@ -135,17 +143,37 @@ export async function blockersOf(viewer: BlockOwner): Promise<Set<string>> {
   return blockers
 }
 
-/** Of these accounts (WebIDs or DIDs, as given), those with a block between them and the viewer, whoever made it. */
+/** Whether any of one person's ids (WebID, DID) blocks the viewer, here or on Bluesky; the viewer's own blocks don't count. */
+export async function blocksViewer(viewer: BlockOwner, ids: ReadonlyArray<string | null | undefined>): Promise<boolean> {
+  const theirs = ids.filter((id): id is string => !!id)
+  const own = [keyOf(viewer.webId), keyOf(viewer.did)]
+  if (!theirs.length || theirs.some(id => own.includes(keyOf(id)))) return false
+  const [blockers, here, onBluesky] = await Promise.all([
+    blockersOf(viewer),
+    memoryAccounts(theirs.map(keyOf)),
+    publiclyBlockedBy(viewer.did, theirs),
+  ])
+  return onBluesky.size > 0 || theirs.some(id => (here.get(keyOf(id)) ?? [keyOf(id)]).some(alias => blockers.has(alias)))
+}
+
+/** A list without the people who have a block between them and the user, whoever made it. */
+export async function withoutBlocked<T>(user: unknown, items: T[], idsOf: (item: T) => ReadonlyArray<string | null | undefined>): Promise<T[]> {
+  const blocked = await blockedAmong(user, items.flatMap(item => [...idsOf(item)]))
+  return blocked.size ? items.filter(item => !idsOf(item).some(id => !!id && blocked.has(id))) : items
+}
+
+/** Of these accounts (WebIDs or DIDs, as given), those with a block between them and the viewer, whoever made it, here or on Bluesky. */
 export async function blockedBetween(viewer: BlockOwner, ids: readonly string[]): Promise<Set<string>> {
   const own = new Set([keyOf(viewer.webId), keyOf(viewer.did)].filter(Boolean))
   const asked = [...new Set(ids)].filter(id => keyOf(id) && !own.has(keyOf(id)))
   if (!asked.length || !own.size) return new Set()
-  const [blockers, marked, here] = await Promise.all([
+  const [blockers, marked, here, onBluesky] = await Promise.all([
     blockersOf(viewer),
     markedBy(viewer),
     memoryAccounts(asked.map(keyOf)),
+    publiclyBlockedBy(viewer.did, asked),
   ])
-  return new Set(asked.filter(id => (here.get(keyOf(id)) ?? [keyOf(id)])
+  return new Set(asked.filter(id => onBluesky.has(id) || (here.get(keyOf(id)) ?? [keyOf(id)])
     .some(alias => blockers.has(alias) || marked.has(alias))))
 }
 

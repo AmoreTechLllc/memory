@@ -175,6 +175,23 @@ export async function exploreFeeds(viewer: { hidden: ReadonlySet<string>, follow
   }
 }
 
+/** The lists without the feeds whose creator `keep` takes out. */
+export async function filterFeeds(found: FeedsToExplore, keep: (feeds: Feed[]) => Promise<Feed[]>): Promise<FeedsToExplore> {
+  const { categories, ...lists } = found
+  const all = new Set((await keep([...new Map([...Object.values(lists).flat(), ...categories.flatMap(({ feeds }) => feeds)]
+    .map(feed => [feed.uri, feed])).values()])).map(({ uri }) => uri))
+  const kept = (feeds: Feed[]) => feeds.filter(({ uri }) => all.has(uri))
+  return {
+    popular: kept(lists.popular),
+    trending: kept(lists.trending),
+    forYou: kept(lists.forYou),
+    fromFollows: kept(lists.fromFollows),
+    paper: kept(lists.paper),
+    surf: kept(lists.surf),
+    categories: categories.map(({ category, feeds }) => ({ category, feeds: kept(feeds) })).filter(({ feeds }) => feeds.length > 0),
+  }
+}
+
 export async function searchFeeds(q: string, cursor: string | undefined, hidden: ReadonlySet<string>): Promise<{ feeds: Feed[], nextCursor: string | null }> {
   const body = await ask('search-feeds', { q, limit: PER_SEARCH, ...(cursor ? { cursor } : {}) }, 10_000)
   return { feeds: feedsOf(body.feeds, PER_SEARCH, hidden), nextCursor: nextOf(body.cursor, cursor) }

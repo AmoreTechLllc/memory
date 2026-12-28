@@ -2,7 +2,7 @@ import Elysia, { t } from 'elysia'
 import { HTTPError } from 'ky'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
-import { AccountNotFound, accountProfile, accountRelationships, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, sentFollowRequest, unfollow, verifiedLinks } from '../services/AccountProfiles'
+import { AccountNotFound, accountProfile, accountRelationships, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, requireOpenTo, sentFollowRequest, unfollow, verifiedLinks } from '../services/AccountProfiles'
 import { AppRightMissingError, appRightMissing } from '../services/appRights'
 import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds } from './atBridge'
@@ -53,6 +53,7 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
   .use(setupPlugin)
   .get('/accounts/profile', async ({ user, set, headers, query }: any) => {
     try {
+      await requireOpenTo(user, query.id)
       return { data: await accountProfile(user, query.id, RELATIONSHIPS) }
     } catch (error) {
       return failWith(set, headers, error, 'profile')
@@ -64,11 +65,12 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
       description: 'Another account\'s profile by actor URI, @user@host, DID or Bluesky handle: name, handle, pictures, bio, '
         + 'links and facts (the profile\'s fields; /accounts/verified-links says which links are the person\'s), joinedAt, '
         + 'counts, protocol (activitypub, atproto or both, both sides of the link checked), locked, following, requested, the bell '
-        + '(alerts) and who may turn it on (alertsAllow). 404 ACCOUNT_NOT_FOUND.',
+        + '(alerts) and who may turn it on (alertsAllow). 404 ACCOUNT_NOT_FOUND, also for someone who blocks the account.',
     },
   })
-  .get('/accounts/verified-links', async ({ set, headers, query }: any) => {
+  .get('/accounts/verified-links', async ({ user, set, headers, query }: any) => {
     try {
+      await requireOpenTo(user, query.id)
       return { data: await verifiedLinks(query.id) }
     } catch (error) {
       return failWith(set, headers, error, 'verified links')
@@ -84,6 +86,7 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
   })
   .get('/accounts/featured', async ({ user, set, headers, query }: any) => {
     try {
+      await requireOpenTo(user, query.id)
       const featured = await accountFeatured(user, query.id)
       const items = await pinnedPosts(featured, uris => feedPostsByUri(uris, user, { context: 'account' }))
       return { data: { items, tags: featured.tags } }
@@ -111,8 +114,9 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
     body: t.Object({ ids: t.Array(t.String({ minLength: 8, maxLength: 2048, pattern: '^(https?://|did:)' }), { minItems: 1, maxItems: 20 }) }),
     detail: { description: 'Whether you follow each of these accounts (actor URIs or DIDs, at most 20), or have asked to: [{ id, following, requested, isSelf }].' },
   })
-  .get('/accounts/collections', async ({ set, headers, query }: any) => {
+  .get('/accounts/collections', async ({ user, set, headers, query }: any) => {
     try {
+      await requireOpenTo(user, query.id)
       return { data: await profileCollections(query.id, query.kind, query.cursor || undefined) }
     } catch (error) {
       return failWith(set, headers, error, 'collections')
@@ -131,8 +135,9 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
         + '503 TRY_AGAIN when nothing could be read.',
     },
   })
-  .get('/accounts/articles', async ({ set, headers, query }: any) => {
+  .get('/accounts/articles', async ({ user, set, headers, query }: any) => {
     try {
+      await requireOpenTo(user, query.id)
       return { data: await authorArticles(query.id) }
     } catch (error) {
       return failWith(set, headers, error, 'articles')

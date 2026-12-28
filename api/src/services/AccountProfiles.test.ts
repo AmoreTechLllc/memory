@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'bun:test'
 import User from '../decorater/User'
-import { ACTOR_ACCEPT, accountRelationships, AccountNotFound, accountProfile, follow, FollowBlocked, FollowSelf, forgetProfiles, NoAtprotoIdentity, plainText, publicProfile, SOURCES, unfollow, type ProfileSources } from './AccountProfiles'
+import { ACTOR_ACCEPT, accountRelationships, AccountNotFound, accountProfile, follow, FollowBlocked, FollowSelf, forgetProfiles, NoAtprotoIdentity, plainText, publicProfile, requireOpenTo, SOURCES, unfollow, type ProfileSources } from './AccountProfiles'
 
 const BOB = 'https://remote.example/users/bob'
 const DID = 'did:plc:abcdefghijklmnopqrstuvwx'
@@ -184,6 +184,15 @@ describe('profiles read from where the account lives', () => {
 })
 
 const unblocked = async () => new Set<string>()
+
+describe('the profile of someone who blocks the reader', () => {
+  it('reads as no account at all, asked for by any of their ids, and others open', async () => {
+    const src = sources({ [BOB]: bobActor() }, { 'solo.bsky.social': { did: SOLO, handle: 'solo.bsky.social' }, [SOLO]: { did: SOLO, handle: 'solo.bsky.social' } })
+    const blocks = async (ids: Array<string | null>) => ids.includes(SOLO)
+    for (const id of [SOLO, '@solo.bsky.social']) await expect(requireOpenTo(account(), id, blocks, src)).rejects.toBeInstanceOf(AccountNotFound)
+    await requireOpenTo(account(), BOB, blocks, src)
+  })
+})
 
 describe('follow and unfollow by one path', () => {
   it('follows nobody across a block, whichever of their ids it names', async () => {

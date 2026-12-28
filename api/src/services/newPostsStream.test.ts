@@ -49,6 +49,10 @@ test('each timeline hears of its own posts only', () => {
   expect(hears({ hashtag: '#Tides' })).toBe(true)
   expect(hears({ hashtag: 'tide' })).toBe(false)
   expect(hears({ threadUri: 'https://a.example/root' })).toBe(true)
+  // An answer to an answer is news too, and so are answers to it from then on.
+  const inThread = signalMatcher({ threadUri: 'https://a.example/x', known: new Set(['https://a.example/y']) })
+  const answer = (...u: string[]) => inThread({ ...post, u })
+  expect([answer('https://a.example/z2', 'https://a.example/z'), answer('https://a.example/z', 'https://a.example/y'), answer('https://a.example/z2', 'https://a.example/z')]).toEqual([false, true, true])
   // A post from last week, read in late, isn't at the top of a feed, but it is in its author's list.
   const old = { ...post, at: Date.now() - 7 * 24 * HOUR }
   expect(hears({ feed: 'everything' }, old)).toBe(false)
