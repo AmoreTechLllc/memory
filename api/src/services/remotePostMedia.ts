@@ -25,6 +25,10 @@ export type RemoteAttachment = {
   height?: number
   blurhash?: string
   captions?: NamedCaptions[]
+  /** How long a video is, where its server says. */
+  seconds?: number
+  /** From a server made for videos: one without sound is no GIF. */
+  notGif?: true
 }
 
 /** As many as a post shows, whatever it attaches. */
@@ -149,13 +153,20 @@ function ownFile(post: Raw): RemoteAttachment[] {
   const poster = still ? fileOf(still.url ?? still.href, 'image')?.url : undefined
   const width = dimension(file.width)
   const height = dimension(file.height)
-  return [{ type: 'video', url: file.href as string, ...(poster ? { poster } : {}), ...(width && height ? { width, height } : {}), ...said }]
+  return [{ type: 'video', url: file.href as string, ...(poster ? { poster } : {}), ...(width && height ? { width, height } : {}), ...(length ? { seconds: length } : {}), notGif: true, ...said }]
 }
 
 /** The page a post is on: PeerTube and Funkwhale name it among the files. */
 export function pageOf(post: Raw): string | null {
   const page = list(post.url).find(entry => typeof entry === 'string' || text(object(entry)?.mediaType) === 'text/html')
   return webAddress(object(page)?.href ?? page)
+}
+
+/** Servers made for short videos, whose posts are notes like any other's. */
+const VIDEO_SERVERS = new Set(['loops.video'])
+const fromVideoServer = (post: Raw) => {
+  const id = webAddress(post.id)
+  return id !== null && VIDEO_SERVERS.has(new URL(id).hostname)
 }
 
 /** What an ActivityPub post attaches that a feed can show, in its order. */
@@ -166,7 +177,7 @@ export function attachmentsOf(post: Raw): RemoteAttachment[] {
     const attachment = attachmentOf(value)
     if (!attachment || seen.has(attachment.url)) return []
     seen.add(attachment.url)
-    return [attachment]
+    return [attachment.type === 'video' && fromVideoServer(post) ? { ...attachment, notGif: true as const } : attachment]
   }).slice(0, MAX_ITEMS)
 }
 
@@ -257,7 +268,7 @@ export function shown(attachment: RemoteAttachment, account: string, known: Map<
   const captions = shownNamed(attachment.captions)
   // Other servers send GIFs as videos, and nothing says so: the pipeline tells by the file, as Mastodon does.
   const presentation = known.get(keyOf({ url: attachment.url, account }))?.presentation
-  const looping = type === 'video' && presentation === 'gif'
+  const looping = type === 'video' && !attachment.notGif && presentation === 'gif'
   const still = type === 'video' || type === 'gif'
     ? (attachment.poster && linkOf(attachment.poster)) || (isProxied(url) ? `${url}?variant=thumbnail` : undefined)
     : undefined
