@@ -3,7 +3,7 @@ import { Elysia } from 'elysia'
 import { eq, inArray, like, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { onboardingPreferences, posts, users } from '../db/schema'
-import { apRemotePosts, atPosts } from '../db/atBridgeSchema'
+import { apRemotePosts, atPosts, atRecords } from '../db/atBridgeSchema'
 import User from '../decorater/User'
 import { forgetHighlights, sharedPosts } from '../services/Highlights'
 import { normalizeOnboardingPreferences } from '../onboarding'
@@ -126,6 +126,7 @@ afterAll(async () => {
   await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, ['sharer', 'blocked-sharer'].map(apPost)))
   await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, apPost('%')))
   await db.delete(atPosts).where(like(atPosts.rkey, `${name}%`))
+  await db.delete(atRecords).where(eq(atRecords.rkey, name))
   await db.delete(posts).where(eq(posts.authorId, userId))
   await db.delete(onboardingPreferences).where(eq(onboardingPreferences.userId, userId))
   await db.delete(users).where(eq(users.id, userId))
@@ -202,8 +203,13 @@ integration('Explore lists people without those the account blocks or mutes, and
     embedded('b', videoEmbed), embedded('c', external(`${shared}?utm_source=x`)), embedded('d', videoEmbed, { sensitive: true }),
     // What the account hides on Home.
     embedded('f', videoEmbed, { content: 'homeonly' }),
+    // A Standard.site article is one by itself.
+    { ...embedded('g', null), atUri: `at://${did}/site.standard.document/${name}`, postType: 'article', title: 'A document', canonicalUrl: `https://${name}.invalid/document` },
     embedded('e', { $type: 'app.bsky.embed.recordWithMedia', media: videoEmbed }, { createdAt: new Date(Date.now() - 5 * 86_400_000) }),
   ] as any)
+  const document = `at://${did}/site.standard.document/${name}`
+  const coverImage = { $type: 'blob', ref: { $link: 'bafkreicccccccccccccccccccccccccccccccccc' }, mimeType: 'image/png', size: 1 }
+  await db.insert(atRecords).values({ authorDid: `${did.slice(0, -1)}g`, collection: 'site.standard.document', rkey: name, atUri: document, record: { title: 'A document', coverImage } } as any)
   await db.insert(apRemotePosts).values([
     { ...remote('sharer', 'none', 'ada'), content: `<p><a href="${shared}">story</a></p>` },
     { ...remote('blocked-sharer', 'none', 'Blocked'), content: `<p><a href="https://${name}.invalid/other">story</a></p>` },
@@ -220,12 +226,20 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect((await sharedPosts()).map(({ uri }) => uri).filter(uri => uri.startsWith(apPost('own'))).sort()).toEqual([apPost('own-new'), apPost('own-podcast')])
   // The likes their Pod holds count, whichever app they came from.
   expect((await sharedPosts()).find(({ uri }) => uri === apPost('own-new'))!.reactions).toBe(5)
+  expect((await sharedPosts()).find(({ uri }) => uri.includes('site.standard.document') && uri.endsWith(name))!.link).toEqual({
+    url: `https://${name}.invalid/document`, article: true, title: 'A document',
+    image: `https://cdn.bsky.app/img/feed_fullsize/plain/${did.slice(0, -1)}g/bafkreicccccccccccccccccccccccccccccccccc`,
+  })
   const highlights = await get('/explore/highlights?limit=20')
   expect(highlights.status).toBe(200)
   const ours = highlights.body.data.filter((entry: any) => `${entry.url} ${entry.item.atUri}`.includes(name))
-  expect(ours.map((entry: any) => [entry.kind, entry.url, entry.title, entry.people]).sort()).toEqual([['link', shared, 'The page', 2], ['video', null, null, 1]])
+  expect(ours.map((entry: any) => [entry.kind, entry.url, entry.title, entry.people]).sort()).toEqual([
+    // The article's page can't be read, and its own cover stands.
+    ['link', `https://${name}.invalid/document`, 'A document', 1], ['link', shared, 'The page', 2], ['video', null, null, 1],
+  ])
   // A card's picture fills a slide, so it comes in full size.
-  expect(ours.find((entry: any) => entry.kind === 'link').image).toContain('/img/feed_fullsize/')
+  expect(ours.find((entry: any) => entry.url === shared)).toMatchObject({ authors: [], authorName: null, article: false })
+  expect(ours.find((entry: any) => entry.url === shared).image).toContain('/img/feed_fullsize/')
   expect(ours.find((entry: any) => entry.kind === 'video')).toMatchObject({ image: expect.stringContaining('/thumbnail.jpg'), item: { source: 'atproto', media: [{ type: 'video' }] } })
   expect((await get('/explore/highlights', false)).status).toBe(401)
 

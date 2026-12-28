@@ -137,6 +137,13 @@ function webAddress(value: unknown): string | null {
 /** The same Bluesky picture as large as it is kept: a card in the feed needs less than a picture that fills the screen. */
 export const fullSize = (image: string) => image.startsWith(`${THUMBNAIL_CDN}/`) ? `${IMAGE_CDN}${image.slice(THUMBNAIL_CDN.length)}` : image
 
+/** The cover a Standard.site article's record gives it, as large as it is kept. */
+export function documentCover(did: string, record: unknown): string | null {
+  const cover = object(object(record)?.coverImage)
+  const cid = DID.test(did) && typeof cover?.mimeType === 'string' && /^image\/(?!svg)/i.test(cover.mimeType) ? blobCid(cover) : null
+  return cid ? `${IMAGE_CDN}/${did}/${cid}` : null
+}
+
 /** The link preview a Bluesky post carries (app.bsky.embed.external), alone or beside a quoted post. */
 export function atprotoLinkCard(authorDid: string, embeds: unknown): FeedLinkCard | null {
   const embed = object(embeds)
