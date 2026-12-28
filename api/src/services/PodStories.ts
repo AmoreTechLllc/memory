@@ -3,6 +3,9 @@
  * to both networks and takes them down; Memory adds names and pictures of people, and a way to show a file that only
  * the Pod has: a story just posted, or one of the account's own that is over.
  *
+ * The Pod also has the stories of people elsewhere: Spark, Flashes, Pixelfed, other Pod providers. Someone it knows only
+ * on ATProto has no address, so their DID stands for them.
+ *
  * Posts from the people the account has the bell on for are in Stories too, but aren't these: services/PodAlerts.ts.
  */
 import { createHmac, timingSafeEqual } from 'node:crypto'
@@ -44,6 +47,7 @@ export interface PostedStory {
 }
 
 export interface StoryAuthor {
+  /** Their address, or for someone known only on ATProto their DID. */
   uri: string
   person: ActivityPerson
   unseen: boolean
@@ -161,31 +165,36 @@ const itemsFrom = (user: User, rows: unknown) => list(rows).flatMap(row => {
   return story ? [{ ...story, unseen: row.unseen === true }] : []
 })
 
+/** Whom the Pod's answer is about: `key` is what it calls them when their stories are marked seen. */
+function authorOf(value: unknown): { key: string, uri: string, did: string } {
+  const account = value as Json | null | undefined
+  const [uri, did] = [str(account?.uri), str(account?.did)]
+  return { key: uri || did, uri, did }
+}
+
 /** One person's live stories for their profile; `uri` is null, and there are none, for someone who has none here. */
 export async function storiesOf(user: User, who: { uri?: string, did?: string }): Promise<Omit<StoryAuthor, 'person' | 'uri'> & { uri: string | null }> {
   const answer = await podStoriesOf(user, who)
-  const account = answer?.account as Json | null | undefined
-  const uri = str(account?.uri)
-  const items = uri ? itemsFrom(user, answer.items) : []
-  if (items.length === 0 || (await blockedAmong(user, [uri, str(account?.did)])).size > 0) return { uri: null, unseen: false, items: [] }
-  return { uri, unseen: items.some(item => item.unseen), items }
+  const { key, uri, did } = authorOf(answer?.account)
+  const items = key ? itemsFrom(user, answer.items) : []
+  if (items.length === 0 || (await blockedAmong(user, [uri, did])).size > 0) return { uri: null, unseen: false, items: [] }
+  return { uri: key, unseen: items.some(item => item.unseen), items }
 }
 
 /** The account's own live stories, and those of the people it is close to or of all it follows, newest person first. */
 export async function listPostedStories(user: User, whose: 'close' | 'following' = 'close', people_: typeof peopleFor = peopleFor): Promise<{ own: PostedStory[], people: StoryAuthor[] }> {
   const answer = await podStories(user, whose)
   const rows = list(answer?.people).flatMap(row => {
-    const account = row.account as Json | null | undefined
-    const uri = str(account?.uri)
+    const author = authorOf(row.account)
     const items = itemsFrom(user, row.items)
-    return uri && items.length > 0 ? [{ uri, did: str(account?.did), items }] : []
+    return author.key && items.length > 0 ? [{ ...author, items }] : []
   })
-  const [people, blocked] = await Promise.all([people_(rows.map(({ uri }) => ({ uri }))), blockedAmong(user, rows.flatMap(({ uri, did }) => [uri, did]))])
+  const [people, blocked] = await Promise.all([people_(rows.map(({ uri, did }) => ({ ...(uri ? { uri } : {}), ...(did ? { did } : {}) }))), blockedAmong(user, rows.flatMap(({ uri, did }) => [uri, did]))])
   return {
     own: storiesFrom(user, answer?.own),
-    people: rows.filter(({ uri, did }) => !blocked.has(uri) && !blocked.has(did)).map(({ uri, items }) => ({
-      uri,
-      person: people.get(uri) ?? { id: uri, name: uri, handle: null, avatarUrl: null, protocol: 'activitypub' },
+    people: rows.filter(({ uri, did }) => !blocked.has(uri) && !blocked.has(did)).map(({ key, uri, items }) => ({
+      uri: key,
+      person: people.get(key) ?? { id: key, name: key, handle: null, avatarUrl: null, protocol: uri ? 'activitypub' : 'atproto' },
       unseen: items.some(item => item.unseen),
       items,
     })),
