@@ -12,7 +12,7 @@ const hiding = (...ids: string[]): any => ({ hiddenSubjectKeys: new Set(ids) })
 describe('reposts across a block', () => {
   test('a blocked person is not named among those who reposted, and the post keeps the others', () => {
     const [left] = withoutHiddenReposters([row([actor('did:plc:BAD', 9), actor('did:plc:ok', 5)], 4)], hiding('did:plc:bad'))
-    expect(left.repostGroup!.actors.map(a => a.actorId)).toEqual(['did:plc:ok'])
+    expect(left.repostGroup!.actors.map((a: { actorId: string }) => a.actorId)).toEqual(['did:plc:ok'])
     expect(left.repostCount).toBe(3)
     expect(left.feedSortAt).toEqual(new Date(Date.UTC(2026, 11, 5)))
   })

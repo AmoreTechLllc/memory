@@ -41,7 +41,8 @@ describe('requestConversationRefresh', () => {
   })
 
   it('asks for nothing but remote https posts', () => {
-    expect(requestConversationRefresh('at://did:plc:abc/app.bsky.feed.post/1')).toBe(false)
+    expect(requestConversationRefresh('at://did:plc:abc/app.bsky.feed.like/1')).toBe(false)
+    expect(requestConversationRefresh('at://did:plc:abc/app.bsky.feed.post/1')).toBe(true)
     expect(requestConversationRefresh('http://origin.example/notes/1')).toBe(false)
     expect(requestConversationRefresh('https://user:pw@origin.example/notes/1')).toBe(false)
     expect(requestConversationRefresh('not a url')).toBe(false)
