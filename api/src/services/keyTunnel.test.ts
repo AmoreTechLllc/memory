@@ -35,7 +35,7 @@ function relay(limits: Partial<typeof TUNNEL_LIMITS> = {}, to = port) {
       },
       limits: { ...TUNNEL_LIMITS, ...limits },
     }),
-    fetch: (request, bun) => (bun.upgrade(request, { data: newTunnel('api.openai.com', request.headers.get('x-real-ip') ?? '') }) ? undefined : new Response(null, { status: 400 })),
+    fetch: (request, bun) => (bun.upgrade(request, { data: newTunnel(new URL(request.url).searchParams.get('to') ?? 'api.openai.com', request.headers.get('x-real-ip') ?? '') }) ? undefined : new Response(null, { status: 400 })),
   })
   servers.push(server)
   return { url: `ws://127.0.0.1:${server.port}/`, asked }
@@ -62,7 +62,7 @@ async function dial(url: string, first?: string | Uint8Array) {
 }
 
 test('it leads to the services listed and nowhere else', () => {
-  expect(tunnelHost('/v1/tunnel/api.openai.com:443', {})).toBe('api.openai.com')
+  for (const host of ['api.openai.com', 'api.deepl.com', 'api-free.deepl.com', 'translate-api.proton.me']) expect(tunnelHost(`/v1/tunnel/${host}:443`, {})).toBe(host)
   for (const path of ['/v1/tunnel/evil.example:443', '/v1/tunnel/api.openai.com:22', '/v1/tunnel/api.openai.com.evil.example:443', '/v1/tunnel/127.0.0.1:443', '/v1/tunnel/', '/v1/tunnel/constructor:443', '/v1/tunnel/x@api.openai.com:443']) {
     expect([path, tunnelHost(path, {})]).toEqual([path, null])
   }
@@ -109,6 +109,8 @@ test('an account has a few at once, and gets its places back', async () => {
   for (const line of open) await line.next(1)
   expect(await (await dial(url, 'good')).closed).toBe(4429)
   expect(await (await dial(url, 'other')).next(1)).toEqual(['ok'])
+  // Translating doesn't take the places of the look at a post, or the other way round.
+  expect(await (await dial(`${url}?to=api.deepl.com`, 'good')).next(1)).toEqual(['ok'])
   open[0]!.socket.close()
   await open[0]!.closed
   await Bun.sleep(20)

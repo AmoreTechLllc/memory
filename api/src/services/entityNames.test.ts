@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { abbreviates, meantBy, type NamedItem, namePhrases, namesIn } from './entityNames'
+import { abbreviates, meantBy, type NamedItem, namePhrases, namesIn, withoutSiteName } from './entityNames'
 
 const known: Record<string, NamedItem[]> = {
   'Paris': [{ item: 'Q90', links: 367 }, { item: 'Q1', links: 80 }], 'Paris Hilton': [{ item: 'Q47899', links: 90 }],
@@ -63,4 +63,15 @@ test('an abbreviation can be the name itself, and a name nothing settled means n
   expect(abbreviates('IBM', ['IBM'])).toBe(true)
   expect(abbreviates('CV', ['Cape Verde', 'Comando Vermelho'])).toBe(true)
   expect(meantBy('Trump', [{ item: 'Q47883', links: 99, unsettled: true }, { item: 'Q1', links: 8 }])).toBeNull()
+})
+
+test("a headline is read without the site's own name at its end, and with everyone else's", () => {
+  expect(withoutSiteName("Trump says the U.S. carried out a 'precision strike' on Cuba | CBC News", 'https://www.cbc.ca/news/1')).toBe("Trump says the U.S. carried out a 'precision strike' on Cuba")
+  expect(withoutSiteName('Strikes on Cuba - The Guardian', 'https://www.theguardian.com/x')).toBe('Strikes on Cuba')
+  expect(withoutSiteName('Strikes on Cuba | AP News', 'https://apnews.com/x')).toBe('Strikes on Cuba')
+  expect(withoutSiteName('Canada - Cuba talks resume - CBC News', 'https://www.cbc.ca/news/1')).toBe('Canada - Cuba talks resume')
+  for (const [headline, url] of [
+    ["Trump will talk to Cuba - live updates", 'https://www.bbc.com/x'], ['The media fight | CBC News', 'https://example.org/x'],
+    ['CBC News', 'https://cbc.ca/'], ['Who won: Canada - Cuba', 'https://cbc.ca/x'], ['Cuba | CBC', 'no address'],
+  ] as const) expect(withoutSiteName(headline, url)).toBe(headline)
 })

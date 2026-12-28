@@ -5,7 +5,7 @@
  */
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { secureFetch } from '../utils/secureFetch'
-import { wikimediaClient } from './wikidata'
+import { noteAnswer, throwIfRefused, wikimediaClient } from './wikidata'
 
 /** Titles Wikipedia takes in one question. */
 export const TITLES_PER_QUESTION = 50
@@ -48,12 +48,14 @@ export function readFound(answer: Json | null): string[] | null {
 
 async function askWikipedia(language: string, query: Record<string, string>): Promise<Json | null> {
   const parameters = new URLSearchParams({ action: 'query', format: 'json', formatversion: '2', maxlag: '5', prop: 'pageprops', ppprop: 'wikibase_item|disambiguation', ...query })
+  throwIfRefused()
   const { response } = await secureFetch(`https://${language}.wikipedia.org/w/api.php?${parameters}`, {
     headers: { 'Accept': 'application/json', 'User-Agent': wikimediaClient('PaperEntities') },
     timeoutMs: TIMEOUT_MS,
     signal: AbortSignal.timeout(TIMEOUT_MS),
     maxRedirects: 0,
   })
+  noteAnswer(response.status)
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined)
     throw new Error(`Wikipedia answered ${response.status}`)

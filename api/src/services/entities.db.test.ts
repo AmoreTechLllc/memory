@@ -80,13 +80,29 @@ withDatabase('Wikipedia settles a name, and a confirmed account gives its page a
   await keep('Q51', [uri, did], ['verified', 'organization'])
   // Looked for from the other side in vain: it stays.
   await keep(null, [did], [])
-  expect(await knownOf(null, did, ['en'])).toMatchObject({ id: 'Q51', name: 'Name Q51', stories: 0, signals: ['verified', 'organization'] })
+  expect(await knownOf(null, did, ['en'])).toMatchObject({ known: { id: 'Q51', name: 'Name Q51', stories: 0, signals: ['verified', 'organization'] }, pending: false })
   expect((await entityPage('Q51', ['en']))?.page).toMatchObject({ id: 'Q51', stories: [] })
-  expect(await knownOf('https://social.example/users/x', null, ['en'])).toBeNull()
+  expect(await knownOf('https://social.example/users/x', null, ['en'])).toEqual({ known: null, pending: false })
+
+  // The first to open a profile gets the answer itself when it comes in time, and else hears that it is on its way.
+  const fresh = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb'
+  let done = () => {}
+  const slow = new Promise<void>(resolve => { done = resolve })
+  expect(await knownOf(null, fresh, ['en'], () => slow, 5)).toEqual({ known: null, pending: true })
+  done()
+  expect(await knownOf(null, fresh, ['en'], () => keep('Q53', [fresh], ['verified']), 5_000)).toMatchObject({ known: { id: 'Q53' }, pending: false })
+  // Once somebody was looked for, whoever was found or not, nobody waits again.
+  let looks = 0
+  const look = async () => { looks += 1 }
+  const nobody = 'did:plc:dddddddddddddddddddddddd'
+  await keep(null, [nobody], [])
+  expect(await knownOf(null, nobody, ['en'], look)).toEqual({ known: null, pending: false })
+  await knownOf(null, fresh, ['en'], look)
+  expect(looks).toBe(0)
 
   await notePages([{ url: 'https://news.example/three', title: 'Three', description: null, image: null, people: 3, items: ['Q53', 'Q54', 'Q51'] }])
   expect((await entityPage('Q53', ['en']))?.page.others.map(({ id }) => id)).toEqual(['Q51', 'Q54'])
-  expect(await knownOf(uri, did, ['en'])).toMatchObject({ stories: 1 })
+  expect(await knownOf(uri, did, ['en'])).toMatchObject({ known: { stories: 1 } })
 })
 
 withDatabase('what gave no answer is asked again a day later, and an account that no longer passes is forgotten', async () => {

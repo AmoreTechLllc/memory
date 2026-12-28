@@ -44,7 +44,11 @@ const MAX_PAGE_BYTES = 1024 * 1024
 const PAGE_TIMEOUT_MS = 5_000
 const CHECKS_AT_ONCE = 4
 const VERIFIED_FOR_MS = 24 * 60 * 60_000
-const UNVERIFIED_FOR_MS = 60 * 60_000
+/**
+ * A link that isn't confirmed is looked at again soon at first: people often save it here before they link back from the
+ * other side. Each time it still isn't, the next look is later.
+ */
+const UNVERIFIED_FOR_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000]
 const MAX_CHECKS = 5_000
 
 const SUPPORT_SITES = new Set(['ko-fi.com', 'patreon.com', 'liberapay.com', 'buymeacoffee.com', 'opencollective.com', 'paypal.me'])
@@ -234,7 +238,7 @@ export async function profilesNamedOn(url: string, read: ReadPage = readPage): P
   return page ? relMeLinks(page.html, page.finalUrl) : []
 }
 
-const checks = new Map<string, { until: number, result: Promise<CheckedLink> }>()
+const checks = new Map<string, { until: number, looks: number, result: Promise<CheckedLink> }>()
 
 async function check(url: string, identity: ProfileIdentity, read: ReadPage): Promise<CheckedLink> {
   const answer = (by: CheckedLink['by']): CheckedLink => ({ url, verified: by !== null, by, checkedAt: new Date().toISOString() })
@@ -252,10 +256,11 @@ function checked(url: string, identity: ProfileIdentity, read: ReadPage): Promis
   if (known && known.until > Date.now()) return known.result
   if (checks.size >= MAX_CHECKS) checks.delete(checks.keys().next().value as string)
   // Kept from the start, so people opening the same profile at once share one read of the page.
-  const entry = { until: Date.now() + UNVERIFIED_FOR_MS, result: check(url, identity, read) }
+  const looks = known?.looks ?? 0
+  const entry = { until: Date.now() + UNVERIFIED_FOR_MS[Math.min(looks, UNVERIFIED_FOR_MS.length - 1)], looks: looks + 1, result: check(url, identity, read) }
   checks.delete(key)
   checks.set(key, entry)
-  void entry.result.then(({ verified }) => { if (verified) entry.until = Date.now() + VERIFIED_FOR_MS })
+  void entry.result.then(({ verified }) => { if (verified) Object.assign(entry, { until: Date.now() + VERIFIED_FOR_MS, looks: 0 }) })
   return entry.result
 }
 

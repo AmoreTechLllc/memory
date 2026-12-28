@@ -325,15 +325,14 @@ export interface TranslationStatus {
   ownServices: TranslationService[]
 }
 
-export interface OwnTranslationService { service: string, key?: string, url?: string }
-
 /** A Pod provider without translation, or one from before personal keys, answers less: the rest is filled in. */
 const translationStatusOf = (answer: Partial<TranslationStatus> | null): TranslationStatus => ({
   available: answer?.available === true,
   service: answer?.service ?? null,
   providerService: (answer && 'providerService' in answer ? answer.providerService : answer?.service) ?? null,
   own: answer?.own ?? null,
-  ownServices: answer?.ownServices ?? [],
+  // None can be set there any more, whatever a Pod from before says: Paper from before offers these.
+  ownServices: [],
 })
 
 export async function translationStatus(user: User): Promise<TranslationStatus> {
@@ -350,10 +349,6 @@ export const translationLanguages = (user: User) =>
 
 export const translateTexts = (user: User, request: { texts: string[], target: string, source?: string, format?: 'text' | 'html' }) =>
   call<{ service: TranslationService, target: string, translations: { text: string, source: string | null }[] }>(user, 'post', TRANSLATION, request, TRANSLATION_TIMEOUT_MS)
-
-/** The Pod tries the key with its service before it keeps it. */
-export const setOwnTranslation = async (user: User, own: OwnTranslationService) =>
-  translationStatusOf(await call(user, 'put', `${TRANSLATION}/own`, own, 2 * TRANSLATION_TIMEOUT_MS))
 
 export const removeOwnTranslation = async (user: User) =>
   translationStatusOf(await call(user, 'delete', `${TRANSLATION}/own`))

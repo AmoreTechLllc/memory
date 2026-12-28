@@ -10,7 +10,7 @@ import { noteCredits } from '../services/authorArticles'
 import { conversationOrder, postsAbout, someMissing } from '../services/linkConversation'
 import { fetchLinkPreview } from '../services/LinkPreviewService'
 import { pageAuthorsFor } from '../services/pageAuthors'
-import { lookForAccountsBehind, namedAccount } from '../services/knownAccounts'
+import { lookAhead, lookForAccountsBehind, namedAccount } from '../services/knownAccounts'
 import { accountIds, pageSite, peopleOfSite, siteIds } from '../services/pageSite'
 import { ENTITY_ID, entityPage, KEEP_PAGES_DAYS, trendNews } from '../services/entities'
 import { sentFollowRequest } from '../services/AccountProfiles'
@@ -23,6 +23,10 @@ import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
 const MAX_SUGGESTED = 20
+/** How many of the people a search finds are looked up before anyone opens them. */
+const LOOKED_AHEAD = 3
+/** How long someone's page waits for their account; the app asks for it again when it comes later. */
+const ACCOUNT_PATIENCE_MS = 1_000
 const RELATIONSHIPS = { followed: (user: any) => resolveFollowedAuthorIds(user), requested: sentFollowRequest }
 const idsOfPerson = ({ actorUri, did }: { actorUri: string | null, did: string | null }) => [actorUri, did]
 const categoryQuery = t.Optional(t.Union(CATEGORIES.map(category => t.Literal(category))))
@@ -65,6 +69,8 @@ const explorePlugin = new Elysia({ name: 'explore' })
     }
     try {
       const { people, partial } = await searchPeople(q, await viewerOf(user))
+      // Whoever is opened next is most likely among the first.
+      lookAhead(people.slice(0, LOOKED_AHEAD).flatMap(({ did }) => did ?? []))
       return { data: await withoutBlocked(user, people, idsOfPerson), partial }
     } catch (error) {
       return unavailable(set, headers, error, 'people search')
@@ -251,11 +257,11 @@ const explorePlugin = new Elysia({ name: 'explore' })
         set.status = 404
         return apiError('NOT_IN_THE_NEWS', translate(localeFromHeaders(headers), 'explore.notInTheNews'))
       }
-      const [viewer, confirmed] = await Promise.all([viewerOf(user).catch(() => null), namedAccount(found.entity)])
+      const [viewer, confirmed] = await Promise.all([viewerOf(user).catch(() => null), namedAccount(found.entity, undefined, ACCOUNT_PATIENCE_MS)])
       // Without the reader's blocks, an account they may have blocked isn't shown.
       const shown = confirmed && viewer && !accountIds(confirmed).some(id => viewer.hidden.has(id.toLowerCase())) ? await withoutBlocked(user, [confirmed], accountIds) : []
       const [account] = await pageAuthorsFor(shown, user, RELATIONSHIPS)
-      return { data: { ...found.page, account: account ?? null } }
+      return { data: { ...found.page, account: account ?? null, accountPending: confirmed === undefined } }
     } catch (error) {
       return unavailable(set, headers, error, 'entity')
     }
@@ -264,10 +270,10 @@ const explorePlugin = new Elysia({ name: 'explore' })
     query: t.Object({ id: t.String({ pattern: ENTITY_ID.source }) }),
     detail: {
       description: 'A person, place, organisation, work or event that titles of trending pages name (names in GET /explore/links), by its Wikidata item: '
-        + '{ data: { id, name, description, kind, picture, photo: { url, page } | null, intro, wikipedia, stories, others, account } }. '
+        + '{ data: { id, name, description, kind, picture, photo: { url, page } | null, intro, wikipedia, stories, others, account, accountPending } }. '
         + `stories are the pages that named it in the last ${KEEP_PAGES_DAYS} days, newest first, as [{ url, title, description, image, people, coverage }]; others are what those name too, as [{ id, name, description, kind, picture }]. `
         + 'photo.page is the picture\'s page on Wikimedia Commons, with its author and licence, and has to be linked where the picture is shown large. intro is the first paragraph of the article at wikipedia, under CC BY-SA 4.0, and has to be shown with that link; null when there is none yet. account, an author as in '
-        + 'GET /link-preview, is only given when its own profile or Bluesky\'s verifiers confirm what Wikidata and Wikipedia say. Posts about it: GET /at/feed?hashtag=&words=. '
+        + 'GET /link-preview, is only given when its own profile or Bluesky\'s verifiers confirm what Wikidata and Wikipedia say; while it is still being looked for it is null and accountPending true, so ask again soon. Posts about it: GET /at/feed?hashtag=&words=. '
         + 'Someone whose account is confirmed has a page without stories too. Errors: 404 NOT_IN_THE_NEWS for any other that no page named lately, 503 TRY_AGAIN.',
     },
   })
