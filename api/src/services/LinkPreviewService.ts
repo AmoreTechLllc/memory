@@ -144,16 +144,16 @@ function readTitle(html: string): string | null {
   return sanitizeText(match?.[1])
 }
 
-const letters = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+const letters = (value: string) => value.toLowerCase().replace(/\+/g, 'plus').replace(/[^\p{L}\p{N}]/gu, '')
 
 /** A title without the site's own name at its end ("… | Netflix Official Site"): the card names the site already. */
 export function withoutSiteName(title: string, url: string, siteName?: string): string {
   const cut = title.lastIndexOf(' | ')
   if (cut < 1) return title
-  const end = letters(title.slice(cut + 3))
+  const end = letters(title.slice(cut + 3).replace(/\s+official\s+(?:web)?site$/i, ''))
   const host = letters(inferDomain(url).split('.').at(-2) ?? '')
   const names = [host, letters(siteName ?? '')].filter(name => name.length > 2)
-  return end && names.some(name => end.startsWith(name) || (end.length > 4 && name.startsWith(end))) ? title.slice(0, cut).trim() : title
+  return names.includes(end) ? title.slice(0, cut).trim() : title
 }
 
 function resolveRelativeUrl(candidate: string | null, base: string): string | null {

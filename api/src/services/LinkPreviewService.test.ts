@@ -147,5 +147,7 @@ test('withoutSiteName drops only the site itself from the end of a title', () =>
   expect(withoutSiteName('The Mandalorian | Watch Full Episodes | Disney+', 'https://www.disneyplus.com/x')).toBe('The Mandalorian | Watch Full Episodes')
   expect(withoutSiteName('Budget passes | The Paper', 'https://news.example.org/1', 'The Paper')).toBe('Budget passes')
   expect(withoutSiteName('Budget passes | Politics', 'https://news.example.org/1', 'The Paper')).toBe('Budget passes | Politics')
+  expect(withoutSiteName('Compare models | Apple Watch', 'https://www.apple.com/watch/')).toBe('Compare models | Apple Watch')
+  expect(withoutSiteName('Matches | Paper', 'https://news.example.org/1', 'Paper Weekly')).toBe('Matches | Paper')
   expect(withoutSiteName('Netflix', 'https://www.netflix.com/')).toBe('Netflix')
 })
