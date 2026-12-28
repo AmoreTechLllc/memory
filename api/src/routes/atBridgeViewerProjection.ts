@@ -34,9 +34,15 @@ export type ViewerModerationFilter = {
 
 export type ModerationVisibilityAction = 'off' | 'warn' | 'hide'
 
+/** Whether the viewer sees nothing by this account (its id in lower case): muted, blocked, or blocking them. */
+export const hidesAccount = (state: ViewerModerationState, key: string): boolean =>
+  state.hiddenSubjectKeys.has(key) || state.publicBlockers?.has(key) === true
+
 export type ViewerModerationState = {
   hiddenSubjectKeys: Set<string>
-  /** Of those, whom the viewer mutes with no block between them. */
+  /** People on this page who block the viewer on Bluesky without being on Memory (attachPublicBlocks); lower case. */
+  publicBlockers?: Set<string>
+  /** Of the hidden ones, whom the viewer mutes with no block between them. */
   mutedKeys?: ReadonlySet<string>
   filters: ViewerModerationFilter[]
   /** The view these rows are for; a filter limited to other contexts doesn't apply. Unset: every filter applies. */
@@ -359,7 +365,7 @@ export function isRowHiddenForViewer(row: ThreadProjectionRow, state: ViewerMode
   if (state) {
     const rowSubjectKeys = getRowSubjectKeys(row)
     for (const key of rowSubjectKeys) {
-      if (state.hiddenSubjectKeys.has(key)) return true
+      if (hidesAccount(state, key)) return true
     }
 
     if (matchesViewerKeywordFilter(row, state)) return true
@@ -376,6 +382,7 @@ export type HiddenReason = { reason: 'muted' | 'filter' | 'settings' | 'unavaila
 export function hiddenReasonOf(row: ThreadProjectionRow, state: ViewerModerationState | null): HiddenReason {
   if (!state) return { reason: 'settings' }
   const keys = [...getRowSubjectKeys(row)]
+  if (keys.some(key => state.publicBlockers?.has(key))) return { reason: 'unavailable' }
   if (keys.some(key => state.mutedKeys?.has(key))) return { reason: 'muted' }
   if (keys.some(key => state.hiddenSubjectKeys.has(key))) return { reason: 'unavailable' }
   const match = matchingViewerKeywordFilter(row, state.filters, state.filterContext, REMOVING_ACTIONS)

@@ -48,6 +48,7 @@ import {
   getThreadRootUri,
   groupRepliesByPost,
   hiddenReasonOf,
+  hidesAccount,
   isRowHiddenForViewer as isRowHiddenForViewerUnprepared,
   rowAuthorDid,
   type ModerationVisibilityAction,
@@ -81,6 +82,7 @@ import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, 
 import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
 import { FIRST_SCREEN } from '../services/Explore'
 import { attachOriginCounts, isOwnPost, type CountsOptions, type StatedCounts } from '../services/originCounts'
+import { publiclyBlockedBy } from '../services/publicBlocks'
 import { requestConversationRefresh } from '../services/conversationRefresh'
 import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
@@ -470,7 +472,7 @@ export async function attachQuotedPosts(
       items = page.map((item) => {
         const feed = feeds.get(addressOf(item) ?? '')
         const maker = normalizeModerationSubjectKey(parseAtUri(feed ?? '')?.did)
-        return feed && maker && !state?.hiddenSubjectKeys.has(maker) ? { ...item, sharedFeedUri: feed } : item
+        return feed && maker && !(state && hidesAccount(state, maker)) ? { ...item, sharedFeedUri: feed } : item
       })
     }
     if (quotes.size === 0) return items
@@ -681,12 +683,12 @@ function filterViewerModeratedRows<T extends UnifiedFeedRow>(
 }
 
 /** Takes the people the viewer hides (or who block them) off each post's list of reposters. */
-export function withoutHiddenReposters(rows: UnifiedFeedRow[], state: ViewerModerationState | null): UnifiedFeedRow[] {
+export function withoutHiddenReposters<T extends UnifiedFeedRow>(rows: T[], state: ViewerModerationState | null): T[] {
   if (!state) return rows
   return rows.map((row) => {
     const group = row.repostGroup
     if (!group) return row
-    const actors = group.actors.filter(actor => !state.hiddenSubjectKeys.has(actor.actorId.trim().toLowerCase()))
+    const actors = group.actors.filter(actor => !hidesAccount(state, actor.actorId.trim().toLowerCase()))
     const removed = group.actors.length - actors.length
     if (!removed) return row
     const count = Math.max(0, group.count - removed)
@@ -706,7 +708,8 @@ export async function moderateFeedRows(
   rows: UnifiedFeedRow[],
   state: ViewerModerationState | null,
 ): Promise<{ visible: ModerationReadyRow[]; hidden: ModerationReadyRow[]; flagged: number; media: Map<number, FeedMediaItem[]> | null }> {
-  const { rows: prepared, media } = await prepareRowsForModeration(withoutHiddenReposters(rows, state))
+  const [{ rows: ready, media }] = await Promise.all([prepareRowsForModeration(rows), attachPublicBlocks(rows, state)])
+  const prepared = withoutHiddenReposters(ready, state)
   await attachPageLabels(prepared, state)
   const flagged = flagRowsForViewer(prepared, state)
   const { visible } = filterViewerModeratedRows(flagged, state)
@@ -1039,7 +1042,8 @@ async function moderationWithoutPod(user: ModerationUser): Promise<ViewerModerat
   try {
     const [blockers, marked] = await Promise.all([blockersOf(viewer), markedBy(viewer)])
     const hiddenSubjectKeys = marked.with(withCopiesOf([...(last?.hiddenSubjectKeys ?? []), ...blockers]))
-    if (last) return { ...last, hiddenSubjectKeys }
+    // Who blocks them on Bluesky is read anew with each page.
+    if (last) return { ...last, hiddenSubjectKeys, publicBlockers: undefined }
     return { hiddenSubjectKeys, filters: [], sensitiveMediaAction: 'warn', expandContentWarnings: false, labelSettings: null, viewerKeys }
   } catch (error) {
     console.warn('[AT Bridge] noted blocks unavailable:', error instanceof Error ? error.message : error)
@@ -1169,6 +1173,15 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
     console.warn('[AT Bridge] Content safety unavailable:', error)
     return rows
   }
+}
+
+/** Notes in the state who among these rows' authors and reposters blocks the viewer on Bluesky, added to those of earlier rows. */
+export async function attachPublicBlocks(rows: readonly UnifiedFeedRow[], state: ViewerModerationState | null): Promise<void> {
+  const viewerDid = [...state?.viewerKeys ?? []].find(key => key.startsWith('did:'))
+  if (!state || !viewerDid) return
+  const people = rows.flatMap(row => [rowAuthorDid(row) ?? row.authorWebId, ...(row.repostGroup?.actors ?? []).map(actor => actor.actorId.trim())])
+  const blockers = await publiclyBlockedBy(viewerDid, people)
+  if (blockers.size) state.publicBlockers = new Set([...state.publicBlockers ?? [], ...withCopiesOf([...blockers].map(id => id.toLowerCase()))])
 }
 
 /**
@@ -2016,7 +2029,7 @@ async function readThreadParents(
       // A post written here and its copy share an address.
       asShown(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds: extractCurrentUserIds(user) }), tree),
     tree.answers && new Set(tree.answers), continuation)
-    const { rows, media } = await prepareRowsForModeration(found)
+    const [{ rows, media }] = await Promise.all([prepareRowsForModeration(found), attachPublicBlocks(found, moderationState)])
     await attachPageLabels(rows, moderationState)
     return { rows: rows.filter(row => !rowHiddenForViewer(row, moderationState)), media }
   } catch (error) {
@@ -2072,6 +2085,7 @@ async function loadViewerThreadMetricsByRootUri(
   const [{ rows: preparedReplyRows }, { labelsIncomplete }] = await Promise.all([
     prepareRowsForModeration(replyRows),
     attachMetricRowLabels(replyRows, moderationState),
+    attachPublicBlocks(replyRows, moderationState),
   ])
   if (labelsIncomplete) {
     console.warn('[AT Bridge] Thread metrics counted some replies without labels', { replies: replyRows.length, cap: MAX_METRIC_LABEL_ROWS })
@@ -3800,7 +3814,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           // Replies a label or setting hides are left out as muted ones are: their safety, media and labels are
           // read first, so a sensitive reply with media under "hide" is left out rather than taking a slot.
           // Labels go after: they are read by each post's CID, which the safety read fills in.
-          const { rows: batch, media: batchMedia } = await prepareRowsForModeration(asShown(fetched, tree))
+          const found = asShown(fetched, tree)
+          const [{ rows: batch, media: batchMedia }] = await Promise.all([prepareRowsForModeration(found), attachPublicBlocks(found, moderationState)])
           await attachPageLabels(preparedRoot && scannedRows === 0 ? [preparedRoot, ...batch] : batch, moderationState)
           if (batchMedia && replyMedia) for (const [id, items] of batchMedia) replyMedia.set(id, items)
           else replyMedia = null
@@ -3853,6 +3868,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
         // Opened directly, the root is never left out for a label: it stays reachable, behind a cover.
         if (preparedRoot && !moderationState?.labelIndex) await attachPageLabels([preparedRoot], moderationState)
+        if (preparedRoot) await attachPublicBlocks([preparedRoot], moderationState)
         const visibleRoot = preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
           ? (await withOriginCounts(await attachContext(await attachPostMedia(await withAuthorProfiles([
               mapFeedItemForResponse({ ...flagRowsForViewer([preparedRoot], moderationState, 'view')[0], replyCount: threadMetrics.replyCount }),

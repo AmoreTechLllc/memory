@@ -4,6 +4,7 @@ import { db } from '../db/client'
 import { blockMarks } from '../db/atBridgeSchema'
 import { users } from '../db/schema'
 import { getJwtSecret } from './jwtSecret'
+import { publiclyBlockedBy } from './publicBlocks'
 
 /**
  * A block hides two people from each other. The blocker's side comes from their Pod with every request; the blocked
@@ -135,17 +136,18 @@ export async function blockersOf(viewer: BlockOwner): Promise<Set<string>> {
   return blockers
 }
 
-/** Of these accounts (WebIDs or DIDs, as given), those with a block between them and the viewer, whoever made it. */
+/** Of these accounts (WebIDs or DIDs, as given), those with a block between them and the viewer, whoever made it, here or on Bluesky. */
 export async function blockedBetween(viewer: BlockOwner, ids: readonly string[]): Promise<Set<string>> {
   const own = new Set([keyOf(viewer.webId), keyOf(viewer.did)].filter(Boolean))
   const asked = [...new Set(ids)].filter(id => keyOf(id) && !own.has(keyOf(id)))
   if (!asked.length || !own.size) return new Set()
-  const [blockers, marked, here] = await Promise.all([
+  const [blockers, marked, here, onBluesky] = await Promise.all([
     blockersOf(viewer),
     markedBy(viewer),
     memoryAccounts(asked.map(keyOf)),
+    publiclyBlockedBy(viewer.did, asked),
   ])
-  return new Set(asked.filter(id => (here.get(keyOf(id)) ?? [keyOf(id)])
+  return new Set(asked.filter(id => onBluesky.has(id) || (here.get(keyOf(id)) ?? [keyOf(id)])
     .some(alias => blockers.has(alias) || marked.has(alias))))
 }
 
