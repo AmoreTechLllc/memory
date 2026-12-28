@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { attributesOf, bestYouTubeStill, fetchLinkPreview, readMetaTags, readPageAuthorClaims, sanitizeHttpUrl } from './LinkPreviewService'
+import { attributesOf, bestYouTubeStill, fetchLinkPreview, previewOfOembed, readMetaTags, readPageAuthorClaims, sanitizeHttpUrl, withoutSiteName } from './LinkPreviewService'
 import { readPageFacts } from './pageKind'
 import { pagePicture } from './pagePicture'
 
@@ -177,4 +177,41 @@ describe('fetchLinkPreview', () => {
     expect(reads).toBe(1)
     expect((await fetchLinkPreview('https://a.example/x', read)).title).toBe('T')
   })
+})
+
+describe('previewOfOembed', () => {
+  test('reads a video', () => {
+    expect(previewOfOembed('https://www.dailymotion.com/video/x2jvvep', {
+      provider_name: 'Dailymotion', title: 'Ping &amp; pong', author_name: 'BuzzVid', author_url: 'https://www.dailymotion.com/BuzzVid', thumbnail_url: 'https://s1.dmcdn.net/a.jpg',
+    }, 'video')).toEqual({
+      url: 'https://www.dailymotion.com/video/x2jvvep', domain: 'www.dailymotion.com', title: 'Ping & pong', authorName: 'BuzzVid',
+      authorUrl: 'https://www.dailymotion.com/BuzzVid', image: 'https://s1.dmcdn.net/a.jpg', facts: { kind: 'video' },
+    })
+  })
+
+  test('takes the words of a post on X from its HTML, without tags', () => {
+    expect(previewOfOembed('https://x.com/jack/status/20', {
+      provider_name: 'X', author_name: 'jack', html: '<blockquote class="twitter-tweet"><p lang="en" dir="ltr">just <a href="https://t.co/x">setting</a> up<br>my &lt;twttr&gt;</p>&mdash; jack</blockquote>',
+    })).toMatchObject({ title: 'jack on X', description: 'just setting up my <twttr>' })
+  })
+
+  test('names the account of a TikTok without a title, and the community of a Reddit post', () => {
+    expect(previewOfOembed('https://www.tiktok.com/@scout2015/video/6718335390845095173', { provider_name: 'TikTok' }, 'video')).toMatchObject({ title: '@scout2015 on TikTok', authorName: '@scout2015' })
+    expect(previewOfOembed('https://www.reddit.com/r/aww/comments/4lwccv/x/', { provider_name: 'reddit', title: 'Someone came to visit.' })).toMatchObject({ title: 'Someone came to visit.', description: 'r/aww' })
+  })
+
+  test('is null without a title, and drops an address that is not a web one', () => {
+    expect(previewOfOembed('https://a.example/', {})).toBeNull()
+    expect(previewOfOembed('https://a.example/', { title: 'T', thumbnail_url: 'javascript:alert(1)' })).toEqual({ url: 'https://a.example/', domain: 'a.example', title: 'T' })
+  })
+})
+
+test('withoutSiteName drops only the site itself from the end of a title', () => {
+  expect(withoutSiteName('Watch Stranger Things | Netflix Official Site', 'https://www.netflix.com/title/1')).toBe('Watch Stranger Things')
+  expect(withoutSiteName('The Mandalorian | Watch Full Episodes | Disney+', 'https://www.disneyplus.com/x')).toBe('The Mandalorian | Watch Full Episodes')
+  expect(withoutSiteName('Budget passes | The Paper', 'https://news.example.org/1', 'The Paper')).toBe('Budget passes')
+  expect(withoutSiteName('Budget passes | Politics', 'https://news.example.org/1', 'The Paper')).toBe('Budget passes | Politics')
+  expect(withoutSiteName('Compare models | Apple Watch', 'https://www.apple.com/watch/')).toBe('Compare models | Apple Watch')
+  expect(withoutSiteName('Matches | Paper', 'https://news.example.org/1', 'Paper Weekly')).toBe('Matches | Paper')
+  expect(withoutSiteName('Netflix', 'https://www.netflix.com/')).toBe('Netflix')
 })

@@ -43,6 +43,11 @@ export interface AccountProfile {
   avatarAlt: string | null
   bannerAlt: string | null
   bio: string
+  /**
+   * The bio as its fediverse server wrote it, when it holds links, so a linked word keeps its address. Remote HTML,
+   * as untrusted as a post's: apps sanitize it before use.
+   */
+  bioHtml?: string
   /** The links on the profile, in the person's order. Whether they are theirs: verifiedLinks. */
   links: ProfileLink[]
   /** The profile's other fields, such as pronouns. */
@@ -124,6 +129,11 @@ const count = (v: unknown): number | null => (typeof v === 'number' && Number.is
 const list = (v: unknown): string[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]).filter((x): x is string => typeof x === 'string')
 const idOf = (v: unknown): string | null => typeof v === 'string' ? v : v && typeof v === 'object' ? str((v as Json).id) ?? str((v as Json)['@id']) : null
 export { plainText }
+
+/** A bio's own HTML when it has links to keep; a very long one stays plain text. */
+function linkedBio(html: string | null): { bioHtml?: string } {
+  return html && html.length <= 20_000 && /<a\s/i.test(html) ? { bioHtml: html } : {}
+}
 
 export function isDid(value: string): boolean {
   return DID.test(value)
@@ -240,6 +250,7 @@ async function fromActor(uri: string, actor: Json, did: string | null, sources: 
     avatarAlt: actorImageAlt(actor.icon),
     bannerAlt: actorImageAlt(actor.image),
     bio: plainText(str(actor.summary)),
+    ...linkedBio(str(actor.summary)),
     ...actorDetails(actor),
     joinedAt: isoDate(actor.published),
     identity: identityOf({ uri, actor }, null),
