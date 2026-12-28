@@ -76,12 +76,28 @@ async function openPack(user: any, uri: string) {
   return { ...answer, data: { ...pack, ...(pack.members ? { members: pack.members.filter(member => !blocked.has(member.id)) } : {}) } }
 }
 
-/** Runs a call to the provider, answering its data as { data }. */
+type MemberResult = { actorUri: string, result: string, reason?: string }
+
+/**
+ * Puts people in a pack, without those the account has a block with. The provider checks the blocks it knows; a block
+ * made elsewhere against the account is only known here.
+ */
+async function withoutBlocks(user: any, ids: string[], put: (allowed: string[]) => Promise<unknown>) {
+  const blocked = await blockedAmong(user, ids)
+  const answer = await put(ids.filter(id => !blocked.has(id))) as { members?: MemberResult[] } | null
+  if (!blocked.size) return answer
+  const refused = ids.filter(id => blocked.has(id)).map(actorUri => ({ actorUri, result: 'refused', reason: 'blocked' }))
+  return { ...answer, members: [...answer?.members ?? [], ...refused] }
+}
+
+/** Runs a call to the provider, answering its data as { data }, with what became of each person and any warning. */
 async function relay(set: any, headers: any, label: string, run: () => Promise<unknown>) {
   const locale = localeFromHeaders(headers)
   try {
-    const answer = await run() as { data?: unknown } | null
-    return { data: answer && typeof answer === 'object' && 'data' in answer ? answer.data : null }
+    const answer = await run() as { data?: unknown, members?: unknown, warning?: unknown } | null
+    if (!answer || typeof answer !== 'object') return { data: null }
+    const { data = null, members, warning } = answer
+    return { data, ...(Array.isArray(members) ? { members } : {}), ...(warning ? { warning } : {}) }
   } catch (error) {
     return failWith(set, locale, error, label)
   }
@@ -119,7 +135,8 @@ const starterPacksPlugin = new Elysia({ name: 'starterPacks' })
     detail: { description: 'The account\'s own starter packs, newest first, each with its members and their state (accepted, pending, declined, revoked).' },
   })
   .post('/starter-packs', ({ user, body, set, headers }: any) =>
-    relay(set, headers, 'create', () => createPack(user, { ...pick(body, PACK_KEYS), ...(body.members ? { members: body.members } : {}) })), {
+    relay(set, headers, 'create', () => withoutBlocks(user, body.members ?? [], members =>
+      createPack(user, { ...pick(body, PACK_KEYS), ...(members.length ? { members } : {}) }))), {
     ...signedIn,
     body: t.Object({ ...packFields, name: t.String({ minLength: 1, maxLength: 300 }), members: t.Optional(ACTORS) }),
     detail: { description: 'Creates a starter pack in the account\'s Pod. members: ActivityPub actor URIs or DIDs. Accounts here join (or are asked, if they approve by hand); accounts elsewhere are asked. Errors: 400 INVALID_PACK, 409 CONFLICT, 429 RATE_LIMITED.' },
@@ -217,7 +234,8 @@ const starterPacksPlugin = new Elysia({ name: 'starterPacks' })
     detail: { description: 'Deletes a pack, here and wherever it was published.' },
   })
   .post('/starter-packs/:id/members', ({ user, params, body, set, headers }: any) =>
-    relay(set, headers, 'add members', () => addMembers(user, params.id, body.actorUris)), {
+    relay(set, headers, 'add members', () => withoutBlocks(user, body.actorUris, actorUris =>
+      actorUris.length ? addMembers(user, params.id, actorUris) : getMine(user, params.id))), {
     ...signedIn,
     params: t.Object({ id: ID }),
     body: t.Object({ actorUris: ACTORS }),
