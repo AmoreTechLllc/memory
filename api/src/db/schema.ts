@@ -333,3 +333,15 @@ export const closedPrompts = table('closed_prompts', {
 }, t => [
   primaryKey({ columns: [t.userId, t.prompt] }),
 ])
+
+/** What an account chose about its friends (services/friends.ts). An account with no row never chose anything. */
+export const friendChoices = table('friend_choices', {
+  userId: integer('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  /** Its top friends in its order: actor URIs, or DIDs for people on Bluesky only. */
+  top: text('top').array().notNull().default(sql`'{}'::text[]`),
+  /** Who sees its friends: everyone, friends or me. */
+  visibility: varchar('visibility', { length: 10 }).notNull().default('everyone'),
+}, t => [
+  check('friend_choices_top_check', sql`cardinality(${t.top}) <= 16`),
+  check('friend_choices_visibility_check', sql`${t.visibility} IN ('everyone', 'friends', 'me')`),
+])
