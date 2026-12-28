@@ -46,6 +46,8 @@ const sidecar = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   async fetch(request) {
     const path = new URL(request.url).pathname
+    // Posts shown have their counts read again in the background (countsRefresh.test.ts).
+    if (path === '/internal/ap/counts/refresh') return Response.json({ taken: 0 }, { status: 202 })
     sidecarCalls.push({ path, body: await request.json() })
     if (path.endsWith('/author-posts')) {
       const { actorUri, before } = sidecarCalls.at(-1)!.body

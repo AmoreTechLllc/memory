@@ -1,9 +1,11 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { eq, inArray, like } from 'drizzle-orm'
+import { afterAll, beforeAll, expect, mock, test } from 'bun:test'
+import { eq, inArray, like, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
 import { apRemotePosts, atIdentities, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
-import { withOriginalAccounts } from '../services/bridgedCopies'
+import { savePostPairs, withOriginalAccounts } from '../services/bridgedCopies'
+import type { ShownPost } from '../services/countsRefresh'
+import { attachOriginCounts, recordOriginCounts } from '../services/originCounts'
 import { queryFeedCandidates } from './atBridge'
 import atBridgeWebhookPlugin from './atBridgeWebhook'
 
@@ -162,4 +164,81 @@ integration('a post our own account has on both networks shows once, as it was f
   expect(addresses(await shown({ followedAuthorIds: [did('eve')] }))).toContain(post('eve', 'pod'))
   expect(addresses(await shown({ followedAuthorIds: [eve] }))).toContain(eveNote('app'))
   expect(addresses(await shown({ uris: [post('eve', 'pod')] }))).toEqual([post('eve', 'pod')])
+})
+
+integration('A post on both networks counts everyone on either, and someone on both once', async () => {
+  const [bobs, note1] = [post('bob', 'both'), note('1')]
+  const native = `https://${host}/onlyhere`
+  const both = `https://${host}/onboth`
+  const people = await db.insert(users).values([native, both].map((webId, i) =>
+    ({ name: 'p', webId, email: `${run}-${i}@example.test`, password: '', providerName: 'x', providerEndpoint: `https://${host}`, atprotoDid: i ? did('person') : null })) as never).returning({ id: users.id })
+  const reacted = (person: string, uri: string, kind: 'canonical.reaction' | 'canonical.share') => ({
+    ...record('x', 'x', kind === 'canonical.share' ? { object: { canonicalObjectId: uri } } : { subject: { uri }, _ingestContract: 'MemoryLike' }, kind),
+    authorDid: person, rkey: 'x', atUri: `urn:${run}:${kind}:${person}:${uri}`,
+  })
+  const counted = (uri: string, like: number, reposts = 1) => db.execute(sql`UPDATE at_posts SET origin_like_count = ${like}, origin_repost_count = ${reposts}, origin_reply_count = 0, origin_counts_at = now() WHERE at_uri = ${uri}`)
+  try {
+    await Promise.all([counted(bobs, 100), counted(post('adacopy', 'copy1'), 40, 3)])
+    await db.execute(sql`UPDATE ap_remote_posts SET origin_like_count = 60, origin_repost_count = 4, origin_counts_at = now() WHERE object_uri = ${note1}`)
+    await db.insert(atRecords).values([
+      // Bob's Bluesky post: one person who isn't there likes it, one who is, and two people boost its fediverse copy.
+      reacted(native, bobs, 'canonical.reaction'), reacted(both, bobs, 'canonical.reaction'),
+      reacted(ada, copyOf(bobs), 'canonical.share'), reacted(copiedAccount('fan'), copyOf(bobs), 'canonical.share'),
+      // Ada's fediverse post, which has a copy on Bluesky.
+      reacted(native, note1, 'canonical.reaction'), reacted(both, note1, 'canonical.reaction'),
+      // One repost, as made here and as it came back over ActivityPub.
+      reacted(did('person'), note1, 'canonical.share'), reacted(both, note1, 'canonical.share'),
+    ])
+    await db.insert(apRemotePosts).values(apRow(note('reply'), ada, { replyParentUri: copyOf(bobs) }))
+    const bob = { source: 'atproto', authorId: null, objectUri: null, atUri: bobs, isPublic: true, createdAt: at, likeCount: 2 }
+    const refresh = mock(async (_shown: readonly ShownPost[]) => new Map())
+    const bridgedAmong = mock((_people: readonly string[]) => new Set<string>())
+    const [first, second] = await attachOriginCounts([bob, { source: 'activitypods', authorId: null, objectUri: note1, atUri: null, isPublic: true, createdAt: at, likeCount: 2 }], { refresh, bridgedAmong })
+    expect(first).toMatchObject({ likeCount: 101, repostCount: 2, replyCount: 1 })
+    expect(second).toMatchObject({ likeCount: 99, repostCount: 6 })
+    expect(refresh.mock.calls[0]![0].map(({ uri }) => uri).sort()).toEqual([bobs, note1, post('adacopy', 'copy1')].sort())
+
+    // Only people of other servers are asked about, and only for the post whose own numbers can't tell.
+    expect(bridgedAmong.mock.calls).toEqual([[[ada, ada]]])
+    // Ada uses the bridge, so her boost and her reply are in Bluesky's count already.
+    const [once] = await attachOriginCounts([{ ...bob, replyCount: 0 }], { refresh, bridgedAmong: () => new Set([ada]) })
+    expect(once).toMatchObject({ likeCount: 101, repostCount: 1, replyCount: 0 })
+    // The sidecar found that the bridge carried 25 of the 60 likes over; one of the other 35 is by an account of ours.
+    await recordOriginCounts(note1, ada, { likeCount: 60, outsideLikeCount: 35, readAt: new Date() })
+    const [carried] = await attachOriginCounts([{ source: 'activitypods', authorId: null, objectUri: note1, likeCount: 2 }], { refresh, bridgedAmong })
+    expect(carried).toMatchObject({ likeCount: 74, repostCount: 6 })
+    // The same when the copy is shown, and both are read again.
+    refresh.mockClear()
+    const [copy] = await attachOriginCounts([{ ...bob, atUri: post('adacopy', 'copy1') }], { refresh, bridgedAmong })
+    expect(copy).toMatchObject({ likeCount: 74, repostCount: 6 })
+    expect(refresh.mock.calls[0]![0].map(({ uri }) => uri).sort()).toEqual([note1, post('adacopy', 'copy1')].sort())
+    // And for the fediverse copy of Bob's Bluesky post, whose server states no numbers.
+    refresh.mockClear()
+    const [fediverseCopy] = await attachOriginCounts([{ source: 'activitypods', authorId: null, objectUri: copyOf(bobs), isPublic: true, createdAt: at, likeCount: 1 }], { refresh, bridgedAmong })
+    expect(fediverseCopy).toMatchObject({ likeCount: 101, repostCount: 2 })
+    expect(refresh.mock.calls[0]![0].map(({ uri }) => uri)).toEqual([bobs])
+    // Someone else's claim to be that copy gets nothing from it.
+    expect((await attachOriginCounts([{ ...bob, atUri: post('liar', 'claim') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 2 })
+
+    // Numbers a page came with take the place of the stored ones, kind by kind, and aren't asked for again.
+    refresh.mockClear()
+    const [given] = await attachOriginCounts([bob], { refresh, bridgedAmong, bluesky: new Map([[bobs, { like: 200, repost: null }]]) })
+    expect(given).toMatchObject({ likeCount: 201, repostCount: 2 })
+    expect(refresh).not.toHaveBeenCalled()
+
+    // Written in a Bluesky app by an account of ours: the Pod's copy knows who is of another server.
+    await savePostPairs([{ first: post('bob', 'untagged'), second: note('pod') }])
+    await db.insert(apRemotePosts).values(apRow(note('pod'), ada))
+    await recordOriginCounts(note('pod'), ada, { likeCount: 7, outsideLikeCount: 3, readAt: new Date() })
+    await counted(post('bob', 'untagged'), 10)
+    expect((await attachOriginCounts([{ ...bob, atUri: post('bob', 'untagged') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 13 })
+    expect((await attachOriginCounts([{ source: 'activitypods', authorId: null, objectUri: note('pod') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 13 })
+    // The other way round, written in another app on the Pod.
+    await savePostPairs([{ first: note('pod'), second: post('bob', 'untagged') }])
+    expect((await attachOriginCounts([{ source: 'activitypods', authorId: null, objectUri: note('pod') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 13 })
+    expect((await attachOriginCounts([{ ...bob, atUri: post('bob', 'untagged') }], { refresh, bridgedAmong }))[0]).toMatchObject({ likeCount: 13 })
+  } finally {
+    await db.delete(atRecords).where(like(atRecords.atUri, `urn:${run}:%`))
+    await db.delete(users).where(inArray(users.id, people.map(({ id }) => id)))
+  }
 })

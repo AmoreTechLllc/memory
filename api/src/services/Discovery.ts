@@ -42,8 +42,8 @@ export class DiscoveryUnavailableError extends Error {
 
 export const discoveryConfigured = () => Boolean(sidecarBaseUrl() && sidecarToken())
 
-/** One question to the sidecar's discovery index: POST /internal/discovery/{path}. */
-export async function discoveryRequest<T>(path: string, json: Record<string, unknown>, timeout = TIMEOUT_MS): Promise<T> {
+/** One question to the sidecar's discovery index: POST /internal/discovery/{path}. `once`: not a read, so never sent twice. */
+export async function discoveryRequest<T>(path: string, json: Record<string, unknown>, timeout = TIMEOUT_MS, once = false): Promise<T> {
   if (!discoveryConfigured()) throw new DiscoveryUnavailableError('The sidecar address or token is not set')
   try {
     return await ky.post(`${sidecarBaseUrl()}/internal/discovery/${path}`, {
@@ -51,7 +51,7 @@ export async function discoveryRequest<T>(path: string, json: Record<string, unk
       json,
       timeout,
       // A read: safe to try once more.
-      retry: { limit: 1, methods: ['post'] },
+      retry: { limit: once ? 0 : 1, methods: ['post'] },
       redirect: 'error',
     }).json<T>()
   } catch (error) {

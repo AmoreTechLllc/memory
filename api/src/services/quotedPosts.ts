@@ -7,6 +7,7 @@ import { db } from '../db/client'
 import { apRemotePosts, atPosts } from '../db/atBridgeSchema'
 import { posts } from '../db/schema'
 import { discoveryConfigured, discoveryRequest } from './Discovery'
+import { isFeedUri } from './Feeds'
 
 type Item = { source: 'activitypods' | 'atproto', atUri: string | null, objectUri: string | null }
 
@@ -14,19 +15,31 @@ const isObject = (value: unknown): value is Record<string, unknown> => !!value &
 
 const AT_POST = /^at:\/\/did:[a-z]+:[a-zA-Z0-9._:%-]+\/app\.bsky\.feed\.post\/[a-zA-Z0-9._:~-]+$/
 
-/** The post a Bluesky post quotes. A record embed can also be a feed, a list or a starter pack: those are not posts. */
-export function quotedAtUri(embeds: unknown): string | null {
+/** The record a Bluesky post embeds, alone or beside media: a post, a feed, a list or a starter pack. */
+function embeddedUri(embeds: unknown): string | null {
   const embed = isObject(embeds) ? embeds : null
   const record = isObject(embed?.record) ? embed.record : null
   const uri = embed?.$type === 'app.bsky.embed.record' ? record?.uri
     : embed?.$type === 'app.bsky.embed.recordWithMedia' && isObject(record?.record) ? record.record.uri : null
-  return typeof uri === 'string' && uri.length <= 3072 && AT_POST.test(uri) ? uri : null
+  return typeof uri === 'string' && uri.length <= 3072 ? uri : null
+}
+
+/** The post a Bluesky post quotes. */
+export function quotedAtUri(embeds: unknown): string | null {
+  const uri = embeddedUri(embeds)
+  return uri && AT_POST.test(uri) ? uri : null
+}
+
+/** The custom feed a Bluesky post shares. */
+export function sharedFeedUri(embeds: unknown): string | null {
+  const uri = embeddedUri(embeds)
+  return isFeedUri(uri) ? uri : null
 }
 
 export const addressOf = (item: Item): string | null => item.source === 'atproto' ? item.atUri : item.objectUri
 
-/** What each of these posts quotes, by the post's own address. */
-export async function quotesOf(items: readonly Item[]): Promise<Map<string, string>> {
+/** What each of these posts quotes, and the feed it shares, by the post's own address. */
+export async function quotesOf(items: readonly Item[]): Promise<{ quotes: Map<string, string>, feeds: Map<string, string> }> {
   const at = [...new Set(items.flatMap(item => item.source === 'atproto' && item.atUri ? [item.atUri] : []))]
   const ap = [...new Set(items.flatMap(item => item.source === 'activitypods' && item.objectUri ? [item.objectUri] : []))]
   const [bluesky, fediverse, own] = await Promise.all([
@@ -36,9 +49,14 @@ export async function quotesOf(items: readonly Item[]): Promise<Map<string, stri
   ])
   const quotes = new Map<string, string>()
   const add = (uri: string | null, quoted: string | null) => { if (uri && quoted && quoted !== uri) quotes.set(uri, quoted) }
-  for (const row of bluesky) add(row.uri, quotedAtUri(row.embeds))
+  const feeds = new Map<string, string>()
+  for (const row of bluesky) {
+    add(row.uri, quotedAtUri(row.embeds))
+    const feed = sharedFeedUri(row.embeds)
+    if (feed) feeds.set(row.uri, feed)
+  }
   for (const row of [...fediverse, ...own]) add(row.uri, row.quoted)
-  return quotes
+  return { quotes, feeds }
 }
 
 /** Other servers put the quoted post's address in the text too, for apps that can't show quotes, and mark it so. */
