@@ -39,6 +39,12 @@ const linkPreviewPlugin = new Elysia({ name: 'link-preview' })
           domain: t.String(),
           authorName: t.Optional(t.String()),
           authorUrl: t.Optional(t.String()),
+          player: t.Optional(t.Object({
+            site: t.Union([t.Literal('pixelfed'), t.Literal('loops')]),
+            url: t.String(),
+            width: t.Optional(t.Number()),
+            height: t.Optional(t.Number()),
+          })),
           authors: t.Optional(t.Array(t.Object({
             id: t.String(),
             ids: t.Array(t.String()),
@@ -56,7 +62,7 @@ const linkPreviewPlugin = new Elysia({ name: 'link-preview' })
       },
       detail: { description: 'Fetches Open Graph metadata for a URL to power link previews. `authors` are the accounts the page names '
           + '(fediverse:creator, site.standard.document, its ActivityPub article or its site\'s Standard.site publication) and that '
-          + 'confirm it from their side, with the reader\'s follow of each' },
+          + 'confirm it from their side, with the reader\'s follow of each. `player` is the frame of a Pixelfed post or Loops video whose author allows it' },
       ...signedIn,
     },
   )

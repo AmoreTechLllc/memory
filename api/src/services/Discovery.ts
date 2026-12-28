@@ -28,6 +28,8 @@ export interface FollowSuggestion {
   name: string | null
   avatarUrl: string | null
   note: string | null
+  /** A group or community, which people post to together. */
+  group?: true
   reason: SuggestionReason
   /** The interest hashtags that matched, lower case without #. */
   tags: string[]
@@ -139,6 +141,7 @@ export function toSuggestion(raw: unknown): FollowSuggestion | null {
     name: text(entry.displayName ?? entry.name, 200),
     avatarUrl: httpsUrl(entry.avatarUrl),
     note: text(entry.summary ?? entry.note),
+    ...(entry.group === true ? { group: true as const } : {}),
     reason,
     tags,
   }
@@ -176,6 +179,8 @@ export interface PackSuggestion {
   joined: number | null
   /** The interest hashtags that matched, lower case without #. */
   tags: string[]
+  avatar: string | null
+  banner: string | null
 }
 
 const AT_PACK = /^at:\/\/did:(plc|web):[a-zA-Z0-9._:%-]{1,2000}\/app\.bsky\.graph\.starterpack\/[A-Za-z0-9._:~-]{1,512}$/
@@ -217,13 +222,23 @@ export function toPackSuggestion(raw: unknown): PackSuggestion | null {
     members: count(entry.members),
     joined: count(entry.joined),
     tags,
+    avatar: httpsUrl(entry.avatar),
+    banner: httpsUrl(entry.banner),
   }
 }
 
 /** Public starter packs and collections about these interest hashtags, best first, from curators who asked to be found. */
 export async function suggestPacks(tags: string[], limit: number): Promise<PackSuggestion[]> {
   if (!tags.length) return []
-  const body = await discoveryRequest<{ packs?: unknown }>('pack-suggestions', { tags: tags.slice(0, MAX_TAGS), limit })
+  return packsFrom(await discoveryRequest<{ packs?: unknown }>('pack-suggestions', { tags: tags.slice(0, MAX_TAGS), limit }), limit)
+}
+
+/** Popular starter kits on Loops, which doesn't announce them to other servers. */
+export async function popularKits(limit: number): Promise<PackSuggestion[]> {
+  return packsFrom(await discoveryRequest<{ packs?: unknown }>('popular-kits', { limit }), limit)
+}
+
+function packsFrom(body: { packs?: unknown } | null, limit: number): PackSuggestion[] {
   const seen = new Set<string>()
   const packs: PackSuggestion[] = []
   for (const raw of Array.isArray(body?.packs) ? body.packs : []) {

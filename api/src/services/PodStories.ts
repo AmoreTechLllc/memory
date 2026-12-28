@@ -18,6 +18,7 @@ import {
   podPastStories,
   podPostStory,
   podStories,
+  podStoriesOf,
   podStoriesSeen,
   providerOrigin,
   type NewPodStory,
@@ -155,22 +156,34 @@ export function storyFrom(user: User, row: Json): PostedStory | null {
 }
 
 const storiesFrom = (user: User, rows: unknown) => list(rows).flatMap(row => storyFrom(user, row) ?? [])
+const itemsFrom = (user: User, rows: unknown) => list(rows).flatMap(row => {
+  const story = storyFrom(user, row)
+  return story ? [{ ...story, unseen: row.unseen === true }] : []
+})
 
-/** The account's own live stories, and those of the people it follows, newest person first. */
-export async function listPostedStories(user: User, people_: typeof peopleFor = peopleFor): Promise<{ own: PostedStory[], people: StoryAuthor[] }> {
-  const answer = await podStories(user)
+/** One person's live stories for their profile; `uri` is null, and there are none, for someone who has none here. */
+export async function storiesOf(user: User, who: { uri?: string, did?: string }): Promise<Omit<StoryAuthor, 'person' | 'uri'> & { uri: string | null }> {
+  const answer = await podStoriesOf(user, who)
+  const account = answer?.account as Json | null | undefined
+  const uri = str(account?.uri)
+  const items = uri ? itemsFrom(user, answer.items) : []
+  if (items.length === 0 || (await blockedAmong(user, [uri, str(account?.did)])).size > 0) return { uri: null, unseen: false, items: [] }
+  return { uri, unseen: items.some(item => item.unseen), items }
+}
+
+/** The account's own live stories, and those of the people it is close to or of all it follows, newest person first. */
+export async function listPostedStories(user: User, whose: 'close' | 'following' = 'close', people_: typeof peopleFor = peopleFor): Promise<{ own: PostedStory[], people: StoryAuthor[] }> {
+  const answer = await podStories(user, whose)
   const rows = list(answer?.people).flatMap(row => {
-    const uri = str((row.account as Json | null | undefined)?.uri)
-    const items = list(row.items).flatMap(item => {
-      const story = storyFrom(user, item)
-      return story ? [{ ...story, unseen: item.unseen === true }] : []
-    })
-    return uri && items.length > 0 ? [{ uri, items }] : []
+    const account = row.account as Json | null | undefined
+    const uri = str(account?.uri)
+    const items = itemsFrom(user, row.items)
+    return uri && items.length > 0 ? [{ uri, did: str(account?.did), items }] : []
   })
-  const [people, blocked] = await Promise.all([people_(rows.map(({ uri }) => ({ uri }))), blockedAmong(user, rows.map(({ uri }) => uri))])
+  const [people, blocked] = await Promise.all([people_(rows.map(({ uri }) => ({ uri }))), blockedAmong(user, rows.flatMap(({ uri, did }) => [uri, did]))])
   return {
     own: storiesFrom(user, answer?.own),
-    people: rows.filter(({ uri }) => !blocked.has(uri)).map(({ uri, items }) => ({
+    people: rows.filter(({ uri, did }) => !blocked.has(uri) && !blocked.has(did)).map(({ uri, items }) => ({
       uri,
       person: people.get(uri) ?? { id: uri, name: uri, handle: null, avatarUrl: null, protocol: 'activitypub' },
       unseen: items.some(item => item.unseen),

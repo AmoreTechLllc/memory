@@ -1,0 +1,2 @@
+CREATE INDEX "ap_remote_posts_videos_idx" ON "ap_remote_posts" USING btree ("created_at") WHERE "ap_remote_posts"."attachments" @> '[{"type":"video"}]';--> statement-breakpoint
+CREATE INDEX "at_posts_videos_idx" ON "at_posts" USING btree ("created_at") WHERE ("at_posts"."embeds" @? '$[*] ? ((@."$type" == "app.bsky.embed.video" || @.mediaType starts with "video/") && !(@.presentation == "gif"))' OR "at_posts"."embeds" @? '$.media ? ((@."$type" == "app.bsky.embed.video" || @.mediaType starts with "video/") && !(@.presentation == "gif"))');

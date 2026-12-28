@@ -50,3 +50,9 @@ test('pages for adults say so', () => {
 test('durations', () => {
   expect(['PT1H2M3S', 'PT90.5S', 'PT0S', 'P1M', '30:15', null].map(secondsOf)).toEqual([3723, 90, undefined, undefined, undefined, undefined])
 })
+
+test('what a video is about, by its page', () => {
+  const clip = ld({ '@type': 'VideoObject', keywords: ['Tides', ' Sea '] })
+  expect(facts(`${clip}<meta name="keywords" content="sea, Tides, , moon">`).keywords).toEqual(['Tides', 'Sea', 'sea', 'moon'])
+  expect(facts('<meta property="og:type" content="article"><meta name="keywords" content="a, b">').keywords).toBeUndefined()
+})

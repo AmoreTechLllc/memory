@@ -3,15 +3,17 @@ import { Elysia } from 'elysia'
 import { eq, inArray, like, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { onboardingPreferences, posts, users } from '../db/schema'
-import { apRemotePosts, atPosts } from '../db/atBridgeSchema'
+import { apRemotePosts, atPosts, atRecords } from '../db/atBridgeSchema'
 import User from '../decorater/User'
-import { forgetHighlights, sharedPosts } from '../services/Highlights'
+import { forgetHighlights, repostersOf, sharedPosts } from '../services/Highlights'
 import { normalizeOnboardingPreferences } from '../onboarding'
 import { getTokenObject } from '../services/jwt'
 import { markBlocks } from '../services/blockMarks'
 import { encryptToken } from '../services/TokenVault'
 import atBridgePlugin, { queryFeedCandidates } from './atBridge'
 import explorePlugin from './explore'
+import { addMembers, removePack } from '../services/StarterPacks'
+import starterPacksPlugin from './starterPacks'
 import setupPlugin from './setup'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
@@ -65,6 +67,10 @@ const sidecar = Bun.serve({
         await Bun.sleep(slowListing)
         return Response.json({ uris: [apPost(`${actorUri.slice(-4)}-gone`)], through: hoursAgo(90).toISOString(), more: false, read: true })
       }
+      if (actorUri === `${author}-packed-new`) {
+        setTimeout(async () => { await db.insert(apRemotePosts).values({ ...authored('p1'), authorWebId: actorUri }).onConflictDoNothing() }, 200)
+        return Response.json({ uris: [apPost('p1')], through: hoursAgo(1).toISOString(), more: false, read: true })
+      }
       if (actorUri !== author) return Response.json({ uris: [], through: null, more: false, read: false })
       const older = before && Date.parse(before) <= hoursAgo(2).getTime()
       const ids = older ? ['a3'] : before ? [] : firstStretch
@@ -77,6 +83,10 @@ const sidecar = Bun.serve({
       // As the sidecar does: answers first, and the posts arrive a moment later.
       setTimeout(async () => { await db.insert(apRemotePosts).values(remote('opened', openedTag, 'ada')) }, 300)
       return Response.json({ taken: 1 })
+    }
+    if (path.endsWith('/popular-kits')) {
+      const kit = { uri: 'https://loops.example/kits/1', protocol: 'ap', curator: 'https://loops.example/users/1', curatorHandle: '@kit@loops.example', name: 'Kites', members: 3, tags: ['kites'], avatar: 'https://cdn.example/1.png' }
+      return Response.json({ packs: [kit, { ...kit, uri: 'https://elsewhere.example/2' }] })
     }
     if (path.endsWith('/trending')) {
       return Response.json({ trends: [{ name: '#tides', tag: 'tides', people: 5, posts: 9, networks: ['ap', 'at'], source: 'relays' }] })
@@ -94,11 +104,21 @@ const sidecar = Bun.serve({
     ], partial: false })
   },
 })
+const pack = `https://a.example/${name}/pack`
+const emptyPack = `https://a.example/${name}/empty-pack`
+let packReads = 0
 const pod = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   async fetch(request) {
     await Bun.sleep(slowPod)
-    const { pathname } = new URL(request.url)
+    const { pathname, searchParams } = new URL(request.url)
+    if (pathname === '/api/dashboard/starter-packs/view') {
+      packReads++
+      const uri = searchParams.get('uri')
+      if (uri === emptyPack) return Response.json({ data: { uri, curator: 'https://a.example/users/curator', members: [] } })
+      if (uri !== pack) return Response.json({ type: 'NOT_FOUND', code: 404 }, { status: 404 })
+      return Response.json({ data: { uri, curator: 'https://a.example/users/curator', members: ['packed', 'packed-new'].map(id => ({ id: `${author}-${id}` })) } })
+    }
     if (!pathname.startsWith('/api/dashboard/apps/moderation/')) return Response.json({}, { status: 404 })
     if (moderation !== 200) return Response.json({ code: moderation }, { status: moderation })
     if (pathname.endsWith('/blocks')) return Response.json({ data: [{ subjectCanonicalId: 'https://a.example/users/Blocked', subjectProtocol: 'activitypub' }] })
@@ -118,6 +138,7 @@ const app = new Elysia({ aot: false })
     return jwt.sign(getTokenObject(user))
   })
   .use(explorePlugin)
+  .use(starterPacksPlugin)
   .use(atBridgePlugin)
 
 let userId = 0
@@ -134,6 +155,7 @@ afterAll(async () => {
   await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, ['sharer', 'blocked-sharer'].map(apPost)))
   await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, apPost('%')))
   await db.delete(atPosts).where(like(atPosts.rkey, `${name}%`))
+  await db.delete(atRecords).where(eq(atRecords.rkey, name))
   await db.delete(posts).where(eq(posts.authorId, userId))
   await db.delete(onboardingPreferences).where(eq(onboardingPreferences.userId, userId))
   await db.delete(users).where(eq(users.id, userId))
@@ -210,12 +232,32 @@ integration('Explore lists people without those the account blocks or mutes, and
     embedded('b', videoEmbed), embedded('c', external(`${shared}?utm_source=x`)), embedded('d', videoEmbed, { sensitive: true }),
     // What the account hides on Home.
     embedded('f', videoEmbed, { content: 'homeonly' }),
+    // A Standard.site article is one by itself.
+    { ...embedded('g', null), atUri: `at://${did}/site.standard.document/${name}`, postType: 'article', title: 'A document', canonicalUrl: `https://${name}.invalid/document` },
     embedded('e', { $type: 'app.bsky.embed.recordWithMedia', media: videoEmbed }, { createdAt: new Date(Date.now() - 5 * 86_400_000) }),
   ] as any)
+  const document = `at://${did}/site.standard.document/${name}`
+  const coverImage = { $type: 'blob', ref: { $link: 'bafkreicccccccccccccccccccccccccccccccccc' }, mimeType: 'image/png', size: 1 }
+  await db.insert(atRecords).values({ authorDid: `${did.slice(0, -1)}g`, collection: 'site.standard.document', rkey: name, atUri: document, record: { title: 'A document', coverImage } } as any)
   await db.insert(apRemotePosts).values([
     { ...remote('sharer', 'none', 'ada'), content: `<p><a href="${shared}">story</a></p>` },
     { ...remote('blocked-sharer', 'none', 'Blocked'), content: `<p><a href="https://${name}.invalid/other">story</a></p>` },
   ])
+  // A fediverse post that carries a video needs no link, and one too small to be sharp is left out.
+  const clip = (id: string, height: number) => ({
+    ...remote(id, 'waves', 'ada'), content: '<p>Big waves</p>', language: 'en-GB', attachments: [{ type: 'video' as const, url: `https://a.example/${id}.mp4`, alt: 'A storm', width: height * 2, height }],
+  })
+  await db.insert(apRemotePosts).values([clip('clip', 720), clip('small-clip', 240)])
+  // Reposted on both networks, once more undone.
+  const reposted = `at://${did}/app.bsky.feed.post/${name}-b`
+  const repost = (by: string, uri: string, minutes: number, extra: object = {}) => ({
+    authorDid: by, rkey: `${name}-${minutes}`, atUri: `at://${by}/repost/${name}-${minutes}`, createdAt: new Date(Date.now() - minutes * 60_000), ...extra,
+    ...(uri.startsWith('at:') ? { collection: 'app.bsky.feed.repost', record: { subject: { uri } } } : { collection: 'canonical.share', record: { object: { canonicalObjectId: uri }, sourceAccountRef: { canonicalAccountId: by } } }),
+  })
+  await db.insert(atRecords).values([
+    repost('did:plc:one', reposted, 3), repost('did:plc:two', reposted, 2), repost('did:plc:gone', reposted, 1, { isActive: false }), repost('https://a.example/users/three', apPost('clip'), 4),
+  ] as any)
+  expect(await repostersOf([reposted, apPost('clip'), apPost('none')])).toEqual(new Map([[reposted, ['did:plc:two', 'did:plc:one']], [apPost('clip'), ['https://a.example/users/three']]]))
   // Paper's own posts keep to the same days: a link of two days ago, not of five; a podcast of five.
   const own = (id: string, days: number, url: string) => ({
     authorId: userId, objectUri: apPost(id), content: `<p><a href="${url}">${id}</a></p>`, isPublic: true, createdAt: new Date(Date.now() - days * 86_400_000),
@@ -228,13 +270,22 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect((await sharedPosts()).map(({ uri }) => uri).filter(uri => uri.startsWith(apPost('own'))).sort()).toEqual([apPost('own-new'), apPost('own-podcast')])
   // The likes their Pod holds count, whichever app they came from.
   expect((await sharedPosts()).find(({ uri }) => uri === apPost('own-new'))!.reactions).toBe(5)
+  expect((await sharedPosts()).find(({ uri }) => uri.includes('site.standard.document') && uri.endsWith(name))!.link).toEqual({
+    url: `https://${name}.invalid/document`, article: true, title: 'A document',
+    image: `https://cdn.bsky.app/img/feed_fullsize/plain/${did.slice(0, -1)}g/bafkreicccccccccccccccccccccccccccccccccc`,
+  })
+  expect((await sharedPosts()).filter(({ uri }) => uri.endsWith('clip'))).toMatchObject([{ uri: apPost('clip'), video: { poster: null }, text: 'Big waves\nA storm', hashtags: ['waves'], language: 'en' }])
   const highlights = await get('/explore/highlights?limit=20')
   expect(highlights.status).toBe(200)
   const ours = highlights.body.data.filter((entry: any) => `${entry.url} ${entry.item.atUri}`.includes(name))
-  expect(ours.map((entry: any) => [entry.kind, entry.url, entry.title, entry.people]).sort()).toEqual([['link', shared, 'The page', 2], ['video', null, null, 1]])
+  expect(ours.map((entry: any) => [entry.kind, entry.url, entry.title, entry.people]).sort()).toEqual([
+    // The article's page can't be read, and its own cover stands.
+    ['link', `https://${name}.invalid/document`, 'A document', 1], ['link', shared, 'The page', 2], ['video', null, null, 1],
+  ])
   // A card's picture fills a slide, so it comes in full size.
-  expect(ours.find((entry: any) => entry.kind === 'link').image).toContain('/img/feed_fullsize/')
-  expect(ours.find((entry: any) => entry.kind === 'video')).toMatchObject({ image: expect.stringContaining('/thumbnail.jpg'), item: { source: 'atproto', media: [{ type: 'video' }] } })
+  expect(ours.find((entry: any) => entry.url === shared)).toMatchObject({ authors: [], authorName: null, article: false })
+  expect(ours.find((entry: any) => entry.url === shared).image).toContain('/img/feed_fullsize/')
+  expect(ours.find((entry: any) => entry.kind === 'video')).toMatchObject({ image: expect.stringContaining('/thumbnail.jpg'), captions: [], repostedBy: [], topic: null, item: { source: 'atproto', media: [{ type: 'video' }] } })
   expect((await get('/explore/highlights', false)).status).toBe(401)
 
   // Now that there are posts with it, the hashtag is listed.
@@ -326,6 +377,49 @@ integration('Explore lists people without those the account blocks or mutes, and
   const everything = await page('start', `${author}-long`)
   expect(ids(everything)).toEqual(['l1', 'l1.2', 'l1.4', 'l1.6', 'l1.8'].map(apPost))
   expect(everything.body.hasMore).toBe(true)
+
+  // The posts of a starter pack's people, newest first: what Memory lacks is taken in, and the next page follows on without reading the pack again.
+  await db.insert(apRemotePosts).values([
+    { ...authored('p2'), authorWebId: `${author}-packed` }, { ...authored('p3'), authorWebId: `${author}-packed` },
+  ])
+  const packPage = (uri: string, cursor = 'start', limit = '2') => get(`/at/feed?${new URLSearchParams({ pack: uri, context: 'public', cursor, limit })}`)
+  expect(ids(await packPage(pack, 'start', '10'))).toEqual(['p1', 'p2', 'p3'].map(apPost))
+  const again = await packPage(pack)
+  expect(ids(again)).toEqual([apPost('p1'), apPost('p2')])
+  expect(ids(await packPage(pack, again.body.nextCursor))).toEqual([apPost('p3')])
+  expect(packReads).toBe(1)
+  // A reply by one of them whom the reader follows stays that reply: the post it answers is by someone else.
+  const packed = `${author}-packed`
+  await db.insert(atRecords).values({
+    atUri: `${pod.url.origin}/${name}-follow`, authorDid: `${pod.url.origin}/${name}`, collection: 'canonical.follow', rkey: name,
+    record: { sourceAccountRef: { canonicalAccountId: `${pod.url.origin}/${name}` }, subject: { canonicalAccountId: packed } },
+  })
+  await db.insert(apRemotePosts).values([
+    { ...authored('p5'), authorWebId: `${author}-outside` },
+    { ...authored('p0'), authorWebId: packed, replyParentUri: apPost('p5'), replyRootUri: apPost('p5') },
+  ])
+  expect(ids(await packPage(pack, 'start', '10'))).toEqual(['p0', 'p1', 'p2', 'p3'].map(apPost))
+  // A block by the curator closes the pack at once, though its people are still kept.
+  const curator = { webId: 'https://a.example/users/curator', did: null }
+  await markBlocks(curator, [{ subjectProtocol: 'activitypub', subjectActorUri: `${pod.url.origin}/${name}` }])
+  expect((await packPage(pack)).status).toBe(404)
+  await markBlocks(curator, [])
+  expect((await packPage(pack)).status).toBe(200)
+  expect(packReads).toBe(1)
+  // After a change to the account's own packs, whom they hold is read again.
+  const owner = Object.assign(new User(), { webId: `${pod.url.origin}/${name}`, endpoint: pod.url.origin, token: 'pod-token' })
+  await addMembers(owner, 'any', []).catch(() => undefined)
+  expect((await packPage(pack)).status).toBe(200)
+  expect(packReads).toBe(2)
+  await removePack(owner, 'any').catch(() => undefined)
+  expect((await packPage(pack)).status).toBe(200)
+  expect(packReads).toBe(3)
+  expect((await packPage(emptyPack)).body).toEqual({ items: [], nextCursor: null, hasMore: false })
+  expect((await packPage('https://a.example/gone')).status).toBe(404)
+
+  // Loops' popular kits, only those at their curator's own server.
+  const kits = await get('/starter-packs/popular')
+  expect(kits.body.packs.map((kit: any) => [kit.uri, kit.avatar])).toEqual([['https://loops.example/kits/1', 'https://cdn.example/1.png']])
 
   // Pages of a feed follow on from each other, also when most of the newest posts are left out for the reader.
   const crowd = `crowd${name.slice(8)}`

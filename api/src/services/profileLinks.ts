@@ -79,9 +79,15 @@ function onlyLink(html: string): string | null {
   return webUrl(decodeHtmlEntities(attributesOf(anchors[0][1]).get('href') ?? ''))
 }
 
-/** The fields of an ActivityPub actor, in the order the person put them. */
+/**
+ * The fields of an ActivityPub actor, in the order the person put them, each once: a server can write a field both ways,
+ * as ours does so that Mastodon reads it too.
+ */
 export function actorDetails(actor: Json): ProfileDetails {
   const details: ProfileDetails = { links: [], facts: [] }
+  const add = (title: string, url: string) => {
+    if (details.links.length < MAX_LINKS && !details.links.some(known => known.url === url)) details.links.push(link(title, url))
+  }
   for (const item of list(actor.attachment)) {
     if (!item || typeof item !== 'object') continue
     const field = item as Json
@@ -89,7 +95,7 @@ export function actorDetails(actor: Json): ProfileDetails {
     const title = plainText(str(field.name), MAX_TITLE)
     if (types.includes('Link')) {
       const url = webUrl(field.href ?? field.url)
-      if (url && details.links.length < MAX_LINKS) details.links.push(link(title, url))
+      if (url) add(title, url)
       continue
     }
     const value = types.some(type => /(^|[:/#])PropertyValue$/.test(type))
@@ -98,10 +104,10 @@ export function actorDetails(actor: Json): ProfileDetails {
     if (!title || !value) continue
     const url = onlyLink(value)
     if (url) {
-      if (details.links.length < MAX_LINKS) details.links.push(link(title, url))
+      add(title, url)
     } else {
       const text = plainText(value, 500)
-      if (text && details.facts.length < MAX_FACTS) details.facts.push({ label: title, value: text })
+      if (text && details.facts.length < MAX_FACTS && !details.facts.some(known => known.label === title && known.value === text)) details.facts.push({ label: title, value: text })
     }
   }
   return details
@@ -161,10 +167,9 @@ function attributesOf(tag: string): Map<string, string> {
   return found
 }
 
-/** Whether the page has an <a> or <link> with rel="me" to one of these addresses. */
-export function linksBack(html: string, pageUrl: string, pages: readonly string[]): boolean {
-  const wanted = new Set(pages.map(comparable))
-  let found = false
+/** The web addresses a page says are the same person's: its <a> and <link> elements with rel="me". */
+export function relMeLinks(html: string, pageUrl: string): string[] {
+  const found = new Set<string>()
   // What is in a template isn't a link on the page. The rewriter itself passes over comments, scripts, text areas and
   // attribute values.
   let templates = 0
@@ -177,19 +182,26 @@ export function linksBack(html: string, pageUrl: string, pages: readonly string[
     })
     .on('a[rel][href], link[rel][href]', {
       element(link) {
-        if (found || templates || !link.getAttribute('rel')?.toLowerCase().split(/\s+/).includes('me')) return
+        if (templates || !link.getAttribute('rel')?.toLowerCase().split(/\s+/).includes('me')) return
         try {
-          found = wanted.has(comparable(new URL(decodeHtmlEntities(link.getAttribute('href') ?? '').trim(), pageUrl).href))
+          const { href, protocol } = new URL(decodeHtmlEntities(link.getAttribute('href') ?? '').trim(), pageUrl)
+          if (/^https?:$/.test(protocol)) found.add(href)
         } catch { /* not an address */ }
       },
     })
     .transform(html)
-  return found
+  return [...found]
+}
+
+/** Whether the page has an <a> or <link> with rel="me" to one of these addresses. */
+export function linksBack(html: string, pageUrl: string, pages: readonly string[]): boolean {
+  const wanted = new Set(pages.map(comparable))
+  return relMeLinks(html, pageUrl).some(address => wanted.has(comparable(address)))
 }
 
 export type ReadPage = (url: string) => Promise<{ html: string, finalUrl: string } | null>
 
-const readPage: ReadPage = async (url) => {
+export const readPage: ReadPage = async (url) => {
   try {
     const { response, finalUrl } = await secureFetch(url, {
       headers: { Accept: 'text/html, application/xhtml+xml' }, timeoutMs: PAGE_TIMEOUT_MS,
@@ -207,6 +219,21 @@ const readPage: ReadPage = async (url) => {
   }
 }
 
+/** A page over https that didn't forward to another site: one that forwards anywhere must not pass for someone's own. */
+async function ownPage(url: string, read: ReadPage): Promise<{ html: string, finalUrl: string } | null> {
+  const { protocol, hostname } = new URL(url)
+  const page = protocol === 'https:' ? await read(url) : null
+  const final = page && new URL(page.finalUrl)
+  // Nor may anyone on the way have been able to change it.
+  return final && final.protocol === 'https:' && siteOf(final.hostname) === siteOf(hostname) ? page : null
+}
+
+/** The profiles someone's own page names as theirs, with rel="me". */
+export async function profilesNamedOn(url: string, read: ReadPage = readPage): Promise<string[]> {
+  const page = await ownPage(url, read)
+  return page ? relMeLinks(page.html, page.finalUrl) : []
+}
+
 const checks = new Map<string, { until: number, result: Promise<CheckedLink> }>()
 
 async function check(url: string, identity: ProfileIdentity, read: ReadPage): Promise<CheckedLink> {
@@ -215,12 +242,8 @@ async function check(url: string, identity: ProfileIdentity, read: ReadPage): Pr
   if (protocol !== 'https:') return answer(null)
   if (identity.domain && siteOf(hostname) === identity.domain) return answer('handle')
   if (!identity.pages.length) return answer(null)
-  const page = await read(url)
-  // A site that forwards anywhere it is told to must not pass for the account's own.
-  const final = page && new URL(page.finalUrl)
-  // Nor must a page anyone on the way could have changed.
-  if (!final || final.protocol !== 'https:' || siteOf(final.hostname) !== siteOf(hostname)) return answer(null)
-  return answer(linksBack(page.html, page.finalUrl, identity.pages) ? 'back-link' : null)
+  const page = await ownPage(url, read)
+  return answer(page && linksBack(page.html, page.finalUrl, identity.pages) ? 'back-link' : null)
 }
 
 function checked(url: string, identity: ProfileIdentity, read: ReadPage): Promise<CheckedLink> {

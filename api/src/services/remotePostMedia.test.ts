@@ -74,7 +74,7 @@ test('shows the pipeline’s links, signed for the author, and asks once for eac
   const video = `https://media.example/media/proxy/sig/${btoa('https://files.example/b.mp4')}`
   expect(shown).toEqual({ ...post(), media: [
     { type: 'image', url: `https://media.example/media/proxy/sig/${btoa('https://files.example/a.jpg')}`, alt: 'A cat', width: 12, height: 8 },
-    { type: 'video', url: video, poster: `${video}?variant=thumbnail` },
+    { type: 'video', url: video, pending: true, poster: `${video}?variant=thumbnail` },
   ] } as never)
   expect(calls).toEqual([{
     url: 'http://sidecar.test/internal/media/links', token: 'Bearer token',
@@ -139,6 +139,7 @@ test('a video another server made from a GIF is shown as one, once the pipeline 
   const read = stored([{ type: 'video', url: 'https://files.example/loop.mp4' }])
   const shown = async () => ((await attachRemotePostMedia([post()], { read, fetchImpl }))[0] as { media?: Array<Record<string, unknown>> }).media?.[0]
   try {
+    expect(await shown()).toMatchObject({ pending: true })
     expect(await shown()).not.toHaveProperty('presentation')
     presentation = 'gif'
     // Not asked again on every page.
@@ -146,6 +147,7 @@ test('a video another server made from a GIF is shown as one, once the pipeline 
     expect(asked).toBe(1)
     setSystemTime(now + 61_000)
     expect(await shown()).toMatchObject({ type: 'video', presentation: 'gif' })
+    expect(await shown()).not.toHaveProperty('pending')
     setSystemTime(now + 600_000)
     expect(await shown()).toMatchObject({ presentation: 'gif' })
     expect(asked).toBe(2)
@@ -164,7 +166,7 @@ const video = (url: unknown[], extra: object = {}) => ({
 const playlist = (...tag: object[]) => ({ type: 'Link', mediaType: 'application/x-mpegURL', href: `${tube}/master.m3u8`, tag: [{ type: 'Infohash', name: 'x' }, ...tag] })
 
 test('a PeerTube video: its best file our pipeline takes, wherever it lists them, with its still', () => {
-  const best = { type: 'video', url: `${tube}/f/1080.mp4`, poster: `${tube}/l.jpg`, width: 1920, height: 1080 }
+  const best = { type: 'video', url: `${tube}/f/1080.mp4`, poster: `${tube}/l.jpg`, width: 1920, height: 1080, seconds: 120, notGif: true }
   expect(attachmentsOf(video([file(480), file(2160), file(1080)]))).toEqual([best] as never)
   expect(attachmentsOf(video([playlist(file(1080), file(720))]))).toEqual([best] as never)
   // Upright: the shorter side counts.

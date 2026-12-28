@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { bestYouTubeStill, fetchLinkPreview, readMetaTags, sanitizeHttpUrl } from './LinkPreviewService'
+import { attributesOf, bestYouTubeStill, fetchLinkPreview, previewOfOembed, readMetaTags, readPageAuthorClaims, sanitizeHttpUrl, withoutSiteName } from './LinkPreviewService'
+import { readPageFacts } from './pageKind'
+import { pagePicture } from './pagePicture'
 
 describe('sanitizeHttpUrl', () => {
   test('accepts ordinary http(s) URLs', () => {
@@ -99,6 +101,68 @@ describe('bestYouTubeStill', () => {
   })
 })
 
+describe('pagePicture', () => {
+  const picture = (html: string) => pagePicture(html, readMetaTags(html), attributesOf)
+  const article = (inside: string) => `<article>${inside}</article>`
+
+  test('takes what the page names for sharing before anything else', () => {
+    expect(picture(`<meta property="og:image" content="/shared.jpg">${article('<img src="/text.jpg">')}`)).toBe('/shared.jpg')
+    expect(picture('<meta name="thumbnail" content="/thumb.jpg">')).toBe('/thumb.jpg')
+  })
+
+  test("reads an article's structured data, not that of the site around it", () => {
+    const data = (value: object) => `<script type="application/ld+json">${JSON.stringify(value)}</script>`
+    for (const image of ['/a.jpg', ['/a.jpg', '/b.jpg'], { '@type': 'ImageObject', url: '/a.jpg' }, [{ contentUrl: '/a.jpg' }]]) {
+      expect(picture(data({ '@type': 'NewsArticle', image }))).toBe('/a.jpg')
+    }
+    expect(picture(data({ '@graph': [{ '@type': 'Organization', image: '/logo.jpg' }, { '@type': 'BlogPosting', thumbnailUrl: '/a.jpg' }] }))).toBe('/a.jpg')
+    expect(picture(data({ '@type': 'Organization', image: '/logo.jpg' }))).toBeNull()
+  })
+
+  test('reads each script once, whatever is in it', () => {
+    const script = (json: string) => `<script type="application/ld+json">${json}</script>`
+    expect(picture(script('<script type="application/ld+json">') + script('{"@type":"Article","image":"/a.jpg"}'))).toBe('/a.jpg')
+  })
+
+  test('reads older markup', () => {
+    expect(picture('<link rel="image_src" href="/old.jpg">')).toBe('/old.jpg')
+    expect(picture('<img itemprop="image" src="/item.jpg">')).toBe('/item.jpg')
+  })
+
+  test("takes the first real picture of the article's text", () => {
+    expect(picture(article('<img class="avatar" src="/ada.jpg"><img src="/x.svg"><img src="data:image/png;base64,AA"><img width="40" src="/small.jpg">'
+      + '<aside><img src="/aside.jpg"></aside><!-- <img src="/gone.jpg"> --><img alt="a > b" src="/s.jpg" srcset="/s.jpg 400w, /l.jpg 1600w">'))).toBe('/l.jpg')
+    expect(picture(article('<img srcset="https://c.example/w_400,c_fill/a.jpg 400w,https://c.example/w_900,c_fill/a.jpg 900w , /s.jpg 1.5x">'))).toBe('https://c.example/w_900,c_fill/a.jpg')
+    expect(picture(article('<img data-src="/late.jpg" src="data:image/gif;base64,R0">'))).toBe('/late.jpg')
+    expect(picture('<img src="/banner.jpg"><p>No article here</p>')).toBeNull()
+  })
+
+  test('tags with very long names are read quickly', () => {
+    for (const name of ['img', 'meta']) {
+      const html = `<article>${`<${name} ${'a'.repeat(9900)}>`.repeat(50)}</article>`
+      const start = performance.now()
+      picture(html)
+      readPageAuthorClaims(html, 'https://a.example/')
+      expect([name, performance.now() - start < 1500]).toEqual([name, true])
+    }
+  })
+
+  test('a page broken on purpose is read quickly', () => {
+    const closing = { '<article><nav ': '</nav></article>', '<!--': '-->', '<img ': '></article>', '<img "': '"></article>', '<meta ': '>', '<link "': '">', '<script type="application/ld+json">': '</script>' }
+    for (const part of ['<article ', '<article><nav ', '<!--', '<img ', '<img "', '<meta ', '<link "', '<script type="application/ld+json">']) {
+      // Never closed, and closed only at the very end.
+      for (const end of ['', closing[part as keyof typeof closing] ?? '></article>']) {
+        const html = `<article>${part.repeat(Math.floor(500_000 / part.length))}${end}`
+        const start = performance.now()
+        picture(html)
+        readPageAuthorClaims(html, 'https://a.example/')
+        readPageFacts(html, 'https://a.example/', new Map())
+        expect([part, end, performance.now() - start < 1500]).toEqual([part, end, true])
+      }
+    }
+  })
+})
+
 describe('fetchLinkPreview', () => {
   test('reads a page once for readers who ask at the same time, and again after a failure', async () => {
     let reads = 0
@@ -113,4 +177,41 @@ describe('fetchLinkPreview', () => {
     expect(reads).toBe(1)
     expect((await fetchLinkPreview('https://a.example/x', read)).title).toBe('T')
   })
+})
+
+describe('previewOfOembed', () => {
+  test('reads a video', () => {
+    expect(previewOfOembed('https://www.dailymotion.com/video/x2jvvep', {
+      provider_name: 'Dailymotion', title: 'Ping &amp; pong', author_name: 'BuzzVid', author_url: 'https://www.dailymotion.com/BuzzVid', thumbnail_url: 'https://s1.dmcdn.net/a.jpg',
+    }, 'video')).toEqual({
+      url: 'https://www.dailymotion.com/video/x2jvvep', domain: 'www.dailymotion.com', title: 'Ping & pong', authorName: 'BuzzVid',
+      authorUrl: 'https://www.dailymotion.com/BuzzVid', image: 'https://s1.dmcdn.net/a.jpg', facts: { kind: 'video' },
+    })
+  })
+
+  test('takes the words of a post on X from its HTML, without tags', () => {
+    expect(previewOfOembed('https://x.com/jack/status/20', {
+      provider_name: 'X', author_name: 'jack', html: '<blockquote class="twitter-tweet"><p lang="en" dir="ltr">just <a href="https://t.co/x">setting</a> up<br>my &lt;twttr&gt;</p>&mdash; jack</blockquote>',
+    })).toMatchObject({ title: 'jack on X', description: 'just setting up my <twttr>' })
+  })
+
+  test('names the account of a TikTok without a title, and the community of a Reddit post', () => {
+    expect(previewOfOembed('https://www.tiktok.com/@scout2015/video/6718335390845095173', { provider_name: 'TikTok' }, 'video')).toMatchObject({ title: '@scout2015 on TikTok', authorName: '@scout2015' })
+    expect(previewOfOembed('https://www.reddit.com/r/aww/comments/4lwccv/x/', { provider_name: 'reddit', title: 'Someone came to visit.' })).toMatchObject({ title: 'Someone came to visit.', description: 'r/aww' })
+  })
+
+  test('is null without a title, and drops an address that is not a web one', () => {
+    expect(previewOfOembed('https://a.example/', {})).toBeNull()
+    expect(previewOfOembed('https://a.example/', { title: 'T', thumbnail_url: 'javascript:alert(1)' })).toEqual({ url: 'https://a.example/', domain: 'a.example', title: 'T' })
+  })
+})
+
+test('withoutSiteName drops only the site itself from the end of a title', () => {
+  expect(withoutSiteName('Watch Stranger Things | Netflix Official Site', 'https://www.netflix.com/title/1')).toBe('Watch Stranger Things')
+  expect(withoutSiteName('The Mandalorian | Watch Full Episodes | Disney+', 'https://www.disneyplus.com/x')).toBe('The Mandalorian | Watch Full Episodes')
+  expect(withoutSiteName('Budget passes | The Paper', 'https://news.example.org/1', 'The Paper')).toBe('Budget passes')
+  expect(withoutSiteName('Budget passes | Politics', 'https://news.example.org/1', 'The Paper')).toBe('Budget passes | Politics')
+  expect(withoutSiteName('Compare models | Apple Watch', 'https://www.apple.com/watch/')).toBe('Compare models | Apple Watch')
+  expect(withoutSiteName('Matches | Paper', 'https://news.example.org/1', 'Paper Weekly')).toBe('Matches | Paper')
+  expect(withoutSiteName('Netflix', 'https://www.netflix.com/')).toBe('Netflix')
 })
