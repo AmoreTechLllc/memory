@@ -8,13 +8,14 @@
 import { createHash } from 'node:crypto'
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import { db } from '../db/client'
-import { entities, entityNames, entityPages } from '../db/atBridgeSchema'
+import { entities, entityAccounts, entityNames, entityPages } from '../db/atBridgeSchema'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { FEDI_HANDLE, isDid } from './AccountProfiles'
-import { abbreviates, type FoundName, isAbbreviation, meantBy, type NamedItem, namePhrases, namesIn } from './entityNames'
-import { BLUESKY_HANDLE, parseCsv } from './siteAccounts'
+import { abbreviates, type FoundName, isAbbreviation, knownEnough, meantBy, type NamedItem, namePhrases, namesIn } from './entityNames'
+import { BLUESKY_HANDLE, MAX_LISTED, parseCsv } from './siteAccounts'
 import { byStory, type Coverage } from './newsStories'
 import { askWikidata, mayAskWikidata } from './wikidata'
+import { askTitles, type AskTitles, mainMeanings } from './wikipediaNames'
 import { ARTICLES_PER_QUESTION, askIntros, type AskIntros, titleOf } from './wikipediaIntros'
 
 export type EntityKind = 'person' | 'place' | 'organization' | 'work' | 'event'
@@ -55,6 +56,12 @@ export const namesQuery = (names: readonly string[]) => `${PREFIXES}SELECT DISTI
   ?item rdfs:label|skos:altLabel ?name . ?item wikibase:sitelinks ?links . FILTER(?links >= ${LEAST_LINKS})
 }`
 
+const TIES = '(wdt:P108|wdt:P1416|^wdt:P112)'
+const MAX_TIES = 20
+/** LinkedIn, GitHub, ORCID and Google Scholar. */
+const PROFILE_SITES = [['P6634', 'linkedin.com/in/'], ['P2037', 'github.com/'], ['P496', 'orcid.org/'], ['P1960', 'scholar.google.com/citations?user=']] as const
+const MAX_PROFILES = 8
+
 /** What Wikidata says about these items, a fact per row. Exported for tests. */
 export const itemsQuery = (items: readonly string[]) => {
   const those = `VALUES ?item { ${items.map(item => `wd:${item}`).join(' ')} }`
@@ -65,6 +72,10 @@ export const itemsQuery = (items: readonly string[]) => {
     ['article', `?value schema:about ?item . ?value schema:isPartOf ?wiki . VALUES ?wiki { ${LANGUAGES.filter(language => language !== 'mul').map(language => `<https://${language}.wikipedia.org/>`).join(' ')} }`],
     ['died', '?item wdt:P570 ?value'], ['links', '?item wikibase:sitelinks ?value'],
     ['picture', '?item wdt:P18 ?value'], ['site', '?item wdt:P856 ?value'], ['bluesky', '?item wdt:P12361 ?value'], ['mastodon', '?item wdt:P4033 ?value'],
+    // Who someone works for or belongs to, and what they founded.
+    // Their pages where people show their work, as the address without https.
+    ...PROFILE_SITES.map(([property, start]) => ['profile', `?item wdt:${property} ?id . BIND(CONCAT("${start}", STR(?id)) AS ?value)`] as const),
+    ['tieSite', `?item ${TIES} ?of . ?of wdt:P856 ?value`], ['tieName', `?item ${TIES} ?of . ?of rdfs:label ?value ${spoken}`],
     ['place', '?item wdt:P31/wdt:P279* wd:Q56061 . BIND("" AS ?value)'], ['place', '?item wdt:P31/wdt:P279* wd:Q618123 . BIND("" AS ?value)'],
     ['organization', '?item wdt:P31/wdt:P279* wd:Q43229 . BIND("" AS ?value)'], ['work', '?item wdt:P31/wdt:P279* wd:Q17537576 . BIND("" AS ?value)'],
     ['event', '?item wdt:P31/wdt:P279* wd:Q1656682 . BIND("" AS ?value)'],
@@ -127,8 +138,13 @@ export function readItems(csv: string): Omit<Entity, 'readAt' | 'intros' | 'intr
         return language ? [[language, address]] : []
       })),
       picture, site: site && site.length <= 2048 ? site : null,
-      bluesky: [...new Set(values('bluesky').map(handle => handle.trim().replace(/^@/, '')).filter(handle => isDid(handle) || BLUESKY_HANDLE.test(handle.toLowerCase())))].slice(0, 5),
-      mastodon: [...new Set(values('mastodon').map(handle => handle.trim()).filter(handle => FEDI_HANDLE.test(handle)))].slice(0, 5),
+      // One more than are looked at, so that too many are seen to be too many.
+      bluesky: [...new Set(values('bluesky').map(handle => handle.trim().replace(/^@/, '')).filter(handle => isDid(handle) || BLUESKY_HANDLE.test(handle.toLowerCase())))].slice(0, MAX_LISTED + 1),
+      mastodon: [...new Set(values('mastodon').map(handle => handle.trim()).filter(handle => FEDI_HANDLE.test(handle)))].slice(0, MAX_LISTED + 1),
+      links: Math.max(0, Math.floor(Number(values('links')[0] ?? 0)) || 0),
+      profiles: [...new Set(values('profile').filter(address => address.length <= 300 && isPublicHttpUrl(`https://${address}`)))].slice(0, MAX_PROFILES),
+      tieSites: [...new Set(values('tieSite').filter(address => isPublicHttpUrl(address) && address.length <= 2048))].slice(0, MAX_TIES),
+      tieNames: [...new Set(values('tieName').map(name => name.slice(0, 200)))].slice(0, MAX_TIES * 3),
     }
   })
 }
@@ -176,8 +192,60 @@ async function keptEntities(items: readonly string[]): Promise<Map<string, Entit
   return new Map(rows.map(row => [row.item, row as Entity]))
 }
 
+/** Asks what these items are, for those not kept yet. */
+export async function describe(items: readonly string[], question: Ask = ask, pause = PAUSE_MS): Promise<Map<string, Entity>> {
+  const described = await keptEntities(items)
+  const unread = items.filter(item => !described.has(item))
+  if (!unread.length) return described
+  for (let at = 0; at < unread.length; at += ITEMS_PER_QUESTION) {
+    const batch = unread.slice(at, at + ITEMS_PER_QUESTION)
+    const answer = await question(itemsQuery(batch))
+    const found = answer === null ? null : readItems(answer)
+    if (!found) throw new Error('the answer about items was cut off or something else')
+    // Nothing is said about an item that was merged or deleted; it is asked again a day later, not each time it comes up.
+    const silent = batch.filter(item => !found.some(entity => entity.item === item))
+    if (silent.length) await db.insert(entities).values(silent.map(item => ({ item, names: {}, descriptions: {}, articles: {}, bluesky: [], mastodon: [], readAt: recent(KEEP_ENTITIES_DAYS - 1) }))).onConflictDoUpdate({ target: entities.item, set: { readAt: sql`excluded.read_at` } })
+    if (found.length) await db.insert(entities).values(found).onConflictDoUpdate({
+      target: entities.item,
+      set: Object.fromEntries([...['kind', 'country', 'names', 'descriptions', 'articles', 'picture', 'site', 'bluesky', 'mastodon', 'links'].map(column => [column, sql.raw(`excluded.${column}`)]),
+        ['profiles', sql`excluded.profiles`], ['tieSites', sql`excluded.tie_sites`], ['tieNames', sql`excluded.tie_names`], ['readAt', sql`now()`]]),
+    })
+    await Bun.sleep(pause)
+  }
+  return keptEntities(items)
+}
+
+const WIKIPEDIA_PAUSE_MS = 1_000
+
+/**
+ * Adds what Wikipedia takes a name for where Wikidata has nothing called so, or several things. Of one word it is always
+ * asked: the item best known by the label "Trump" is a card in a game, as the president's isn't called just that.
+ */
+async function settle(names: readonly string[], found: ReadonlyMap<string, NamedItem[]>, titles: AskTitles, pause: number): Promise<Map<string, NamedItem[]> | null> {
+  const meant = new Map(names.flatMap(name => {
+    const item = meantBy(name, found.get(name) ?? [])
+    return item ? [[name, item] as [string, string]] : []
+  }))
+  const open = names.filter(name => !name.includes(' ') || !meant.has(name))
+  const clear = new Map([...meant].filter(([name]) => !name.includes(' ')))
+  try {
+    const mains = await mainMeanings(open, LANGUAGES.filter(language => language !== 'mul'), titles, Math.min(pause, WIKIPEDIA_PAUSE_MS), clear)
+    return new Map(names.map(name => {
+      const items = found.get(name) ?? []
+      const main = mains.get(name)
+      if (!main && clear.has(name)) return [name, unsettled(items)]
+      return [name, main ? [{ item: main, links: items.find(({ item }) => item === main)?.links ?? 0, main: true as const }, ...items.filter(({ item }) => item !== main)] : items]
+    }))
+  } catch (error) {
+    console.warn('[entities] Wikipedia could not settle names:', error instanceof Error ? error.message : error)
+    return null
+  }
+}
+
+const unsettled = (items: readonly NamedItem[]): NamedItem[] => items.map((item, at) => (at ? item : { ...item, unsettled: true }))
+
 /** Asks for names and then for what they mean. Exported for tests. */
-export async function lookUp(names: readonly string[], question: Ask = ask, pause = PAUSE_MS): Promise<void> {
+export async function lookUp(names: readonly string[], question: Ask = ask, pause = PAUSE_MS, titles: AskTitles = askTitles): Promise<void> {
   const known = await keptNames(names)
   const open = names.filter(name => !known.has(name))
   for (let at = 0; at < open.length; at += NAMES_PER_QUESTION) {
@@ -185,24 +253,31 @@ export async function lookUp(names: readonly string[], question: Ask = ask, paus
     const answer = await question(namesQuery(batch))
     const found = answer === null ? null : readNames(answer)
     if (!found) throw new Error('the answer about names was cut off or something else')
-    await db.insert(entityNames).values(batch.map(name => ({ name, items: found.get(name) ?? [] })))
-      .onConflictDoUpdate({ target: entityNames.name, set: { items: sql`excluded.items`, readAt: sql`now()` } })
-    for (const name of batch) known.set(name, found.get(name) ?? [])
+    const settled = await settle(batch, found, titles, pause)
+    // Without Wikipedia's word, a name still open is asked again a day later instead of a month, and one word means nothing yet.
+    const unsure = (name: string) => !settled && (!name.includes(' ') || meantBy(name, found.get(name) ?? []) === null)
+    const items = settled ?? new Map([...found].map(([name, called]) => [name, unsure(name) ? unsettled(called) : called]))
+    const readAt = (name: string) => (unsure(name) ? recent(KEEP_NAMES_DAYS - 1) : sql`now()`)
+    await db.insert(entityNames).values(batch.map(name => ({ name, items: items.get(name) ?? [], readAt: readAt(name) })))
+      .onConflictDoUpdate({ target: entityNames.name, set: { items: sql`excluded.items`, readAt: sql`excluded.read_at` } })
+    for (const name of batch) known.set(name, items.get(name) ?? [])
     await Bun.sleep(pause)
   }
-  const meant = meantItems(known)
-  const described = await keptEntities(meant)
-  const unread = meant.filter(item => !described.has(item))
-  for (let at = 0; at < unread.length; at += ITEMS_PER_QUESTION) {
-    const answer = await question(itemsQuery(unread.slice(at, at + ITEMS_PER_QUESTION)))
-    const found = answer === null ? null : readItems(answer)
-    if (!found?.length) throw new Error('the answer about items was cut off or something else')
-    await db.insert(entities).values(found).onConflictDoUpdate({
-      target: entities.item,
-      set: Object.fromEntries([...['kind', 'country', 'names', 'descriptions', 'articles', 'picture', 'site', 'bluesky', 'mastodon'].map(column => [column, sql.raw(`excluded.${column}`)]), ['readAt', sql`now()`]]),
-    })
-    await Bun.sleep(pause)
-  }
+  await describe(meantItems(known), question, pause)
+}
+
+/** Everything called so, the best known first, asked for where it isn't kept. */
+export async function called(name: string): Promise<string[]> {
+  await lookUp([name])
+  return ((await keptNames([name])).get(name) ?? []).map(({ item }) => item)
+}
+
+let turn: Promise<unknown> = Promise.resolve()
+/** Wikimedia wants one question at a time from a client, so all work that asks it something waits for the one before. */
+export function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const mine = turn.then(work)
+  turn = mine.catch(() => undefined)
+  return mine
 }
 
 function lookUpBehind(names: readonly string[]): void {
@@ -215,7 +290,7 @@ function lookUpBehind(names: readonly string[]): void {
     try {
       while (waiting.size) {
         const batch = [...waiting].slice(0, NAMES_PER_QUESTION)
-        await lookUp(batch)
+        await inTurn(() => lookUp(batch))
         asked += batch.length
         for (const name of batch) waiting.delete(name)
       }
@@ -243,6 +318,11 @@ export async function lookUpIntros(question: AskIntros = askIntros, pause = INTR
     or(isNull(entities.introsReadAt), lt(entities.introsReadAt, recent(KEEP_INTROS_DAYS))),
     sql`EXISTS (SELECT 1 FROM ${entityPages} WHERE ${entityPages.items} @> ARRAY[${entities.item}]::text[])`,
   )).limit(INTROS_AT_ONCE)
+  return readIntrosOf(due, question, pause)
+}
+
+/** Reads and keeps the first paragraphs of the articles about these. */
+export async function readIntrosOf(due: readonly Pick<Entity, 'item' | 'articles'>[], question: AskIntros = askIntros, pause = INTRO_PAUSE_MS): Promise<number> {
   if (!due.length) return 0
   const intros = new Map(due.map(({ item }) => [item, {} as Record<string, string>]))
   for (const language of LANGUAGES.filter(language => language !== 'mul')) {
@@ -265,7 +345,7 @@ function lookUpIntrosBehind(): void {
   if (!mayAskWikidata() || readingIntros || Date.now() < introsNotBefore) return
   readingIntros = true
   introsNotBefore = Date.now() + INTROS_EVERY_MS
-  void lookUpIntros().then(read => {
+  void inTurn(() => lookUpIntros()).then(read => {
     if (read) console.info('[entities] first paragraphs read', { articles: read })
   }).catch(error => {
     introsNotBefore = Date.now() + REST_MS
@@ -293,8 +373,8 @@ const asName = (entity: Entity, languages: readonly string[]): EntityName => ({
   kind: entity.kind!, picture: entity.picture ? pictureUrl(entity.picture, 160) : null,
 })
 
-const fits = (entity: Entity | undefined, phrase: string) =>
-  !!entity?.kind && (!isAbbreviation(phrase) || abbreviates(phrase, Object.values(entity.names)))
+const fits = (entity: Entity | undefined, phrase: string, items: readonly NamedItem[]) =>
+  !!entity?.kind && (!items.some(({ item, main }) => main && item === entity.item) || knownEnough(phrase, entity.links)) && (!isAbbreviation(phrase) || abbreviates(phrase, Object.values(entity.names)))
 
 /** The names in each of these headlines, as far as they are known. Never throws. */
 export async function namesOf(titles: readonly string[]): Promise<{ found: FoundName, entity: Entity }[][]> {
@@ -304,7 +384,7 @@ export async function namesOf(titles: readonly string[]): Promise<{ found: Found
     const known = await keptEntities(meantItems(names))
     const open = phrases.filter(phrase => !names.has(phrase) || (meantBy(phrase, names.get(phrase)!) !== null && !known.has(meantBy(phrase, names.get(phrase)!)!)))
     if (open.length) lookUpBehind(open)
-    return titles.map(title => namesIn(title, phrase => names.get(phrase) ?? [], (item, phrase) => fits(known.get(item), phrase)).map(found => ({ found, entity: known.get(found.item)! })))
+    return titles.map(title => namesIn(title, phrase => names.get(phrase) ?? [], (item, phrase) => fits(known.get(item), phrase, names.get(phrase) ?? [])).map(found => ({ found, entity: known.get(found.item)! })))
   } catch (error) {
     console.warn('[entities] names unavailable:', error instanceof Error ? error.message : error)
     return titles.map(() => [])
@@ -351,7 +431,7 @@ export function articleFor({ intros, articles }: Pick<Entity, 'intros' | 'articl
   return from ? { intro: intros[from]!, wikipedia: articles[from]! } : { intro: null, wikipedia: inLanguage(articles, languages) }
 }
 
-const asOverview = (entity: Entity, languages: readonly string[]): EntityOverview => ({
+export const asOverview = (entity: Entity, languages: readonly string[]): EntityOverview => ({
   ...asName(entity, languages),
   photo: entity.picture ? { url: pictureUrl(entity.picture, 960), page: `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(entity.picture)}` } : null,
   ...articleFor(entity, languages),
@@ -360,25 +440,53 @@ const asOverview = (entity: Entity, languages: readonly string[]): EntityOvervie
 type NotedPage = EntityStory & { items: string[] }
 const PAGE_COLUMNS = { url: entityPages.url, title: entityPages.title, description: entityPages.description, image: entityPages.image, people: entityPages.people, items: entityPages.items }
 
+/** Those of these with a confirmed account. */
+async function haveAccounts(items: readonly string[]): Promise<Set<string>> {
+  if (!items.length) return new Set()
+  const rows = await db.selectDistinct({ item: entityAccounts.item }).from(entityAccounts).where(inArray(entityAccounts.item, [...items]))
+  return new Set(rows.flatMap(({ item }) => item ?? []))
+}
+
 async function newsOf(pages: readonly NotedPage[], about: string | null, languages: readonly string[]): Promise<EntityNews> {
   const times = new Map<string, number>()
   for (const { items } of pages) for (const item of items) times.set(item, (times.get(item) ?? 0) + 1)
-  const known = await keptEntities([...times.keys()])
+  const [known, withAccount] = await Promise.all([keptEntities([...times.keys()]), haveAccounts([...times.keys()])])
+  // Of those named as often, first the ones here on the social web, then the best known.
+  const first = ([a, timesA]: [string, number], [b, timesB]: [string, number]) =>
+    timesB - timesA || Number(withAccount.has(b)) - Number(withAccount.has(a)) || (known.get(b)?.links ?? 0) - (known.get(a)?.links ?? 0)
   const subjects = pages.map(({ items }) => items.flatMap(item => (known.has(item) ? [{ item, country: known.get(item)!.country }] : [])))
   return {
     stories: await byStory(pages.map(({ items: _items, ...story }) => ({ ...story, coverage: [] })), subjects),
-    others: [...times].sort((a, b) => b[1] - a[1]).flatMap(([item]) => (item !== about && known.get(item)?.kind ? [asName(known.get(item)!, languages)] : [])).slice(0, MAX_OTHERS),
+    others: [...times].sort(first).flatMap(([item]) => (item !== about && known.get(item)?.kind ? [asName(known.get(item)!, languages)] : [])).slice(0, MAX_OTHERS),
   }
 }
 
-/** An entity that headlines in Paper named in the last days, with those pages, newest first; null for any other. */
+/** How many pages of the last days named this. */
+export async function timesInNews(item: string): Promise<number> {
+  return db.$count(entityPages, and(sql`${entityPages.items} @> ARRAY[${item}]::text[]`, gt(entityPages.seenAt, recent(KEEP_PAGES_DAYS))))
+}
+
+/** People lately in the news whose accounts haven't been looked for, or too long ago. */
+export async function peopleWithoutAccounts(asked: (item: string) => boolean, most: number): Promise<Entity[]> {
+  const rows = await db.select().from(entities).where(and(
+    inArray(entities.kind, ['person', 'organization']),
+    sql`EXISTS (SELECT 1 FROM ${entityPages} WHERE ${entityPages.items} @> ARRAY[${entities.item}]::text[])`,
+    sql`NOT EXISTS (SELECT 1 FROM ${entityAccounts} WHERE ${entityAccounts.item} = ${entities.item})`,
+  )).orderBy(desc(entities.links)).limit(500)
+  return (rows as Entity[]).filter(({ item }) => !asked(item)).slice(0, most)
+}
+
+/**
+ * An entity that headlines in Paper named in the last days, with those pages, newest first, or one whose account is
+ * confirmed; null for any other.
+ */
 export async function entityPage(id: string, languages: readonly string[]): Promise<{ page: EntityOverview & EntityNews, entity: Entity } | null> {
   const [[entity], pages] = await Promise.all([
     db.select().from(entities).where(eq(entities.item, id)).limit(1),
     db.select(PAGE_COLUMNS).from(entityPages).where(and(sql`${entityPages.items} @> ARRAY[${id}]::text[]`, gt(entityPages.seenAt, recent(KEEP_PAGES_DAYS))))
       .orderBy(desc(entityPages.seenAt), desc(entityPages.people)).limit(MAX_STORIES),
   ])
-  if (!entity?.kind || !pages.length) return null
+  if (!entity?.kind || (!pages.length && !(await haveAccounts([id])).has(id))) return null
   return { entity: entity as Entity, page: { ...asOverview(entity as Entity, languages), ...await newsOf(pages, id, languages) } }
 }
 
@@ -393,10 +501,12 @@ export function says(text: string, trend: string): boolean {
   // Without spaces between words, as in Japanese, the name is only found inside them.
   if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(wanted)) return wordsOf(text).join('').includes(wanted)
   const words = wordsOf(text)
+  const named = wordsOf(trend)
   return words.some((_, from) => {
+    if (named.every((word, at) => words[from + at] === word)) return true
     let joined = words[from]!
-    // "A gain" isn't "again": only words of two signs or more are joined.
-    for (let at = from + 1; at < words.length && joined.length < wanted.length && Math.min(joined.length, words[at]!.length) > 1; at += 1) joined += words[at]
+    // "A gain" isn't "again": only words of two signs or more are joined, and numbers.
+    for (let at = from + 1; at < words.length && joined.length < wanted.length && joined.length > 1 && (words[at]!.length > 1 || /^\p{N}$/u.test(words[at]!)); at += 1) joined += words[at]
     return joined === wanted
   })
 }

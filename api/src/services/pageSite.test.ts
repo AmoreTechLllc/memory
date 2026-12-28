@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test'
 import { conversationOrder } from './linkConversation'
-import { pageSite, peopleOfSite, readNamedAccount, readSite, siteHost, type SiteSources } from './pageSite'
+import { type NamedAccounts, readKnown } from './knownAccounts'
+import { pageSite, peopleOfSite, readSite, siteHost, type SiteSources } from './pageSite'
 
+const readNamedAccount = async (named: NamedAccounts, from: SiteSources) => (await readKnown(named, from))?.account ?? null
 const DID = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'
 const OTHER = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb'
 const pack = (did: string, name: string) => ({ uri: `at://${did}/app.bsky.graph.starterpack/1`, record: { name, description: 'Our newsroom' } })
