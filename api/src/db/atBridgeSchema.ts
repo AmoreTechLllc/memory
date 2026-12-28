@@ -701,6 +701,17 @@ export const blockMarks = table('block_marks', {
   index('block_marks_subject').on(row.subjectHash),
 ])
 
+/**
+ * Blocks other servers and Pods sent to the person who is blocked (services/receivedBlocks.ts). The blocked account is
+ * the same keyed hash as in block_marks; an undone one is kept, so that a late copy of the Block doesn't bring it back.
+ */
+export const receivedBlocks = table('received_blocks', {
+  subjectHash: varchar('subject_hash', { length: 64 }).notNull(),
+  activityHash: varchar('activity_hash', { length: 64 }).notNull(),
+  blocker: varchar('blocker', { length: 2048 }).notNull(),
+  undone: boolean('undone').notNull().default(false),
+}, row => [primaryKey({ columns: [row.subjectHash, row.activityHash] })])
+
 /** Posts that are one and the same on both networks, as the author's own server says (services/bridgedCopies.ts). */
 export const postPairs = table('post_pairs', {
   secondUri: varchar('second_uri', { length: 2048 }).primaryKey(),

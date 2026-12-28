@@ -170,14 +170,23 @@ export type TimelineOf =
   | { feed: 'everything' | 'fediverse' | 'bluesky' }
   | { hashtag: string }
   | { authorIds: ReadonlySet<string> }
-  | { threadUri: string }
+  /** `known`: every address that a post of the conversation has. An answer to one of them joins them. */
+  | { threadUri: string, known?: Set<string> }
 
 export function signalMatcher(timeline: TimelineOf): (signal: NewPostSignal, now?: number) => boolean {
   if ('hashtag' in timeline) {
     const tag = tagKey(timeline.hashtag)
     return signal => signal.t?.includes(tag) ?? false
   }
-  if ('threadUri' in timeline) return signal => signal.u?.includes(timeline.threadUri) ?? false
+  if ('threadUri' in timeline) {
+    const known = timeline.known ?? new Set<string>()
+    known.add(timeline.threadUri)
+    return signal => {
+      if (!signal.u?.some(uri => known.has(uri))) return false
+      known.add(signal.u[0]!)
+      return true
+    }
+  }
   const recent = (signal: NewPostSignal, now = Date.now()) => now - signal.at < RECENT_MS
   if (!('feed' in timeline)) return signal => signal.a.some(id => timeline.authorIds.has(id))
   if (timeline.feed === 'following') return (signal, now) => recent(signal, now) && signal.a.some(id => timeline.authorIds.has(id))

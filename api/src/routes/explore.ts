@@ -15,13 +15,14 @@ import { ENTITY_ID, entityPage, KEEP_PAGES_DAYS, trendNews } from '../services/e
 import { sentFollowRequest } from '../services/AccountProfiles'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { highlightsFor, MAX_HIGHLIGHTS } from '../services/Highlights'
-import { MarkedAccounts } from '../services/blockMarks'
+import { MarkedAccounts, withoutBlocked } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
 const MAX_SUGGESTED = 20
 const RELATIONSHIPS = { followed: (user: any) => resolveFollowedAuthorIds(user), requested: sentFollowRequest }
+const idsOfPerson = ({ actorUri, did }: { actorUri: string | null, did: string | null }) => [actorUri, did]
 const categoryQuery = t.Optional(t.Union(CATEGORIES.map(category => t.Literal(category))))
 
 /** Blocks must be known before people are listed; without the follows, everyone shows as not followed. */
@@ -62,7 +63,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
     }
     try {
       const { people, partial } = await searchPeople(q, await viewerOf(user))
-      return { data: people, partial }
+      return { data: await withoutBlocked(user, people, idsOfPerson), partial }
     } catch (error) {
       return unavailable(set, headers, error, 'people search')
     }
@@ -71,7 +72,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
     query: t.Object({ q: t.String({ minLength: 1, maxLength: 100 }) }),
     detail: {
       description: 'People by name, handle or full address on the fediverse and Bluesky\'s network, without those the account '
-        + 'blocks or mutes: { data: [{ id, protocol, actorUri, did, handle, name, avatarUrl, note, following }], partial }. '
+        + 'blocks or mutes, or who block it: { data: [{ id, protocol, actorUri, did, handle, name, avatarUrl, note, following }], partial }. '
         + 'Follow one with POST /accounts/follow { id }. partial is true when a source did not answer in time. '
         + 'Errors: 400 QUERY_TOO_SHORT, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
@@ -202,7 +203,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
         otherCoverage(query.url),
       ])
       // Without the reader's blocks, a site they may have blocked isn't shown.
-      const site = found && viewer && !siteIds(found).some(id => viewer.hidden.has(id.toLowerCase())) ? found : null
+      const [site = null] = found && viewer && !siteIds(found).some(id => viewer.hidden.has(id.toLowerCase())) ? await withoutBlocked(user, [found], siteIds) : []
       const [people, [account]] = await Promise.all([
         site ? peopleOfSite(site, items.map(item => item.authorWebId)) : new Set<string>(),
         site ? pageAuthorsFor([site.account], user, RELATIONSHIPS) : [],
@@ -271,7 +272,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
           .where(eq(onboardingPreferences.userId, user.userId)).limit(1),
         viewerOf(user),
       ])
-      return { data: await suggestedPeople(tagsForInterests(saved?.interests ?? []), MAX_SUGGESTED, viewer) }
+      return { data: await withoutBlocked(user, await suggestedPeople(tagsForInterests(saved?.interests ?? []), MAX_SUGGESTED, viewer), idsOfPerson) }
     } catch (error) {
       return unavailable(set, headers, error, 'suggested people')
     }
