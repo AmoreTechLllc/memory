@@ -3153,8 +3153,10 @@ interface AuthorPage {
   cursor: FeedCursorPayload | null
   read: () => Promise<UnifiedFeedRow[]>
 }
-/** `through`: while there is more, how far back the account's posts were listed. */
-interface AuthorRows { rows: UnifiedFeedRow[], more: boolean, unread: boolean, arriving?: boolean, through?: Date, /** The account couldn't be listed. */ unlisted?: boolean }
+/** How far back an account's posts were listed, and whether it has older ones. True of the account, whatever a page of it leaves out. */
+interface Listed { more: boolean, through?: Date | null, /** Listed as often as a page waits for. */ gaveUp: boolean }
+/** Without `listed`, the account couldn't be listed. */
+interface AuthorRows { rows: UnifiedFeedRow[], more: boolean, unread: boolean, arriving?: boolean, listed?: Listed }
 
 /**
  * A page of one account's posts. Memory only has those somebody here had a use for, so the sidecar lists them where
@@ -3179,7 +3181,7 @@ async function listAuthorRows(options: AuthorPage): Promise<AuthorRows> {
   const started = Date.now()
   for (let asked = 1; ; asked++) {
     const listing = await list()
-    if (!listing) return { rows: await read(), more: false, unread: !member && asked === 1, unlisted: true }
+    if (!listing) return { rows: await read(), more: false, unread: !member && asked === 1 }
     const { more, through } = listing
     const listed = Date.now()
     const awaited = listing.uris.filter(post => !((neverCame.get(post) ?? 0) > listed))
@@ -3203,14 +3205,14 @@ async function listAuthorRows(options: AuthorPage): Promise<AuthorRows> {
       await Bun.sleep(250)
       rows = await read()
     }
-    if (more && through && enough(rows, through)) return { rows: rows.filter(row => reached(row, through)), more, unread: false, arriving, through }
-    if (!more || !through || asked === 3) return { rows, more: false, unread: false, arriving }
+    if (more && through && enough(rows, through)) return { rows: rows.filter(row => reached(row, through)), more, unread: false, arriving, listed: { more, through, gaveUp: false } }
+    if (!more || !through || asked === 3) return { rows, more: false, unread: false, arriving, listed: { more, through, gaveUp: more } }
     before = through.toISOString()
   }
 }
 
 /** How far back each account was listed when its profile was last opened. */
-const listedBefore = new Map<string, { at: number, more: boolean, through?: Date, arriving: boolean }>()
+const listedBefore = new Map<string, Listed & { at: number, arriving: boolean }>()
 const LISTED_MS = 6 * 60 * 60_000
 const LIST_AGAIN_MS = 30_000
 const MAX_LISTED = 2_000
@@ -3228,9 +3230,9 @@ async function readAuthorRows(options: AuthorPage): Promise<AuthorRows> {
     try {
       const page = await listAuthorRows(options)
       // Not when the account couldn't be read, nor a page of nothing, which is worth the wait again.
-      if (!page.unread && page.rows.length && !page.unlisted) {
+      if (page.listed && page.rows.length) {
         listedBefore.delete(key)
-        listedBefore.set(key, { at: Date.now(), more: page.more, through: page.through, arriving: page.arriving === true })
+        listedBefore.set(key, { ...page.listed, at: Date.now(), arriving: page.arriving === true })
         if (listedBefore.size > MAX_LISTED) listedBefore.delete(listedBefore.keys().next().value!)
       }
       return page
@@ -3240,10 +3242,18 @@ async function readAuthorRows(options: AuthorPage): Promise<AuthorRows> {
   }
   const before = listedBefore.get(key)
   if (!before || Date.now() - before.at > LISTED_MS) return list()
-  const { more, through } = before
-  const all = await options.read()
-  const rows = more && through ? all.filter(row => row.createdAt instanceof Date && row.createdAt >= through) : all
-  if (!rows.length || (more && rows.length < FIRST_SCREEN)) return list()
+  const { through, gaveUp } = before
+  let rows = await options.read()
+  let more = false
+  if (before.more && through) {
+    // Older posts Memory happens to have come after a stretch that wasn't listed: they'd hide the gap. As in
+    // listAuthorRows, they are shown only when the listed stretch has too few for this page and listing on gave up.
+    const within = rows.filter(row => row.createdAt instanceof Date && row.createdAt >= through)
+    more = within.length >= FIRST_SCREEN
+    if (more) rows = within
+    else if (!gaveUp) return list()
+  }
+  if (!rows.length) return list()
   const again = Date.now() - before.at > LIST_AGAIN_MS
   if (again && !listingNow.has(key)) {
     void list().catch((error) => { console.warn('[AT Bridge] could not list an account again:', error instanceof Error ? error.message : error) })

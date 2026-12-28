@@ -57,6 +57,8 @@ const sidecar = Bun.serve({
         setTimeout(async () => { await db.insert(apRemotePosts).values({ ...authored(id), authorWebId: seldom }).onConflictDoNothing() }, 200)
         return Response.json({ uris: [apPost(id)], through: hoursAgo(before ? 3 : 1).toISOString(), more: !before, read: true })
       }
+      // Has far more than is listed: two hours of it at a time.
+      if (actorUri === `${author}-long`) return Response.json({ uris: [], through: new Date((before ? Date.parse(before) : now) - 2 * 3_600_000).toISOString(), more: true, read: true })
       if (actorUri === liker) return Response.json({ uris: [], through: hoursAgo(before ? 2 : 1).toISOString(), more: true, read: true })
       // Lists a post that Memory never gets, above any it has.
       if (actorUri === `${author}-busy` || actorUri === `${author}-quiet`) {
@@ -314,6 +316,16 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(Date.now() - quietStarted).toBeLessThan(1000)
   expect(ids(quiet)).toEqual([apPost('q1')])
   expect(quiet.body.arriving).toBeUndefined()
+
+  // What a page with a filter found of an account doesn't pass for all there is: the next page of everything stops
+  // where the listing did, and not at an old post below what was never listed.
+  await db.insert(apRemotePosts).values(['l1', 'l1.2', 'l1.4', 'l1.6', 'l1.8', 'l50'].map(id => ({ ...authored(id), authorWebId: `${author}-long` })))
+  const since = hoursAgo(1.3).toISOString()
+  const recent = await get(`/at/feed?${new URLSearchParams({ authorUri: `${author}-long`, context: 'account', cursor: 'start', limit: '10', since })}`)
+  expect(ids(recent)).toEqual([apPost('l1'), apPost('l1.2')])
+  const everything = await page('start', `${author}-long`)
+  expect(ids(everything)).toEqual(['l1', 'l1.2', 'l1.4', 'l1.6', 'l1.8'].map(apPost))
+  expect(everything.body.hasMore).toBe(true)
 
   // Pages of a feed follow on from each other, also when most of the newest posts are left out for the reader.
   const crowd = `crowd${name.slice(8)}`
