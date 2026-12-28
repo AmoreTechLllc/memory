@@ -1,0 +1,195 @@
+/**
+ * Stories people post: one picture or a short video that is up for 24 hours. The account's Pod keeps them, sends them
+ * to both networks and takes them down; Memory adds names and pictures of people, and a way to show a file that only
+ * the Pod has: a story just posted, or one of the account's own that is over.
+ *
+ * Posts from the people the account has the bell on for are in Stories too, but aren't these: services/PodAlerts.ts.
+ */
+import { createHmac, timingSafeEqual } from 'node:crypto'
+import { eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { users } from '../db/schema'
+import User from '../decorater/User'
+import { blockedAmong } from './blockMarks'
+import { getJwtSecret } from './jwtSecret'
+import { peopleFor, type ActivityPerson } from './PodNotifications'
+import {
+  podDeleteStory,
+  podPastStories,
+  podPostStory,
+  podStories,
+  podStoriesSeen,
+  providerOrigin,
+  type NewPodStory,
+} from './ProviderAccount'
+import { decryptPodTokenForUser } from './PodTokenService'
+import { podRequest } from './podRequest'
+
+export type StoryWarning = 'nudity' | 'sexual' | 'graphic-media'
+
+export interface PostedStory {
+  id: string
+  type: 'image' | 'video'
+  /** On the media server, or a path on this API. */
+  url: string
+  alt: string
+  text: string
+  warning: StoryWarning | null
+  seconds: number
+  width: number
+  height: number
+  createdAt: string
+  expiresAt: string
+}
+
+export interface StoryAuthor {
+  uri: string
+  person: ActivityPerson
+  unseen: boolean
+  items: (PostedStory & { unseen: boolean })[]
+}
+
+/** An ATProto record key made from the time: what the Pod names stories by. */
+export const STORY_ID = /^[2-7a-j][2-7a-z]{12}$/
+const WARNINGS: readonly unknown[] = ['nudity', 'sexual', 'graphic-media']
+const DAY_MS = 24 * 60 * 60 * 1000
+const MEDIA_TIMEOUT_MS = 30_000
+
+// ---------------------------------------------------------------------------
+// Files that only the Pod has
+// ---------------------------------------------------------------------------
+
+const signatureOf = (payload: string) =>
+  createHmac('sha256', getJwtSecret()).update(`story:${payload}`).digest('base64url').slice(0, 32)
+
+/**
+ * A link to the story's file for this account: a picture or player can't send a sign-in. It works until the end of
+ * tomorrow (UTC), and stays the same through a day, so that a browser keeps what it loaded.
+ */
+export function storyMediaPath(userId: number, id: string, now = Date.now()): string {
+  const payload = `${userId}.${id}.${Math.floor(now / DAY_MS) + 1}`
+  return `/stories/media/${payload}.${signatureOf(payload)}`
+}
+
+export function storyMediaTarget(token: string, now = Date.now()): { userId: number, id: string } | null {
+  const [, payload, userId, id, day, signature] = /^((\d{1,10})\.([2-7a-z]{13})\.(\d{1,6}))\.([A-Za-z0-9_-]{32})$/.exec(token) ?? []
+  if (!payload || !signature || !timingSafeEqual(Buffer.from(signature), Buffer.from(signatureOf(payload)))) return null
+  return Number(day) >= Math.floor(now / DAY_MS) ? { userId: Number(userId), id: id! } : null
+}
+
+async function accountOf(userId: number): Promise<User | null> {
+  const [row] = await db.select().from(users).where(eq(users.id, userId)).limit(1)
+  const token = row ? await decryptPodTokenForUser(row) : null
+  return row && token ? new User(row, token) : null
+}
+
+/** What of the Pod's answer goes on: nothing else it says is about the file. */
+const PASSED_HEADERS = ['content-length', 'content-range', 'accept-ranges']
+
+/** The story's file from the Pod, or the part a player asks for; null when the account can't have it (any more). */
+export async function storyMedia(
+  token: string,
+  range: string | undefined,
+  signal?: AbortSignal,
+  findAccount: typeof accountOf = accountOf,
+): Promise<Response | null> {
+  const target = storyMediaTarget(token)
+  const user = target ? await findAccount(target.userId) : null
+  if (!target || !user) return null
+  // The time limit is for the answer to begin: a video is read for as long as it plays.
+  const begin = new AbortController()
+  const timer = setTimeout(() => begin.abort(), MEDIA_TIMEOUT_MS)
+  let response: Response
+  try {
+    response = await podRequest(`${providerOrigin(user.endpoint)}/api/stories/${target.id}/media`, {
+      headers: { Authorization: `Bearer ${user.token}`, ...(range && /^bytes=[\d-]{1,40}$/.test(range) ? { Range: range } : {}) },
+      redirect: 'error',
+      signal: signal ? AbortSignal.any([signal, begin.signal]) : begin.signal,
+    })
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+  const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
+  const isMedia = type === 'image/jpeg' || type.startsWith('video/')
+  if (response.status !== 416 && (!response.ok || !isMedia)) {
+    await response.body?.cancel().catch(() => undefined)
+    return null
+  }
+  const headers = new Headers({ 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'inline' })
+  if (isMedia) headers.set('Content-Type', type)
+  for (const name of PASSED_HEADERS) {
+    const value = response.headers.get(name)
+    if (value) headers.set(name, value)
+  }
+  return new Response(response.body, { status: response.status, headers })
+}
+
+// ---------------------------------------------------------------------------
+// The Pod's stories, for the app
+// ---------------------------------------------------------------------------
+
+type Json = Record<string, unknown>
+const str = (value: unknown): string => (typeof value === 'string' ? value : '')
+const num = (value: unknown, otherwise: number): number => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : otherwise)
+const list = (value: unknown): Json[] => (Array.isArray(value) ? value.filter(entry => entry && typeof entry === 'object') as Json[] : [])
+
+export function storyFrom(user: User, row: Json): PostedStory | null {
+  const id = str(row.id)
+  if (!STORY_ID.test(id)) return null
+  const publicUrl = str((row.media as Json | null | undefined)?.url)
+  return {
+    id,
+    type: row.type === 'video' ? 'video' : 'image',
+    url: /^https?:\/\//.test(publicUrl) ? publicUrl : storyMediaPath(user.userId, id),
+    alt: str(row.alt),
+    text: str(row.text),
+    warning: WARNINGS.includes(row.warning) ? row.warning as StoryWarning : null,
+    seconds: num(row.seconds, 5),
+    width: num(row.width, 1080),
+    height: num(row.height, 1920),
+    createdAt: str(row.createdAt),
+    expiresAt: str(row.expiresAt),
+  }
+}
+
+const storiesFrom = (user: User, rows: unknown) => list(rows).flatMap(row => storyFrom(user, row) ?? [])
+
+/** The account's own live stories, and those of the people it follows, newest person first. */
+export async function listPostedStories(user: User, people_: typeof peopleFor = peopleFor): Promise<{ own: PostedStory[], people: StoryAuthor[] }> {
+  const answer = await podStories(user)
+  const rows = list(answer?.people).flatMap(row => {
+    const uri = str((row.account as Json | null | undefined)?.uri)
+    const items = list(row.items).flatMap(item => {
+      const story = storyFrom(user, item)
+      return story ? [{ ...story, unseen: item.unseen === true }] : []
+    })
+    return uri && items.length > 0 ? [{ uri, items }] : []
+  })
+  const [people, blocked] = await Promise.all([people_(rows.map(({ uri }) => ({ uri }))), blockedAmong(user, rows.map(({ uri }) => uri))])
+  return {
+    own: storiesFrom(user, answer?.own),
+    people: rows.filter(({ uri }) => !blocked.has(uri)).map(({ uri, items }) => ({
+      uri,
+      person: people.get(uri) ?? { id: uri, name: uri, handle: null, avatarUrl: null, protocol: 'activitypub' },
+      unseen: items.some(item => item.unseen),
+      items,
+    })),
+  }
+}
+
+export async function postStory(user: User, story: NewPodStory): Promise<{ uri: string, story: PostedStory }> {
+  const answer = await podPostStory(user, story)
+  const posted = storyFrom(user, answer)
+  if (!posted) throw new Error('The Pod answered without the story')
+  return { uri: str(answer.uri), story: posted }
+}
+
+export async function pastStories(user: User, before?: string): Promise<{ items: PostedStory[], next: string | null }> {
+  const answer = await podPastStories(user, before)
+  return { items: storiesFrom(user, answer?.items), next: str(answer?.next) || null }
+}
+
+export const deleteStory = (user: User, id: string) => podDeleteStory(user, id)
+export const storiesSeen = (user: User, author: string, to: string) => podStoriesSeen(user, author, to)
