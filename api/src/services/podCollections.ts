@@ -8,6 +8,21 @@ import type { SelectUsers } from '../types'
 const REQUEST_TIMEOUT_MS = 10_000
 const MAX_PAGES = 5
 
+/** One of the newest items of a collection on the user's own Pod, as the Pod keeps it; null when it isn't among them. */
+export async function readOwnCollectionItem(
+  user: Pick<SelectUsers, 'webId'>,
+  token: string,
+  collectionUri: string,
+  itemUri: string,
+  maxPages = 3,
+): Promise<Record<string, unknown> | null> {
+  for await (const items of ownCollectionPages(user, token, collectionUri, maxPages)) {
+    const found = items.find(item => idOf(item) === itemUri)
+    if (found) return found as Record<string, unknown>
+  }
+  return null
+}
+
 /** Up to `max` item URIs of a collection, following its pages (first, then next) on the user's own Pod. */
 export async function readOwnCollectionItemUris(
   user: Pick<SelectUsers, 'webId'>,
@@ -17,6 +32,25 @@ export async function readOwnCollectionItemUris(
   maxPages = MAX_PAGES,
   signal?: AbortSignal,
 ): Promise<string[]> {
+  const uris: string[] = []
+  for await (const items of ownCollectionPages(user, token, collectionUri, maxPages, signal)) {
+    for (const item of items) {
+      const uri = typeof item === 'string' ? item : idOf(item)
+      if (uri && /^https?:\/\//i.test(uri) && uri.length <= 2048 && !uris.includes(uri)) uris.push(uri)
+      if (uris.length >= max) return uris
+    }
+  }
+  return uris
+}
+
+/** The items of a collection, then of each of its pages (first, then next), read from the user's own Pod. */
+async function* ownCollectionPages(
+  user: Pick<SelectUsers, 'webId'>,
+  token: string,
+  collectionUri: string,
+  maxPages: number,
+  signal?: AbortSignal,
+): AsyncGenerator<unknown[]> {
   const ownPrefix = `${String(user.webId).replace(/\/$/, '')}/`
   const read = async (uri: string) => {
     // Stop between pages once the caller has given up: each page read is itself bounded by its timeout.
@@ -31,19 +65,10 @@ export async function readOwnCollectionItemUris(
     return await response.json() as Record<string, unknown>
   }
 
-  const uris: string[] = []
-  const add = (items: unknown[] | null) => {
-    for (const item of items ?? []) {
-      const uri = typeof item === 'string' ? item : idOf(item)
-      if (uri && /^https?:\/\//i.test(uri) && uri.length <= 2048 && !uris.includes(uri)) uris.push(uri)
-      if (uris.length >= max) return
-    }
-  }
-
   const collection = await read(collectionUri)
-  add(itemsOf(collection))
+  yield itemsOf(collection) ?? []
   let next: unknown = collection.first
-  for (let pages = 0; uris.length < max && next && pages < maxPages; pages++) {
+  for (let pages = 0; next && pages < maxPages; pages++) {
     const page = typeof next === 'string' ? await read(next) : (next as Record<string, unknown>)
     // An embedded page with no items is only a link to the real page.
     const items = itemsOf(page)
@@ -51,10 +76,9 @@ export async function readOwnCollectionItemUris(
       next = idOf(next)
       continue
     }
-    add(items)
+    yield items ?? []
     next = page.next
   }
-  return uris
 }
 
 function itemsOf(page: Record<string, unknown>): unknown[] | null {

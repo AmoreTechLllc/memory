@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mayReadFeeds, openCursor, sealCursor, statedCounts, tagsForFeeds, toFeed, waitForPosts } from './Feeds'
+import { filterFeeds, mayReadFeeds, openCursor, sealCursor, statedCounts, tagsForFeeds, toFeed, waitForPosts } from './Feeds'
 
 const uri = 'at://did:plc:maker/app.bsky.feed.generator/birds'
 const raw = { uri, protocol: 'at', name: ' Birds  ', creator: { did: 'did:plc:maker', handle: 'maker.example' }, likes: 7 }
@@ -65,6 +65,16 @@ test('a page waits for posts on their way, and says how many are still missing',
   expect(await waitForPosts(['a', 'b', 'c', 'd', 'e', 'f'], async () => ['f'])).toBe(1)
   expect(Date.now() - top).toBeLessThan(200)
   expect(await waitForPosts([], async () => { throw new Error('not asked') })).toBe(0)
+})
+
+test('feeds taken out leave every list, and a category left empty goes', async () => {
+  const [ada, bo] = ['ada', 'bo'].map(name => ({ uri: `at://did:plc:${name}/app.bsky.feed.generator/1`, creator: { did: `did:plc:${name}` } })) as any[]
+  const asked: unknown[] = []
+  const found = { popular: [ada, bo], trending: [bo], forYou: [], fromFollows: [ada], paper: [], surf: [bo], categories: [{ category: 'science', feeds: [ada] }, { category: 'music', feeds: [bo, ada] }] } as any
+  expect(await filterFeeds(found, async (feeds) => { asked.push(feeds); return feeds.filter(feed => feed !== ada) })).toEqual({
+    popular: [bo], trending: [bo], forYou: [], fromFollows: [], paper: [], surf: [bo], categories: [{ category: 'music', feeds: [bo] }],
+  } as any)
+  expect(asked).toEqual([[ada, bo]])
 })
 
 test('an account can read feeds 90 times a minute', () => {

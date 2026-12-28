@@ -12,6 +12,7 @@ import { headAccountStream, readAccountStream } from '../services/accountStream'
 import { StreamReadError, type StreamRequest } from '../services/durableStreams'
 import { headNewPosts, readNewPosts, type TimelineOf } from '../services/newPostsStream'
 import { withOriginalAccounts } from '../services/bridgedCopies'
+import { readThreadTree } from '../services/threadTree'
 import { resolveFollowedAuthorIds } from './atBridge'
 import { signedIn } from './elysiaCompat'
 import setupPlugin from './setup'
@@ -29,7 +30,11 @@ async function timelineOf(query: Record<string, string | undefined>, user: User)
     throw new StreamReadError(400, 'Ask for one timeline: feed, hashtag, threadUri, or authorUri and/or authorDid.')
   }
   if (hashtag) return { hashtag }
-  if (threadUri) return { threadUri }
+  if (threadUri) {
+    // The thread lists answers at any depth and from both networks, so news of any of them is news of it.
+    const { roots, answers, shownAs } = await readThreadTree(threadUri).catch(() => ({ roots: [], answers: null, shownAs: new Map<string, string>() }))
+    return { threadUri, known: new Set([...roots, ...(answers ?? []), ...shownAs.keys()]) }
+  }
   if (feed !== 'following' && feed !== 'foryou') {
     return feed ? { feed: feed as 'everything' | 'fediverse' | 'bluesky' } : { authorIds: new Set([authorUri, authorDid].filter((id): id is string => !!id)) }
   }
