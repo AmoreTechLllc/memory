@@ -74,6 +74,7 @@ export const ja: Record<string, string> = {
   'accounts.notFound': 'アカウントが見つかりませんでした',
   'explore.queryTooShort': '検索するには2文字以上入力してください',
   'explore.notAPage': 'ウェブページのアドレスではありません',
+  'explore.notInTheNews': '最近のトレンドのページでは取り上げられていません',
   'explore.rateLimited': '短時間に検索が集中しました。1分後にもう一度お試しください',
   'feeds.badCursor': 'フィードのこのページは無効になりました。先頭からやり直してください',
   'feeds.rateLimited': '短時間にリクエストが集中しました。1分後にもう一度お試しください',

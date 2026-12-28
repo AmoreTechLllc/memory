@@ -10,7 +10,9 @@ import { noteCredits } from '../services/authorArticles'
 import { conversationOrder, postsAbout, someMissing } from '../services/linkConversation'
 import { fetchLinkPreview } from '../services/LinkPreviewService'
 import { pageAuthorsFor } from '../services/pageAuthors'
-import { pageSite, peopleOfSite, siteIds } from '../services/pageSite'
+import { lookForAccountsBehind, namedAccount } from '../services/knownAccounts'
+import { accountIds, pageSite, peopleOfSite, siteIds } from '../services/pageSite'
+import { ENTITY_ID, entityPage, KEEP_PAGES_DAYS, trendNews } from '../services/entities'
 import { sentFollowRequest } from '../services/AccountProfiles'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { highlightsFor, MAX_HIGHLIGHTS } from '../services/Highlights'
@@ -187,6 +189,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
     try {
       const links = await trendingLinks(query.limit ?? 10, query.category, readerLanguages(headers['accept-language']))
       for (const { url, coverage } of links) for (const page of [url, ...coverage.map(other => other.url)]) void noteCredits(page)
+      lookForAccountsBehind()
       return { data: links }
     } catch (error) {
       return unavailable(set, headers, error, 'trending links')
@@ -196,7 +199,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
     query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_LINKS })), category: categoryQuery }),
     detail: {
       description: 'Web pages many people on the fediverse and ATProto shared in the last day, best first, those in the languages of Accept-Language '
-        + 'before others: { data: [{ url, title, description, image, people, networks, category, coverage }] }. Pages of several sites about one event come as one entry, the others in its coverage: [{ url, title, description, image, people }]. people is the largest count of one fediverse server plus the count on ATProto. '
+        + 'before others: { data: [{ url, title, description, image, people, networks, category, coverage, names }] }. names has the people, places and other things a title names, as far as it is sure who is meant: [{ id, start, length, name, description, kind, picture }], start and length in UTF-16 units; GET /explore/entity opens one. Pages of several sites about one event come as one entry, the others in its coverage: [{ url, title, description, image, people }]. people is the largest count of one fediverse server plus the count on ATProto. '
         + 'GET /link-preview says who made a page. Errors: 503 TRY_AGAIN.',
     },
   })
@@ -239,6 +242,48 @@ const explorePlugin = new Elysia({ name: 'explore' })
         + 'First those by people the account follows, then those by the site and its people (fromSite), then those that say something about the page, then bare links; one per author. item is a post as in '
         + 'GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied. waiting is true while some posts are still on '
         + 'their way: ask again in a few seconds. site is the page\'s site on ATProto or the fediverse, as its domain or its own profile proves, with its starter packs on ATProto: { account, packs: [{ uri, name, description }] }, account as an author in GET /link-preview; null when there is none. coverage has the pages of other sites about the same event, as in GET /explore/links, while they trend. Errors: 400 NOT_A_PAGE, 429 RATE_LIMITED, 503 TRY_AGAIN.',
+    },
+  })
+  .get('/explore/entity', async ({ user, query, headers, set }: any) => {
+    try {
+      const found = await entityPage(query.id, readerLanguages(headers['accept-language']))
+      if (!found) {
+        set.status = 404
+        return apiError('NOT_IN_THE_NEWS', translate(localeFromHeaders(headers), 'explore.notInTheNews'))
+      }
+      const [viewer, confirmed] = await Promise.all([viewerOf(user).catch(() => null), namedAccount(found.entity)])
+      // Without the reader's blocks, an account they may have blocked isn't shown.
+      const shown = confirmed && viewer && !accountIds(confirmed).some(id => viewer.hidden.has(id.toLowerCase())) ? await withoutBlocked(user, [confirmed], accountIds) : []
+      const [account] = await pageAuthorsFor(shown, user, RELATIONSHIPS)
+      return { data: { ...found.page, account: account ?? null } }
+    } catch (error) {
+      return unavailable(set, headers, error, 'entity')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ id: t.String({ pattern: ENTITY_ID.source }) }),
+    detail: {
+      description: 'A person, place, organisation, work or event that titles of trending pages name (names in GET /explore/links), by its Wikidata item: '
+        + '{ data: { id, name, description, kind, picture, photo: { url, page } | null, intro, wikipedia, stories, others, account } }. '
+        + `stories are the pages that named it in the last ${KEEP_PAGES_DAYS} days, newest first, as [{ url, title, description, image, people, coverage }]; others are what those name too, as [{ id, name, description, kind, picture }]. `
+        + 'photo.page is the picture\'s page on Wikimedia Commons, with its author and licence, and has to be linked where the picture is shown large. intro is the first paragraph of the article at wikipedia, under CC BY-SA 4.0, and has to be shown with that link; null when there is none yet. account, an author as in '
+        + 'GET /link-preview, is only given when its own profile or Bluesky\'s verifiers confirm what Wikidata and Wikipedia say. Posts about it: GET /at/feed?hashtag=&words=. '
+        + 'Someone whose account is confirmed has a page without stories too. Errors: 404 NOT_IN_THE_NEWS for any other that no page named lately, 503 TRY_AGAIN.',
+    },
+  })
+  .get('/explore/trend', async ({ query, headers, set }: any) => {
+    try {
+      return { data: await trendNews(query.name, readerLanguages(headers['accept-language'])) }
+    } catch (error) {
+      return unavailable(set, headers, error, 'trend')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ name: t.String({ minLength: 1, maxLength: 120 }) }),
+    detail: {
+      description: 'What a trend or hashtag is about, from trending pages whose titles say it: { data: { about, stories, others } }. about is the person, place, '
+        + 'organisation, work or event of that name, as in GET /explore/entity without stories, others and account; null when no such page names one, or two are called so. '
+        + 'stories and others are as there. Both are empty when no page is about it. Errors: 503 TRY_AGAIN.',
     },
   })
   .get('/explore/suggested', async ({ user, headers, set }: any) => {
