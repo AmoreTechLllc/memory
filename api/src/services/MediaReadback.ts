@@ -20,6 +20,8 @@ export type FeedMediaItem = {
   url: string
   /** A video to be shown as a GIF: it is short, has no sound, and loops. */
   presentation?: 'gif'
+  /** Another server's video that our media pipeline hasn't fetched yet: it is on its way, and may prove to be a GIF. */
+  pending?: true
   alt?: string
   poster?: string
   width?: number

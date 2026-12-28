@@ -5,7 +5,7 @@ import { db } from '../db/client'
 import { onboardingPreferences, posts, users } from '../db/schema'
 import { apRemotePosts, atPosts, atRecords } from '../db/atBridgeSchema'
 import User from '../decorater/User'
-import { forgetHighlights, sharedPosts } from '../services/Highlights'
+import { forgetHighlights, repostersOf, sharedPosts } from '../services/Highlights'
 import { normalizeOnboardingPreferences } from '../onboarding'
 import { getTokenObject } from '../services/jwt'
 import { markBlocks } from '../services/blockMarks'
@@ -234,6 +234,21 @@ integration('Explore lists people without those the account blocks or mutes, and
     { ...remote('sharer', 'none', 'ada'), content: `<p><a href="${shared}">story</a></p>` },
     { ...remote('blocked-sharer', 'none', 'Blocked'), content: `<p><a href="https://${name}.invalid/other">story</a></p>` },
   ])
+  // A fediverse post that carries a video needs no link, and one too small to be sharp is left out.
+  const clip = (id: string, height: number) => ({
+    ...remote(id, 'waves', 'ada'), content: '<p>Big waves</p>', language: 'en-GB', attachments: [{ type: 'video' as const, url: `https://a.example/${id}.mp4`, alt: 'A storm', width: height * 2, height }],
+  })
+  await db.insert(apRemotePosts).values([clip('clip', 720), clip('small-clip', 240)])
+  // Reposted on both networks, once more undone.
+  const reposted = `at://${did}/app.bsky.feed.post/${name}-b`
+  const repost = (by: string, uri: string, minutes: number, extra: object = {}) => ({
+    authorDid: by, rkey: `${name}-${minutes}`, atUri: `at://${by}/repost/${name}-${minutes}`, createdAt: new Date(Date.now() - minutes * 60_000), ...extra,
+    ...(uri.startsWith('at:') ? { collection: 'app.bsky.feed.repost', record: { subject: { uri } } } : { collection: 'canonical.share', record: { object: { canonicalObjectId: uri }, sourceAccountRef: { canonicalAccountId: by } } }),
+  })
+  await db.insert(atRecords).values([
+    repost('did:plc:one', reposted, 3), repost('did:plc:two', reposted, 2), repost('did:plc:gone', reposted, 1, { isActive: false }), repost('https://a.example/users/three', apPost('clip'), 4),
+  ] as any)
+  expect(await repostersOf([reposted, apPost('clip'), apPost('none')])).toEqual(new Map([[reposted, ['did:plc:two', 'did:plc:one']], [apPost('clip'), ['https://a.example/users/three']]]))
   // Paper's own posts keep to the same days: a link of two days ago, not of five; a podcast of five.
   const own = (id: string, days: number, url: string) => ({
     authorId: userId, objectUri: apPost(id), content: `<p><a href="${url}">${id}</a></p>`, isPublic: true, createdAt: new Date(Date.now() - days * 86_400_000),
@@ -250,6 +265,7 @@ integration('Explore lists people without those the account blocks or mutes, and
     url: `https://${name}.invalid/document`, article: true, title: 'A document',
     image: `https://cdn.bsky.app/img/feed_fullsize/plain/${did.slice(0, -1)}g/bafkreicccccccccccccccccccccccccccccccccc`,
   })
+  expect((await sharedPosts()).filter(({ uri }) => uri.endsWith('clip'))).toMatchObject([{ uri: apPost('clip'), video: { poster: null }, text: 'Big waves\nA storm', hashtags: ['waves'], language: 'en' }])
   const highlights = await get('/explore/highlights?limit=20')
   expect(highlights.status).toBe(200)
   const ours = highlights.body.data.filter((entry: any) => `${entry.url} ${entry.item.atUri}`.includes(name))
@@ -260,7 +276,7 @@ integration('Explore lists people without those the account blocks or mutes, and
   // A card's picture fills a slide, so it comes in full size.
   expect(ours.find((entry: any) => entry.url === shared)).toMatchObject({ authors: [], authorName: null, article: false })
   expect(ours.find((entry: any) => entry.url === shared).image).toContain('/img/feed_fullsize/')
-  expect(ours.find((entry: any) => entry.kind === 'video')).toMatchObject({ image: expect.stringContaining('/thumbnail.jpg'), item: { source: 'atproto', media: [{ type: 'video' }] } })
+  expect(ours.find((entry: any) => entry.kind === 'video')).toMatchObject({ image: expect.stringContaining('/thumbnail.jpg'), captions: [], repostedBy: [], topic: null, item: { source: 'atproto', media: [{ type: 'video' }] } })
   expect((await get('/explore/highlights', false)).status).toBe(401)
 
   // Now that there are posts with it, the hashtag is listed.
