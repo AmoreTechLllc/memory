@@ -35,7 +35,7 @@ function relay(limits: Partial<typeof TUNNEL_LIMITS> = {}, to = port) {
       },
       limits: { ...TUNNEL_LIMITS, ...limits },
     }),
-    fetch: (request, bun) => (bun.upgrade(request, { data: newTunnel('api.openai.com', request.headers.get('x-real-ip') ?? '') }) ? undefined : new Response(null, { status: 400 })),
+    fetch: (request, bun) => (bun.upgrade(request, { data: newTunnel(new URL(request.url).searchParams.get('to') ?? 'api.openai.com', request.headers.get('x-real-ip') ?? '') }) ? undefined : new Response(null, { status: 400 })),
   })
   servers.push(server)
   return { url: `ws://127.0.0.1:${server.port}/`, asked }
@@ -109,6 +109,8 @@ test('an account has a few at once, and gets its places back', async () => {
   for (const line of open) await line.next(1)
   expect(await (await dial(url, 'good')).closed).toBe(4429)
   expect(await (await dial(url, 'other')).next(1)).toEqual(['ok'])
+  // Translating doesn't take the places of the look at a post, or the other way round.
+  expect(await (await dial(`${url}?to=api.deepl.com`, 'good')).next(1)).toEqual(['ok'])
   open[0]!.socket.close()
   await open[0]!.closed
   await Bun.sleep(20)

@@ -37,7 +37,7 @@ export const TUNNEL_LIMITS = {
   openMs: 120_000,
   bytesUp: 256 * 1024,
   bytesDown: 1024 * 1024,
-  /** Open at once for one account, and opened in an hour. */
+  /** To one service for one account: open at once, and opened in an hour. One service can't use up another's. */
   perAccount: 4,
   perAccountHour: 600,
   /** Open at once here, signed in. */
@@ -94,18 +94,19 @@ export function tunnelHandler({ accountOf, open = host => connect({ host, port: 
   let total = 0
   let waiting = 0
   const addresses = new Map<string, number>()
-  const held = new Map<number, number>()
-  const hours = new Map<number, { from: number, count: number }>()
+  const held = new Map<string, number>()
+  const hours = new Map<string, { from: number, count: number }>()
 
   /** A place for one more, given back when the tunnel closes. */
-  const take = (account: number): boolean => {
+  const take = (account: number, host: string): boolean => {
     const at = now()
+    const whose = `${account} ${host}`
     if (hours.size > 10_000) for (const [id, { from }] of hours) if (at - from >= 3_600_000) hours.delete(id)
-    const hour = hours.get(account)
+    const hour = hours.get(whose)
     const current = hour && at - hour.from < 3_600_000 ? hour : { from: at, count: 0 }
-    if (current.count >= limits.perAccountHour || (held.get(account) ?? 0) >= limits.perAccount || total >= limits.total) return false
-    hours.set(account, { ...current, count: current.count + 1 })
-    held.set(account, (held.get(account) ?? 0) + 1)
+    if (current.count >= limits.perAccountHour || (held.get(whose) ?? 0) >= limits.perAccount || total >= limits.total) return false
+    hours.set(whose, { ...current, count: current.count + 1 })
+    held.set(whose, (held.get(whose) ?? 0) + 1)
     return true
   }
 
@@ -129,9 +130,10 @@ export function tunnelHandler({ accountOf, open = host => connect({ host, port: 
     if (data.account === undefined) wait(data.from, -1)
     else {
       total--
-      const left = (held.get(data.account) ?? 1) - 1
-      if (left > 0) held.set(data.account, left)
-      else held.delete(data.account)
+      const whose = `${data.account} ${data.host}`
+      const left = (held.get(whose) ?? 1) - 1
+      if (left > 0) held.set(whose, left)
+      else held.delete(whose)
     }
     client.close(code, reason)
   }
@@ -147,7 +149,7 @@ export function tunnelHandler({ accountOf, open = host => connect({ host, port: 
     // It can have closed meanwhile.
     if (data.state !== 'signing-in') return
     if (account === null) return shut(client, 4401, 'signed out')
-    if (!take(account)) return shut(client, 4429, 'too many')
+    if (!take(account, data.host)) return shut(client, 4429, 'too many')
     data.account = account
     wait(data.from, -1)
     total++
