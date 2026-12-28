@@ -301,3 +301,11 @@ test('a fediverse video that the media pipeline hasn\'t fetched waits, and is as
   expect(await show([clip], options)).toEqual([])
   expect(asked).toEqual(['https://m.example/media/proxy/s/u?variant=thumbnail'])
 })
+
+test('a link whose page proves to be a video is matched to the reader too', async () => {
+  const clip = link('https://tube.example/w/abc', { reactions: 1, hashtags: ['tides'] })
+  const many = Array.from({ length: 6 }, () => link(`https://n${++made}.example/a`))
+  const read = async (url: string) => page(url, url.includes('tube.example') ? { facts: { kind: 'video' } } : {})
+  const found = await show([clip, ...many], { read, followed: ['ada'], reposters: new Map([[clip.uri, ['ada']]]), topics: { own: new Set(['tides']), interests: [] } })
+  expect(found.find(({ kind }) => kind === 'video')).toMatchObject({ topic: 'tides', repostedBy: ['ada'] })
+})

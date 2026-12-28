@@ -271,10 +271,13 @@ export async function sharedPosts(): Promise<SharedPost[]> {
       }
     }),
   ].filter(post => post.video || post.link)
-    // What a post says is only needed for videos, and the pool holds thousands of posts.
-    .map(({ text: said, hashtags, ...post }): SharedPost => (post.video || kindOfAddress(post.link!.url) === 'video' ? { ...post, text: said, hashtags } : post))
+    // What a post says is needed for videos. A link may prove to be one (PeerTube) once its page is read, but the pool
+    // holds thousands of posts, so those keep less.
+    .map((post): SharedPost => (post.video || kindOfAddress(post.link!.url) === 'video' ? post : { ...post, text: post.text?.slice(0, LINK_TEXT_KEPT) }))
   return withBothNetworks(shared, new Set(own!.rows.map(row => text(row.object_uri))))
 }
+
+const LINK_TEXT_KEPT = 500
 
 /** Videos whose reposters are looked up, and reposts read for them at most. */
 const REPOSTS_FOR = 300
@@ -431,6 +434,12 @@ function pageOf(entry: Entry): LinkPreviewResult | null | undefined {
   return known && Date.now() - known.at < PAGE_KEPT_MS ? known.page : undefined
 }
 
+/** What an entry is: its page knows better than its address, once it has been read. */
+const kindNow = (entry: Entry): HighlightKind => {
+  const said = entry.episode ? undefined : pageOf(entry)?.facts?.kind
+  return said ? kindOf(said) : entry.kind
+}
+
 function readPage(entry: Entry, read: ReadPage): Promise<void> {
   // A platform's episode comes with everything its slide needs.
   if (!entry.url || entry.episode) return Promise.resolve()
@@ -475,14 +484,13 @@ function complete(entry: Entry): (Entry & { page: LinkPreviewResult | null }) | 
   const page = pageOf(entry) ?? null
   if (page?.facts?.adult) return null
   if (entry.episode) return { ...entry, page: null }
-  const said = page?.facts?.kind
   const title = page?.title && page.title !== page.domain ? page.title : entry.title
   // The cover its author chose comes first: many sites make a picture of the title for sharing.
   const makers = new Set(page?.authors?.flatMap(idsOf))
   const cover = entry.posts.find(({ author, link }) => link?.article && link.image && makers.has(author))?.link?.image
   const image = [cover, page?.image, entry.image].find(address => address?.startsWith('https://') && isPublicHttpUrl(address)) ?? null
   if ((!image && !entry.article && !isOwnVideo(entry)) || (entry.url && !title)) return null
-  return { ...entry, kind: said ? kindOf(said) : entry.kind, title, description: page?.description ?? entry.description, image, page }
+  return { ...entry, kind: kindNow(entry), title, description: page?.description ?? entry.description, image, page }
 }
 
 // --- What a reader gets ----------------------------------------------------------------------------------------
@@ -514,14 +522,13 @@ function makePool({ load, episodes, read, reposters }: Omit<Sources, 'fetchStill
     entries.sort((a, b) => scoreOf(b, now) - scoreOf(a, now))
     const ahead = (['link', 'podcast', 'video'] as const)
       .flatMap(kind => entries.filter(entry => entry.kind === kind && entry.url).slice(0, PAGES_AHEAD[kind]))
-    const videos = entries.filter(({ kind }) => kind === 'video').slice(0, REPOSTS_FOR)
-    const [, reposts] = await Promise.all([
-      readPages(ahead, read, PAGES_WAIT_MS),
-      reposters(videos.flatMap(({ posts: shared }) => shared.slice(0, POSTS_TRIED).map(({ uri }) => uri))).catch((error) => {
-        console.warn('[highlights] reposts unavailable:', error instanceof Error ? error.message : error)
-        return new Map<string, string[]>()
-      }),
-    ])
+    // The pages first: they tell which links are videos.
+    await readPages(ahead, read, PAGES_WAIT_MS)
+    const videos = entries.filter(entry => kindNow(entry) === 'video').slice(0, REPOSTS_FOR)
+    const reposts = await reposters(videos.flatMap(({ posts: shared }) => shared.slice(0, POSTS_TRIED).map(({ uri }) => uri))).catch((error) => {
+      console.warn('[highlights] reposts unavailable:', error instanceof Error ? error.message : error)
+      return new Map<string, string[]>()
+    })
     for (const entry of videos) entry.reposters = reposts
     pool = { entries, at: Date.now() }
     return pool
@@ -646,7 +653,7 @@ export async function highlightsFor<Item extends FeedItem>(
     .filter(id => reader.followed.has(id) && !reader.hidden!.has(id.toLowerCase()))
   const ranked = entries.map((entry) => {
     const followed = entry.posts.some(isFollowed)
-    if (entry.kind !== 'video') return { entry, followed, reposted: false, topic: null, score: scoreOf(entry, now, followed) }
+    if (kindNow(entry) !== 'video') return { entry, followed, reposted: false, topic: null, score: scoreOf(entry, now, followed) }
     const reposted = entry.posts.some(({ uri }) => repostedBy(entry, uri).length > 0)
     const topic = topicOf(signalsFor(entry), topics)
     const personal = (reposted ? REPOSTED_POINTS : 0) + (topic ? TOPIC_POINTS * topic.strength : 0) + (entry.posts.some(({ video }) => video?.captions?.length) ? CAPTIONS_POINTS : 0)
