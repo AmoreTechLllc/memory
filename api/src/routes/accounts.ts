@@ -83,7 +83,8 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
     detail: {
       description: 'Who an account is, when Wikidata or Wikipedia and the account itself agree on it: { data: { id, name, description, kind, picture, photo, intro, '
         + 'wikipedia, stories, signals } }, as in GET /explore/entity, which opens id, their Wikidata item. stories is how many trending pages of the last '
-        + 'days named them. signals say why: verified (on Bluesky), listed (by Wikidata), website, organization, article, description. null for everyone '
+        + 'days named them. signals say why: verified (on Bluesky), listed (by Wikidata), domain (their own or their employer\'s as handle), back-link (their own site '
+        + 'names the account with rel="me"), website, profile, organization, article, description, account (their account on the other network). null for everyone '
         + 'else; for a verified account nobody asked about yet it can be there some minutes later. 404 ACCOUNT_NOT_FOUND.',
     },
   })

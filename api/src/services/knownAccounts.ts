@@ -11,7 +11,8 @@
  *    name, or prove control: its handle is the person's own domain or under their employer's, or their own site links
  *    back to the profile;
  *  - a fediverse account, Paper's among them, can also be one that the person's confirmed Bluesky account and it both
- *    link to.
+ *    link to, or that the person's own site names with rel="me" while its profile links to that site, as Mastodon checks
+ *    links.
  * It always has to have the whole name, and to be the only one that fits. What a pinned post links to counts like a
  * link on the profile.
  *
@@ -20,6 +21,7 @@
 import { and, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { entities, entityAccounts } from '../db/atBridgeSchema'
+import { isViablePodProvider } from '../types/enums'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { ACTOR_ACCEPT, FEDI_HANDLE, isDid, publicProfile } from './AccountProfiles'
 import { resolvePds } from './AtprotoRepoReader'
@@ -30,7 +32,7 @@ import { accountOfDid, fediverseAccount, type PageAuthor } from './pageAuthors'
 import {
   accountIds, actorAddresses, blueskyAddresses, candidates, hidden, htmlAddresses, inTime, isJson, type Json, only, readSite, SITE_SOURCES, siteHost, type SiteSources, str,
 } from './pageSite'
-import { identityOf, type ProfileIdentity, verifyLinks } from './profileLinks'
+import { identityOf, type ProfileIdentity, profilesNamedOn, verifyLinks } from './profileLinks'
 import { frontPageHost } from './siteAccounts'
 import { mayAskWikidata } from './wikidata'
 import { findArticles } from './wikipediaNames'
@@ -214,24 +216,37 @@ async function pinnedAddresses(actor: Json, sources: SiteSources): Promise<strin
   return (Array.isArray(items) ? items : []).slice(0, MAX_PINNED).flatMap(post => (isJson(post) && post.attributedTo === uri ? htmlAddresses(post.content) : []))
 }
 
+/** The fediverse handle a profile's address stands for: https://social.example/@mira, /users/mira, or /mira on a Pod of ours. */
+function handleAt(address: string): string[] {
+  try {
+    const { host, origin, pathname } = new URL(address)
+    const user = (/^\/(?:@|users\/)([\w.~-]+)\/?$/.exec(pathname) ?? (isViablePodProvider(origin) ? /^\/([\w.+-]+)\/?$/.exec(pathname) : null))?.[1]
+    return user ? [`${user}@${host}`] : []
+  } catch { return [] }
+}
+
+const MAX_NAMED = 5
+/** The accounts someone's own site names as theirs with rel="me"; each still has to be confirmed. */
+async function namedOnSite({ site }: NamedAccounts, { readPage }: SiteSources): Promise<{ bluesky: string[], fediverse: string[] }> {
+  if (!site || !readPage || !isPublicHttpUrl(site)) return { bluesky: [], fediverse: [] }
+  const addresses = await profilesNamedOn(new URL(site).href, readPage).catch(() => [])
+  const bluesky = addresses.flatMap(address => /^https:\/\/bsky\.app\/profile\/([\w.:-]+)\/?$/.exec(address)?.[1] ?? [])
+  const fediverse = addresses.flatMap(handleAt).map(handle => handle.toLowerCase()).filter(handle => FEDI_HANDLE.test(handle))
+  return { bluesky: [...new Set(bluesky)].slice(0, MAX_NAMED), fediverse: [...new Set(fediverse)].slice(0, MAX_NAMED) }
+}
+
 /** Handles of fediverse accounts named on a Bluesky profile: @mira@social.example, or https://social.example/@mira. */
 function fediverseHandles(view: Json): string[] {
   const written = str(view.description).match(/@?[\w.~-]+@[\w.-]+\.[a-z]{2,}/gi) ?? []
-  const linked = blueskyAddresses(view).flatMap(address => {
-    try {
-      const { host, pathname } = new URL(address)
-      const user = /^\/@([\w.~-]+)\/?$/.exec(pathname)?.[1]
-      return user ? [`${user}@${host}`] : []
-    } catch { return [] }
-  })
+  const linked = blueskyAddresses(view).flatMap(handleAt)
   return [...new Set([...linked, ...written].map(handle => handle.replace(/^@/, '')))].filter(handle => FEDI_HANDLE.test(handle)).slice(0, 3)
 }
 
 /** Someone's fediverse account, and why. `view` is their confirmed Bluesky account, when they have one. */
-async function fediverseOf(named: NamedAccounts, view: Json | null, sources: SiteSources): Promise<Known | null> {
+async function fediverseOf(named: NamedAccounts, view: Json | null, onSite: readonly string[], sources: SiteSources): Promise<Known | null> {
   const listed = new Set(candidates(named.mastodon).map(handle => handle.replace(/^@/, '').toLowerCase()))
   const linked = view ? fediverseHandles(view) : []
-  const handles = [...new Set([...listed, ...linked.map(handle => handle.toLowerCase())])]
+  const handles = [...new Set([...listed, ...linked.map(handle => handle.toLowerCase()), ...onSite])]
   const hosts = tieHosts(named)
   const found = await Promise.all(handles.map(async (handle): Promise<Known | null> => {
     let actor: Json = {}
@@ -249,9 +264,10 @@ async function fediverseOf(named: NamedAccounts, view: Json | null, sources: Sit
     // Their confirmed account names it, and so does Wikidata.
     if (isListed && !signs.includes('account') && linked.some(name => name.toLowerCase() === handle)) signs.push('account')
     if (!signs.length && isListed) signs.push(...signsIn(await pinnedAddresses(actor, sources)))
-    if (!signs.length && await linksBackTo(named, identityOf({ uri: account.uri, actor }, null), sources).catch(() => false)) signs.push('back-link')
-    // Not listed by Wikidata: only when both accounts link to each other.
-    return (isListed ? signs.length > 0 : signs.includes('account')) ? { account, signals: [...isListed ? ['listed' as const] : [], ...signs] } : null
+    if ((!signs.length || onSite.includes(handle)) && await linksBackTo(named, identityOf({ uri: account.uri, actor }, null), sources).catch(() => false)) signs.push('back-link')
+    // Not listed by Wikidata: only when it and their confirmed account, or it and their own site, link to each other.
+    const mutual = signs.includes('account') || (signs.includes('back-link') && signs.includes('website'))
+    return (isListed ? signs.length > 0 : mutual) ? { account, signals: [...isListed ? ['listed' as const] : [], ...signs] } : null
   }))
   return only(found, ({ account }) => account.uri)
 }
@@ -280,10 +296,11 @@ export async function readKnown(named: NamedAccounts, sources: SiteSources): Pro
     return profiles(fitting.sort((x, y) => Number(isVerified(y)) - Number(isVerified(x))).slice(0, MAX_NAMESAKES).map(view => str(view.did)))
   }
   const name = searchName(named)
-  const found = await confirmed(await profiles(candidates(named.bluesky))) ?? (name && sources.search ? await confirmed(await byName(name)) : null)
+  const onSite = await namedOnSite(named, sources)
+  const found = await confirmed(await profiles([...new Set([...candidates(named.bluesky), ...onSite.bluesky])])) ?? (name && sources.search ? await confirmed(await byName(name)) : null)
   const [account, fediverse] = await Promise.all([
     found && accountOfDid(str(found.view.did), sources),
-    fediverseOf(named, found?.view ?? null, sources),
+    fediverseOf(named, found?.view ?? null, onSite.fediverse, sources),
   ])
   if (account) return { account: fediverse && !account.uri ? { ...account, other: fediverse.account } : account, signals: found!.signals }
   return fediverse

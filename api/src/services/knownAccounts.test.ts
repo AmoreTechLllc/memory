@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import type { Entity } from './entities'
 import { type NamedAccounts, plainName, postAddresses, readKnown, signalsOf, whoIs } from './knownAccounts'
 import type { SiteSources } from './pageSite'
+import { forgetLinkChecks } from './profileLinks'
 
 const DID = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'
 const OTHER = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb'
@@ -109,6 +110,31 @@ test('their own site proves an account when it links back with rel="me", not whe
   const known = (html: string, view = unverified) => readKnown(named, sources([view], { fetchJson: servers({}), readPage: async url => ({ html, finalUrl: url }) }))
   expect(await known(`<a rel="me" href="https://bsky.app/profile/${DID}">me</a>`)).toMatchObject({ signals: ['back-link'] })
   expect(await known('<p>Hello</p>', { ...unverified, did: OTHER, description: site })).toBeNull()
+})
+
+test('their own site leads to accounts nobody lists, when each links to the other with rel="me"', async () => {
+  const uri = 'https://social.example/users/mira'
+  const page = 'https://social.example/@mira'
+  const back = `<a href="${named.site}" rel="me">site</a>`
+  const actor = { id: uri, url: page, type: 'Person', preferredUsername: 'mira', name: 'Mira Sole', inbox: `${uri}/inbox`, attachment: [{ type: 'PropertyValue', name: 'Site', value: back }] }
+  const known = (html: string, shown: Record<string, unknown> = actor, finalUrl?: string) => readKnown(named, sources([], {
+    search: async () => [],
+    fetchJson: async url => url.includes('webfinger') ? { subject: 'acct:mira@social.example', links: [{ rel: 'self', type: 'application/activity+json', href: uri }] } : url === uri ? shown : null,
+    readPage: async url => ({ html, finalUrl: finalUrl ?? url }),
+  }))
+  forgetLinkChecks()
+  expect(await known(`<link rel="me" href="${page}">`)).toMatchObject({ account: { uri }, signals: ['website', 'back-link'] })
+  const refused = async (...given: Parameters<typeof known>) => { forgetLinkChecks(); expect(await known(...given)).toBeNull() }
+  // Only a link, only one way, someone else's name, and a site that forwards elsewhere.
+  await refused(`<a href="${page}">me</a>`)
+  await refused(`<a rel="me" href="${page}">me</a>`, { ...actor, attachment: [] })
+  await refused('<p>Hello</p>')
+  await refused(`<a rel="me" href="${page}">me</a>`, { ...actor, name: 'Jon Bell', preferredUsername: 'jon' })
+  await refused(`<a rel="me" href="${page}">me</a>`, actor, 'https://elsewhere.example/')
+  // A Bluesky account nobody verified, that a search doesn't find.
+  forgetLinkChecks()
+  expect(await readKnown(named, sources([unverified], { search: async () => [], fetchJson: servers({}), readPage: async url => ({ html: `<a rel="me" href="https://bsky.app/profile/${DID}">x</a>`, finalUrl: url }) })))
+    .toMatchObject({ account: { did: DID }, signals: ['back-link'] })
 })
 
 test('a LinkedIn page, or a link in a pinned post, supports a check but never replaces it', async () => {
