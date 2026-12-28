@@ -47,6 +47,7 @@ import {
   getPostUri,
   getThreadRootUri,
   groupRepliesByPost,
+  hiddenReasonOf,
   isRowHiddenForViewer as isRowHiddenForViewerUnprepared,
   rowAuthorDid,
   type ModerationVisibilityAction,
@@ -54,6 +55,7 @@ import {
   type FilterContext,
   type ModerationWarning,
   type PublicLabel,
+  type HiddenReason,
   type ViewerModerationState,
   type ViewerThreadMetrics,
 } from './atBridgeViewerProjection'
@@ -174,6 +176,11 @@ type UnifiedFeedResponseItem = Omit<UnifiedFeedRow, 'feedSortAt'> & {
   sharedFeedUri?: string
   /** On a reply: whom it answers, when Memory has that post and the viewer may see it. */
   replyTo?: ReplyTarget
+  /**
+   * On a reply shown without its thread: the post it answers, as the viewer sees it (like `quoted`, one level). `post`
+   * is null when it can't be shown, and `hidden` says why in words the viewer may know.
+   */
+  answered?: { uri: string, post: UnifiedFeedResponseItem | null, hidden?: HiddenReason }
 }
 
 /** Opening a thread on a post written here asks for at most this many of its answers' branches. */
@@ -496,16 +503,17 @@ export async function replyTargetsOf(
 ): Promise<Map<string, ReplyTarget>> {
   const found = dedupeFeedRows(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }))
   const { visible } = await moderateFeedRows(found, state)
-  return new Map((await withAuthorProfiles(visible.map(mapFeedItemForResponse))).flatMap((post) => {
-    const target = {
-      authorId: post.authorWebId,
-      authorName: post.authorName,
-      authorHandle: post.authorHandle ?? null,
-      mentions: post.source === 'activitypods' ? mentionsIn(post.content) : [],
-    }
-    return [post.atUri, post.objectUri].flatMap(uri => uri ? [[uri, { uri, ...target }] as const] : [])
-  }))
+  return new Map((await withAuthorProfiles(visible.map(mapFeedItemForResponse)))
+    .flatMap(post => [post.atUri, post.objectUri].flatMap(uri => uri ? [[uri, targetOf(uri, post)] as const] : [])))
 }
+
+const targetOf = (uri: string, post: UnifiedFeedResponseItem): ReplyTarget => ({
+  uri,
+  authorId: post.authorWebId,
+  authorName: post.authorName,
+  authorHandle: post.authorHandle ?? null,
+  mentions: post.source === 'activitypods' ? mentionsIn(post.content) : [],
+})
 
 /** replyTargetsOf for Activity and Stories, with the viewer's own blocks, mutes, filters and labels. */
 export async function visibleReplyTargets(user: any, uris: string[]): Promise<Map<string, ReplyTarget>> {
@@ -513,9 +521,43 @@ export async function visibleReplyTargets(user: any, uris: string[]): Promise<Ma
 }
 
 /**
- * Adds whom the replies among these answer, for lists that show them without their thread. A post the viewer hides
- * names nobody, and a failed read leaves the names out; it never takes the page down.
+ * Adds the posts that the replies among these answer, and by whom they are, for lists that show replies without their
+ * thread. A post the viewer hides names nobody and says why it is missing; one Memory doesn't have is asked for. A
+ * failed read leaves all of it out; it never takes the page down.
  */
+export async function attachAnsweredPosts(
+  items: UnifiedFeedResponseItem[],
+  state: ViewerModerationState | null,
+  viewerIds: ReadonlySet<string>,
+): Promise<UnifiedFeedResponseItem[]> {
+  const uris = [...new Set(items.flatMap(item => item.replyParentUri ?? []))]
+  if (uris.length === 0) return items
+  try {
+    const found = dedupeFeedRows(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }))
+    const { visible, hidden, media } = await moderateFeedRows(found, state)
+    const posts = await attachPostMedia(await withAuthorProfiles(visible.map(mapFeedItemForResponse)), media)
+    const byUri = new Map(posts.flatMap(post => [post.atUri, post.objectUri].flatMap(uri => uri ? [[uri, post] as const] : [])))
+    const reasons = new Map(hidden.flatMap(row => [row.atUri, row.objectUri].flatMap(uri => uri ? [[uri, hiddenReasonOf(row, state)] as const] : [])))
+    const missing = uris.filter(uri => !byUri.has(uri) && !reasons.has(uri))
+    if (missing.length) {
+      void takeInQuotedPosts(missing)
+        .catch(error => console.warn('[AT Bridge] Answered posts could not be asked for:', error instanceof Error ? error.message : error))
+    }
+    return items.map((item) => {
+      const uri = item.replyParentUri
+      if (!uri) return item
+      const post = byUri.get(uri)
+      return post
+        ? { ...item, replyTo: targetOf(uri, post), answered: { uri, post } }
+        : { ...item, answered: { uri, post: null, hidden: reasons.get(uri) ?? { reason: 'unavailable' as const } } }
+    })
+  } catch (error) {
+    console.warn('[AT Bridge] The posts replies answer are unavailable:', error)
+    return items
+  }
+}
+
+/** Adds only whom the replies among these answer, for a post that is itself shown inside another. */
 export async function attachReplyTargets(
   items: UnifiedFeedResponseItem[],
   state: ViewerModerationState | null,
@@ -535,13 +577,16 @@ export async function attachReplyTargets(
   }
 }
 
-/** The posts these quote and whom they answer, read side by side. */
+/** The posts these quote and the posts they answer, read side by side. */
 async function attachContext(...[items, state, viewerIds]: Parameters<typeof attachQuotedPosts>): Promise<UnifiedFeedResponseItem[]> {
   const [quoting, answering] = await Promise.all([
     attachQuotedPosts(items, state, viewerIds),
-    attachReplyTargets(items, state, viewerIds),
+    attachAnsweredPosts(items, state, viewerIds),
   ])
-  return quoting.map((item, index) => answering[index].replyTo ? { ...item, replyTo: answering[index].replyTo } : item)
+  return quoting.map((item, index) => {
+    const { replyTo, answered } = answering[index]
+    return answered ? { ...item, ...(replyTo ? { replyTo } : {}), answered } : item
+  })
 }
 
 /**
@@ -660,12 +705,13 @@ export function withoutHiddenReposters(rows: UnifiedFeedRow[], state: ViewerMode
 export async function moderateFeedRows(
   rows: UnifiedFeedRow[],
   state: ViewerModerationState | null,
-): Promise<{ visible: ModerationReadyRow[]; flagged: number; media: Map<number, FeedMediaItem[]> | null }> {
+): Promise<{ visible: ModerationReadyRow[]; hidden: ModerationReadyRow[]; flagged: number; media: Map<number, FeedMediaItem[]> | null }> {
   const { rows: prepared, media } = await prepareRowsForModeration(withoutHiddenReposters(rows, state))
   await attachPageLabels(prepared, state)
   const flagged = flagRowsForViewer(prepared, state)
   const { visible } = filterViewerModeratedRows(flagged, state)
-  return { visible, flagged: flagged.length, media }
+  const shown = new Set(visible)
+  return { visible, hidden: flagged.filter(row => !shown.has(row)), flagged: flagged.length, media }
 }
 
 /**
@@ -851,14 +897,16 @@ async function hiddenSubjectsOf(
   mutes: Array<Record<string, unknown>>,
   baseUrl: string,
   accessToken: string,
-): Promise<{ hidden: Set<string>; blockedLists: BlockedListMembers }> {
-  const hidden = new Set<string>()
+): Promise<{ blocked: Set<string>; muted: Set<string>; blockedLists: BlockedListMembers }> {
+  // An app's settings-only entry hides an account without blocking it.
+  const enforced = blocks.filter(item => normalizeString(item.enforcement) !== 'settings-only')
+  const [blocked, muted] = [new Set<string>(), new Set<string>()]
   for (const item of [...blocks, ...mutes]) {
     if (LIST_PROTOCOLS.has(normalizeString(item.subjectProtocol) ?? '')) continue
     // A person entered as @name@server is known by the actor the Pod found for them.
     for (const id of [item.subjectCanonicalId, item.subjectActorUri, item.subjectDid]) {
       const key = normalizeModerationSubjectKey(id)
-      if (key) hidden.add(key)
+      if (key) (enforced.includes(item) ? blocked : muted).add(key)
     }
   }
   // Lists the account mutes or blocks: their members are hidden as single mutes and blocks are.
@@ -873,13 +921,13 @@ async function hiddenSubjectsOf(
     )
     return { keys, complete }
   }
-  const enforced = blocks.filter(item => normalizeString(item.enforcement) !== 'settings-only')
   const [blockedLists, otherLists] = await Promise.all([
     membersOf(enforced),
     membersOf([...mutes, ...blocks.filter(item => !enforced.includes(item))]),
   ])
-  for (const { keys } of [blockedLists, otherLists]) for (const key of keys) hidden.add(key)
-  return { hidden, blockedLists }
+  for (const key of blockedLists.keys) blocked.add(key)
+  for (const key of otherLists.keys) muted.add(key)
+  return { blocked, muted, blockedLists }
 }
 
 /** The people who block the viewer. Without an answer from the database only the viewer's own blocks apply. */
@@ -899,8 +947,8 @@ async function hiddenBothWays(
   mutes: Array<Record<string, unknown>>,
   baseUrl: string,
   accessToken: string,
-): Promise<Set<string>> {
-  const [{ hidden }, blockers] = await Promise.all([
+): Promise<{ all: Set<string>; blocked: Set<string>; muted: Set<string> }> {
+  const [{ blocked, muted }, blockers] = await Promise.all([
     hiddenSubjectsOf(blocks, mutes, baseUrl, accessToken).then(async (answer) => {
       await markBlocks(viewer, blocks, answer.blockedLists).catch((error) => {
         console.warn('[AT Bridge] could not note the viewer\'s blocks:', error instanceof Error ? error.message : error)
@@ -910,8 +958,13 @@ async function hiddenBothWays(
     readBlockers(viewer),
   ])
   // The marks also hold the other id of a blocked account that is on Memory, whose post may be shown under either.
-  const named = withCopiesOf([...hidden, ...blockers])
-  return markedBy(viewer).then(marked => marked.with(named), () => named)
+  const marked = await markedBy(viewer).catch(() => null)
+  const withMarks = (named: Set<string>) => marked?.with(named) ?? named
+  return {
+    all: withMarks(withCopiesOf([...blocked, ...muted, ...blockers])),
+    blocked: withMarks(withCopiesOf(blocked)),
+    muted: withCopiesOf(muted),
+  }
 }
 
 /**
@@ -958,7 +1011,7 @@ export async function resolveHiddenSubjects(user: ModerationUser): Promise<Set<s
   try {
     if (baseUrl && accessToken) {
       const [blocks, mutes] = await Promise.all([fetchViewerDashboardList(user, 'blocks'), fetchViewerDashboardList(user, 'mutes')])
-      return await hiddenBothWays(viewer, blocks, mutes, baseUrl, accessToken)
+      return (await hiddenBothWays(viewer, blocks, mutes, baseUrl, accessToken)).all
     }
   } catch (error) {
     if (!(error instanceof ViewerModerationLookupError && error.status === 403)) throw error
@@ -986,7 +1039,7 @@ async function moderationWithoutPod(user: ModerationUser): Promise<ViewerModerat
     const [blockers, marked] = await Promise.all([blockersOf(viewer), markedBy(viewer)])
     const hiddenSubjectKeys = marked.with(withCopiesOf([...(last?.hiddenSubjectKeys ?? []), ...blockers]))
     if (last) return { ...last, hiddenSubjectKeys }
-    return { hiddenSubjectKeys, filters: [], sensitiveMediaAction: 'warn', expandContentWarnings: false, labelSettings: null, viewerKeys }
+    return { hiddenSubjectKeys, blockedKeys: marked, filters: [], sensitiveMediaAction: 'warn', expandContentWarnings: false, labelSettings: null, viewerKeys }
   } catch (error) {
     console.warn('[AT Bridge] noted blocks unavailable:', error instanceof Error ? error.message : error)
     return last
@@ -1013,7 +1066,7 @@ async function resolveViewerModerationState(
   ])
 
   const viewer = blockOwnerOf(user)
-  const hiddenSubjectKeys = await hiddenBothWays(viewer, blocks, mutes, baseUrl, accessToken)
+  const { all: hiddenSubjectKeys, blocked: blockedKeys, muted: mutedKeys } = await hiddenBothWays(viewer, blocks, mutes, baseUrl, accessToken)
 
   // A Pod without the labels route (or one that didn't answer in time): the older sensitive-media preference.
   const sensitiveMediaAction = labelSettings
@@ -1031,6 +1084,8 @@ async function resolveViewerModerationState(
 
   const state: ViewerModerationState = {
     hiddenSubjectKeys,
+    blockedKeys,
+    mutedKeys,
     filters: filters
       .map(filter => normalizeViewerFilter(filter))
       .filter((value): value is ViewerModerationFilter => value !== null),

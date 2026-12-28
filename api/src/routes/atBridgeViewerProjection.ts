@@ -36,6 +36,9 @@ export type ModerationVisibilityAction = 'off' | 'warn' | 'hide'
 
 export type ViewerModerationState = {
   hiddenSubjectKeys: Set<string>
+  /** Of those, whom the viewer blocks and mutes. The rest hide themselves from the viewer, who is never told so. */
+  blockedKeys?: ReadonlySet<string>
+  mutedKeys?: ReadonlySet<string>
   filters: ViewerModerationFilter[]
   /** The view these rows are for; a filter limited to other contexts doesn't apply. Unset: every filter applies. */
   filterContext?: FilterContext
@@ -365,6 +368,20 @@ export function isRowHiddenForViewer(row: ThreadProjectionRow, state: ViewerMode
   // Without a viewer state the author's own labels and flags still apply, with the defaults (adult content off).
   if (context === 'view' || (!state && !row.contentSafety)) return false
   return decideRow(row, state, 'list').action === 'hide'
+}
+
+/** Why a post isn't shown where a reply to it is. `filter`: one of the viewer's keyword filters, with its name. */
+export type HiddenReason = { reason: 'blocked' | 'muted' | 'filter' | 'settings' | 'unavailable', title?: string }
+
+/** What to tell the viewer of a row that isRowHiddenForViewer leaves out. Someone who blocks the viewer reads as unavailable. */
+export function hiddenReasonOf(row: ThreadProjectionRow, state: ViewerModerationState | null): HiddenReason {
+  if (!state) return { reason: 'settings' }
+  const keys = [...getRowSubjectKeys(row)]
+  if (keys.some(key => state.blockedKeys?.has(key))) return { reason: 'blocked' }
+  if (keys.some(key => state.mutedKeys?.has(key))) return { reason: 'muted' }
+  if (keys.some(key => state.hiddenSubjectKeys.has(key))) return { reason: 'unavailable' }
+  const match = matchingViewerKeywordFilter(row, state.filters, state.filterContext, REMOVING_ACTIONS)
+  return match ? { reason: 'filter', title: match.filter.title ?? match.term } : { reason: 'settings' }
 }
 
 export function filterViewerModeratedRows<T extends ThreadProjectionRow>(
