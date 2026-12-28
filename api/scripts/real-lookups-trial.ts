@@ -1,23 +1,17 @@
-import { itemsQuery, namesQuery } from '../src/services/entities'
+import { namesQuery, readNames } from '../src/services/entities'
 import { askWikidata } from '../src/services/wikidata'
-import { askIntros } from '../src/services/wikipediaIntros'
-const time = async (label: string, work: () => Promise<unknown>) => { const at = Date.now(); try { const said = await work(); console.log(label, Date.now() - at, 'ms', String(said).length) } catch (error) { console.log(label, Date.now() - at, 'ms FAILED', String(error)) } }
 const ask = (q: string) => askWikidata('PaperEntities', q, { timeoutMs: 60000, maxBytes: 9e6 })
-const cut = (q: string, facts: string[], keep: boolean) => q.split('\n').filter(l => { const m = /BIND\("(\w+)" AS \?fact\)/.exec(l); return !m || facts.includes(m[1]!) === keep }).map(l => l).join('\n').replace(/WHERE \{\n\s*UNION /, 'WHERE {\n')
-const slow = ['place', 'organization', 'work', 'event']
-for (const [name, item] of [['Timnit Gebru', 'Q59753117'], ['Neil Gaiman', 'Q210059']] as const) {
-  await time('names ' + name, () => ask(namesQuery([name])))
-  await Bun.sleep(3000)
-  const q = itemsQuery([item])
-  await time('items whole', () => ask(q)); await Bun.sleep(3000)
-  await time('items without classes', () => ask(cut(q, slow, false))); await Bun.sleep(3000)
-  await time('only classes', () => ask(cut(q, slow, true))); await Bun.sleep(3000)
-  await time('only ties', () => ask(cut(q, ['tieSite', 'tieName'], true))); await Bun.sleep(3000)
-  await time('only articles', () => ask(cut(q, ['article'], true))); await Bun.sleep(3000)
-  for (const l of ['en', 'es', 'ja']) await time('intro ' + l, () => askIntros(l, [name]))
-  const api = async (p: string) => { const r = await fetch('https://www.wikidata.org/w/api.php?format=json&formatversion=2&' + p, { headers: { 'User-Agent': 'PaperEntities/1.0 (' + process.env.WIKIDATA_CONTACT + ')' } }); return r.status + await r.text() }
-  await time('api entity', () => api('action=wbgetentities&props=labels|descriptions|claims|sitelinks/urls&ids=' + item))
-  await time('api search', () => api('action=wbsearchentities&language=en&limit=7&search=' + encodeURIComponent(name)))
-  await time('api search', () => api('action=query&list=search&srlimit=7&srsearch=' + encodeURIComponent(`inlabel:"${name}"`)))
+const norm = (csv: string | null) => JSON.stringify([...(csv ? readNames(csv) : null) ?? []].map(([n, i]) => [n, i.map(x => x.item).sort()]).sort())
+const time = async (label: string, q: string) => { const at = Date.now(); try { const said = norm(await ask(q)); console.log(label, Date.now() - at, 'ms', said.length, Bun.hash(said).toString(36)); } catch (error) { console.log(label, Date.now() - at, 'ms FAILED', String(error)) } await Bun.sleep(4000) }
+const split = (q: string, inside: boolean) => {
+  const values = /VALUES \?name \{.*\}/.exec(q)![0]; const head = q.slice(0, q.indexOf('SELECT'))
+  const links = '?item wikibase:sitelinks ?links . FILTER(?links >= 5)'
+  const part = (p: string) => `{ ${values} ?item ${p} ?name . ${inside ? links : ''} }`
+  return `${head}SELECT DISTINCT ?name ?item ?links WHERE { ${part('rdfs:label')} UNION ${part('skos:altLabel')} ${inside ? '' : links} }`
+}
+const many = ['Emmanuel Macron','Lagos','Kyoto','Angela Merkel','Nairobi','Trump','Japan','Robert Eggers','Mark Hamill','Cher','Jamelle Bouie','Neil Gaiman','CBC News','Cuba','Apple','Paris','Amazon','Brazil','Lula','Taylor Swift','NASA','Ukraine','Kyiv','Vladimir Putin','Gaza','Berlin','Tokyo','Mexico City','Netflix','Google']
+for (const [label, names] of [['one', ['Timnit Gebru']], ['other', ['Hayao Miyazaki']], ['many', many]] as const) {
+  const q = namesQuery(names)
+  await time(label + ' now', q); await time(label + ' split', split(q, false)); await time(label + ' split inside', split(q, true))
 }
 process.exit(0)
