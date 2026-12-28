@@ -16,12 +16,12 @@ const video = (extra: Partial<SharedPost> = {}) => post({ video: { poster: 'http
 const page = (url: string, extra: Partial<LinkPreviewResult> = {}): LinkPreviewResult =>
   ({ url, title: `Title of ${url}`, image: 'https://a.example/picture.jpg', domain: new URL(url).hostname, ...extra })
 
-const show = (posts: SharedPost[], options: { followed?: string[], hidden?: string[], languages?: string[], item?: object, episodes?: PlatformEpisode[], unknownBlocks?: boolean, read?: (url: string) => Promise<LinkPreviewResult>, topics?: Topics, reposters?: Map<string, string[]> } = {}) => highlightsFor({
+const show = (posts: SharedPost[], options: { followed?: string[], hidden?: string[], languages?: string[], item?: object, episodes?: PlatformEpisode[], unknownBlocks?: boolean, read?: (url: string) => Promise<LinkPreviewResult>, topics?: Topics, reposters?: Map<string, string[]>, fetchStill?: (url: string) => Promise<unknown> } = {}) => highlightsFor({
   topics: options.topics,
   followed: new Set(options.followed ?? []), languages: options.languages ?? [], limit: 20,
   hidden: options.unknownBlocks ? null : new Set(options.hidden ?? []),
   posts: async uris => posts.filter(({ uri }) => uris.includes(uri) && !options.hidden?.includes(uri)).map(({ uri, author }) => ({ objectUri: uri, authorWebId: author, ...options.item })),
-}, { load: async () => posts, episodes: async () => options.episodes ?? [], read: options.read ?? (async url => page(url)), reposters: async () => options.reposters ?? new Map() })
+}, { load: async () => posts, episodes: async () => options.episodes ?? [], read: options.read ?? (async url => page(url)), reposters: async () => options.reposters ?? new Map(), fetchStill: options.fetchStill ?? (async () => undefined) })
 
 test('addresses are kept to the page: no tracking, no GIFs, no posts, profiles or hashtags', () => {
   expect(sharedPage('https://news.example/a?utm_source=x&id=3&fbclid=1#top')).toBe('https://news.example/a?id=3')
@@ -282,7 +282,7 @@ test('a fediverse video has the larger still of the file that plays, and its cap
     return show([clip], { item: { media } })
   }
   expect(await found([file])).toMatchObject([{ kind: 'video', image: 'https://m.example/media/proxy/s/u?variant=preview', captions: ['en'], url: null }])
-  // Not fetched yet, or a GIF: nothing to play there.
+  // Not known here, or a GIF: nothing to play there.
   expect(await found([])).toEqual([])
   expect(await found([{ ...file, presentation: 'gif' }])).toEqual([])
 })
@@ -290,4 +290,14 @@ test('a fediverse video has the larger still of the file that plays, and its cap
 test('a video in a language the reader doesn\'t read comes last', async () => {
   const [french, english] = [video({ language: 'fr', reactions: 9 }), video({ language: 'en', reactions: 5 })]
   expect((await show([french, english], { languages: ['en'] })).map(({ item }) => item!.objectUri)).toEqual([english.uri, french.uri])
+})
+
+test('a fediverse video that the media pipeline hasn\'t fetched waits, and is asked for once', async () => {
+  const clip = video({ video: { poster: null } })
+  const poster = 'https://m.example/media/proxy/s/u?variant=thumbnail'
+  const asked: string[] = []
+  const options = { item: { media: [{ type: 'video', url: 'https://m.example/media/proxy/s/u', poster, pending: true }] }, fetchStill: async (url: string) => { asked.push(url); throw new Error('503') } }
+  expect(await show([clip], options)).toEqual([])
+  expect(await show([clip], options)).toEqual([])
+  expect(asked).toEqual([poster])
 })

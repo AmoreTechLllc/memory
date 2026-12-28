@@ -498,9 +498,11 @@ interface Sources {
   episodes: () => Promise<PlatformEpisode[]>
   read: ReadPage
   reposters: typeof repostersOf
+  /** Has our media pipeline fetch a video by asking for its still. */
+  fetchStill: (url: string) => Promise<unknown>
 }
 
-function makePool({ load, episodes, read, reposters }: Sources): Promise<Pool> {
+function makePool({ load, episodes, read, reposters }: Omit<Sources, 'fetchStill'>): Promise<Pool> {
   making ??= (async () => {
     const [posts, found] = await Promise.all([
       load(),
@@ -529,7 +531,7 @@ function makePool({ load, episodes, read, reposters }: Sources): Promise<Pool> {
   return making
 }
 
-async function currentPool(sources: Sources): Promise<Pool> {
+async function currentPool(sources: Omit<Sources, 'fetchStill'>): Promise<Pool> {
   const age = pool ? Date.now() - pool.at : Infinity
   if (pool && age < FRESH_MS) return pool
   const next = makePool(sources)
@@ -548,6 +550,7 @@ export function startHighlights(): void {
 export function forgetHighlights(): void {
   pool = null
   pages.clear()
+  warmed.clear()
 }
 
 /** The kinds in turn, so that none buries the others; each kind keeps its own order. Exported for tests. */
@@ -566,7 +569,7 @@ interface FeedItem {
   authorWebId: string
   contentSafety?: { sensitive?: boolean, contentWarning?: string | null } | null
   moderation?: { action?: string } | null
-  media?: ReadonlyArray<{ type: string, url: string, poster?: string, presentation?: string, captions?: ReadonlyArray<{ language: string }> }> | null
+  media?: ReadonlyArray<{ type: string, url: string, poster?: string, presentation?: string, pending?: boolean, captions?: ReadonlyArray<{ language: string }> }> | null
 }
 
 /** A slide has no room for a warning or a cover, so a post that needs one is left to the feeds. */
@@ -591,6 +594,27 @@ const MAX_REPOSTERS = 3
 /** The larger of the stills that our media pipeline makes of another server's video: a feed asks for the small one. */
 const still = (poster: string | undefined) => (poster?.startsWith('https://') ? poster.replace(/\?variant=thumbnail$/, '?variant=preview') : undefined)
 
+const STILL_WAIT_MS = 30_000
+/** The pipeline holds the answer back while it fetches the file. The still itself isn't needed here. */
+const askForStill = async (url: string) => {
+  const answer = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(STILL_WAIT_MS) })
+  await answer.body?.cancel()
+}
+const WARM_AGAIN_MS = 10 * 60_000
+const WARMING_AT_ONCE = 4
+const warmed = new Map<string, number>()
+let warming = 0
+
+/** Asks for a still once in a while and a few at a time, whoever's carousel it was missing from. */
+function warm(url: string, fetchStill: Sources['fetchStill']): void {
+  const now = Date.now()
+  for (const [known, at] of warmed) if (now - at >= WARM_AGAIN_MS) warmed.delete(known)
+  if (warming >= WARMING_AT_ONCE || warmed.has(url)) return
+  warmed.set(url, now)
+  warming += 1
+  void fetchStill(url).catch(() => undefined).finally(() => { warming -= 1 })
+}
+
 const signals = new WeakMap<Entry, { page: LinkPreviewResult | null, signals: Signals }>()
 /** What a video is about, by its posts and its page. Kept, for every reader asks. */
 function signalsFor(entry: Entry): Signals {
@@ -610,7 +634,7 @@ const idsOf = ({ uri, did, other }: PageAuthor) => [uri, did, other?.uri, other?
 
 export async function highlightsFor<Item extends FeedItem>(
   reader: Reader<Item>,
-  { load = currentPosts, episodes = platformEpisodes, read = fetchLinkPreview, reposters = repostersOf }: Partial<Sources> = {},
+  { load = currentPosts, episodes = platformEpisodes, read = fetchLinkPreview, reposters = repostersOf, fetchStill = askForStill }: Partial<Sources> = {},
 ): Promise<Highlight<Item>[]> {
   const { entries } = await currentPool({ load, episodes, read, reposters })
   const now = Date.now()
@@ -664,6 +688,11 @@ export async function highlightsFor<Item extends FeedItem>(
     const item = postsOf(entry).map(({ uri }) => visible.get(uri)).find(found => found && !authors.has(found.authorWebId)) ?? null
     if (!item && !entry.episode) return []
     const own = isOwnVideo(entry) ? item?.media?.find(({ type }) => type === 'video') : undefined
+    if (own?.pending) {
+      // Nobody has looked at it yet, and only a look has it fetched: it can be here the next time.
+      if (own.poster) warm(own.poster, fetchStill)
+      return []
+    }
     if (own?.presentation === 'gif') return []
     const image = still(own?.poster) ?? entry.image ?? articlesOf(entry).flatMap(({ uri }) => visible.get(uri)?.media ?? [])
       .find(({ type, url }) => type === 'image' && url.startsWith('https://'))?.url
