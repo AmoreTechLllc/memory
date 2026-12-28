@@ -169,6 +169,8 @@ type UnifiedFeedResponseItem = Omit<UnifiedFeedRow, 'feedSortAt'> & {
    * be shown (deleted, hidden by the viewer, not public, or not in Memory yet). One level: a quoted post names no quote.
    */
   quoted?: { uri: string, post: UnifiedFeedResponseItem | null }
+  /** The custom feed it shares (GET /feeds/info says what it is). Missing when the viewer hides the feed's maker. */
+  sharedFeedUri?: string
   /** On a reply: whom it answers, when Memory has that post and the viewer may see it. */
   replyTo?: ReplyTarget
 }
@@ -444,13 +446,21 @@ export async function attachPostMedia(
  * filters, labels and settings). A failed read leaves the quotes out; it never takes the page down.
  */
 export async function attachQuotedPosts(
-  items: UnifiedFeedResponseItem[],
+  page: UnifiedFeedResponseItem[],
   state: ViewerModerationState | null,
   viewerIds: ReadonlySet<string>,
 ): Promise<UnifiedFeedResponseItem[]> {
-  if (items.length === 0) return items
+  if (page.length === 0) return page
+  let items = page
   try {
-    const quotes = await quotesOf(items)
+    const { quotes, feeds } = await quotesOf(page)
+    if (feeds.size) {
+      items = page.map((item) => {
+        const feed = feeds.get(addressOf(item) ?? '')
+        const maker = normalizeModerationSubjectKey(parseAtUri(feed ?? '')?.did)
+        return feed && maker && !state?.hiddenSubjectKeys.has(maker) ? { ...item, sharedFeedUri: feed } : item
+      })
+    }
     if (quotes.size === 0) return items
     const uris = [...new Set(quotes.values())]
     const found = dedupeFeedRows(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }))

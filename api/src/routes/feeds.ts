@@ -6,8 +6,8 @@ import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { tagsForInterests } from '../interests'
 import {
-  exploreFeeds, feedInfo, feedPosts, MAX_FEED_CURSOR, MAX_FEED_INFO, MAX_FEED_POSTS, MAX_FEED_URI, mayReadFeeds, maySearchFeeds,
-  openCursor, sealCursor, searchFeeds, tagsForFeeds, waitForPosts,
+  exploreFeeds, feedInfo, feedPosts, MAX_FEED_CURSOR, MAX_FEED_INFO, MAX_FEED_POSTS, MAX_FEED_TOKEN, MAX_FEED_URI, mayReadFeeds, maySearchFeeds,
+  maySendFeedback, openCursor, sealCursor, searchFeeds, sendFeedback, tagsForFeeds, waitForPosts,
 } from '../services/Feeds'
 import { withOriginalAccounts } from '../services/bridgedCopies'
 import { followedHashtags } from '../services/followedHashtags'
@@ -19,6 +19,11 @@ const FEED_URI = t.String({
   minLength: 1,
   maxLength: MAX_FEED_URI,
   pattern: '^at://did:(plc|web):[a-zA-Z0-9._:%-]+/app\\.bsky\\.feed\\.generator/[A-Za-z0-9._:~-]+$',
+})
+const POST_URI = t.String({
+  minLength: 1,
+  maxLength: 3072,
+  pattern: '^at://did:(plc|web):[a-zA-Z0-9._:%-]+/app\\.bsky\\.feed\\.post/[A-Za-z0-9._:~-]+$',
 })
 const ANY_URI = t.String({ minLength: 1, maxLength: MAX_FEED_URI })
 
@@ -51,7 +56,7 @@ async function followedAmong(authors: readonly string[], followed: ReadonlySet<s
 }
 
 const FEED_SHAPE = '{ uri, protocol, madeWith, name, description, avatarUrl, creator: { did, handle, name, avatarUrl }, service, likes, '
-  + 'likesToday, category, video, personal, lastPostAt }'
+  + 'likesToday, category, video, personal, lastPostAt, takesFeedback }'
 
 /** The Feeds page: finding custom feeds and reading one. The account's saved feeds are in savedFeeds.ts. */
 const feedsPlugin = new Elysia({ name: 'feeds' })
@@ -143,7 +148,10 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
       const arriving = await waitForPosts(page.uris)
       const posts = await feedPostsByUri(page.uris, user, { context: 'feeds', lastKnown: true, counts: page.counts })
       const followed = await followedAmong(posts.map(item => item.authorWebId), await follows).catch(followsUnavailable)
-      const items = posts.map(item => (followed.has(item.authorWebId) ? { ...item, viewerFollowsAuthor: true } : item))
+      const items = posts.map((item) => {
+        const feedToken = page.tokens.get(item.atUri ?? '')
+        return { ...item, ...(followed.has(item.authorWebId) ? { viewerFollowsAuthor: true } : {}), ...(feedToken ? { feedToken } : {}) }
+      })
       const nextCursor = page.cursor ? sealCursor(page.cursor, owner) : null
       return { status: page.status, items, hasMore: nextCursor !== null, nextCursor, arriving }
     } catch (error) {
@@ -160,10 +168,28 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
     detail: {
       description: 'A page of a custom feed in the feed\'s own order: { status, items, hasMore, nextCursor, arriving }. Items are posts as in GET /at/feed, with '
         + 'the account\'s blocks, mutes, filters (those for feeds) and content settings applied, so a page can be empty and have more after it. Their like, repost and reply counts add up Bluesky and the fediverse, each person once. '
-        + 'viewerFollowsAuthor: true on posts by people the account follows; it is missing on others, and on all when the follows can\'t be read. status: ok; sign-in (the feed '
+        + 'viewerFollowsAuthor: true on posts by people the account follows; it is missing on others, and on all when the follows can\'t be read. '
+        + 'feedToken, with personal=1 only: to send back with POST /feeds/feedback on that post. status: ok; sign-in (the feed '
         + 'gives nothing useful without knowing who reads); gone; unavailable. arriving: how many posts of the page are still being taken in, so asking for the same page again '
         + 'shortly shows more; some never come. personal=1 tells the feed\'s operator which account reads: send it only when the person chose that. '
         + 'A nextCursor works only for the same account, feed and personal. Errors: 400 INVALID_CURSOR, 429 RATE_LIMITED, 503 TRY_AGAIN.',
+    },
+  })
+  .post('/feeds/feedback', async ({ user, body, headers, set }: any) => {
+    if (!maySendFeedback(user.userId)) return tooMany(set, headers)
+    return { status: await sendFeedback(user.getWebId(), body) }
+  }, {
+    ...signedIn,
+    body: t.Object({
+      uri: FEED_URI,
+      post: POST_URI,
+      event: t.Union([t.Literal('more'), t.Literal('less')]),
+      token: t.Optional(t.String({ minLength: 1, maxLength: MAX_FEED_TOKEN })),
+    }),
+    detail: {
+      description: 'Tells a feed to show the account more or less like a post: { uri: the feed, post: the post\'s at:// address, event: more | less, token: the item\'s feedToken if it has one }. '
+        + 'The feed\'s operator learns which account it is: offer it only where the person let the feed know them (personal=1) and the feed has takesFeedback. '
+        + 'Answers { status }: sent; refused (the feed takes no feedback, or the account has no ATProto identity); unavailable. Errors: 429 RATE_LIMITED.',
     },
   })
 
