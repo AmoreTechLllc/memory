@@ -947,7 +947,7 @@ async function hiddenBothWays(
   mutes: Array<Record<string, unknown>>,
   baseUrl: string,
   accessToken: string,
-): Promise<{ all: Set<string>; blocked: Set<string>; muted: Set<string> }> {
+): Promise<{ all: Set<string>; muted: Set<string> }> {
   const [{ blocked, muted }, blockers] = await Promise.all([
     hiddenSubjectsOf(blocks, mutes, baseUrl, accessToken).then(async (answer) => {
       await markBlocks(viewer, blocks, answer.blockedLists).catch((error) => {
@@ -960,10 +960,11 @@ async function hiddenBothWays(
   // The marks also hold the other id of a blocked account that is on Memory, whose post may be shown under either.
   const marked = await markedBy(viewer).catch(() => null)
   const withMarks = (named: Set<string>) => marked?.with(named) ?? named
+  const [blockedCopies, mutedCopies] = [withMarks(withCopiesOf([...blocked, ...blockers])), withCopiesOf(muted)]
   return {
-    all: withMarks(withCopiesOf([...blocked, ...muted, ...blockers])),
-    blocked: withMarks(withCopiesOf(blocked)),
-    muted: withCopiesOf(muted),
+    all: withMarks(new Set([...blockedCopies, ...mutedCopies])),
+    // Someone with a block between them and the viewer reads as blocked, not as muted.
+    muted: new Set([...mutedCopies].filter(key => !blockedCopies.has(key))),
   }
 }
 
@@ -1039,7 +1040,7 @@ async function moderationWithoutPod(user: ModerationUser): Promise<ViewerModerat
     const [blockers, marked] = await Promise.all([blockersOf(viewer), markedBy(viewer)])
     const hiddenSubjectKeys = marked.with(withCopiesOf([...(last?.hiddenSubjectKeys ?? []), ...blockers]))
     if (last) return { ...last, hiddenSubjectKeys }
-    return { hiddenSubjectKeys, blockedKeys: marked, filters: [], sensitiveMediaAction: 'warn', expandContentWarnings: false, labelSettings: null, viewerKeys }
+    return { hiddenSubjectKeys, filters: [], sensitiveMediaAction: 'warn', expandContentWarnings: false, labelSettings: null, viewerKeys }
   } catch (error) {
     console.warn('[AT Bridge] noted blocks unavailable:', error instanceof Error ? error.message : error)
     return last
@@ -1066,7 +1067,7 @@ async function resolveViewerModerationState(
   ])
 
   const viewer = blockOwnerOf(user)
-  const { all: hiddenSubjectKeys, blocked: blockedKeys, muted: mutedKeys } = await hiddenBothWays(viewer, blocks, mutes, baseUrl, accessToken)
+  const { all: hiddenSubjectKeys, muted: mutedKeys } = await hiddenBothWays(viewer, blocks, mutes, baseUrl, accessToken)
 
   // A Pod without the labels route (or one that didn't answer in time): the older sensitive-media preference.
   const sensitiveMediaAction = labelSettings
@@ -1084,7 +1085,6 @@ async function resolveViewerModerationState(
 
   const state: ViewerModerationState = {
     hiddenSubjectKeys,
-    blockedKeys,
     mutedKeys,
     filters: filters
       .map(filter => normalizeViewerFilter(filter))

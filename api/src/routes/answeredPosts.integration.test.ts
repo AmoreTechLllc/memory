@@ -41,9 +41,8 @@ integration('replies carry the post they answer, or why it is not shown, and a m
     expect(filtered).not.toHaveProperty('replyTo')
 
     const key = new Set([author.toLowerCase()])
-    expect((await seenBy(viewer({ hiddenSubjectKeys: key, blockedKeys: key }))).answered?.hidden).toEqual({ reason: 'blocked' })
     expect((await seenBy(viewer({ hiddenSubjectKeys: key, mutedKeys: key }))).answered?.hidden).toEqual({ reason: 'muted' })
-    // Someone who blocks the viewer: the viewer isn't told.
+    // A block, whoever made it, isn't named.
     expect((await seenBy(viewer({ hiddenSubjectKeys: key }))).answered?.hidden).toEqual({ reason: 'unavailable' })
     expect(asked).toEqual([])
 
