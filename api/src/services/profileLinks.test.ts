@@ -11,6 +11,13 @@ const back = `<a rel="nofollow me" href="${PAGE}/">Fediverse</a>`
 beforeEach(forgetLinkChecks)
 
 describe('actorDetails', () => {
+  it('a field written both ways, as our own server does for Mastodon, counts once', () => {
+    expect(actorDetails({ attachment: [
+      { type: 'Link', name: 'Site', href: 'https://ada.example/', rel: ['me'] }, { type: 'Note', name: 'From', content: 'Lisbon' },
+      field('Site', '<a href="https://ada.example/" rel="me">https://ada.example/</a>'), field('From', 'Lisbon'),
+    ] })).toMatchObject({ links: [{ title: 'Site', url: 'https://ada.example/' }], facts: [{ label: 'From', value: 'Lisbon' }] })
+  })
+
   it('reads Mastodon fields: links by their address, other fields as text', () => {
     expect(actorDetails({ attachment: [
       field('Ko-fi', '<a href="https://ko-fi.com/ada?a=1&amp;b=2" rel="me nofollow"><span class="invisible">https://</span>ko-fi.com/ada</a>'),

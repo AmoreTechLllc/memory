@@ -27,6 +27,9 @@ function makeRedirect(location: string, status = 302): Response {
   return new Response(null, { status, headers: { location } })
 }
 
+/** An address instead of a name: names are looked up for real, which these tests shouldn't depend on. */
+const SITE = 'https://93.184.215.14'
+
 describe('secureFetch', () => {
   test('rejects javascript: and other non-http(s) schemes', async () => {
     let called = false
@@ -63,51 +66,51 @@ describe('secureFetch', () => {
     globalThis.fetch = (async (url: string | URL) => {
       const u = typeof url === 'string' ? url : url.toString()
       calls.push(u)
-      if (u === 'https://example.com/start') return makeRedirect('https://example.com/middle')
-      if (u === 'https://example.com/middle') return makeRedirect('/final', 301)
-      if (u === 'https://example.com/final') return new Response('ok', { status: 200 })
+      if (u === `${SITE}/start`) return makeRedirect(`${SITE}/middle`)
+      if (u === `${SITE}/middle`) return makeRedirect('/final', 301)
+      if (u === `${SITE}/final`) return new Response('ok', { status: 200 })
       return new Response('unexpected', { status: 500 })
     }) as typeof fetch
 
-    const { response, finalUrl } = await secureFetch('https://example.com/start')
+    const { response, finalUrl } = await secureFetch(`${SITE}/start`)
     expect(response.status).toBe(200)
-    expect(finalUrl).toBe('https://example.com/final')
+    expect(finalUrl).toBe(`${SITE}/final`)
     expect(calls).toEqual([
-      'https://example.com/start',
-      'https://example.com/middle',
-      'https://example.com/final',
+      `${SITE}/start`,
+      `${SITE}/middle`,
+      `${SITE}/final`,
     ])
   })
 
   test('rejects redirects pointing to private IP literals', async () => {
     globalThis.fetch = (async (url: string | URL) => {
       const u = typeof url === 'string' ? url : url.toString()
-      if (u === 'https://example.com/start') return makeRedirect('http://169.254.169.254/admin')
+      if (u === `${SITE}/start`) return makeRedirect('http://169.254.169.254/admin')
       return new Response('should-not-reach', { status: 200 })
     }) as typeof fetch
-    await expect(secureFetch('https://example.com/start')).rejects.toThrow(/private|local/i)
+    await expect(secureFetch(`${SITE}/start`)).rejects.toThrow(/private|local/i)
   })
 
   test('rejects redirects to non-http(s) schemes', async () => {
     globalThis.fetch = (async () => makeRedirect('file:///etc/passwd')) as typeof fetch
-    await expect(secureFetch('https://example.com/')).rejects.toThrow(/http\(s\)/)
+    await expect(secureFetch(`${SITE}/`)).rejects.toThrow(/http\(s\)/)
   })
 
   test('caps total redirects', async () => {
     let n = 0
     globalThis.fetch = (async () => {
       n += 1
-      return makeRedirect(`https://example.com/${n}`)
+      return makeRedirect(`${SITE}/${n}`)
     }) as typeof fetch
-    await expect(secureFetch('https://example.com/0', { maxRedirects: 3 })).rejects.toThrow(/too many redirects/i)
+    await expect(secureFetch(`${SITE}/0`, { maxRedirects: 3 })).rejects.toThrow(/too many redirects/i)
     expect(n).toBe(4) // initial + 3 redirects
   })
 
   test('returns the response unchanged for non-redirect statuses', async () => {
     globalThis.fetch = (async () => new Response('hello', { status: 200, headers: { 'content-type': 'text/plain' } })) as typeof fetch
-    const { response, finalUrl } = await secureFetch('https://example.com/page')
+    const { response, finalUrl } = await secureFetch(`${SITE}/page`)
     expect(await response.text()).toBe('hello')
-    expect(finalUrl).toBe('https://example.com/page')
+    expect(finalUrl).toBe(`${SITE}/page`)
   })
 
   test('honors caller-provided AbortSignal', async () => {
@@ -118,7 +121,7 @@ describe('secureFetch', () => {
       if (init?.signal?.aborted) throw init.signal.reason ?? new Error('aborted')
       return new Response('x')
     }) as typeof fetch
-    await expect(secureFetch('https://example.com/', { signal: ac.signal })).rejects.toThrow()
+    await expect(secureFetch(`${SITE}/`, { signal: ac.signal })).rejects.toThrow()
   })
 
   test('runs Safe Browsing on every redirect hop when configured', async () => {
@@ -130,12 +133,12 @@ describe('secureFetch', () => {
         sbCalls.push(u)
         return new Response(JSON.stringify({ threats: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
-      if (u === 'https://example.com/a') return makeRedirect('https://example.com/b')
-      if (u === 'https://example.com/b') return new Response('ok', { status: 200 })
+      if (u === `${SITE}/a`) return makeRedirect(`${SITE}/b`)
+      if (u === `${SITE}/b`) return new Response('ok', { status: 200 })
       return new Response('unexpected', { status: 500 })
     }) as typeof fetch
 
-    await secureFetch('https://example.com/a')
+    await secureFetch(`${SITE}/a`)
     expect(sbCalls.length).toBe(2) // initial URL + 1 redirect
   })
 
@@ -151,6 +154,6 @@ describe('secureFetch', () => {
       }
       throw new Error('should not be reached')
     }) as typeof fetch
-    await expect(secureFetch('https://example.com/')).rejects.toThrow(/safe browsing/i)
+    await expect(secureFetch(`${SITE}/`)).rejects.toThrow(/safe browsing/i)
   })
 })

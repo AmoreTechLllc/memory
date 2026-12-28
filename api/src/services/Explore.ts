@@ -235,7 +235,8 @@ async function withPage(link: TrendingLink, read: typeof fetchLinkPreview): Prom
   clearTimeout(timer)
   if (!page || page.title.replace(/^www\./, '') === page.domain.replace(/^www\./, '')) return null
   return {
-    ...link, title: page.title.slice(0, 300), description: page.description?.slice(0, 1000) || null,
+    // Composed letters, so that the places of names count the same in what is sent.
+    ...link, title: page.title.normalize('NFC').slice(0, 300), description: page.description?.slice(0, 1000) || null,
     image: isPublicHttpUrl(page.image) && page.image.startsWith('https:') ? page.image : null,
   }
 }
