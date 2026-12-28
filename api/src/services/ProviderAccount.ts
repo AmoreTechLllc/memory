@@ -331,7 +331,8 @@ const translationStatusOf = (answer: Partial<TranslationStatus> | null): Transla
   service: answer?.service ?? null,
   providerService: (answer && 'providerService' in answer ? answer.providerService : answer?.service) ?? null,
   own: answer?.own ?? null,
-  ownServices: answer?.ownServices ?? [],
+  // None can be set there any more, whatever a Pod from before says: Paper from before offers these.
+  ownServices: [],
 })
 
 export async function translationStatus(user: User): Promise<TranslationStatus> {

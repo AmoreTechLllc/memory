@@ -59,8 +59,8 @@ test('a Pod without translation, or without personal keys, is no error', async (
 })
 
 test('a key still on the Pod can be removed there, and none is taken here', async () => {
-  answer.body = { available: true, service: DEEPL, providerService: null, own: { service: DEEPL, url: null, free: false, readable: true } }
-  expect((await translationStatus(user())).own?.service).toEqual(DEEPL)
+  answer.body = { available: true, service: DEEPL, providerService: null, own: { service: DEEPL, url: null, free: false, readable: true }, ownServices: [DEEPL] }
+  expect(await translationStatus(user())).toMatchObject({ own: { service: DEEPL }, ownServices: [] })
   await removeOwnTranslation(user())
   expect(seen.map(({ method, path }) => [method, path])).toEqual([['GET', '/api/translation'], ['DELETE', '/api/translation/own']])
   const put = await translationPlugin.handle(new Request('http://localhost/translation/own', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"service":"deepl","key":"k"}' }))
