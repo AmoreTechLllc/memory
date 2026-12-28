@@ -129,6 +129,16 @@ describe('profiles read from where the account lives', () => {
     expect(p).toMatchObject({ id: SOLO, protocol: 'atproto', handle: '@solo.bsky.social', bio: 'a < b', counts: { posts: 3, followers: 4, following: 5 }, alertsAllow: 'none' })
   })
 
+  it('keeps the HTML of a bio with links, and only of one', async () => {
+    const summary = '<p>Tides on <a href="https://bob.example/tides">my site</a></p>'
+    const linked = await publicProfile(BOB, sources({ [BOB]: bobActor({ summary }) }))
+    expect(linked).toMatchObject({ bio: 'Tides on my site', bioHtml: summary })
+    forgetProfiles()
+    expect((await publicProfile(BOB, sources({ [BOB]: bobActor() }))).bioHtml).toBeUndefined()
+    forgetProfiles()
+    expect((await publicProfile(BOB, sources({ [BOB]: bobActor({ summary: summary + 'x'.repeat(20_000) }) }))).bioHtml).toBeUndefined()
+  })
+
   it('reads a Bridgy Fed copy as the fediverse account it stands for', async () => {
     const COPY = 'did:plc:bridgedcopyaaaaaaaaaaaaa'.slice(0, 32)
     const ORIGINAL = 'https://fedizen.example/pub/person/01ABC'
@@ -153,6 +163,27 @@ describe('profiles read from where the account lives', () => {
       const kept = await publicProfile(COPY, sources(docs as Record<string, any>, { [COPY]: view }))
       expect({ why, protocol: kept.protocol, did: kept.did }).toEqual({ why, protocol: 'atproto', did: COPY })
     }
+  })
+
+  it('finds the account behind a copy whose DID document names none, or that has a handle of its own', async () => {
+    const COPY = 'did:plc:bridgedcopyaaaaaaaaaaaaa'.slice(0, 32)
+    const ORIGINAL = 'https://fedizen.example/pub/person/01ABC'
+    const doc = { id: COPY, alsoKnownAs: ['at://x'], service: [{ id: '#atproto_pds', serviceEndpoint: 'https://atproto.brid.gy' }] }
+    const actor = { id: ORIGINAL, type: 'Person', preferredUsername: 'damon', name: 'Damon' }
+    const labels = [{ src: COPY, val: 'bridged-from-bridgy-fed-activitypub' }]
+    const read = (view: Record<string, unknown>, keeps: string | null, website = ORIGINAL) => {
+      forgetProfiles()
+      return publicProfile(COPY, {
+        ...sources({ [`https://plc.directory/${COPY}`]: doc, [website]: actor }, { [COPY]: { did: COPY, website, ...view } }),
+        bridgedDid: async uri => (uri === ORIGINAL ? keeps : null),
+      })
+    }
+    expect(await read({ handle: 'damon.fedizen.example.ap.brid.gy' }, COPY)).toMatchObject({ id: ORIGINAL, did: null })
+    expect(await read({ handle: 'damon.example', labels }, COPY, 'https://fedizen.example/@damon')).toMatchObject({ id: ORIGINAL, did: null })
+    // The bridge keeps another account for that actor, or none; or nothing says that this is a copy.
+    expect(await read({ handle: 'damon.fedizen.example.ap.brid.gy' }, SOLO)).toMatchObject({ id: COPY, protocol: 'atproto' })
+    expect(await read({ handle: 'damon.fedizen.example.ap.brid.gy' }, null)).toMatchObject({ id: COPY, protocol: 'atproto' })
+    expect(await read({ handle: 'damon.example' }, COPY)).toMatchObject({ id: COPY, protocol: 'atproto' })
   })
 
   it('adds this account\'s follow and bell, and knows its own profile', async () => {

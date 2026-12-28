@@ -16,6 +16,7 @@
 import { BlueskyAppViewClient } from './BlueskyAppViewClient'
 import { isDid, type ProfileSources } from './AccountProfiles'
 import { accountOfDid, fediverseAccount, PAGE_AUTHOR_SOURCES, type PageAuthor } from './pageAuthors'
+import { type ReadPage, readPage } from './profileLinks'
 import { frontPageHost, MAX_LISTED, siteAccountsOf, type SiteAccount } from './siteAccounts'
 
 const MAX_PACKS = 3
@@ -40,12 +41,18 @@ export interface SitePack { uri: string, name: string, description: string }
 /** `did` is null for a site that is only on the fediverse. */
 export interface PageSite { host: string, did: string | null, account: PageAuthor, packs: SitePack[] }
 
-type Json = Record<string, unknown>
+export type Json = Record<string, unknown>
 export interface SiteSources extends ProfileSources {
   packs(did: string): Promise<Json[]>
   profiles(dids: string[]): Promise<Json[]>
   /** The accounts Wikidata gives for a site. */
   listed(host: string): Promise<SiteAccount[]>
+  /** Bluesky accounts found by a name. */
+  search?(name: string): Promise<Json[]>
+  /** What a Bluesky post says. */
+  post?(uri: string): Promise<Json | null>
+  /** Reads a web page, to see whether it links back to a profile. */
+  readPage?: ReadPage
 }
 
 const appView = BlueskyAppViewClient.fromEnv()
@@ -55,13 +62,16 @@ export const SITE_SOURCES: SiteSources = {
   packs: async did => (await appView.getActorCollection('starter-packs', did, { limit: 10 })).items,
   profiles: async dids => await appView.getProfiles(dids) as unknown as Json[],
   listed: siteAccountsOf,
+  search: name => appView.searchActors(name),
+  post: uri => appView.getPostRecord(uri),
+  readPage,
 }
 
-const isJson = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
-const str = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
-const hidden = (view: Json): boolean => (Array.isArray(view.labels) ? view.labels : []).some(label => isJson(label) && HIDDEN.has(str(label.val)))
+export const isJson = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
+export const str = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
+export const hidden = (view: Json): boolean => (Array.isArray(view.labels) ? view.labels : []).some(label => isJson(label) && HIDDEN.has(str(label.val)))
 
-async function inTime<T>(work: Promise<T>, otherwise: T): Promise<T> {
+export async function inTime<T>(work: Promise<T>, otherwise: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([work, new Promise<T>(resolve => { timer = setTimeout(() => resolve(otherwise), PATIENCE_MS) })])
@@ -78,27 +88,29 @@ export function siteHost(pageUrl: string): string | null {
   return !host.includes('.') || SHARED_SITES.has(host) ? null : host
 }
 
-/** Whether a profile's own text or links have the site's front page. A mention or a mail address is not a link to it. */
-function linksTo(host: string, texts: unknown[]): boolean {
-  return texts.some(text => typeof text === 'string' && text.slice(0, 20_000).split(/[\s<>"'()|,]+/).some(word => {
-    const address = word.replace(/[.;:!?]+$/, '')
-    return !address.startsWith('@') && frontPageHost(/^https?:\/\//i.test(address) ? address : `https://${address}`) === host
-  }))
-}
+/** The web addresses in a profile's own text or links. A mention or a mail address is none. */
+const addressesIn = (texts: unknown[]): string[] => texts.flatMap(text => (typeof text === 'string' ? text.slice(0, 20_000).split(/[\s<>"'()|,]+/) : []))
+  .map(word => word.replace(/[.;:!?]+$/, '')).filter(word => word.includes('.') && !word.startsWith('@'))
+  .map(address => (/^https?:\/\//i.test(address) ? address : `https://${address}`))
+/** Whether they have the site's front page. */
+const linksTo = (host: string, texts: unknown[]): boolean => addressesIn(texts).some(address => frontPageHost(address) === host)
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value])
-const blueskyLinksTo = (host: string, view: Json) =>
-  linksTo(host, [view.website, view.description, ...listOf(view.links).map(link => isJson(link) ? link.url : null)])
-const actorLinksTo = (host: string, actor: Json) =>
-  linksTo(host, [actor.summary, ...listOf(actor.attachment).flatMap(field => isJson(field) ? [field.value, field.href] : [])])
+const blueskyTexts = (view: Json) => [view.website, view.description, ...listOf(view.links).map(link => isJson(link) ? link.url : null)]
+const actorTexts = (actor: Json) => [actor.summary, ...listOf(actor.attachment).flatMap(field => isJson(field) ? [field.value, field.href] : [])]
+export const blueskyAddresses = (view: Json): string[] => addressesIn(blueskyTexts(view))
+export const actorAddresses = (actor: Json): string[] => addressesIn(actorTexts(actor))
+export const htmlAddresses = (html: unknown): string[] => addressesIn([html])
+export const blueskyLinksTo = (host: string, view: Json) => linksTo(host, blueskyTexts(view))
+export const actorLinksTo = (host: string, actor: Json) => linksTo(host, actorTexts(actor))
 
 /** The one value all of these share; null when there is none, or more than one. */
-const only = <T>(values: (T | null)[], idOf: (value: T) => string | null): T | null => {
+export const only = <T>(values: (T | null)[], idOf: (value: T) => string | null): T | null => {
   const found = values.filter((value): value is T => value !== null)
   return new Set(found.map(idOf)).size === 1 ? found[0]! : null
 }
 
 /** The different accounts to look at; none when there are too many to tell that only one is the site's. */
-const candidates = (accounts: string[]): string[] => {
+export const candidates = (accounts: string[]): string[] => {
   const different = [...new Set(accounts)]
   return different.length > MAX_LISTED ? [] : different
 }
@@ -161,6 +173,10 @@ export function pageSite(pageUrl: string, sources: SiteSources = SITE_SOURCES): 
   }
   return inTime(entry.site, null)
 }
+
+/** Every id of an account, on both networks. */
+export const accountIds = (account: PageAuthor): string[] =>
+  [account.uri, account.did, account.other?.uri, account.other?.did].filter((id): id is string => !!id)
 
 /** Every id of the site's own accounts. */
 export const siteIds = ({ did, account }: PageSite): string[] =>

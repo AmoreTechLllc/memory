@@ -20,7 +20,7 @@ import { podSentFollowRequest } from './ProviderAccount'
 import { secureFetch } from '../utils/secureFetch'
 import { signedFetch } from './signedFetch'
 import { blueskyPageAccount, originalAccountId } from './bridgedCopies'
-import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
+import { readJsonBodyCapped, readTextCapped } from '../utils/readJsonBodyCapped'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { actorImageAlt, actorImageUrl } from '../utils/actorImages'
 import { plainText } from '../utils/plainText'
@@ -43,6 +43,11 @@ export interface AccountProfile {
   avatarAlt: string | null
   bannerAlt: string | null
   bio: string
+  /**
+   * The bio as its fediverse server wrote it, when it holds links, so a linked word keeps its address. Remote HTML,
+   * as untrusted as a post's: apps sanitize it before use.
+   */
+  bioHtml?: string
   /** The links on the profile, in the person's order. Whether they are theirs: verifiedLinks. */
   links: ProfileLink[]
   /** The profile's other fields, such as pronouns. */
@@ -76,6 +81,8 @@ type Json = Record<string, unknown>
 export interface ProfileSources {
   fetchJson(url: string, accept: string): Promise<Json | null>
   blueskyProfile(actor: string): Promise<Json | null>
+  /** The DID Bridgy Fed keeps for an actor; null when none, or when it cannot be asked. */
+  bridgedDid?(actorUri: string): Promise<string | null>
 }
 
 const appView = BlueskyAppViewClient.fromEnv()
@@ -112,6 +119,7 @@ export const SOURCES: ProfileSources = {
       return null
     }
   },
+  bridgedDid: askBridge,
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
@@ -124,6 +132,11 @@ const count = (v: unknown): number | null => (typeof v === 'number' && Number.is
 const list = (v: unknown): string[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]).filter((x): x is string => typeof x === 'string')
 const idOf = (v: unknown): string | null => typeof v === 'string' ? v : v && typeof v === 'object' ? str((v as Json).id) ?? str((v as Json)['@id']) : null
 export { plainText }
+
+/** A bio's own HTML when it has links to keep; a very long one stays plain text. */
+function linkedBio(html: string | null): { bioHtml?: string } {
+  return html && html.length <= 20_000 && /<a\s/i.test(html) ? { bioHtml: html } : {}
+}
 
 export function isDid(value: string): boolean {
   return DID.test(value)
@@ -156,20 +169,43 @@ export async function linkedActor(did: string, sources: ProfileSources): Promise
 }
 
 const BRIDGY_AP_SUFFIX = '.ap.brid.gy'
+const BRIDGY_LABEL = 'bridged-from-bridgy-fed-activitypub'
+
+/** Whether the bridge keeps this Bluesky account for someone on the fediverse: its handle or its own label says so. */
+function isBridgyCopy(did: string, view: Json): boolean {
+  if ((str(view.handle) ?? '').toLowerCase().endsWith(BRIDGY_AP_SUFFIX)) return true
+  return Array.isArray(view.labels) && (view.labels as Array<Json | null>).some(l => l?.val === BRIDGY_LABEL && l.src === did && l.neg !== true)
+}
+
+/** The DID Bridgy Fed keeps for an actor, from the lookup it has servers use (https://fed.brid.gy/docs). */
+async function askBridge(actorUri: string): Promise<string | null> {
+  try {
+    const { response } = await secureFetch(
+      `https://fed.brid.gy/.well-known/atproto-did?${new URLSearchParams({ protocol: 'ap', id: actorUri })}`,
+      { headers: { Accept: 'text/plain' }, timeoutMs: 4_000, skipSafeBrowsing: true },
+    )
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      return null
+    }
+    const did = (await readTextCapped(response, 2_048))?.trim()
+    return did && isDid(did) ? did : null
+  } catch {
+    return null
+  }
+}
 
 /**
- * The fediverse account a Bridgy Fed copy on Bluesky stands for. Its handle is the bridge's
- * (`<user>.<host>.ap.brid.gy`), its DID document names a PDS on the bridge's own hosts and links (alsoKnownAs) the
- * original actor on that host, and the actor read from its own server has that id. Anything less finds nothing,
- * so a copy is never mistaken for someone else.
+ * The fediverse account a Bridgy Fed copy on Bluesky stands for. Its DID document names a PDS on the bridge's own
+ * hosts, and links (alsoKnownAs) the original actor, or its website does: older copies' documents name no actor. The
+ * actor is read from its own server, and must be on the host the copy's handle names, or be the one the bridge itself
+ * says it keeps this copy for (a handle can be the person's own). Anything less finds nothing, so a copy is never
+ * mistaken for someone else.
  */
-async function bridgedOriginal(did: string, handle: string, sources: ProfileSources): Promise<{ uri: string, actor: Json } | null> {
-  const lower = handle.replace(/^@/, '').toLowerCase()
-  if (!lower.endsWith(BRIDGY_AP_SUFFIX)) return null
-  const rest = lower.slice(0, -BRIDGY_AP_SUFFIX.length)
-  const dot = rest.indexOf('.')
-  if (dot < 1) return null
-  const host = rest.slice(dot + 1)
+async function bridgedOriginal(did: string, view: Json, sources: ProfileSources): Promise<{ uri: string, actor: Json } | null> {
+  if (!isBridgyCopy(did, view)) return null
+  const handle = (str(view.handle) ?? '').toLowerCase()
+  const host = handle.endsWith(BRIDGY_AP_SUFFIX) ? handle.slice(handle.indexOf('.') + 1, -BRIDGY_AP_SUFFIX.length) : null
   const doc = await sources.fetchJson(didDocumentUrl(did), 'application/json, application/did+ld+json')
   if (!doc || str(doc.id) !== did) return null
   const services = Array.isArray(doc.service) ? doc.service as Json[] : []
@@ -184,12 +220,17 @@ async function bridgedOriginal(did: string, handle: string, sources: ProfileSour
     }
   })
   if (!onBridge) return null
-  for (const uri of list(doc.alsoKnownAs).filter(v => v.startsWith('https://')).slice(0, 3)) {
-    let sameHost = false
-    try { sameHost = new URL(uri).hostname.toLowerCase() === host } catch { /* not a URL */ }
-    if (!sameHost || !isPublicHttpUrl(uri)) continue
-    const actor = await sources.fetchJson(uri, ACTOR_ACCEPT)
-    if (actor && str(actor.id) === uri) return { uri, actor }
+  const named = list(doc.alsoKnownAs).filter(v => v.startsWith('https://'))
+  const website = str(view.website)
+  const links = [...new Set([...named, ...website?.startsWith('https://') ? [website] : []])]
+  for (const link of links.slice(0, 4)) {
+    if (!isPublicHttpUrl(link)) continue
+    const actor = await sources.fetchJson(link, ACTOR_ACCEPT)
+    // The website may be the page people open; the actor there says its own address.
+    const uri = str(actor?.id)
+    if (!actor || !uri || !isPublicHttpUrl(uri) || new URL(uri).origin !== new URL(link).origin) continue
+    if (named.includes(uri) && uri === link && new URL(uri).hostname.toLowerCase() === host) return { uri, actor }
+    if (await sources.bridgedDid?.(uri) === did) return { uri, actor }
   }
   return null
 }
@@ -240,6 +281,7 @@ async function fromActor(uri: string, actor: Json, did: string | null, sources: 
     avatarAlt: actorImageAlt(actor.icon),
     bannerAlt: actorImageAlt(actor.image),
     bio: plainText(str(actor.summary)),
+    ...linkedBio(str(actor.summary)),
     ...actorDetails(actor),
     joinedAt: isoDate(actor.published),
     identity: identityOf({ uri, actor }, null),
@@ -300,7 +342,7 @@ export async function publicProfile(rawId: string, sources: ProfileSources = SOU
     const handle = `@${str(view.handle) ?? did}`
     // A Bridgy Fed copy of a fediverse account: the profile is the original's, read from its own server, as one
     // fediverse account (the copy isn't the person's own Bluesky identity), so following and Chat go to the original.
-    const original = linked ? null : await bridgedOriginal(did, str(view.handle) ?? '', sources)
+    const original = linked ? null : await bridgedOriginal(did, view, sources)
     profile = linked
       ? { ...withBlueskySide(await fromActor(linked.uri, linked.actor, did, sources), view), alertsAllow: allowOf(view) }
       : original

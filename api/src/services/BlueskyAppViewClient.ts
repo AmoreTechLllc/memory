@@ -147,6 +147,12 @@ export class BlueskyAppViewClient {
     }
   }
 
+  /** Accounts found by name, with their descriptions and verification. Throws when the AppView fails. */
+  async searchActors(name: string, limit = 25): Promise<Record<string, unknown>[]> {
+    const data = await this.getJson<{ actors?: unknown }>(`/app.bsky.actor.searchActors?${new URLSearchParams({ q: name, limit: String(limit) })}`)
+    return Array.isArray(data.actors) ? data.actors.filter((actor): actor is Record<string, unknown> => !!actor && typeof actor === 'object') : []
+  }
+
   /** Which of these handles (25 at most) belong to an account, in lower case. Throws when the AppView fails. */
   async getKnownHandles(handles: readonly string[]): Promise<Set<string>> {
     const asked = [...new Set(handles)].slice(0, 25)
@@ -175,6 +181,17 @@ export class BlueskyAppViewClient {
       const post = data.posts?.find(({ uri }) => uri === atUri)
       const root = post?.record?.reply?.root?.uri
       return typeof post?.cid === 'string' ? { uri: atUri, cid: post.cid, replyRootUri: typeof root === 'string' ? root : null } : null
+    } catch {
+      return null
+    }
+  }
+
+  /** What a post says: its record; null when it is gone or the AppView fails. */
+  async getPostRecord(atUri: string): Promise<Record<string, unknown> | null> {
+    try {
+      const data = await this.getJson<{ posts?: Array<{ uri?: unknown, record?: unknown } | null> }>(`/app.bsky.feed.getPosts?uris=${encodeURIComponent(atUri)}`)
+      const record = (Array.isArray(data?.posts) ? data.posts : []).find(post => post?.uri === atUri)?.record
+      return record && typeof record === 'object' && !Array.isArray(record) ? record as Record<string, unknown> : null
     } catch {
       return null
     }

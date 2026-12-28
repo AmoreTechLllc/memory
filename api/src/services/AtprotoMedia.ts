@@ -89,6 +89,15 @@ export function atprotoFeedMedia(authorDid: string, embeds: unknown): FeedMediaI
   return items.slice(0, MAX_ITEMS)
 }
 
+/** The languages of the captions that a post's video has. They are part of its stream. */
+export function atprotoCaptionLanguages(embeds: unknown): string[] {
+  const embed = object(embeds)
+  const own = embed?.$type === 'app.bsky.embed.recordWithMedia' ? object(embed.media) : embed
+  if (own?.$type !== 'app.bsky.embed.video') return []
+  const languages = objects(own.captions).map(({ lang }) => lang).filter((lang): lang is string => typeof lang === 'string' && /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9-]{1,30})?$/.test(lang))
+  return [...new Set(languages)].slice(0, 20)
+}
+
 /** The sites Bluesky's GIF picker takes its GIFs from. A post carries one as a link card, and Bluesky's app plays it. */
 export const GIF_HOSTS = /(?:^|\.)(?:tenor\.com|giphy\.com|klipy\.com)$/i
 
@@ -136,6 +145,13 @@ function webAddress(value: unknown): string | null {
 
 /** The same Bluesky picture as large as it is kept: a card in the feed needs less than a picture that fills the screen. */
 export const fullSize = (image: string) => image.startsWith(`${THUMBNAIL_CDN}/`) ? `${IMAGE_CDN}${image.slice(THUMBNAIL_CDN.length)}` : image
+
+/** The cover a Standard.site article's record gives it, as large as it is kept. */
+export function documentCover(did: string, record: unknown): string | null {
+  const cover = object(object(record)?.coverImage)
+  const cid = DID.test(did) && typeof cover?.mimeType === 'string' && /^image\/(?!svg)/i.test(cover.mimeType) ? blobCid(cover) : null
+  return cid ? `${IMAGE_CDN}/${did}/${cid}` : null
+}
 
 /** The link preview a Bluesky post carries (app.bsky.embed.external), alone or beside a quoted post. */
 export function atprotoLinkCard(authorDid: string, embeds: unknown): FeedLinkCard | null {

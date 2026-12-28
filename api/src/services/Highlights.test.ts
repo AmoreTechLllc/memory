@@ -1,7 +1,8 @@
-import { beforeEach, expect, test } from 'bun:test'
+import { beforeEach, expect, setSystemTime, test } from 'bun:test'
 import { entriesOf, firstPageIn, forgetHighlights, highlightsFor, mixKinds, pageKey, scoreOf, sharedPage, withEpisodes, withPopularity, type SharedPost } from './Highlights'
 import type { LinkPreviewResult } from './LinkPreviewService'
 import { toEpisode, type PlatformEpisode } from './Podcasts'
+import type { Topics } from './readerTopics'
 
 beforeEach(forgetHighlights)
 
@@ -15,11 +16,12 @@ const video = (extra: Partial<SharedPost> = {}) => post({ video: { poster: 'http
 const page = (url: string, extra: Partial<LinkPreviewResult> = {}): LinkPreviewResult =>
   ({ url, title: `Title of ${url}`, image: 'https://a.example/picture.jpg', domain: new URL(url).hostname, ...extra })
 
-const show = (posts: SharedPost[], options: { followed?: string[], hidden?: string[], languages?: string[], item?: object, episodes?: PlatformEpisode[], unknownBlocks?: boolean, read?: (url: string) => Promise<LinkPreviewResult> } = {}) => highlightsFor({
+const show = (posts: SharedPost[], options: { followed?: string[], hidden?: string[], languages?: string[], item?: object, episodes?: PlatformEpisode[], unknownBlocks?: boolean, read?: (url: string) => Promise<LinkPreviewResult>, topics?: Topics, reposters?: Map<string, string[]>, fetchStill?: (url: string) => Promise<unknown> } = {}) => highlightsFor({
+  topics: options.topics,
   followed: new Set(options.followed ?? []), languages: options.languages ?? [], limit: 20,
   hidden: options.unknownBlocks ? null : new Set(options.hidden ?? []),
   posts: async uris => posts.filter(({ uri }) => uris.includes(uri) && !options.hidden?.includes(uri)).map(({ uri, author }) => ({ objectUri: uri, authorWebId: author, ...options.item })),
-}, { load: async () => posts, episodes: async () => options.episodes ?? [], read: options.read ?? (async url => page(url)) })
+}, { load: async () => posts, episodes: async () => options.episodes ?? [], read: options.read ?? (async url => page(url)), reposters: async () => options.reposters ?? new Map(), fetchStill: options.fetchStill ?? (async () => undefined) })
 
 test('addresses are kept to the page: no tracking, no GIFs, no posts, profiles or hashtags', () => {
   expect(sharedPage('https://news.example/a?utm_source=x&id=3&fbclid=1#top')).toBe('https://news.example/a?id=3')
@@ -156,4 +158,154 @@ test('an episode from the sidecar is kept only when it can be shown', () => {
   expect(toEpisode(episode('a'))).toEqual(episode('a'))
   for (const broken of [null, { ...episode('a'), url: 'http://127.0.0.1/' }, { ...episode('a'), image: null }, { ...episode('a'), platform: 'other' }, { ...episode('a'), publishedAt: 'soon' }]) expect(toEpisode(broken)).toBeNull()
   expect(toEpisode({ ...episode('a'), audio: 'javascript:alert(1)', langs: ['en', 4] })).toMatchObject({ audio: null, langs: ['en'] })
+})
+
+const author = (name: string, extra: object = {}) => ({ uri: `https://b.example/users/${name}`, did: null, handle: `@${name}@b.example`, name, avatarUrl: null, locked: false, ...extra })
+
+test('a page says who made it, whoever shares it, and its author\'s own post is shown before others\'', async () => {
+  const url = 'https://blog.example/story'
+  const bob = author('bob', { other: { ...author('bob'), uri: null, did: 'did:plc:bob' } })
+  const posts = [link(url, { reactions: 90 }), link(url, { author: 'did:plc:bob', reactions: 1, link: { url, article: true } }), link('https://news.example/1')]
+  const read = async (address: string) => page(address, address === url ? { authors: [bob] } : { authorName: 'Jane Doe' })
+  const shown = await show(posts, { read })
+  expect(shown.find(entry => entry.url === url)).toMatchObject({ article: true, authors: [bob], item: { authorWebId: 'did:plc:bob' } })
+  expect(shown.find(entry => entry.url !== url)).toMatchObject({ article: false, authors: [], authorName: 'Jane Doe' })
+  // One by someone the reader hides isn't shown by way of others.
+  expect((await show(posts, { read, hidden: ['did:plc:bob'] })).map(entry => entry.url)).toEqual(['https://news.example/1'])
+  expect((await show(posts, { read, unknownBlocks: true })).find(entry => entry.url === url)!.authors).toEqual([])
+})
+
+test('authors that are confirmed only after the page was read are asked for again, later and a few times', async () => {
+  const start = Date.now()
+  const followed = post().author
+  const reader = { followed: [followed] }
+  /** The authors shown at each of these minutes, when they are confirmed at the given read. */
+  const over = async (minutes: number[], confirmedAt: number) => {
+    forgetHighlights()
+    let reads = 0
+    const read = async (address: string) => page(address, ++reads >= confirmedAt ? { authors: [author('bob')] } : {})
+    const posts = [link('https://blog.example/late', { author: followed })]
+    const shown: number[] = []
+    for (const minute of minutes) {
+      setSystemTime(start + minute * 60_000)
+      shown.push((await show(posts, { read, ...reader }))[0]!.authors.length)
+      await Bun.sleep(5)
+    }
+    return { shown, reads }
+  }
+  try {
+    // Not at once, while they may still be looked up.
+    expect(await over([0, 0, 0.5], 2)).toEqual({ shown: [0, 0, 0], reads: 1 })
+    expect(await over([0, 2, 2, 4], 2)).toEqual({ shown: [0, 0, 1, 1], reads: 2 })
+    // One that is late again gets another.
+    expect(await over([0, 2, 4, 4], 3)).toEqual({ shown: [0, 0, 0, 1], reads: 3 })
+    expect(await over([0, 2, 4, 6, 8, 10], 9)).toEqual({ shown: [0, 0, 0, 0, 0, 0], reads: 3 })
+  } finally {
+    setSystemTime()
+  }
+})
+
+test('an article gets the cover its author gave it, or the picture of the post that is the article', async () => {
+  const cover = 'https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:bob/cover'
+  const bob = author('bob', { did: 'did:plc:bob' })
+  const written = (url: string) => link(url, { author: 'did:plc:bob', link: { url, article: true, image: cover } })
+  const read = async (url: string) => page(url, url.includes('bare') ? { image: undefined } : url.includes('bob') ? { authors: [bob] } : {})
+  const image = async (posts: SharedPost[], item?: object) => {
+    forgetHighlights()
+    return (await show(posts, { read, item }))[0]?.image
+  }
+  expect(await image([written('https://bob.example/a')])).toBe(cover)
+  // Someone else's record can't replace a page's own picture, only fill in when it has none.
+  expect(await image([written('https://news.example/a')])).toBe('https://a.example/picture.jpg')
+  expect(await image([written('https://bare.example/a')])).toBe(cover)
+
+  const own = (url: string) => link(url, { link: { url, article: true, title: 'T' } })
+  const media = [{ type: 'video', url: 'https://a.example/v.mp4' }, { type: 'image', url: 'https://a.example/text.jpg' }]
+  expect(await image([own('https://bare.example/b')], { media })).toBe('https://a.example/text.jpg')
+  // A post that only links to a page doesn't lend it a picture.
+  expect(await image([link('https://bare.example/c', { link: { url: 'https://bare.example/c', title: 'T' } })], { media })).toBeUndefined()
+  expect(await image([own('https://bare.example/d')], { media: [] })).toBeUndefined()
+})
+
+test('an article keeps its picture whoever\'s post is shown, unless the reader may not see it', async () => {
+  const url = 'https://bare.example/e'
+  const article = link(url, { reactions: 0, link: { url, article: true, title: 'T' } })
+  // Enough others with more reactions that the article itself is not among the posts tried.
+  const sharers = Array.from({ length: 8 }, () => link(url, { reactions: 50 }))
+  const shown = async (hidden: string[]) => {
+    forgetHighlights()
+    return highlightsFor({
+      followed: new Set([sharers[0]!.author]), languages: [], limit: 5, hidden: new Set(),
+      posts: async uris => [article, ...sharers].filter(({ uri }) => uris.includes(uri) && !hidden.includes(uri))
+        .map(({ uri, author }) => ({ objectUri: uri, authorWebId: author, ...(uri === article.uri ? { media: [{ type: 'image', url: 'https://a.example/own.jpg' }] } : {}) })),
+    }, { load: async () => [article, ...sharers], episodes: async () => [], reposters: async () => new Map(), read: async address => page(address, { image: undefined }) })
+  }
+  expect(await shown([])).toMatchObject([{ image: 'https://a.example/own.jpg', item: { objectUri: sharers[0]!.uri } }])
+  expect(await shown([article.uri])).toEqual([])
+})
+
+test('videos about what the reader is interested in come first, and say why', async () => {
+  const plain = video({ reactions: 20 })
+  const tagged = video({ hashtags: ['#Tides'], reactions: 5 })
+  const linked = link('https://youtu.be/abcdefghijk', { reactions: 5 })
+  const quiet = video({ text: 'The tides are out', reactions: 1 })
+  const posts = [plain, tagged, linked, quiet, ...Array.from({ length: 6 }, () => link(`https://n${++made}.example/a`))]
+  const read = async (url: string) => page(url, url.includes('youtu') ? { facts: { kind: 'video', keywords: ['Machine Learning'] } } : {})
+  const videos = async (topics?: Topics) => {
+    forgetHighlights()
+    return (await show(posts, { topics, read })).filter(({ kind }) => kind === 'video').map(({ item, topic }) => [item!.objectUri, topic])
+  }
+  expect(await videos()).toEqual([[plain.uri, null], [tagged.uri, null], [linked.uri, null]])
+  expect(await videos({ own: new Set(['tides']), interests: [['ai', 'machinelearning']] })).toEqual([[tagged.uri, 'tides'], [plain.uri, null], [linked.uri, 'machinelearning'], [quiet.uri, 'tides']])
+})
+
+test('who the reader follows reposted a video, unless they hide them', async () => {
+  const clip = video({ reactions: 1 })
+  const reposters = new Map([[clip.uri, ['bo', 'stranger', 'ada']]])
+  const many = Array.from({ length: 6 }, () => link(`https://n${++made}.example/a`))
+  const found = async (options: object) => {
+    forgetHighlights()
+    return (await show([clip, ...many], { reposters, ...options })).find(({ kind }) => kind === 'video')
+  }
+  expect(await found({ followed: ['ada', 'bo'] })).toMatchObject({ repostedBy: ['bo', 'ada'], followed: false })
+  expect(await found({ followed: ['ada', 'bo'], hidden: ['bo'] })).toMatchObject({ repostedBy: ['ada'] })
+  // Nobody they follow, or not known whom they hide: then it is a video that hardly anyone noticed.
+  expect(await found({})).toBeUndefined()
+  expect(await found({ followed: ['ada'], unknownBlocks: true })).toBeUndefined()
+})
+
+test('a fediverse video has the larger still of the file that plays, and its captions', async () => {
+  const clip = video({ video: { poster: null } })
+  const file = { type: 'video', url: 'https://m.example/media/proxy/s/u', poster: 'https://m.example/media/proxy/s/u?variant=thumbnail', captions: [{ language: 'en' }] }
+  const found = async (media: object[]) => {
+    forgetHighlights()
+    return show([clip], { item: { media } })
+  }
+  expect(await found([file])).toMatchObject([{ kind: 'video', image: 'https://m.example/media/proxy/s/u?variant=preview', captions: ['en'], url: null }])
+  // Not known here, or a GIF: nothing to play there.
+  expect(await found([])).toEqual([])
+  expect(await found([{ ...file, presentation: 'gif' }])).toEqual([])
+})
+
+test('a video in a language the reader doesn\'t read comes last', async () => {
+  const [french, english] = [video({ language: 'fr', reactions: 9 }), video({ language: 'en', reactions: 5 })]
+  expect((await show([french, english], { languages: ['en'] })).map(({ item }) => item!.objectUri)).toEqual([english.uri, french.uri])
+})
+
+test('a fediverse video that the media pipeline hasn\'t fetched waits, and is asked for once', async () => {
+  const clip = video({ video: { poster: null } })
+  const poster = 'https://m.example/media/proxy/s/icon'
+  const asked: string[] = []
+  const options = { item: { media: [{ type: 'video', url: 'https://m.example/media/proxy/s/u', poster, pending: true }] }, fetchStill: async (url: string) => { asked.push(url); throw new Error('503') } }
+  expect(await show([clip], options)).toEqual([])
+  expect(await show([clip], options)).toEqual([])
+  expect(asked).toEqual(['https://m.example/media/proxy/s/u?variant=thumbnail'])
+})
+
+test('a link whose page proves to be a video is matched to the reader too', async () => {
+  const clip = link('https://tube.example/w/abc', { reactions: 1, hashtags: ['tides'] })
+  const many = Array.from({ length: 6 }, () => link(`https://n${++made}.example/a`))
+  const read = async (url: string) => page(url, url.includes('tube.example') ? { facts: { kind: 'video' } } : {})
+  const found = await show([clip, ...many], { read, followed: ['ada'], reposters: new Map([[clip.uri, ['ada']]]), topics: { own: new Set(['tides']), interests: [] } })
+  expect(found.find(({ kind }) => kind === 'video')).toMatchObject({ topic: 'tides', repostedBy: ['ada'] })
 })
