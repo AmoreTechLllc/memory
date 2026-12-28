@@ -14,8 +14,9 @@ import { pageSite, peopleOfSite, siteIds } from '../services/pageSite'
 import { sentFollowRequest } from '../services/AccountProfiles'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { highlightsFor, MAX_HIGHLIGHTS } from '../services/Highlights'
+import { readerTopics } from '../services/readerTopics'
 import { MarkedAccounts, withoutBlocked } from '../services/blockMarks'
-import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
+import { feedPostsByUri, lookupActorNames, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
@@ -132,23 +133,35 @@ const explorePlugin = new Elysia({ name: 'explore' })
   })
   .get('/explore/highlights', async ({ user, query, headers, set }: any) => {
     try {
-      const [followed, hidden] = await Promise.all([
+      const [followed, topics, hidden] = await Promise.all([
         resolveFollowedAuthorIds(user).catch((error) => {
           console.warn('[explore] follows unavailable:', error)
           return new Set<string>()
         }),
+        readerTopics(user),
         resolveHiddenSubjects(user).then(known => known ?? new Set<string>(), (error) => {
           console.warn('[explore] blocks unavailable:', error)
           return null
         }),
       ])
       const highlights = await highlightsFor({
-        followed, hidden, languages: readerLanguages(headers['accept-language']), limit: query.limit ?? 10,
+        followed, hidden, topics, languages: readerLanguages(headers['accept-language']), limit: query.limit ?? 10,
         posts: uris => feedPostsByUri(uris, user, { context: 'home' }),
+      })
+      const reposters = [...new Set(highlights.flatMap(({ repostedBy }) => repostedBy))]
+      const names = await lookupActorNames(reposters, reposters).catch((error) => {
+        console.warn('[explore] reposters could not be named:', error instanceof Error ? error.message : error)
+        return new Map() as Awaited<ReturnType<typeof lookupActorNames>>
       })
       return {
         data: await Promise.all(highlights.map(async highlight => ({
-          ...highlight, authors: await pageAuthorsFor(highlight.authors, user, { followed: async () => followed }),
+          ...highlight,
+          // One that has no name to show is left out: an address says little on a slide.
+          repostedBy: highlight.repostedBy.flatMap((id) => {
+            const name = names.get(id)?.name || names.get(id)?.handle
+            return name ? [{ id, name, avatar: names.get(id)?.avatar ?? null }] : []
+          }),
+          authors: await pageAuthorsFor(highlight.authors, user, { followed: async () => followed }),
         }))),
       }
     } catch (error) {
@@ -160,7 +173,9 @@ const explorePlugin = new Elysia({ name: 'explore' })
     detail: {
       description: 'What the carousel on Home shows, the kinds in turn: videos, links and podcasts from public posts of the last days '
         + '(podcasts: the last week), by how many people shared them, reactions and age, with those by people the account follows first in weight: '
-        + '{ data: [{ kind: video | link | podcast, url, title, description, image, site, article, authors, authorName, show, audio, durationSeconds, people, followed, source, item }] }. '
+        + '{ data: [{ kind: video | link | podcast, url, title, description, image, site, article, authors, authorName, show, audio, durationSeconds, people, followed, repostedBy, topic, captions, source, item }] }. '
+        + 'Videos also count for more when people the account follows reposted them (repostedBy: [{ id, name, avatar }]; the post itself is always its author\'s own) or when they are about '
+        + 'a hashtag it follows or features or an interest it chose (topic, without the #), by hashtags, words, descriptions and the page. captions are the languages of a video\'s captions, null when not known. '
         + 'authors are the accounts that made the page, as in GET /link-preview (requested is not looked up here); who shares it is in item. '
         + 'Podcasts also come from podcast platforms on both networks (Castopod, Funkwhale, PeerTube, TrueFans, VoxPort): popular episodes and new ones of popular shows. Those have a '
         + 'source, { platform, publishedAt, account: { id, handle } | null }, and item is null when no post shares them. '
