@@ -690,7 +690,8 @@ export async function highlightsFor<Item extends FeedItem>(
     const own = isOwnVideo(entry) ? item?.media?.find(({ type }) => type === 'video') : undefined
     if (own?.pending) {
       // Nobody has looked at it yet, and only a look has it fetched: it can be here the next time.
-      if (own.poster) warm(own.poster, fetchStill)
+      // The video's own still, never `poster`: that can be a picture of its own, which has nothing fetched.
+      warm(`${own.url}?variant=thumbnail`, fetchStill)
       return []
     }
     if (own?.presentation === 'gif') return []

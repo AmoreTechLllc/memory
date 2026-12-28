@@ -294,10 +294,10 @@ test('a video in a language the reader doesn\'t read comes last', async () => {
 
 test('a fediverse video that the media pipeline hasn\'t fetched waits, and is asked for once', async () => {
   const clip = video({ video: { poster: null } })
-  const poster = 'https://m.example/media/proxy/s/u?variant=thumbnail'
+  const poster = 'https://m.example/media/proxy/s/icon'
   const asked: string[] = []
   const options = { item: { media: [{ type: 'video', url: 'https://m.example/media/proxy/s/u', poster, pending: true }] }, fetchStill: async (url: string) => { asked.push(url); throw new Error('503') } }
   expect(await show([clip], options)).toEqual([])
   expect(await show([clip], options)).toEqual([])
-  expect(asked).toEqual([poster])
+  expect(asked).toEqual(['https://m.example/media/proxy/s/u?variant=thumbnail'])
 })
