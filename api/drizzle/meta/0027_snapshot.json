@@ -1,6 +1,6 @@
 {
-  "id": "c6a65f2e-c29b-471b-9bae-b12ab3633dee",
-  "prevId": "ae8784fd-3e07-489b-825a-0a017b5208a3",
+  "id": "ce735d64-c3ca-472c-a6d9-966547cfd1ce",
+  "prevId": "705cdde3-26f9-4e35-8a7f-036be9103614",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1967,6 +1967,22 @@
           "method": "gin",
           "with": {}
         },
+        "ap_remote_posts_videos_idx": {
+          "name": "ap_remote_posts_videos_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"ap_remote_posts\".\"attachments\" @> '[{\"type\":\"video\"}]'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "ap_remote_posts_ingested_at_idx": {
           "name": "ap_remote_posts_ingested_at_idx",
           "columns": [
@@ -2474,6 +2490,22 @@
           "method": "gin",
           "with": {}
         },
+        "at_posts_videos_idx": {
+          "name": "at_posts_videos_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "(\"at_posts\".\"embeds\" @? '$[*] ? ((@.\"$type\" == \"app.bsky.embed.video\" || @.mediaType starts with \"video/\") && !(@.presentation == \"gif\"))' OR \"at_posts\".\"embeds\" @? '$.media ? ((@.\"$type\" == \"app.bsky.embed.video\" || @.mediaType starts with \"video/\") && !(@.presentation == \"gif\"))')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "at_posts_ingested_at_idx": {
           "name": "at_posts_ingested_at_idx",
           "columns": [
@@ -2950,34 +2982,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "links": {
-          "name": "links",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "profiles": {
-          "name": "profiles",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'"
-        },
-        "tie_sites": {
-          "name": "tie_sites",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'"
-        },
-        "tie_names": {
-          "name": "tie_names",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'"
-        },
         "read_at": {
           "name": "read_at",
           "type": "timestamp with time zone",
@@ -2987,60 +2991,6 @@
         }
       },
       "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.entity_accounts": {
-      "name": "entity_accounts",
-      "schema": "",
-      "columns": {
-        "account": {
-          "name": "account",
-          "type": "varchar(2048)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "item": {
-          "name": "item",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "signals": {
-          "name": "signals",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "read_at": {
-          "name": "read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "entity_accounts_item_idx": {
-          "name": "entity_accounts_item_idx",
-          "columns": [
-            {
-              "expression": "item",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},

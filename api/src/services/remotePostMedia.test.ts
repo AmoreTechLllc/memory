@@ -166,7 +166,7 @@ const video = (url: unknown[], extra: object = {}) => ({
 const playlist = (...tag: object[]) => ({ type: 'Link', mediaType: 'application/x-mpegURL', href: `${tube}/master.m3u8`, tag: [{ type: 'Infohash', name: 'x' }, ...tag] })
 
 test('a PeerTube video: its best file our pipeline takes, wherever it lists them, with its still', () => {
-  const best = { type: 'video', url: `${tube}/f/1080.mp4`, poster: `${tube}/l.jpg`, width: 1920, height: 1080 }
+  const best = { type: 'video', url: `${tube}/f/1080.mp4`, poster: `${tube}/l.jpg`, width: 1920, height: 1080, seconds: 120, notGif: true }
   expect(attachmentsOf(video([file(480), file(2160), file(1080)]))).toEqual([best] as never)
   expect(attachmentsOf(video([playlist(file(1080), file(720))]))).toEqual([best] as never)
   // Upright: the shorter side counts.
