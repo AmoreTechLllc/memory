@@ -7,6 +7,8 @@ import { podFollowCounts } from '../services/podFollowing'
 import { normalizeProfileActorUpdate, ProfileStatusValidationError } from '../profileStatus'
 import { attributionDomainsOf, normalizeProfileAuthorAttribution, ProfileAuthorAttributionValidationError } from '../profileAuthorAttribution'
 import { normalizeProfileDiscovery, ProfileDiscoveryValidationError } from '../profileDiscovery'
+import { profileLanguage, withProfileLanguage } from '../profileLanguage'
+import { languageTag, MAX_LANGUAGE_TAG } from '../utils/postLanguage'
 import { apiError } from '../errors'
 import { getFeaturedHashtags, ProviderAccountError, putFeaturedHashtags } from '../services/ProviderAccount'
 import { normalizeHashtag } from '../utils/hashtags'
@@ -210,6 +212,48 @@ const profilePlugin = new Elysia({ name: 'profile' })
     {
       body: t.Object({ domains: t.Array(t.String({ maxLength: 2048 }), { maxItems: 50 }) }),
       detail: { description: 'Replaces the sites whose pages may credit this account; the rest of the profile stays as it is. 400 INVALID_DOMAINS. ' + PERMISSION_NEEDED_NOTE }
+    }
+  )
+  .get(
+    '/profile/language',
+    async ({ set, user, headers }: any) => {
+      const locale = localeFromHeaders(headers)
+      applyLocaleHeaders(set, locale)
+      try {
+        return { data: { language: profileLanguage(await ActivityPod.getProfile(user)) } }
+      } catch (error) {
+        console.error('Error while reading the account language:', error)
+        set.status = 502
+        return apiError('PROFILE_UNAVAILABLE', translate(locale, 'profile.fetchFailed'))
+      }
+    },
+    { detail: { description: 'The language this account uses its Pod and apps in (a BCP 47 tag, or null when none is set), as its Pod has it.' } }
+  )
+  .put(
+    '/profile/language',
+    async ({ set, body, user, headers }: any) => {
+      const locale = localeFromHeaders(headers)
+      applyLocaleHeaders(set, locale)
+      const language = languageTag(body.language)
+      if (!language) {
+        set.status = 400
+        return apiError('INVALID_LANGUAGE', translate(locale, 'posts.languageInvalid'))
+      }
+      try {
+        // The Pod takes a whole profile, so the change is made to what it has now.
+        const current = await ActivityPod.getProfile(user, { fresh: true })
+        if (profileLanguage(current) !== language) await ActivityPod.updateProfile(user, withProfileLanguage(current, language))
+        return { data: { language } }
+      } catch (error) {
+        if (error instanceof ProfileWriteRefusedError) return profilePermissionNeeded(set, locale)
+        console.error('Error while saving the account language:', error)
+        set.status = 502
+        return apiError('PROFILE_UPDATE_FAILED', translate(locale, 'profile.updateFailed'))
+      }
+    },
+    {
+      body: t.Object({ language: t.String({ minLength: 2, maxLength: MAX_LANGUAGE_TAG }) }),
+      detail: { description: 'Sets the language this account uses its Pod and apps in: the Pod\'s pages and mails follow it. The rest of the profile stays. 400 INVALID_LANGUAGE. ' + PERMISSION_NEEDED_NOTE }
     }
   )
   .get(

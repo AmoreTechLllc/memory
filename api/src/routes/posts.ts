@@ -9,6 +9,7 @@ import { eq, ilike, or, sql } from 'drizzle-orm'
 import { localeFromHeaders, translate } from '../i18n'
 import { normalizeHashtag } from '../utils/hashtags'
 import { MediaAttachmentError } from '../services/MediaAttachments'
+import { MAX_LANGUAGE_TAG } from '../utils/postLanguage'
 import { MAX_ALT_TEXT_LENGTH } from '../services/altText'
 import { editOwnPost, postSource } from '../services/editPost'
 import { setPostPinned } from '../services/profileFeatured'
@@ -21,6 +22,7 @@ const EDIT = {
   name: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 160 }), t.Null()])),
   summary: t.Optional(t.Union([t.String({ minLength: 1, maxLength: 500 }), t.Null()])),
   sensitive: t.Optional(t.Union([t.Boolean(), t.Null()])),
+  language: t.Optional(t.Union([t.String({ minLength: 2, maxLength: MAX_LANGUAGE_TAG }), t.Null()])),
   formats: t.Optional(t.Array(t.Object({
     start: t.Integer({ minimum: 0 }),
     end: t.Integer({ minimum: 1 }),
@@ -67,6 +69,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
         name: t.Optional(t.String({ minLength: 1, maxLength: 160 })),
         summary: t.Optional(t.String({ minLength: 1, maxLength: 500, description: 'On a note: its content warning (shown before the post, as on Mastodon). On an article: its teaser.' })),
         sensitive: t.Optional(t.Boolean({ description: 'Marks the post (its media) sensitive: ActivityPub `sensitive`, and a self-label on Bluesky when it has media.' })),
+        language: t.Optional(t.String({ minLength: 2, maxLength: MAX_LANGUAGE_TAG, description: 'The language it is written in, as a BCP 47 tag such as en or pt-BR. Goes out as `contentMap` on the fediverse and `langs` on Bluesky.' })),
         attachments: t.Optional(t.Array(t.Object({
           type: t.Union([t.Literal('Image'), t.Literal('Video'), t.Literal('Audio')]),
           mediaType: t.String({ minLength: 3, maxLength: 120, pattern: SUPPORTED_ATTACHMENT_MEDIA_TYPES.source }),
@@ -122,7 +125,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
     },
     {
       query: t.Object({ uri: t.String({ minLength: 6, maxLength: 3072 }) }),
-      detail: { description: 'One of your own posts as you can edit it again, read from your Pod or your ATProto repository: { uri, network, postType, content, formats, name, summary, sensitive, audience, hasMedia, media }. `media` lists its files as { id, type, alt, media }, where the inner `media` is what shows the file. `uri` is the post to send the edit to.' },
+      detail: { description: 'One of your own posts as you can edit it again, read from your Pod or your ATProto repository: { uri, network, postType, content, formats, name, summary, sensitive, language, audience, hasMedia, media }. `media` lists its files as { id, type, alt, media }, where the inner `media` is what shows the file. `uri` is the post to send the edit to.' },
       ...signedIn,
     }
   )
@@ -138,7 +141,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
     },
     {
       body: t.Object({ uri: t.String({ minLength: 6, maxLength: 3072 }), ...EDIT }),
-      detail: { description: 'Edits one of your own posts, by its https:// or at:// address, on both networks. Its files, audience and what it answers stay; `alts` changes the descriptions of files, each by its `id` from GET /posts/source (an empty one takes it off). summary is a note\'s content warning (an article\'s teaser); null removes it. sensitive marks the post sensitive (a note with a warning always is); left out, both stay as they are.' },
+      detail: { description: 'Edits one of your own posts, by its https:// or at:// address, on both networks. Its files, audience and what it answers stay; `alts` changes the descriptions of files, each by its `id` from GET /posts/source (an empty one takes it off). summary is a note\'s content warning (an article\'s teaser); null removes it. sensitive marks the post sensitive (a note with a warning always is); left out, both stay as they are. language: a BCP 47 tag; null takes it off, left out it stays.' },
       ...signedIn,
     }
   )

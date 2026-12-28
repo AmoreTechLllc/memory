@@ -78,7 +78,7 @@ import { followBlocks } from '../services/blockSweep'
 import { addSubscribedListMembers, LIST_PROTOCOLS, ListMemberCache, listReadOf, listSubscriptionsOf, type ListRead } from '../services/moderationListMembers'
 import { takeInAuthorPosts, takeInTagPosts } from '../services/Discovery'
 import { FIRST_SCREEN } from '../services/Explore'
-import { attachOriginCounts } from '../services/originCounts'
+import { attachOriginCounts, type CountsOptions, type StatedCounts } from '../services/originCounts'
 import { requestConversationRefresh } from '../services/conversationRefresh'
 import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
@@ -169,6 +169,8 @@ type UnifiedFeedResponseItem = Omit<UnifiedFeedRow, 'feedSortAt'> & {
    * be shown (deleted, hidden by the viewer, not public, or not in Memory yet). One level: a quoted post names no quote.
    */
   quoted?: { uri: string, post: UnifiedFeedResponseItem | null }
+  /** The custom feed it shares (GET /feeds/info says what it is). Missing when the viewer hides the feed's maker. */
+  sharedFeedUri?: string
   /** On a reply: whom it answers, when Memory has that post and the viewer may see it. */
   replyTo?: ReplyTarget
 }
@@ -444,13 +446,21 @@ export async function attachPostMedia(
  * filters, labels and settings). A failed read leaves the quotes out; it never takes the page down.
  */
 export async function attachQuotedPosts(
-  items: UnifiedFeedResponseItem[],
+  page: UnifiedFeedResponseItem[],
   state: ViewerModerationState | null,
   viewerIds: ReadonlySet<string>,
 ): Promise<UnifiedFeedResponseItem[]> {
-  if (items.length === 0) return items
+  if (page.length === 0) return page
+  let items = page
   try {
-    const quotes = await quotesOf(items)
+    const { quotes, feeds } = await quotesOf(page)
+    if (feeds.size) {
+      items = page.map((item) => {
+        const feed = feeds.get(addressOf(item) ?? '')
+        const maker = normalizeModerationSubjectKey(parseAtUri(feed ?? '')?.did)
+        return feed && maker && !state?.hiddenSubjectKeys.has(maker) ? { ...item, sharedFeedUri: feed } : item
+      })
+    }
     if (quotes.size === 0) return items
     const uris = [...new Set(quotes.values())]
     const found = dedupeFeedRows(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }))
@@ -697,8 +707,8 @@ export function sqlTextArray(values: readonly string[]): SQL {
     : sql`ARRAY[${sql.join(values.map(value => sql`${value}`), sql`, `)}]::text[]`
 }
 
-export async function withOriginCounts(items: UnifiedFeedResponseItem[]): Promise<UnifiedFeedResponseItem[]> {
-  const counted = await attachOriginCounts(items)
+export async function withOriginCounts(items: UnifiedFeedResponseItem[], options?: CountsOptions): Promise<UnifiedFeedResponseItem[]> {
+  const counted = await attachOriginCounts(items, options)
   return counted.map(item => ({ ...item, type: mapFeedItemType(item as UnifiedFeedRow) }))
 }
 
@@ -1034,7 +1044,7 @@ async function resolveViewerModerationState(
 }
 
 /**
- * What each row's author said about it (sensitive, content warning, self-labels) and its CID, from the tables
+ * What each row's author said about it (language, sensitive, content warning, self-labels) and its CID, from the tables
  * Memory keeps: Memory's own posts, remote ActivityPub posts and ATProto posts, one query each.
  */
 export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): Promise<T[]> {
@@ -1048,26 +1058,26 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
   try {
     const [local, remote, at] = await Promise.all([
       localIds.length
-        ? db.select({ id: posts.id, sensitive: posts.sensitive, summary: posts.summary, postType: posts.postType })
+        ? db.select({ id: posts.id, language: posts.language, sensitive: posts.sensitive, summary: posts.summary, postType: posts.postType })
             .from(posts).where(inArray(posts.id, localIds))
         : Promise.resolve([]),
       remoteUris.length
-        ? db.select({ uri: apRemotePosts.objectUri, sensitive: apRemotePosts.sensitive, summary: apRemotePosts.summary, postType: apRemotePosts.postType, hasMedia: apRemotePosts.hasMedia })
+        ? db.select({ uri: apRemotePosts.objectUri, language: apRemotePosts.language, sensitive: apRemotePosts.sensitive, summary: apRemotePosts.summary, postType: apRemotePosts.postType, hasMedia: apRemotePosts.hasMedia })
             .from(apRemotePosts).where(inArray(apRemotePosts.objectUri, remoteUris))
         : Promise.resolve([]),
       atUris.length
-        ? db.select({ uri: atPosts.atUri, cid: atPosts.cid, sensitive: atPosts.sensitive, contentWarning: atPosts.contentWarning, selfLabels: atPosts.selfLabels })
+        ? db.select({ uri: atPosts.atUri, cid: atPosts.cid, language: atPosts.language, sensitive: atPosts.sensitive, contentWarning: atPosts.contentWarning, selfLabels: atPosts.selfLabels })
             .from(atPosts).where(inArray(atPosts.atUri, atUris))
         : Promise.resolve([]),
     ])
     // A note's summary is its content warning; an article's is its teaser, unless the article is marked sensitive.
     const warningOf = (value: { summary: string | null, postType: string, sensitive: boolean }) =>
       value.postType === 'note' || value.sensitive ? value.summary : null
-    const localById = new Map((local as Array<{ id: number, sensitive: boolean, summary: string | null, postType: string }>)
+    const localById = new Map((local as Array<{ id: number, language: string | null, sensitive: boolean, summary: string | null, postType: string }>)
       .map(row => [row.id, row]))
-    const remoteByUri = new Map((remote as Array<{ uri: string, sensitive: boolean, summary: string | null, postType: string, hasMedia: boolean }>)
+    const remoteByUri = new Map((remote as Array<{ uri: string, language: string | null, sensitive: boolean, summary: string | null, postType: string, hasMedia: boolean }>)
       .map(row => [row.uri, row]))
-    const atByUri = new Map((at as Array<{ uri: string, cid: string | null, sensitive: boolean, contentWarning: string | null, selfLabels: string[] | null }>)
+    const atByUri = new Map((at as Array<{ uri: string, cid: string | null, language: string | null, sensitive: boolean, contentWarning: string | null, selfLabels: string[] | null }>)
       .map(row => [row.uri, row]))
 
     return rows.map(row => {
@@ -1077,19 +1087,21 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
         return {
           ...row,
           cid: found.cid ?? row.cid ?? null,
+          language: found.language ?? null,
           contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: found.contentWarning, selfLabels: found.selfLabels }),
         }
       }
       if (row.authorId != null) {
         const found = localById.get(row.id)
         if (!found) return row
-        return { ...row, contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found) }) }
+        return { ...row, language: found.language ?? null, contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found) }) }
       }
       const found = row.objectUri ? remoteByUri.get(row.objectUri) : undefined
       if (!found) return row
       return {
         ...row,
         hasMedia: row.hasMedia === true || found.hasMedia === true,
+        language: found.language ?? null,
         contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found) }),
       }
     })
@@ -1599,7 +1611,8 @@ async function repostsOf(uris: readonly string[], viewerIds: ReadonlySet<string>
 export async function feedPostsByUri(
   uris: readonly string[],
   user: any,
-  { context = 'public', lastKnown = false }: { context?: FilterContext, lastKnown?: boolean } = {},
+  /** counts: what Bluesky has just said of these posts, by address. */
+  { context = 'public', lastKnown = false, counts }: { context?: FilterContext, lastKnown?: boolean, counts?: ReadonlyMap<string, StatedCounts> } = {},
 ): Promise<UnifiedFeedResponseItem[]> {
   if (!uris.length) return []
   const viewerIds = extractCurrentUserIds(user)
@@ -1632,7 +1645,8 @@ export async function feedPostsByUri(
     return new Map<string, ViewerThreadMetrics>()
   })
   const shownItems = await attachPostMedia(await withAuthorProfiles(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse)), media)
-  return withOriginCounts(await attachContext(shownItems, moderationState && { ...moderationState, filterContext: context }, viewerIds))
+  const items = await attachContext(shownItems, moderationState && { ...moderationState, filterContext: context }, viewerIds)
+  return withOriginCounts(items, { bluesky: counts })
 }
 
 /**
@@ -3303,6 +3317,7 @@ const threadItemSchema = t.Object({
   replyRootUri: t.Union([t.String(), t.Null()]),
   type: t.Union([t.Literal('post'), t.Literal('thread_summary')]),
   hasMedia: t.Optional(t.Boolean()),
+  language: t.Optional(t.Union([t.String({ description: 'The language its author declared, as a BCP 47 tag; null when none was' }), t.Null()])),
   contentSafety: t.Optional(t.Union([t.Null(), t.Object({
     sensitive: t.Boolean(),
     contentWarning: t.Union([t.String(), t.Null()]),

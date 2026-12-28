@@ -29,6 +29,7 @@
 
 import { extractHashtagsFromFacets, mergeHashtags, normalizeHashtag } from '../utils/hashtags'
 import { atHandleOf } from '../utils/atHandles'
+import { languageOfAtRecord, languageTag } from '../utils/postLanguage'
 import { contentSafetyFromCanonical, hasSensitiveSelfLabel, normalizeContentWarning, selfLabelsFromAtRecord } from './contentSafety'
 import { db } from '../db/client'
 import { noteNewPost } from './newPostsStream'
@@ -630,6 +631,7 @@ export class AtBridgeIngestionService {
         selfLabels,
         contentWarning,
         sensitive: hasSensitiveSelfLabel(selfLabels),
+        language: languageOfAtRecord(record),
       })
       .onConflictDoUpdate({
         target: atPosts.atUri,
@@ -648,6 +650,7 @@ export class AtBridgeIngestionService {
           selfLabels,
           contentWarning,
           sensitive: hasSensitiveSelfLabel(selfLabels),
+          language: languageOfAtRecord(record),
         },
       })
     // Already deleted on the fediverse, whose news came first.
@@ -811,6 +814,7 @@ export class AtBridgeIngestionService {
             sensitive: safety.sensitive,
             contentWarning: safety.contentWarning,
             selfLabels: safety.selfLabels,
+            language: languageTag(intent.content?.language),
           })
           .onConflictDoUpdate({
             target: atPosts.atUri,
@@ -829,6 +833,7 @@ export class AtBridgeIngestionService {
               sensitive: safety.sensitive,
               contentWarning: safety.contentWarning,
               selfLabels: safety.selfLabels,
+              language: languageTag(intent.content?.language),
             },
           })
         if (collection === DOCUMENT && !canonicalUrl) findArticlePage(uri)
