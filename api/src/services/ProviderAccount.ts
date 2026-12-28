@@ -25,7 +25,13 @@ export interface EmailVerificationStatus {
 
 /** A provider answer that the app passes on: its status and its error type (EMAIL_VERIFICATION_*). */
 export class ProviderAccountError extends Error {
-  constructor(public readonly status: number, public readonly type: string, public readonly retryAfterSec?: number) {
+  constructor(
+    public readonly status: number,
+    public readonly type: string,
+    public readonly retryAfterSec?: number,
+    /** The models to choose from, with AI_MODEL_NEEDED. */
+    public readonly models?: string[],
+  ) {
     super(type)
     this.name = 'ProviderAccountError'
   }
@@ -72,7 +78,7 @@ function headers(user: User) {
 async function asProviderError(error: unknown): Promise<never> {
   if (error instanceof HTTPError) {
     const status = error.response.status
-    const body = await error.response.clone().json().catch(() => null) as { type?: unknown, data?: { retryAfterSec?: unknown } } | null
+    const body = await error.response.clone().json().catch(() => null) as { type?: unknown, data?: { retryAfterSec?: unknown, models?: unknown } } | null
     const type = typeof body?.type === 'string' ? body.type : 'PROVIDER_ERROR'
     // The session is fine, but the account has not approved this app's access to that part of the Pod (the
     // permission is asked for on the Pod's app approval screen): not an ended session, so not a 401.
@@ -82,7 +88,10 @@ async function asProviderError(error: unknown): Promise<never> {
     if (status === 401 || status === 403) throw new ProviderAccountError(401, 'POD_SESSION_EXPIRED')
     if (PASSED_ON.has(status)) {
       const retry = typeof body?.data?.retryAfterSec === 'number' ? body.data.retryAfterSec : undefined
-      throw new ProviderAccountError(status, type, retry)
+      const models = type === 'AI_MODEL_NEEDED' && Array.isArray(body?.data?.models)
+        ? body.data.models.filter((name): name is string => typeof name === 'string').slice(0, 100)
+        : undefined
+      throw new ProviderAccountError(status, type, retry, models)
     }
   }
   throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
@@ -357,6 +366,43 @@ export const setOwnTranslation = async (user: User, own: OwnTranslationService) 
 
 export const removeOwnTranslation = async (user: User) =>
   translationStatusOf(await call(user, 'delete', `${TRANSLATION}/own`))
+
+const AI = '/api/ai'
+/** The Pod gives a person's own model server 25 seconds; trying one asks it for its models and for a verdict. */
+const AI_TIMEOUT_MS = 30_000
+
+export interface AiService { id: string, name: string }
+
+/** The account's own AI service; the Pod provider has none. The Pod never answers the key. */
+export interface AiStatus {
+  own: { service: AiService, url: string | null, model: string | null, readable: boolean } | null
+  /** The services the account can set; empty when the Pod takes none. */
+  services: AiService[]
+}
+
+export interface OwnAiService { service: string, key?: string, url?: string, model?: string }
+
+const aiStatusOf = (answer: Partial<AiStatus> | null): AiStatus => ({ own: answer?.own ?? null, services: answer?.services ?? [] })
+
+export async function aiStatus(user: User): Promise<AiStatus> {
+  try {
+    return aiStatusOf(await call(user, 'get', AI))
+  } catch (error) {
+    // A Pod from before personal AI services.
+    if (error instanceof ProviderAccountError && error.status === 404) return aiStatusOf(null)
+    throw error
+  }
+}
+
+/** The Pod tries the service before it keeps it. */
+export const setOwnAi = async (user: User, own: OwnAiService) =>
+  aiStatusOf(await call(user, 'put', `${AI}/own`, own, 2 * AI_TIMEOUT_MS))
+
+export const removeOwnAi = async (user: User) => aiStatusOf(await call(user, 'delete', `${AI}/own`))
+
+/** What a post may come across as, before it goes out: "hate", "threat", "self-harm", "rude"; nothing for most. */
+export const checkWithAi = (user: User, text: string) =>
+  call<{ service: AiService, kinds: string[] }>(user, 'post', `${AI}/check`, { text }, AI_TIMEOUT_MS)
 
 // The account's notifications, kept by the Pod for both protocols, its mutes and blocks already applied.
 const NOTIFICATIONS = '/api/notifications'
