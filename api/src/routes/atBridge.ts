@@ -171,6 +171,8 @@ type UnifiedFeedResponseItem = Omit<UnifiedFeedRow, 'feedSortAt'> & {
   media?: FeedMediaItem[]
   /** The author's handle with its @, as the account's own server gives it; null while it isn't known. */
   authorHandle?: string | null
+  /** The name the author chose, on either network; null when they set none or it isn't known. */
+  authorDisplayName?: string | null
   /** Bluesky posts: the link preview the post carries, and where its text leads. */
   linkCard?: FeedLinkCard
   textLinks?: TextLink[]
