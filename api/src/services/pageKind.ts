@@ -19,6 +19,8 @@ export interface PageFacts {
   language?: string
   /** The page says it is for adults only. */
   adult?: boolean
+  /** What a video's page says the video is about. */
+  keywords?: string[]
 }
 
 /** Podcast hosts and players: the host or any name under it, and which of its paths are podcasts when not all are. */
@@ -113,6 +115,12 @@ export const ARTICLE = /^(?:\w*Article|BlogPosting|\w+NewsArticle|Report)$/
 /** What a page's JSON-LD may say beside its video without being about something else, such as a product. */
 const AROUND_VIDEO = /^(?:VideoObject|\w*WebPage|WebSite|BreadcrumbList|\w*Organization|Person|ImageObject)$/
 
+const MAX_KEYWORDS = 30
+/** Lists of keywords, each an array or words with commas between. */
+const keywordsOf = (...lists: unknown[]): string[] => [...new Set(lists
+  .flatMap(list => (Array.isArray(list) ? list : typeof list === 'string' ? list.slice(0, 2_000).split(',') : []))
+  .flatMap(word => words(word) ?? []))].slice(0, MAX_KEYWORDS)
+
 /** `meta` is the page's <meta> tags by name. */
 export function readPageFacts(html: string, url: string, meta: ReadonlyMap<string, string>): PageFacts {
   const about = pageNodes(html)
@@ -136,6 +144,7 @@ export function readPageFacts(html: string, url: string, meta: ReadonlyMap<strin
   const durationSeconds = kind === 'podcast' ? secondsOf(episode?.duration) ?? secondsOf(episode?.timeRequired) : kind === 'video' ? secondsOf(video?.duration) : undefined
   const language = /<html\b[^>]{0,2000}\blang\s*=\s*["']?([a-z]{2,3})\b/i.exec(html)?.[1]?.toLowerCase()
   const rating = meta.get('rating')?.toLowerCase()
+  const keywords = kind === 'video' ? keywordsOf(video?.keywords, meta.get('keywords'), meta.get('og:video:tag')) : []
   return {
     ...(kind ? { kind } : {}),
     ...(show ? { show } : {}),
@@ -144,5 +153,6 @@ export function readPageFacts(html: string, url: string, meta: ReadonlyMap<strin
     ...(language ? { language } : {}),
     // "RTA-5042-1996-1400-1577-RTA" is the label adult sites agreed on (rtalabel.org).
     ...(rating === 'adult' || rating === 'mature' || rating?.startsWith('rta-5042') ? { adult: true } : {}),
+    ...(keywords.length ? { keywords } : {}),
   }
 }

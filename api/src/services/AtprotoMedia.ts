@@ -89,6 +89,15 @@ export function atprotoFeedMedia(authorDid: string, embeds: unknown): FeedMediaI
   return items.slice(0, MAX_ITEMS)
 }
 
+/** The languages of the captions that a post's video has. They are part of its stream. */
+export function atprotoCaptionLanguages(embeds: unknown): string[] {
+  const embed = object(embeds)
+  const own = embed?.$type === 'app.bsky.embed.recordWithMedia' ? object(embed.media) : embed
+  if (own?.$type !== 'app.bsky.embed.video') return []
+  const languages = objects(own.captions).map(({ lang }) => lang).filter((lang): lang is string => typeof lang === 'string' && /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9-]{1,30})?$/.test(lang))
+  return [...new Set(languages)].slice(0, 20)
+}
+
 /** The sites Bluesky's GIF picker takes its GIFs from. A post carries one as a link card, and Bluesky's app plays it. */
 export const GIF_HOSTS = /(?:^|\.)(?:tenor\.com|giphy\.com|klipy\.com)$/i
 

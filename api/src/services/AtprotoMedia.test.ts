@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { atprotoFeedMedia, atprotoLinkCard, atprotoTextLinks, atprotoGif, documentCover } from './AtprotoMedia'
+import { atprotoCaptionLanguages, atprotoFeedMedia, atprotoLinkCard, atprotoTextLinks, atprotoGif, documentCover } from './AtprotoMedia'
 
 const did = 'did:plc:ewvi7nxzyoun6zhxrhs64oiz'
 const cid = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
@@ -126,4 +126,12 @@ describe('a GIF from Bluesky’s GIF picker', () => {
     }
     for (const embed of [null, 'x', { $type: 'app.bsky.embed.images' }]) expect(atprotoGif(embed)).toBeNull()
   })
+})
+
+it('the languages of a video\'s captions', () => {
+  const video = { $type: 'app.bsky.embed.video', captions: [{ lang: 'en', file: {} }, { lang: 'pt-BR' }, { lang: 'en' }, { lang: '<b>' }, null] }
+  expect(atprotoCaptionLanguages(video)).toEqual(['en', 'pt-BR'])
+  expect(atprotoCaptionLanguages({ $type: 'app.bsky.embed.recordWithMedia', media: video })).toEqual(['en', 'pt-BR'])
+  expect(atprotoCaptionLanguages({ $type: 'app.bsky.embed.images', captions: [{ lang: 'en' }] })).toEqual([])
+  expect(atprotoCaptionLanguages(null)).toEqual([])
 })

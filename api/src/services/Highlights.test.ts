@@ -2,6 +2,7 @@ import { beforeEach, expect, setSystemTime, test } from 'bun:test'
 import { entriesOf, firstPageIn, forgetHighlights, highlightsFor, mixKinds, pageKey, scoreOf, sharedPage, withEpisodes, withPopularity, type SharedPost } from './Highlights'
 import type { LinkPreviewResult } from './LinkPreviewService'
 import { toEpisode, type PlatformEpisode } from './Podcasts'
+import type { Topics } from './readerTopics'
 
 beforeEach(forgetHighlights)
 
@@ -15,11 +16,12 @@ const video = (extra: Partial<SharedPost> = {}) => post({ video: { poster: 'http
 const page = (url: string, extra: Partial<LinkPreviewResult> = {}): LinkPreviewResult =>
   ({ url, title: `Title of ${url}`, image: 'https://a.example/picture.jpg', domain: new URL(url).hostname, ...extra })
 
-const show = (posts: SharedPost[], options: { followed?: string[], hidden?: string[], languages?: string[], item?: object, episodes?: PlatformEpisode[], unknownBlocks?: boolean, read?: (url: string) => Promise<LinkPreviewResult> } = {}) => highlightsFor({
+const show = (posts: SharedPost[], options: { followed?: string[], hidden?: string[], languages?: string[], item?: object, episodes?: PlatformEpisode[], unknownBlocks?: boolean, read?: (url: string) => Promise<LinkPreviewResult>, topics?: Topics, reposters?: Map<string, string[]> } = {}) => highlightsFor({
+  topics: options.topics,
   followed: new Set(options.followed ?? []), languages: options.languages ?? [], limit: 20,
   hidden: options.unknownBlocks ? null : new Set(options.hidden ?? []),
   posts: async uris => posts.filter(({ uri }) => uris.includes(uri) && !options.hidden?.includes(uri)).map(({ uri, author }) => ({ objectUri: uri, authorWebId: author, ...options.item })),
-}, { load: async () => posts, episodes: async () => options.episodes ?? [], read: options.read ?? (async url => page(url)) })
+}, { load: async () => posts, episodes: async () => options.episodes ?? [], read: options.read ?? (async url => page(url)), reposters: async () => options.reposters ?? new Map() })
 
 test('addresses are kept to the page: no tracking, no GIFs, no posts, profiles or hashtags', () => {
   expect(sharedPage('https://news.example/a?utm_source=x&id=3&fbclid=1#top')).toBe('https://news.example/a?id=3')
@@ -236,8 +238,56 @@ test('an article keeps its picture whoever\'s post is shown, unless the reader m
       followed: new Set([sharers[0]!.author]), languages: [], limit: 5, hidden: new Set(),
       posts: async uris => [article, ...sharers].filter(({ uri }) => uris.includes(uri) && !hidden.includes(uri))
         .map(({ uri, author }) => ({ objectUri: uri, authorWebId: author, ...(uri === article.uri ? { media: [{ type: 'image', url: 'https://a.example/own.jpg' }] } : {}) })),
-    }, { load: async () => [article, ...sharers], episodes: async () => [], read: async address => page(address, { image: undefined }) })
+    }, { load: async () => [article, ...sharers], episodes: async () => [], reposters: async () => new Map(), read: async address => page(address, { image: undefined }) })
   }
   expect(await shown([])).toMatchObject([{ image: 'https://a.example/own.jpg', item: { objectUri: sharers[0]!.uri } }])
   expect(await shown([article.uri])).toEqual([])
+})
+
+test('videos about what the reader is interested in come first, and say why', async () => {
+  const plain = video({ reactions: 20 })
+  const tagged = video({ hashtags: ['#Tides'], reactions: 5 })
+  const linked = link('https://youtu.be/abcdefghijk', { reactions: 5 })
+  const quiet = video({ text: 'The tides are out', reactions: 1 })
+  const posts = [plain, tagged, linked, quiet, ...Array.from({ length: 6 }, () => link(`https://n${++made}.example/a`))]
+  const read = async (url: string) => page(url, url.includes('youtu') ? { facts: { kind: 'video', keywords: ['Machine Learning'] } } : {})
+  const videos = async (topics?: Topics) => {
+    forgetHighlights()
+    return (await show(posts, { topics, read })).filter(({ kind }) => kind === 'video').map(({ item, topic }) => [item!.objectUri, topic])
+  }
+  expect(await videos()).toEqual([[plain.uri, null], [tagged.uri, null], [linked.uri, null]])
+  expect(await videos({ own: new Set(['tides']), interests: [['ai', 'machinelearning']] })).toEqual([[tagged.uri, 'tides'], [plain.uri, null], [linked.uri, 'machinelearning'], [quiet.uri, 'tides']])
+})
+
+test('who the reader follows reposted a video, unless they hide them', async () => {
+  const clip = video({ reactions: 1 })
+  const reposters = new Map([[clip.uri, ['bo', 'stranger', 'ada']]])
+  const many = Array.from({ length: 6 }, () => link(`https://n${++made}.example/a`))
+  const found = async (options: object) => {
+    forgetHighlights()
+    return (await show([clip, ...many], { reposters, ...options })).find(({ kind }) => kind === 'video')
+  }
+  expect(await found({ followed: ['ada', 'bo'] })).toMatchObject({ repostedBy: ['bo', 'ada'], followed: false })
+  expect(await found({ followed: ['ada', 'bo'], hidden: ['bo'] })).toMatchObject({ repostedBy: ['ada'] })
+  // Nobody they follow, or not known whom they hide: then it is a video that hardly anyone noticed.
+  expect(await found({})).toBeUndefined()
+  expect(await found({ followed: ['ada'], unknownBlocks: true })).toBeUndefined()
+})
+
+test('a fediverse video has the larger still of the file that plays, and its captions', async () => {
+  const clip = video({ video: { poster: null } })
+  const file = { type: 'video', url: 'https://m.example/media/proxy/s/u', poster: 'https://m.example/media/proxy/s/u?variant=thumbnail', captions: [{ language: 'en' }] }
+  const found = async (media: object[]) => {
+    forgetHighlights()
+    return show([clip], { item: { media } })
+  }
+  expect(await found([file])).toMatchObject([{ kind: 'video', image: 'https://m.example/media/proxy/s/u?variant=preview', captions: ['en'], url: null }])
+  // Not fetched yet, or a GIF: nothing to play there.
+  expect(await found([])).toEqual([])
+  expect(await found([{ ...file, presentation: 'gif' }])).toEqual([])
+})
+
+test('a video in a language the reader doesn\'t read comes last', async () => {
+  const [french, english] = [video({ language: 'fr', reactions: 9 }), video({ language: 'en', reactions: 5 })]
+  expect((await show([french, english], { languages: ['en'] })).map(({ item }) => item!.objectUri)).toEqual([english.uri, french.uri])
 })
