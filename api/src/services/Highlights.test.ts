@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from 'bun:test'
+import { beforeEach, expect, setSystemTime, test } from 'bun:test'
 import { entriesOf, firstPageIn, forgetHighlights, highlightsFor, mixKinds, pageKey, scoreOf, sharedPage, withEpisodes, withPopularity, type SharedPost } from './Highlights'
 import type { LinkPreviewResult } from './LinkPreviewService'
 import { toEpisode, type PlatformEpisode } from './Podcasts'
@@ -156,4 +156,88 @@ test('an episode from the sidecar is kept only when it can be shown', () => {
   expect(toEpisode(episode('a'))).toEqual(episode('a'))
   for (const broken of [null, { ...episode('a'), url: 'http://127.0.0.1/' }, { ...episode('a'), image: null }, { ...episode('a'), platform: 'other' }, { ...episode('a'), publishedAt: 'soon' }]) expect(toEpisode(broken)).toBeNull()
   expect(toEpisode({ ...episode('a'), audio: 'javascript:alert(1)', langs: ['en', 4] })).toMatchObject({ audio: null, langs: ['en'] })
+})
+
+const author = (name: string, extra: object = {}) => ({ uri: `https://b.example/users/${name}`, did: null, handle: `@${name}@b.example`, name, avatarUrl: null, locked: false, ...extra })
+
+test('a page says who made it, whoever shares it, and its author\'s own post is shown before others\'', async () => {
+  const url = 'https://blog.example/story'
+  const bob = author('bob', { other: { ...author('bob'), uri: null, did: 'did:plc:bob' } })
+  const posts = [link(url, { reactions: 90 }), link(url, { author: 'did:plc:bob', reactions: 1, link: { url, article: true } }), link('https://news.example/1')]
+  const read = async (address: string) => page(address, address === url ? { authors: [bob] } : { authorName: 'Jane Doe' })
+  const shown = await show(posts, { read })
+  expect(shown.find(entry => entry.url === url)).toMatchObject({ article: true, authors: [bob], item: { authorWebId: 'did:plc:bob' } })
+  expect(shown.find(entry => entry.url !== url)).toMatchObject({ article: false, authors: [], authorName: 'Jane Doe' })
+  // One by someone the reader hides isn't shown by way of others.
+  expect((await show(posts, { read, hidden: ['did:plc:bob'] })).map(entry => entry.url)).toEqual(['https://news.example/1'])
+  expect((await show(posts, { read, unknownBlocks: true })).find(entry => entry.url === url)!.authors).toEqual([])
+})
+
+test('authors that are confirmed only after the page was read are asked for again, later and a few times', async () => {
+  const start = Date.now()
+  const followed = post().author
+  const reader = { followed: [followed] }
+  /** The authors shown at each of these minutes, when they are confirmed at the given read. */
+  const over = async (minutes: number[], confirmedAt: number) => {
+    forgetHighlights()
+    let reads = 0
+    const read = async (address: string) => page(address, ++reads >= confirmedAt ? { authors: [author('bob')] } : {})
+    const posts = [link('https://blog.example/late', { author: followed })]
+    const shown: number[] = []
+    for (const minute of minutes) {
+      setSystemTime(start + minute * 60_000)
+      shown.push((await show(posts, { read, ...reader }))[0]!.authors.length)
+      await Bun.sleep(5)
+    }
+    return { shown, reads }
+  }
+  try {
+    // Not at once, while they may still be looked up.
+    expect(await over([0, 0, 0.5], 2)).toEqual({ shown: [0, 0, 0], reads: 1 })
+    expect(await over([0, 2, 2, 4], 2)).toEqual({ shown: [0, 0, 1, 1], reads: 2 })
+    // One that is late again gets another.
+    expect(await over([0, 2, 4, 4], 3)).toEqual({ shown: [0, 0, 0, 1], reads: 3 })
+    expect(await over([0, 2, 4, 6, 8, 10], 9)).toEqual({ shown: [0, 0, 0, 0, 0, 0], reads: 3 })
+  } finally {
+    setSystemTime()
+  }
+})
+
+test('an article gets the cover its author gave it, or the picture of the post that is the article', async () => {
+  const cover = 'https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:bob/cover'
+  const bob = author('bob', { did: 'did:plc:bob' })
+  const written = (url: string) => link(url, { author: 'did:plc:bob', link: { url, article: true, image: cover } })
+  const read = async (url: string) => page(url, url.includes('bare') ? { image: undefined } : url.includes('bob') ? { authors: [bob] } : {})
+  const image = async (posts: SharedPost[], item?: object) => {
+    forgetHighlights()
+    return (await show(posts, { read, item }))[0]?.image
+  }
+  expect(await image([written('https://bob.example/a')])).toBe(cover)
+  // Someone else's record can't replace a page's own picture, only fill in when it has none.
+  expect(await image([written('https://news.example/a')])).toBe('https://a.example/picture.jpg')
+  expect(await image([written('https://bare.example/a')])).toBe(cover)
+
+  const own = (url: string) => link(url, { link: { url, article: true, title: 'T' } })
+  const media = [{ type: 'video', url: 'https://a.example/v.mp4' }, { type: 'image', url: 'https://a.example/text.jpg' }]
+  expect(await image([own('https://bare.example/b')], { media })).toBe('https://a.example/text.jpg')
+  // A post that only links to a page doesn't lend it a picture.
+  expect(await image([link('https://bare.example/c', { link: { url: 'https://bare.example/c', title: 'T' } })], { media })).toBeUndefined()
+  expect(await image([own('https://bare.example/d')], { media: [] })).toBeUndefined()
+})
+
+test('an article keeps its picture whoever\'s post is shown, unless the reader may not see it', async () => {
+  const url = 'https://bare.example/e'
+  const article = link(url, { reactions: 0, link: { url, article: true, title: 'T' } })
+  // Enough others with more reactions that the article itself is not among the posts tried.
+  const sharers = Array.from({ length: 8 }, () => link(url, { reactions: 50 }))
+  const shown = async (hidden: string[]) => {
+    forgetHighlights()
+    return highlightsFor({
+      followed: new Set([sharers[0]!.author]), languages: [], limit: 5, hidden: new Set(),
+      posts: async uris => [article, ...sharers].filter(({ uri }) => uris.includes(uri) && !hidden.includes(uri))
+        .map(({ uri, author }) => ({ objectUri: uri, authorWebId: author, ...(uri === article.uri ? { media: [{ type: 'image', url: 'https://a.example/own.jpg' }] } : {}) })),
+    }, { load: async () => [article, ...sharers], episodes: async () => [], read: async address => page(address, { image: undefined }) })
+  }
+  expect(await shown([])).toMatchObject([{ image: 'https://a.example/own.jpg', item: { objectUri: sharers[0]!.uri } }])
+  expect(await shown([article.uri])).toEqual([])
 })

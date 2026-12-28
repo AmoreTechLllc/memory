@@ -1,9 +1,13 @@
 import { sanitizeHttpUrl as sharedSanitizeHttpUrl } from '../utils/urlGuards'
 import { secureFetch } from '../utils/secureFetch'
+import { tagsIn, without } from '../utils/htmlTags'
 import { readPageFacts, type PageFacts } from './pageKind'
-import { MAX_PAGE_AUTHORS, verifyPageAuthors, type PageAuthor, type PageAuthorClaims } from './pageAuthors'
+import { MAX_PAGE_AUTHORS, PAGE_AUTHOR_SOURCES, verifyPageAuthors, type PageAuthor, type PageAuthorClaims } from './pageAuthors'
 import { fediversePlayer, type FediversePlayer } from './fediversePlayers'
 import { askOembed, oembedOf } from './oembed'
+import { parseAtRecordUri } from './atprotoRecords'
+import { documentCover } from './AtprotoMedia'
+import { pagePicture } from './pagePicture'
 import { DOCUMENT, PUBLICATION } from './standardSite'
 
 const PREVIEW_CACHE_TTL_MS = 15 * 60 * 1000
@@ -14,6 +18,8 @@ const MAX_YOUTUBE_BYTES = 1_500_000
 const NETWORK_TIMEOUT_MS = 4500
 /** For a page's whole answer, its body included. */
 const PAGE_TIMEOUT_MS = 9000
+/** For the cover of a page that has no picture itself. */
+const COVER_WAIT_MS = 2500
 /** For whether a video has a larger still; without an answer the named one stands. */
 const STILL_TIMEOUT_MS = 2000
 /** How long a preview waits for its page's authors to be confirmed; later ones are there for the next reader. */
@@ -85,10 +91,11 @@ function sanitizeText(value: string | null | undefined): string | null {
   return normalized.length > 0 ? normalized : null
 }
 
-/** The attributes of a tag; a value ends at the kind of quote it began with, so "Don't" stays whole. */
-function attributesOf(tag: string): Map<string, string> {
+/** The attributes of a tag; a value ends at the kind of quote it began with, so "Don't" stays whole. A name is tried only from
+ * its beginning, or a very long one takes seconds. */
+export function attributesOf(tag: string): Map<string, string> {
   const found = new Map<string, string>()
-  for (const match of tag.matchAll(/([a-z:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) {
+  for (const match of tag.matchAll(/(?<![a-z:-])([a-z:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) {
     const name = match[1].toLowerCase()
     if (!found.has(name)) found.set(name, match[2] ?? match[3] ?? match[4] ?? '')
   }
@@ -98,7 +105,7 @@ function attributesOf(tag: string): Map<string, string> {
 /** What the page's <meta> tags say, by property or name: sites use either for both Open Graph and Twitter's. */
 export function readMetaTags(html: string): Map<string, string> {
   const found = new Map<string, string>()
-  for (const [tag] of html.matchAll(/<meta\s(?:"[^"]*"|'[^']*'|[^>"'])*>/gi)) {
+  for (const tag of tagsIn(html, /<meta\s/gi)) {
     const attributes = attributesOf(tag)
     const key = (attributes.get('property') ?? attributes.get('name'))?.toLowerCase()
     const content = sanitizeText(attributes.get('content'))
@@ -118,9 +125,9 @@ export function readPageAuthorClaims(html: string, pageUrl: string): PageAuthorC
   let object: string | null = null
   let generator: string | null = null
   // Markup in a comment isn't the page's.
-  for (const [tag, kind] of html.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<(meta|link)\s(?:"[^"]*"|'[^']*'|[^>"'])*>/gi)) {
+  for (const tag of tagsIn(without(html, /<!--/g, () => '-->'), /<(?:meta|link)\s/gi)) {
     const attributes = attributesOf(tag)
-    if (kind.toLowerCase() === 'link') {
+    if (/^<link/i.test(tag)) {
       const rels = attributes.get('rel')?.toLowerCase().split(/\s+/) ?? []
       const href = sanitizeText(attributes.get('href'))
       if (rels.includes(DOCUMENT)) document ??= href
@@ -278,6 +285,19 @@ async function askedPreview(url: string): Promise<LinkPreviewResult | null> {
   return preview?.image ? { ...preview, image: await bestYouTubeStill(preview.image) } : preview
 }
 
+/** The cover of the Standard.site article a page says it is. */
+async function coverOf(document: string | null): Promise<string | null> {
+  const ref = document?.startsWith('at://') ? parseAtRecordUri(document) : null
+  if (ref?.collection !== DOCUMENT) return null
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), COVER_WAIT_MS) })
+  try {
+    return documentCover(ref.did, await Promise.race([PAGE_AUTHOR_SOURCES.record(ref.did, DOCUMENT, ref.rkey).catch(() => null), late]))
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** The preview with its page's confirmed authors, or as it is when that takes too long. */
 async function withAuthors(url: string, preview: LinkPreviewResult, claims: PageAuthorClaims): Promise<LinkPreviewResult> {
   const claimed = claims.creators.length || claims.document || claims.publication || claims.object
@@ -346,10 +366,10 @@ async function readPreview(url: string): Promise<LinkPreviewResult> {
     const meta = readMetaTags(html)
     const title = withoutSiteName(meta.get('og:title') || meta.get('twitter:title') || readTitle(html) || inferDomain(finalUrl), finalUrl, meta.get('og:site_name'))
     const description = meta.get('og:description') || meta.get('twitter:description') || meta.get('description')
-    const image = resolveRelativeUrl(
-      meta.get('og:image:secure_url') || meta.get('og:image') || meta.get('twitter:image') || meta.get('twitter:image:src') || null,
-      finalUrl,
-    )
+    const claims = readPageAuthorClaims(html, finalUrl)
+    const found = resolveRelativeUrl(sanitizeText(pagePicture(html, meta, attributesOf)), finalUrl)
+    // A picture without encryption can't be shown; most servers have the same one with it.
+    const image = found?.replace(/^http:/, 'https:') ?? await coverOf(claims.document)
     // Many sites put a profile address here, which is not a name.
     const authorName = [meta.get('article:author'), meta.get('author')].find(name => name && !/^https?:/i.test(name))
     const authorUrl = resolveRelativeUrl(meta.get('article:author:url') ?? null, finalUrl)
@@ -366,7 +386,7 @@ async function readPreview(url: string): Promise<LinkPreviewResult> {
     }
 
     const player = await playing
-    return await withAuthors(url, player ? { ...preview, player } : preview, readPageAuthorClaims(html, finalUrl))
+    return await withAuthors(url, player ? { ...preview, player } : preview, claims)
   } finally {
     // Drain any remaining body so the connection is released.
     try { await response.body?.cancel() } catch { /* ignore */ }

@@ -142,11 +142,14 @@ const explorePlugin = new Elysia({ name: 'explore' })
           return null
         }),
       ])
+      const highlights = await highlightsFor({
+        followed, hidden, languages: readerLanguages(headers['accept-language']), limit: query.limit ?? 10,
+        posts: uris => feedPostsByUri(uris, user, { context: 'home' }),
+      })
       return {
-        data: await highlightsFor({
-          followed, hidden, languages: readerLanguages(headers['accept-language']), limit: query.limit ?? 10,
-          posts: uris => feedPostsByUri(uris, user, { context: 'home' }),
-        }),
+        data: await Promise.all(highlights.map(async highlight => ({
+          ...highlight, authors: await pageAuthorsFor(highlight.authors, user, { followed: async () => followed }),
+        }))),
       }
     } catch (error) {
       return unavailable(set, headers, error, 'highlights')
@@ -157,7 +160,8 @@ const explorePlugin = new Elysia({ name: 'explore' })
     detail: {
       description: 'What the carousel on Home shows, the kinds in turn: videos, links and podcasts from public posts of the last days '
         + '(podcasts: the last week), by how many people shared them, reactions and age, with those by people the account follows first in weight: '
-        + '{ data: [{ kind: video | link | podcast, url, title, description, image, site, article, show, audio, durationSeconds, people, followed, source, item }] }. '
+        + '{ data: [{ kind: video | link | podcast, url, title, description, image, site, article, authors, authorName, show, audio, durationSeconds, people, followed, source, item }] }. '
+        + 'authors are the accounts that made the page, as in GET /link-preview (requested is not looked up here); who shares it is in item. '
         + 'Podcasts also come from podcast platforms on both networks (Castopod, Funkwhale, PeerTube, TrueFans, VoxPort): popular episodes and new ones of popular shows. Those have a '
         + 'source, { platform, publishedAt, account: { id, handle } | null }, and item is null when no post shares them. '
         + 'item is a post that shares it, as in GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied (word filters of episodes without a post are the app\'s to apply); nothing that needs a warning is listed. '
