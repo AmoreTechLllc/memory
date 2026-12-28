@@ -28,6 +28,13 @@ test('words that say little on their own need another', () => {
   expect(about('https://a.example/anime', topics([], 'anime'))).toBeNull()
 })
 
+test('a heap of hashtags counts as words', () => {
+  const heap = Array.from({ length: 12 }, (_, at) => `tag${at}`)
+  expect(about('', topics([], 'anime'), [...heap.slice(1), 'anime'])).toEqual({ tag: 'anime', strength: 1 })
+  expect(about('', topics([], 'anime'), [...heap, 'anime'])).toEqual({ tag: 'anime', strength: 0.5 })
+  expect(about(heap.map(tag => `#${tag}`).join(' ') + ' #anime', topics([], 'anime'))).toEqual({ tag: 'anime', strength: 0.5 })
+})
+
 test('broken markup takes no long time', () => {
   const started = performance.now()
   signalsOf(['<'.repeat(1_000_000), '<a '.repeat(500_000)])

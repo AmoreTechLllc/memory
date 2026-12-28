@@ -28,6 +28,8 @@ export interface TopicMatch { tag: string, strength: number }
 
 const WORD_STRENGTH = 0.5
 const MAX_TEXT = 5_000
+/** A post with more hashtags than this is after readers, not about all of them: each then counts as a word. */
+const MOST_TAGS = 12
 /** "machine learning" in a text is #machinelearning. */
 const LONGEST_PHRASE = 3
 /** Too short to be told from a word of another language ("ai" is one in French), unless written in capitals. */
@@ -43,7 +45,7 @@ const EVERYDAY = new Set([
 const bare = (tag: string) => tag.trim().replace(/^#+/, '').normalize('NFKC').toLowerCase()
 
 export function signalsOf(texts: readonly (string | null | undefined)[], hashtags: readonly string[] = []): Signals {
-  const tags = new Set(hashtags.map(bare).filter(Boolean))
+  const tags = new Set(hashtags.slice(0, 200).map(bare).filter(Boolean))
   const words = new Set<string>()
   for (const given of texts) {
     if (!given) continue
@@ -58,8 +60,12 @@ export function signalsOf(texts: readonly (string | null | undefined)[], hashtag
       })
     }
   }
-  return { tags, words }
+  return tags.size > MOST_TAGS ? { tags: new Set(), words: new Set([...words, ...tags]) } : { tags, words }
 }
+
+export const allSignals = (all: readonly Signals[]): Signals => ({
+  tags: new Set(all.flatMap(({ tags }) => [...tags])), words: new Set(all.flatMap(({ words }) => [...words])),
+})
 
 /** The topic of the reader's that this is most clearly about, or null. */
 export function topicOf({ tags, words }: Signals, { own, interests }: Topics): TopicMatch | null {

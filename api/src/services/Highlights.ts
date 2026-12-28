@@ -21,7 +21,7 @@ import type { PageAuthor } from './pageAuthors'
 import type { RemoteAttachment } from './remotePostMedia'
 import { platformEpisodes, type PlatformEpisode } from './Podcasts'
 import { kindOfAddress, PODCAST_HOSTS_PATTERN, type PageKind } from './pageKind'
-import { NO_TOPICS, signalsOf, topicOf, type Signals, type Topics } from './readerTopics'
+import { NO_TOPICS, allSignals, signalsOf, topicOf, type Signals, type Topics } from './readerTopics'
 import { languageTag } from './captions'
 import { plainText } from '../utils/plainText'
 import { normalizeRepostRecord, type RepostRecordInput } from '../utils/repostGroups'
@@ -252,7 +252,7 @@ export async function sharedPosts(): Promise<SharedPost[]> {
     }),
     ...fediverse!.rows.map((row): SharedPost => {
       const url = row.post_type === 'article' ? null : firstPageIn(text(row.content))
-      const video = (Array.isArray(row.attachments) ? row.attachments as RemoteAttachment[] : []).find(media => media.type === 'video')
+      const video = (Array.isArray(row.attachments) ? row.attachments as RemoteAttachment[] : []).find(media => media?.type === 'video')
       return {
         uri: text(row.object_uri), author: text(row.author_web_id), at: time(row.created_at), reactions: Number(row.reactions) || 0,
         ...about(row, video?.alt),
@@ -282,8 +282,8 @@ const MAX_REPOSTS = 20_000
 
 /** Who reposted these posts, the newest repost first, by the posts' addresses. Exported for tests. */
 export async function repostersOf(uris: readonly string[]): Promise<Map<string, string[]>> {
-  const found = new Map<string, string[]>()
-  if (!uris.length) return found
+  const found = new Map<string, Set<string>>()
+  if (!uris.length) return new Map()
   const { rows } = await db.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL statement_timeout = '5s'`)
     return tx.execute(sql`
@@ -296,11 +296,9 @@ export async function repostersOf(uris: readonly string[]): Promise<Map<string, 
   for (const row of rows) {
     const repost = normalizeRepostRecord({ authorId: text(row.author_did), collection: text(row.collection), record: row.record, createdAt: row.created_at as RepostRecordInput['createdAt'], repostUri: text(row.at_uri) })
     if (!repost) continue
-    const people = found.get(repost.subjectUri) ?? []
-    if (!people.includes(repost.actorId)) people.push(repost.actorId)
-    found.set(repost.subjectUri, people)
+    found.set(repost.subjectUri, (found.get(repost.subjectUri) ?? new Set()).add(repost.actorId))
   }
-  return found
+  return new Map([...found].map(([uri, people]) => [uri, [...people]]))
 }
 
 /** Each post once, with what it collected on both networks. Without that, the posts stay as they are. */
@@ -615,16 +613,19 @@ function warm(url: string, fetchStill: Sources['fetchStill']): void {
   void fetchStill(url).catch(() => undefined).finally(() => { warming -= 1 })
 }
 
+/** Posts of one video that are read for what it is about. */
+const SIGNALS_FROM = 20
 const signals = new WeakMap<Entry, { page: LinkPreviewResult | null, signals: Signals }>()
 /** What a video is about, by its posts and its page. Kept, for every reader asks. */
 function signalsFor(entry: Entry): Signals {
   const page = pageOf(entry) ?? null
   const known = signals.get(entry)
   if (known && known.page === page) return known.signals
-  const found = signalsOf(
-    [...entry.posts.slice(0, POSTS_TRIED).map(({ text: said }) => said), entry.title, entry.description, page?.title, page?.description, page?.facts?.keywords?.join(', ')],
-    entry.posts.flatMap(({ hashtags }) => hashtags ?? []),
-  )
+  // Each post by itself: one with a heap of hashtags says nothing about the others.
+  const found = allSignals([
+    ...entry.posts.slice(0, SIGNALS_FROM).map(({ text: said, hashtags }) => signalsOf([said], hashtags)),
+    signalsOf([entry.title, entry.description, page?.title, page?.description, page?.facts?.keywords?.join(', ')]),
+  ])
   signals.set(entry, { page, signals: found })
   return found
 }
