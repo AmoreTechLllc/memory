@@ -88,7 +88,7 @@ The API has 59 frontend paths, grouped below; `/docs` has each one's fields. Eve
 | Following | `POST /follows`, `POST /follows/resolve` |  |
 | Profile | `GET /profile`, `PUT /profile` | The signed-in user's ActivityPub profile |
 | Walls | `GET /wall/{targetWebId}`, `GET /wall/{targetWebId}/posts`, `POST /wall/{targetWebId}`, `DELETE /wall/posts/{postId}` | Reading a wall is public |
-| Stories | `GET /at/stories`, `POST /at/stories`, `DELETE /at/stories`, `POST /at/stories/viewed` |  |
+| Stories | `GET /stories`, `POST /stories`, `DELETE /stories/{id}`, `GET /stories/past`, `POST /stories/seen` | One picture (a JPEG of 1080 by 1920, words already drawn on it) or a video of up to 60 seconds, up for 24 hours on both networks. A story's `url` is a full address or a path on this API. Posts from people with the bell on are in `GET /activity/stories`. The older `/at/stories` routes can't post |
 | Bookmarks | `GET /bookmarks`, `POST /bookmarks`, `DELETE /bookmarks` |  |
 | Notifications | `GET /activitypods/notifications`, `GET …/notifications/grouped`, `GET …/notifications/status`, `POST …/notifications/bootstrap`, `POST …/notifications/read-all`, `POST …/notifications/groups/read`, `PATCH …/notifications/{id}/read` | `status` says whether the user must approve the app in their pod first |
 | Direct messages | `GET /chat/listConvos`, `GET /chat/getConvo`, `GET /chat/getMessages`, `POST /chat/sendMessage`, `POST /chat/getConvoForMembers`, `POST /chat/createGroup`, `POST /chat/addMember`, `POST /chat/removeMember`, `GET /chat/memberAutocomplete` | Members are Bluesky DIDs |
@@ -146,7 +146,7 @@ Upload the file first, then attach it by id when posting.
 
 1. **Upload** with `POST /v1/media/uploads` as `multipart/form-data`, the file in a field named `file`. The file goes into the user's pod.
 2. **Read the response:** `{ id, state, url, mediaType, size, media, attachment }`. `media.previewUrl` is the image to show while composing.
-3. **Attach** the `id` in `attachmentIds` on `POST /v1/posts`, or as `mediaAttachmentId` on `POST /v1/at/stories`.
+3. **Attach** the `id` in `attachmentIds` on `POST /v1/posts`, or as `mediaAttachmentId` on `POST /v1/stories`.
 4. **Remove** an upload the user discards with `DELETE /v1/media/uploads/{id}`.
 
 - **Accepted types:** JPEG, PNG, GIF, WebP, AVIF and HEIC images; MP4, MOV and WebM video; MP3, M4A, AAC, Ogg, WebM, WAV, FLAC and AIFF audio. A HEIC photo is stored as JPEG. The API checks the file's actual bytes, so a renamed file is refused (415).
