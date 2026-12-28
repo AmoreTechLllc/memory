@@ -185,3 +185,24 @@ test('authors that are confirmed only after the page was read are asked for once
   await show(posts, { read, followed: [followed] })
   expect(reads).toBe(2)
 })
+
+test('an article gets the cover its author gave it, or the picture of the post that is the article', async () => {
+  const cover = 'https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:bob/cover'
+  const bob = author('bob', { did: 'did:plc:bob' })
+  const written = (url: string) => link(url, { author: 'did:plc:bob', link: { url, article: true, image: cover } })
+  const read = async (url: string) => page(url, url.includes('bare') ? { image: undefined } : url.includes('bob') ? { authors: [bob] } : {})
+  const image = async (posts: SharedPost[], item?: object) => {
+    forgetHighlights()
+    return (await show(posts, { read, item }))[0]?.image
+  }
+  expect(await image([written('https://bob.example/a')])).toBe(cover)
+  // Someone else's record can't replace a page's own picture, only fill in when it has none.
+  expect(await image([written('https://news.example/a')])).toBe('https://a.example/picture.jpg')
+  expect(await image([written('https://bare.example/a')])).toBe(cover)
+
+  const own = (url: string) => link(url, { link: { url, article: true, title: 'T' } })
+  const media = [{ type: 'video', url: 'https://a.example/v.mp4' }, { type: 'image', url: 'https://a.example/text.jpg' }]
+  expect(await image([own('https://bare.example/b')], { postType: 'article', media })).toBe('https://a.example/text.jpg')
+  expect(await image([own('https://bare.example/c')], { postType: 'note', media })).toBeUndefined()
+  expect(await image([own('https://bare.example/d')], { postType: 'article', media: [] })).toBeUndefined()
+})

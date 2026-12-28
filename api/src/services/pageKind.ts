@@ -2,6 +2,7 @@
  * What a web page is: a podcast, a video, an article, or none of these. Read from what the page says about itself
  * (Open Graph, schema.org JSON-LD), and from its address for the podcast apps whose pages don't say it.
  */
+import { tagsIn } from '../utils/htmlTags'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 
 export type PageKind = 'podcast' | 'video' | 'article'
@@ -66,14 +67,21 @@ export function kindOfAddress(url: string): PageKind | undefined {
 export const PODCAST_HOSTS_PATTERN = `https?://([a-z0-9-]+\\.)*(${PODCAST_SITES.map(([host]) => host.replaceAll('.', '\\.')).join('|')})/`
 
 type Node = Record<string, unknown>
-const isNode = (value: unknown): value is Node => value !== null && typeof value === 'object' && !Array.isArray(value)
+export const isNode = (value: unknown): value is Node => value !== null && typeof value === 'object' && !Array.isArray(value)
 const nodes = (value: unknown): Node[] => (Array.isArray(value) ? value : [value]).filter(isNode)
-const typesOf = (node: Node): string[] => (Array.isArray(node['@type']) ? node['@type'] : [node['@type']]).filter((type): type is string => typeof type === 'string')
+export const typesOf = (node: Node): string[] => (Array.isArray(node['@type']) ? node['@type'] : [node['@type']]).filter((type): type is string => typeof type === 'string')
 
 /** The things a page's JSON-LD is about: not those inside them, such as an article's own video. */
-function pageNodes(html: string): Node[] {
+export function pageNodes(html: string): Node[] {
   const found: Node[] = []
-  for (const [, json] of html.matchAll(/<script\b[^>]*\btype\s*=\s*["']?application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
+  const lower = html.toLowerCase()
+  for (const { 0: tag, index } of html.matchAll(/<script\b[^>]{0,500}>/gi)) {
+    if (!/\btype\s*=\s*["']?application\/ld\+json/i.test(tag)) continue
+    const start = index + tag.length
+    const end = lower.indexOf('</script', start)
+    // Never closed, and so are the ones after it.
+    if (end < 0) break
+    const json = html.slice(start, end)
     try {
       for (const node of nodes(JSON.parse(json!))) found.push(node, ...nodes(node['@graph']))
     } catch {
@@ -97,7 +105,7 @@ const words = (value: unknown): string | undefined => (typeof value === 'string'
 const soundFile = (value: unknown): string | undefined =>
   (typeof value === 'string' && value.length <= 2048 && value.startsWith('https://') && isPublicHttpUrl(value) ? value : undefined)
 
-const ARTICLE = /^(?:\w*Article|BlogPosting|\w+NewsArticle|Report)$/
+export const ARTICLE = /^(?:\w*Article|BlogPosting|\w+NewsArticle|Report)$/
 
 /** What a page's JSON-LD may say beside its video without being about something else, such as a product. */
 const AROUND_VIDEO = /^(?:VideoObject|\w*WebPage|WebSite|BreadcrumbList|\w*Organization|Person|ImageObject)$/
@@ -113,7 +121,7 @@ export function readPageFacts(html: string, url: string, meta: ReadonlyMap<strin
   const audio = soundFile(nodes(episode?.associatedMedia).concat(nodes(episode?.audio)).map(media => media.contentUrl).find(soundFile))
     ?? soundFile(meta.get('og:audio:secure_url')) ?? soundFile(meta.get('og:audio')) ?? soundFile(meta.get('og:audio:url')) ?? soundFile(streamed)
   // A page with a sound file and a feed is an episode; a sound file alone may be a song.
-  const hasFeed = /<link\b[^>]*application\/rss\+xml/i.test(html)
+  const hasFeed = [...tagsIn(html, /<link\s/gi)].some(tag => /application\/rss\+xml/i.test(tag))
 
   const kind: PageKind | undefined = episode || ofType(name => name === 'PodcastSeries') ? 'podcast'
     : kindOfAddress(url)
@@ -123,7 +131,7 @@ export function readPageFacts(html: string, url: string, meta: ReadonlyMap<strin
             : video && new URL(url).pathname !== '/' && about.every(node => typesOf(node).every(name => AROUND_VIDEO.test(name))) ? 'video' : undefined)
   const show = kind === 'podcast' ? words(nodes(episode?.partOfSeries)[0]?.name) : undefined
   const durationSeconds = kind === 'podcast' ? secondsOf(episode?.duration) ?? secondsOf(episode?.timeRequired) : kind === 'video' ? secondsOf(video?.duration) : undefined
-  const language = /<html\b[^>]*\blang\s*=\s*["']?([a-z]{2,3})\b/i.exec(html)?.[1]?.toLowerCase()
+  const language = /<html\b[^>]{0,2000}\blang\s*=\s*["']?([a-z]{2,3})\b/i.exec(html)?.[1]?.toLowerCase()
   const rating = meta.get('rating')?.toLowerCase()
   return {
     ...(kind ? { kind } : {}),

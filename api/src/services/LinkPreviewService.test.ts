@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { bestYouTubeStill, fetchLinkPreview, readMetaTags, sanitizeHttpUrl } from './LinkPreviewService'
+import { attributesOf, bestYouTubeStill, fetchLinkPreview, readMetaTags, readPageAuthorClaims, sanitizeHttpUrl } from './LinkPreviewService'
+import { readPageFacts } from './pageKind'
+import { pagePicture } from './pagePicture'
 
 describe('sanitizeHttpUrl', () => {
   test('accepts ordinary http(s) URLs', () => {
@@ -96,6 +98,48 @@ describe('bestYouTubeStill', () => {
     expect(await bestYouTubeStill(still('hqdefault'), having())).toBe(still('hqdefault'))
     const other = 'https://a.example/vi/x/hqdefault.jpg'
     expect(await bestYouTubeStill(other, async () => true)).toBe(other)
+  })
+})
+
+describe('pagePicture', () => {
+  const picture = (html: string) => pagePicture(html, readMetaTags(html), attributesOf)
+  const article = (inside: string) => `<article>${inside}</article>`
+
+  test('takes what the page names for sharing before anything else', () => {
+    expect(picture(`<meta property="og:image" content="/shared.jpg">${article('<img src="/text.jpg">')}`)).toBe('/shared.jpg')
+    expect(picture('<meta name="thumbnail" content="/thumb.jpg">')).toBe('/thumb.jpg')
+  })
+
+  test("reads an article's structured data, not that of the site around it", () => {
+    const data = (value: object) => `<script type="application/ld+json">${JSON.stringify(value)}</script>`
+    for (const image of ['/a.jpg', ['/a.jpg', '/b.jpg'], { '@type': 'ImageObject', url: '/a.jpg' }, [{ contentUrl: '/a.jpg' }]]) {
+      expect(picture(data({ '@type': 'NewsArticle', image }))).toBe('/a.jpg')
+    }
+    expect(picture(data({ '@graph': [{ '@type': 'Organization', image: '/logo.jpg' }, { '@type': 'BlogPosting', thumbnailUrl: '/a.jpg' }] }))).toBe('/a.jpg')
+    expect(picture(data({ '@type': 'Organization', image: '/logo.jpg' }))).toBeNull()
+  })
+
+  test('reads older markup', () => {
+    expect(picture('<link rel="image_src" href="/old.jpg">')).toBe('/old.jpg')
+    expect(picture('<img itemprop="image" src="/item.jpg">')).toBe('/item.jpg')
+  })
+
+  test("takes the first real picture of the article's text", () => {
+    expect(picture(article('<img class="avatar" src="/ada.jpg"><img src="/x.svg"><img src="data:image/png;base64,AA"><img width="40" src="/small.jpg">'
+      + '<aside><img src="/aside.jpg"></aside><!-- <img src="/gone.jpg"> --><img alt="a > b" src="/s.jpg" srcset="/s.jpg 400w, /l.jpg 1600w">'))).toBe('/l.jpg')
+    expect(picture(article('<img data-src="/late.jpg" src="data:image/gif;base64,R0">'))).toBe('/late.jpg')
+    expect(picture('<img src="/banner.jpg"><p>No article here</p>')).toBeNull()
+  })
+
+  test('a page broken on purpose is read quickly', () => {
+    for (const part of ['<article ', '<article><nav ', '<!--', '<img ', '<img "', '<meta ', '<link "', '<script type="application/ld+json">']) {
+      const html = part.repeat(Math.floor(500_000 / part.length))
+      const start = performance.now()
+      picture(html)
+      readPageAuthorClaims(html, 'https://a.example/')
+      readPageFacts(html, 'https://a.example/', new Map())
+      expect([part, performance.now() - start < 2000]).toEqual([part, true])
+    }
   })
 })
 
