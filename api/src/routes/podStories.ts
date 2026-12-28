@@ -35,15 +35,16 @@ const STORY = t.Object({ id: t.String({ pattern: STORY_ID.source }) })
 /** Stories people post. Elysia reads `/stories/media/…` ahead of `/stories/:id`. */
 const podStoriesPlugin = new Elysia({ name: 'pod-stories' })
   .use(setupPlugin)
-  .get('/stories', async ({ user, set, headers }: any) => {
+  .get('/stories', async ({ user, set, headers, query }: any) => {
     try {
-      return { data: await listPostedStories(user) }
+      return { data: await listPostedStories(user, query.people) }
     } catch (error) {
       return failWith(set, localeFromHeaders(headers), error, 'list')
     }
   }, {
     ...signedIn,
-    detail: { description: 'Stories that are up now, the account\'s own and those of people whose bell it turned on: { own: [story], people: [{ uri, person, unseen, items: [story and unseen] }] }, newest person first, each person\'s oldest story first. A story is { id, type: image | video, url, alt, text, warning, seconds, width, height, createdAt, expiresAt }; url is a full address, or a path on this API. text is what the picture says and what can be tapped in it; it is drawn on the picture already. Posts from the same people come from GET /activity/stories, anyone else\'s stories from GET /stories/account. 503 STORIES_UNAVAILABLE: the Pod provider has none.' },
+    query: t.Object({ people: t.Optional(t.Union([t.Literal('close'), t.Literal('following')])) }),
+    detail: { description: 'Stories that are up now, the account\'s own and those of people it follows: with people=close, the default, those whose bell it turned on or whom it interacts with most; with people=following, all of them. { own: [story], people: [{ uri, person, unseen, items: [story and unseen] }] }, newest person first, each person\'s oldest story first. A story is { id, type: image | video, url, alt, text, warning, seconds, width, height, createdAt, expiresAt }; url is a full address, or a path on this API. text is what the picture says and what can be tapped in it; it is drawn on the picture already. Posts from people whose bell is on come from GET /activity/stories, anyone else\'s stories from GET /stories/account. 503 STORIES_UNAVAILABLE: the Pod provider has none.' },
   })
   .post('/stories', async ({ user, set, headers, body }: any) => {
     const locale = localeFromHeaders(headers)

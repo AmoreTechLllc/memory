@@ -456,7 +456,9 @@ export interface NewPodStory {
   height?: number
 }
 
-export const podStories = (user: User) => call<{ own?: unknown, people?: unknown }>(user, 'get', STORIES)
+/** Whose stories come: those the account is close to (its bells, and whom it interacts with most) or all it follows. */
+export const podStories = (user: User, people: 'close' | 'following') =>
+  call<{ own?: unknown, people?: unknown }>(user, 'get', `${STORIES}?people=${people}`)
 
 /** One person's live stories, by their address or their ATProto identity. */
 export const podStoriesOf = (user: User, who: { uri?: string, did?: string }) =>

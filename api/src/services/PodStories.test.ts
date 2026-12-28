@@ -56,7 +56,8 @@ const tokenOf = (path: string) => path.split('/').at(-1)!
 
 describe('stories through the Pod', () => {
   it('gives each person their name and only what an app needs of a story', async () => {
-    const { own, people: rows } = await listPostedStories(account(), people as any)
+    const { own, people: rows } = await listPostedStories(account(), 'following', people as any)
+    expect(calls[0]!.path).toBe('/api/stories?people=following')
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ uri: BOB, person: { name: 'Bob' }, unseen: false })
     expect(rows[0]!.items).toEqual([{
