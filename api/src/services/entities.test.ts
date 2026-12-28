@@ -63,4 +63,7 @@ test('a headline says a trend when it has its words, joined or not, and not insi
   expect(says('A gain for all', 'again')).toBe(false)
   expect(says('ウクライナ大統領が会見', '大統領')).toBe(true)
   expect(says('Anything', '#')).toBe(false)
+  expect(says('Formula 1 returns to Imola', 'Formula 1')).toBe(true)
+  expect(says('Formula 1 returns to Imola', '#Formula1')).toBe(true)
+  expect(says('Why vitamin D matters', 'Vitamin D')).toBe(true)
 })

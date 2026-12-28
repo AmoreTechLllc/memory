@@ -78,6 +78,7 @@ test('a shown name loses what is around it', () => {
   expect(plainName(':verified: Mira Solé, PhD')).toBe('Mira Solé')
   expect(plainName('Prof. Jean-Luc O\'Neil 🇫🇷 | author')).toBe('Jean-Luc O\'Neil')
   expect(plainName('✨')).toBe('')
+  expect(plainName('🇺🇦 "Mira Solé" ✨')).toBe('Mira Solé')
 })
 
 const PDS = 'https://pds.example'
@@ -202,4 +203,28 @@ test('a listed fediverse account can show who it is in its pinned posts', async 
   }))
   expect(await known(uri)).toMatchObject({ account: { uri }, signals: ['listed', 'organization'] })
   expect(await known('https://social.example/users/jon')).toBeNull()
+})
+
+test('an address counts only whole, and as a page of its own', () => {
+  const says = (description: string, more: Partial<NamedAccounts>, view = {}) => signalsOf({ ...named, tieSites: [], site: null, ...more }, { ...mira, description, ...view })
+  // The article of someone else with the name, a mail address, and another page of the same site.
+  const articles = { en: 'https://en.wikipedia.org/wiki/Mira_Sole' }
+  expect(says('https://en.wikipedia.org/wiki/Mira_Sole_(footballer)', { articles })).toEqual([])
+  expect(says('Me: https://en.wikipedia.org/wiki/Mira_Sole.', { articles })).toEqual(['verified', 'article'])
+  expect(says('Questions: press@mira.example', { site: 'https://mira.example/' })).toEqual([])
+  expect(says('https://social.example/profile.php?id=200', { site: 'https://social.example/profile.php?id=100' })).toEqual([])
+  expect(says('https://www.social.example/profile.php?utm_source=x&id=100', { site: 'https://social.example/profile.php?id=100' })).toEqual(['verified', 'website'])
+})
+
+test('a broadcaster\'s account is not its show\'s, nor a university\'s its department\'s', async () => {
+  const station = { did: DID, handle: 'station.example', displayName: 'Station', description: '', verification }
+  const show: NamedAccounts = { item: 'Q2', kind: 'work', names: { en: 'The Long Show' }, site: 'https://station.example/', bluesky: [], mastodon: [] }
+  expect(await readKnown(show, sources([station]))).toBeNull()
+  expect(await readKnown({ ...show, kind: 'organization', names: { en: 'Station Broadcasting' } }, sources([station]))).toMatchObject({ signals: ['website'] })
+  forgetLinkChecks()
+  const department: NamedAccounts = { item: 'Q3', kind: 'organization', names: { en: 'Department of Physics' }, site: 'https://station.example/physics/', bluesky: ['station.example'], mastodon: [] }
+  const page = (html: string) => sources([{ ...station, verification: undefined }], { readPage: async url => ({ html, finalUrl: url }), search: async () => [] })
+  // Its host has the account's handle, but the page doesn't link back.
+  const found = await readKnown({ ...department }, page('<p>Physics</p>'))
+  expect(found?.signals ?? []).not.toContain('back-link')
 })

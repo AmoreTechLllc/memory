@@ -86,7 +86,7 @@ function onlyLink(html: string): string | null {
 export function actorDetails(actor: Json): ProfileDetails {
   const details: ProfileDetails = { links: [], facts: [] }
   const add = (title: string, url: string) => {
-    if (details.links.length < MAX_LINKS && !details.links.some(known => comparable(known.url) === comparable(url))) details.links.push(link(title, url))
+    if (details.links.length < MAX_LINKS && !details.links.some(known => known.url === url)) details.links.push(link(title, url))
   }
   for (const item of list(actor.attachment)) {
     if (!item || typeof item !== 'object') continue

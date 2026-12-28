@@ -12,7 +12,7 @@ import { entities, entityAccounts, entityNames, entityPages } from '../db/atBrid
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { FEDI_HANDLE, isDid } from './AccountProfiles'
 import { abbreviates, type FoundName, isAbbreviation, knownEnough, meantBy, type NamedItem, namePhrases, namesIn } from './entityNames'
-import { BLUESKY_HANDLE, parseCsv } from './siteAccounts'
+import { BLUESKY_HANDLE, MAX_LISTED, parseCsv } from './siteAccounts'
 import { byStory, type Coverage } from './newsStories'
 import { askWikidata, mayAskWikidata } from './wikidata'
 import { askTitles, type AskTitles, mainMeanings } from './wikipediaNames'
@@ -138,8 +138,9 @@ export function readItems(csv: string): Omit<Entity, 'readAt' | 'intros' | 'intr
         return language ? [[language, address]] : []
       })),
       picture, site: site && site.length <= 2048 ? site : null,
-      bluesky: [...new Set(values('bluesky').map(handle => handle.trim().replace(/^@/, '')).filter(handle => isDid(handle) || BLUESKY_HANDLE.test(handle.toLowerCase())))].slice(0, 5),
-      mastodon: [...new Set(values('mastodon').map(handle => handle.trim()).filter(handle => FEDI_HANDLE.test(handle)))].slice(0, 5),
+      // One more than are looked at, so that too many are seen to be too many.
+      bluesky: [...new Set(values('bluesky').map(handle => handle.trim().replace(/^@/, '')).filter(handle => isDid(handle) || BLUESKY_HANDLE.test(handle.toLowerCase())))].slice(0, MAX_LISTED + 1),
+      mastodon: [...new Set(values('mastodon').map(handle => handle.trim()).filter(handle => FEDI_HANDLE.test(handle)))].slice(0, MAX_LISTED + 1),
       links: Math.max(0, Math.floor(Number(values('links')[0] ?? 0)) || 0),
       profiles: [...new Set(values('profile').filter(address => address.length <= 300 && isPublicHttpUrl(`https://${address}`)))].slice(0, MAX_PROFILES),
       tieSites: [...new Set(values('tieSite').filter(address => isPublicHttpUrl(address) && address.length <= 2048))].slice(0, MAX_TIES),
@@ -197,10 +198,14 @@ export async function describe(items: readonly string[], question: Ask = ask, pa
   const unread = items.filter(item => !described.has(item))
   if (!unread.length) return described
   for (let at = 0; at < unread.length; at += ITEMS_PER_QUESTION) {
-    const answer = await question(itemsQuery(unread.slice(at, at + ITEMS_PER_QUESTION)))
+    const batch = unread.slice(at, at + ITEMS_PER_QUESTION)
+    const answer = await question(itemsQuery(batch))
     const found = answer === null ? null : readItems(answer)
-    if (!found?.length) throw new Error('the answer about items was cut off or something else')
-    await db.insert(entities).values(found).onConflictDoUpdate({
+    if (!found) throw new Error('the answer about items was cut off or something else')
+    // Nothing is said about an item that was merged or deleted; it is asked again a day later, not each time it comes up.
+    const silent = batch.filter(item => !found.some(entity => entity.item === item))
+    if (silent.length) await db.insert(entities).values(silent.map(item => ({ item, names: {}, descriptions: {}, articles: {}, bluesky: [], mastodon: [], readAt: recent(KEEP_ENTITIES_DAYS - 1) }))).onConflictDoUpdate({ target: entities.item, set: { readAt: sql`excluded.read_at` } })
+    if (found.length) await db.insert(entities).values(found).onConflictDoUpdate({
       target: entities.item,
       set: Object.fromEntries([...['kind', 'country', 'names', 'descriptions', 'articles', 'picture', 'site', 'bluesky', 'mastodon', 'links'].map(column => [column, sql.raw(`excluded.${column}`)]),
         ['profiles', sql`excluded.profiles`], ['tieSites', sql`excluded.tie_sites`], ['tieNames', sql`excluded.tie_names`], ['readAt', sql`now()`]]),
@@ -228,6 +233,7 @@ async function settle(names: readonly string[], found: ReadonlyMap<string, Named
     return new Map(names.map(name => {
       const items = found.get(name) ?? []
       const main = mains.get(name)
+      if (!main && clear.has(name)) return [name, unsettled(items)]
       return [name, main ? [{ item: main, links: items.find(({ item }) => item === main)?.links ?? 0, main: true as const }, ...items.filter(({ item }) => item !== main)] : items]
     }))
   } catch (error) {
@@ -235,6 +241,8 @@ async function settle(names: readonly string[], found: ReadonlyMap<string, Named
     return null
   }
 }
+
+const unsettled = (items: readonly NamedItem[]): NamedItem[] => items.map((item, at) => (at ? item : { ...item, unsettled: true }))
 
 /** Asks for names and then for what they mean. Exported for tests. */
 export async function lookUp(names: readonly string[], question: Ask = ask, pause = PAUSE_MS, titles: AskTitles = askTitles): Promise<void> {
@@ -246,9 +254,10 @@ export async function lookUp(names: readonly string[], question: Ask = ask, paus
     const found = answer === null ? null : readNames(answer)
     if (!found) throw new Error('the answer about names was cut off or something else')
     const settled = await settle(batch, found, titles, pause)
-    const items = settled ?? found
-    // Without Wikipedia's word, a name still open is asked again a day later instead of a month.
-    const readAt = (name: string) => (settled || meantBy(name, found.get(name) ?? []) ? sql`now()` : recent(KEEP_NAMES_DAYS - 1))
+    // Without Wikipedia's word, a name still open is asked again a day later instead of a month, and one word means nothing yet.
+    const unsure = (name: string) => !settled && (!name.includes(' ') || meantBy(name, found.get(name) ?? []) === null)
+    const items = settled ?? new Map([...found].map(([name, called]) => [name, unsure(name) ? unsettled(called) : called]))
+    const readAt = (name: string) => (unsure(name) ? recent(KEEP_NAMES_DAYS - 1) : sql`now()`)
     await db.insert(entityNames).values(batch.map(name => ({ name, items: items.get(name) ?? [], readAt: readAt(name) })))
       .onConflictDoUpdate({ target: entityNames.name, set: { items: sql`excluded.items`, readAt: sql`excluded.read_at` } })
     for (const name of batch) known.set(name, items.get(name) ?? [])
@@ -492,10 +501,12 @@ export function says(text: string, trend: string): boolean {
   // Without spaces between words, as in Japanese, the name is only found inside them.
   if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(wanted)) return wordsOf(text).join('').includes(wanted)
   const words = wordsOf(text)
+  const named = wordsOf(trend)
   return words.some((_, from) => {
+    if (named.every((word, at) => words[from + at] === word)) return true
     let joined = words[from]!
-    // "A gain" isn't "again": only words of two signs or more are joined.
-    for (let at = from + 1; at < words.length && joined.length < wanted.length && Math.min(joined.length, words[at]!.length) > 1; at += 1) joined += words[at]
+    // "A gain" isn't "again": only words of two signs or more are joined, and numbers.
+    for (let at = from + 1; at < words.length && joined.length < wanted.length && joined.length > 1 && (words[at]!.length > 1 || /^\p{N}$/u.test(words[at]!)); at += 1) joined += words[at]
     return joined === wanted
   })
 }

@@ -51,3 +51,16 @@ test('what a name means on Wikipedia settles it, and a capital beside an abbrevi
   expect(of('Kevin Trump Raises Money')).toEqual([])
   expect(of('Trump Winery Opens')).toEqual([])
 })
+
+test('a name is found as a word of its own, not inside another', () => {
+  const us = (phrase: string): NamedItem[] => (phrase === 'US' ? [{ item: 'Q30', links: 400 }] : [])
+  expect(namesIn('BUSINESS LEADERS URGE US ACTION', us, () => true)).toEqual([{ text: 'US', start: 22, item: 'Q30' }])
+  const nasa = (phrase: string): NamedItem[] => (phrase === 'NASA' ? [{ item: 'Q23548', links: 200 }] : [])
+  expect(namesIn('探査機をNASAが公開', nasa, () => true)).toHaveLength(1)
+})
+
+test('an abbreviation can be the name itself, and a name nothing settled means nothing', () => {
+  expect(abbreviates('IBM', ['IBM'])).toBe(true)
+  expect(abbreviates('CV', ['Cape Verde', 'Comando Vermelho'])).toBe(true)
+  expect(meantBy('Trump', [{ item: 'Q47883', links: 99, unsettled: true }, { item: 'Q1', links: 8 }])).toBeNull()
+})

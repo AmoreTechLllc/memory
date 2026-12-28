@@ -101,14 +101,25 @@ function sharesFacts({ names, intros }: NamedAccounts, bio: string): boolean {
 /** The organisations someone belongs to, by the domains only they can speak for. */
 const tieHosts = ({ tieSites }: NamedAccounts) => (tieSites ?? []).flatMap(site => (siteHost(site) && frontPageHost(site)) || [])
 
-/** One page has one spelling here: without www, the country of a LinkedIn address, a closing slash or a tracking query. */
+/** Parts of a query that only say where a visitor came from. */
+const TRACKING = /^(?:utm_\w+|fbclid|gclid|igsh|igshid|mc_[ce]id|ref|ref_src|trk)$/i
+const queryOf = (host: string, query: URLSearchParams): string => {
+  if (host === 'linkedin.com' || host === 'github.com') return ''
+  const kept = [...query].filter(([name]) => (host === 'scholar.google.com' ? name === 'user' : !TRACKING.test(name)))
+  return kept.length ? `?${kept.map(([name, value]) => `${name}=${value}`).sort().join('&')}` : ''
+}
+
+/**
+ * One page has one spelling here: without www, the country of a LinkedIn address, a closing slash or a tracking query.
+ * A mail address, which has a user before the host, is no page.
+ */
 function pageKey(address: string): string | null {
   try {
     const url = new URL(address)
+    if (url.username) return null
     const host = url.hostname.toLowerCase().replace(/^www\./, '').replace(/^[a-z]{2,3}\.(?=linkedin\.com$)/, '')
     const path = decodeURI(url.pathname).replace(/\/+$/, '')
-    const user = host === 'scholar.google.com' ? url.searchParams.get('user') : null
-    return `${host}${host === 'linkedin.com' || host === 'github.com' ? path.toLowerCase() : path}${user ? `?user=${user}` : ''}`
+    return `${host}${host === 'linkedin.com' || host === 'github.com' ? path.toLowerCase() : path}${queryOf(host, url.searchParams)}`
   } catch {
     return null
   }
@@ -122,6 +133,14 @@ function pagesAmong(named: NamedAccounts, addresses: readonly string[]): Signal[
   // A shared host's front page is nobody's own.
   const own = !!site && (frontPageHost(site) ? siteHost(site) !== null : true) && has(site)
   return [...own ? ['website' as const] : [], ...(named.profiles ?? []).some(page => has(`https://${page}`)) ? ['profile' as const] : []]
+}
+
+/** Whether a text has this address, and not only the start of a longer one. */
+function hasAddress(text: string, address: string): boolean {
+  for (let at = text.indexOf(address); at >= 0; at = text.indexOf(address, at + 1)) {
+    if (/^[.,;:!?)\]}"'»]*(?:\s|$)/.test(text.slice(at + address.length))) return true
+  }
+  return false
 }
 
 function namesOrganization(named: NamedAccounts, view: Json, addresses: readonly string[]): boolean {
@@ -147,7 +166,7 @@ export function signalsOf(named: NamedAccounts, view: Json, { pinned = [], linke
     ...linkedBack ? ['back-link' as const] : [],
     ...pagesAmong(named, addresses),
     ...namesOrganization(named, view, addresses) ? ['organization' as const] : [],
-    ...Object.values(named.articles ?? {}).some(address => bio.includes(address) || addresses.includes(address)) ? ['article' as const] : [],
+    ...Object.values(named.articles ?? {}).some(address => hasAddress(bio, address) || addresses.includes(address)) ? ['article' as const] : [],
     ...named.kind === 'person' && sharesFacts(named, bio) ? ['description' as const] : [],
   ]
   const has = (...some: Signal[]) => some.some(signal => signals.includes(signal))
@@ -188,7 +207,8 @@ export function postAddresses(record: Json): string[] {
 
 async function linksBackTo(named: NamedAccounts, identity: ProfileIdentity, { readPage }: SiteSources): Promise<boolean> {
   if (!named.site || !readPage || !isPublicHttpUrl(named.site)) return false
-  const [checked] = await verifyLinks([{ title: '', url: new URL(named.site).href, iconUrl: null, support: false }], identity, readPage)
+  // The domain in a handle speaks for its front page only, so here the page itself has to link back.
+  const [checked] = await verifyLinks([{ title: '', url: new URL(named.site).href, iconUrl: null, support: false }], { ...identity, domain: null }, readPage)
   return checked?.verified === true
 }
 
@@ -286,7 +306,8 @@ const MAX_NAMESAKES = 5
 export async function readKnown(named: NamedAccounts, sources: SiteSources): Promise<Known | null> {
   const host = named.site && frontPageHost(named.site)
   const own = host && siteHost(named.site!) ? await readSite(host, sources).catch(() => null) : null
-  if (own && mayBe(named, own.account.name, own.account.handle)) return { account: own.account, signals: ['website'] }
+  // A show or an event often has its broadcaster's website, so only an organisation may be called something else there.
+  if (own && (!named.kind || named.kind === 'organization' || hasNameOf(named, own.account.name, own.account.handle))) return { account: own.account, signals: ['website'] }
   const confirmed = async (views: (Json | null)[]) => only(
     await Promise.all(views.map(async view => { const signals = view ? await examine(named, view, sources) : []; return view && signals.length ? { view, signals } : null })),
     ({ view }) => str(view.did))
@@ -310,18 +331,58 @@ export async function readKnown(named: NamedAccounts, sources: SiteSources): Pro
 // ---- Kept
 
 const FOUND_DAYS = 30
+const CHECK_AGAIN_MS = 24 * 60 * 60_000
 const NONE_DAYS = 7
 const recent = (days: number) => sql`now() - make_interval(days => ${days})`
 
-/** Exported for tests. */
-export async function keep(item: string | null, accounts: readonly string[], signals: readonly Signal[]): Promise<void> {
+/** `unsure`: something didn't answer, so finding nobody only counts for a day. Exported for tests. */
+export async function keep(item: string | null, accounts: readonly string[], signals: readonly Signal[], unsure = false): Promise<void> {
   if (!accounts.length) return
-  await db.insert(entityAccounts).values(accounts.map(account => ({ account, item, signals: [...signals] })))
+  const readAt = !item && unsure ? recent(NONE_DAYS - 1) : sql`now()`
+  await db.insert(entityAccounts).values(accounts.map(account => ({ account, item, signals: [...signals], readAt })))
     .onConflictDoUpdate({
-      target: entityAccounts.account, set: { item: sql`excluded.item`, signals: sql`excluded.signals`, readAt: sql`now()` },
+      target: entityAccounts.account, set: { item: sql`excluded.item`, signals: sql`excluded.signals`, readAt: sql`excluded.read_at` },
       // Finding nobody from the account's side doesn't undo what was found from the other.
       ...item ? {} : { setWhere: isNull(entityAccounts.item) },
     })
+}
+
+/** The same sources, noting whether one of them didn't answer: they give null for that as well as for nothing there. */
+function watched(sources: SiteSources): { sources: SiteSources, unsure: () => boolean } {
+  let silent = false
+  const watch = <A extends unknown[], T>(read: (...given: A) => Promise<T | null>) => async (...given: A): Promise<T | null> => {
+    try {
+      const answer = await read(...given)
+      silent ||= answer === null
+      return answer
+    } catch (error) {
+      silent = true
+      throw error
+    }
+  }
+  const { fetchJson, blueskyProfile, post, readPage } = sources
+  return {
+    sources: { ...sources, fetchJson: watch(fetchJson), blueskyProfile: watch(blueskyProfile), ...post && { post: watch(post) }, ...readPage && { readPage: watch(readPage) } },
+    unsure: () => silent,
+  }
+}
+
+/** Forgets accounts kept as this one's that no longer pass, such as one whose verification was withdrawn. Exported for tests. */
+export async function forgetFormer(named: NamedAccounts, current: readonly string[], sources: SiteSources): Promise<void> {
+  const rows = await db.select({ account: entityAccounts.account }).from(entityAccounts).where(eq(entityAccounts.item, named.item))
+  const former = rows.map(({ account }) => account).filter(account => !current.includes(account))
+  if (!former.length) return
+  let stands = current.length > 0
+  const gone: string[] = []
+  for (const did of former.filter(isDid)) {
+    const { sources: asked, unsure } = watched(sources)
+    const view = await asked.blueskyProfile(did).catch(() => null)
+    if (view && (hidden(view) || (!(await examine(named, view, asked)).length && !unsure()))) gone.push(did)
+    else stands = true
+  }
+  // Its fediverse side was found with the Bluesky account, and goes with it.
+  if (gone.length || current.length) gone.push(...former.filter(account => !isDid(account) && (current.length > 0 || !stands)))
+  if (gone.length) await db.delete(entityAccounts).where(and(eq(entityAccounts.item, named.item), inArray(entityAccounts.account, gone)))
 }
 
 const TTL_MS = 6 * 60 * 60 * 1000
@@ -337,9 +398,10 @@ export function namedAccount(named: NamedAccounts, sources: SiteSources = SITE_S
     const fresh = { until: Date.now() + TTL_MS, account: Promise.resolve<PageAuthor | null>(null) }
     const soon = () => { fresh.until = Date.now() + RETRY_MS; return null }
     fresh.account = readKnown(named, sources).then(known => {
-      if (!known) return soon()
-      void keep(named.item, accountIds(known.account), known.signals).catch(error => console.warn('[known accounts] not kept:', error instanceof Error ? error.message : error))
-      return known.account
+      const ids = known ? accountIds(known.account) : []
+      void keep(named.item, ids, known?.signals ?? []).then(() => forgetFormer(named, ids, sources))
+        .catch(error => console.warn('[known accounts] not kept:', error instanceof Error ? error.message : error))
+      return known ? known.account : soon()
     }, soon)
     keptNamed.delete(named.item)
     if (keptNamed.size >= MAX_KEPT) keptNamed.delete(keptNamed.keys().next().value as string)
@@ -351,6 +413,9 @@ export function namedAccount(named: NamedAccounts, sources: SiteSources = SITE_S
 
 const PEOPLE_AT_ONCE = 20
 const NEWS_EVERY_MS = 10 * 60_000
+/** Someone without an account to find is left for a day, so that the less known get their turn. */
+const LOOK_AGAIN_MS = 24 * 60 * 60_000
+const lookedFor = new Map<string, number>()
 let newsNotBefore = 0
 
 /** Looks for the accounts of those lately in the news, behind the readers. It only asks Bluesky and their own servers. */
@@ -358,8 +423,12 @@ export function lookForAccountsBehind(): void {
   if (Date.now() < newsNotBefore) return
   newsNotBefore = Date.now() + NEWS_EVERY_MS
   void (async () => {
-    const people = await peopleWithoutAccounts(item => (keptNamed.get(item)?.until ?? 0) > Date.now(), PEOPLE_AT_ONCE)
-    for (const entity of people) await namedAccount(entity)
+    for (const [item, at] of lookedFor) if (Date.now() - at >= LOOK_AGAIN_MS) lookedFor.delete(item)
+    const people = await peopleWithoutAccounts(item => lookedFor.has(item) || (keptNamed.get(item)?.until ?? 0) > Date.now(), PEOPLE_AT_ONCE)
+    for (const entity of people) {
+      lookedFor.set(entity.item, Date.now())
+      await namedAccount(entity)
+    }
     await db.delete(entityAccounts).where(lt(entityAccounts.readAt, recent(FOUND_DAYS)))
   })().catch(error => console.warn('[known accounts] could not look:', error instanceof Error ? error.message : error))
 }
@@ -368,7 +437,7 @@ export function lookForAccountsBehind(): void {
 
 /** A shown name without what people put around it: "Dr. Mira Solé, PhD ✨ (she/her)". Exported for tests. */
 export function plainName(shown: string): string {
-  return shown.replace(/[([{（【].*?[)\]}）】]/gu, ' ').replace(/:[a-z0-9_]+:/gi, ' ').replace(/[^\p{L}\p{M}\p{N}\s.'’&-]+.*$/u, ' ')
+  return shown.replace(/[([{（【].*?[)\]}）】]/gu, ' ').replace(/:[a-z0-9_]+:/gi, ' ').replace(/^[^\p{L}\p{N}]+/u, '').replace(/[^\p{L}\p{M}\p{N}\s.'’&-]+.*$/u, ' ')
     .replace(/^\s*(?:dr|prof|rep|sen|gov|mr|mrs|ms|sir)\.?\s+/i, ' ').replace(/\s+/g, ' ').trim().slice(0, 100)
 }
 
@@ -414,10 +483,11 @@ function whoIsBehind(did: string): void {
       for (const next of waiting) {
         const view = await SITE_SOURCES.blueskyProfile(next)
         if (view && isVerified(view)) {
-          const known = await whoIs(view)
+          const { sources, unsure } = watched(SITE_SOURCES)
+          const known = await whoIs(view, WHO_SOURCES, sources)
           // Someone in the news may have been found from the other side meanwhile, with their account on both networks.
           const ids = accountIds(await accountOfDid(next, SITE_SOURCES) ?? { did: next, uri: null } as PageAuthor)
-          await keep(known?.item ?? null, ids, known?.signals ?? [])
+          await keep(known?.item ?? null, ids, known?.signals ?? [], unsure())
         }
         waiting.delete(next)
       }
@@ -454,6 +524,8 @@ export async function knownOf(uri: string | null, did: string | null, languages:
     return null
   }
   const [entity, stories] = await Promise.all([describeKept(row.item), timesInNews(row.item)])
+  // Looked at again behind the reader from time to time, as a check can be withdrawn.
+  if (entity && row.readAt.getTime() < Date.now() - CHECK_AGAIN_MS) void namedAccount(entity)
   return entity && { ...asOverview(entity, languages), stories, signals: row.signals }
 }
 
