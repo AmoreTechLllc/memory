@@ -10,6 +10,8 @@ const MAX_HTML_BYTES = 512_000
 const NETWORK_TIMEOUT_MS = 4500
 /** For a page's whole answer, its body included. */
 const PAGE_TIMEOUT_MS = 9000
+/** For whether a video has a larger still; without an answer the named one stands. */
+const STILL_TIMEOUT_MS = 2000
 /** How long a preview waits for its page's authors to be confirmed; later ones are there for the next reader. */
 const AUTHORS_WAIT_MS = 4000
 /** The same for a page that says nothing about its author, where one is only found now and then. */
@@ -200,6 +202,27 @@ async function readCappedTextBody(response: Response, maxBytes: number): Promise
 
 const YOUTUBE_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'])
 
+/**
+ * YouTube names a 480 pixel wide still with black bars. Most videos have one of 1280 pixels without them, and many of the
+ * others one of 640; which ones only asking tells. Exported for tests.
+ */
+export async function bestYouTubeStill(named: string, exists = stillExists): Promise<string> {
+  if (!/^https:\/\/i\d?\.ytimg\.com\/vi\/[\w-]+\/hqdefault\.jpg$/.test(named)) return named
+  const larger = ['maxresdefault', 'sddefault'].map(name => named.replace(/hqdefault(?=\.jpg$)/, name))
+  const found = await Promise.all(larger.map(exists))
+  return larger.find((_, index) => found[index]) ?? named
+}
+
+async function stillExists(url: string): Promise<boolean> {
+  try {
+    const { response } = await secureFetch(url, { method: 'HEAD', timeoutMs: STILL_TIMEOUT_MS, skipSafeBrowsing: true })
+    await response.body?.cancel().catch(() => undefined)
+    return response.ok
+  } catch {
+    return false
+  }
+}
+
 /** YouTube's page says little to a server that isn't a browser; its oEmbed answer has the title, channel and still. */
 async function fetchYouTubePreview(url: string): Promise<LinkPreviewResult | null> {
   const { hostname } = new URL(url)
@@ -218,7 +241,8 @@ async function fetchYouTubePreview(url: string): Promise<LinkPreviewResult | nul
     const said = (key: string) => sanitizeText(typeof found?.[key] === 'string' ? found[key] : null)
     const title = said('title')
     if (!title) return null
-    const image = resolveRelativeUrl(said('thumbnail_url'), url)
+    const named = resolveRelativeUrl(said('thumbnail_url'), url)
+    const image = named && await bestYouTubeStill(named)
     const authorName = said('author_name')
     const authorUrl = resolveRelativeUrl(said('author_url'), url)
     return {

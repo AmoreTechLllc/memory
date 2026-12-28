@@ -8,6 +8,7 @@ import User from '../decorater/User'
 import { forgetHighlights, sharedPosts } from '../services/Highlights'
 import { normalizeOnboardingPreferences } from '../onboarding'
 import { getTokenObject } from '../services/jwt'
+import { markBlocks } from '../services/blockMarks'
 import { encryptToken } from '../services/TokenVault'
 import atBridgePlugin, { queryFeedCandidates } from './atBridge'
 import explorePlugin from './explore'
@@ -158,6 +159,16 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(found.body.data.map((person: any) => person.id)).toEqual(['did:plc:shown'])
   expect(sidecarCalls.at(-1)).toEqual({ path: '/internal/discovery/search-people', body: { q: 'sh', limit: 25 } })
 
+  // Someone who blocks the account isn't found either, nor suggested.
+  const blocker = { webId: `https://a.example/users/${name}-blocker`, did: 'did:plc:shown' }
+  await markBlocks(blocker, [{ subjectProtocol: 'activitypub', subjectActorUri: row.webId }])
+  try {
+    expect((await get('/explore/people?q=sh')).body).toEqual({ data: [], partial: false })
+    expect((await get('/explore/suggested')).body.data).toEqual([])
+  } finally {
+    await markBlocks(blocker, [])
+  }
+
   // No interests saved yet: popular accounts. Then the interests' hashtags.
   expect((await get('/explore/suggested')).body.data.map((person: any) => person.id)).toEqual(['did:plc:shown'])
   expect(sidecarCalls.at(-1)!.body).toEqual({ tags: [], limit: 30, popularOnly: true })
@@ -219,6 +230,8 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(highlights.status).toBe(200)
   const ours = highlights.body.data.filter((entry: any) => `${entry.url} ${entry.item.atUri}`.includes(name))
   expect(ours.map((entry: any) => [entry.kind, entry.url, entry.title, entry.people]).sort()).toEqual([['link', shared, 'The page', 2], ['video', null, null, 1]])
+  // A card's picture fills a slide, so it comes in full size.
+  expect(ours.find((entry: any) => entry.kind === 'link').image).toContain('/img/feed_fullsize/')
   expect(ours.find((entry: any) => entry.kind === 'video')).toMatchObject({ image: expect.stringContaining('/thumbnail.jpg'), item: { source: 'atproto', media: [{ type: 'video' }] } })
   expect((await get('/explore/highlights', false)).status).toBe(401)
 
@@ -334,10 +347,10 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect(tagged).toContain(apPost('tides'))
   expect(tagged).not.toContain(apPost('tidesong'))
 
-  // Without the account's moderation access Memory can't know its blocks, as in the feeds; a Pod that fails may
-  // have blocks to say, so nobody is listed.
+  // Without the account's moderation access Memory can't know its mutes, only the blocks it noted before; a Pod that
+  // fails may have blocks to say, so nobody is listed.
   moderation = 403
-  expect((await get('/explore/people?q=sh')).body.data).toHaveLength(3)
+  expect((await get('/explore/people?q=sh')).body.data.map((person: any) => person.id)).toEqual(['did:plc:muted', 'did:plc:shown'])
   moderation = 404
   expect((await get('/explore/people?q=sh')).body.error.code).toBe('TRY_AGAIN')
   expect((await get('/explore/popular')).body.error.code).toBe('TRY_AGAIN')

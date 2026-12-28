@@ -9,6 +9,7 @@
  */
 import type User from '../decorater/User'
 import ActivityPod from './ActivityPod'
+import { blockOwnerOf, blocksViewer } from './blockMarks'
 import { BlueskyAppViewClient } from './BlueskyAppViewClient'
 import { createAtRecord, deleteAtRecord, newTid } from './atprotoRecords'
 import { AppRightMissingError } from './appRights'
@@ -373,6 +374,20 @@ export async function accountProfile(
     ? await (relationships.requested ?? sentFollowRequest)(user, profile.uri)
     : false
   return { ...profile, isSelf: self, following, requested, alerts }
+}
+
+/**
+ * Refuses, as if there were no such account, to open the profile of someone who blocks the user: nothing says that it is
+ * a block. Someone the user blocks still opens, so that the block can be lifted there.
+ */
+export async function requireOpenTo(
+  user: User,
+  id: string,
+  blocks: (ids: Array<string | null>) => Promise<boolean> = ids => blocksViewer(blockOwnerOf(user), ids),
+  sources: ProfileSources = SOURCES,
+): Promise<void> {
+  const profile = await publicProfile(id, sources)
+  if (!isSelf(user, profile) && await blocks([profile.uri, profile.did])) throw new AccountNotFound()
 }
 
 /** Which of the profile's links are the person's own, checked on the pages themselves. */

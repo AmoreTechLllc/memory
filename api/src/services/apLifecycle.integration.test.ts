@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apActorCache, apObjectResolution as jobs, apRemotePosts as posts, unifiedFeedView } from '../db/atBridgeSchema'
-import { ingestApRemoteActivities as receive, resolvePendingSubjects as drain } from './ApRemoteIngestionService'
+import { ingestApRemoteActivities as receive, ingestPodPost, resolvePendingSubjects as drain, withdrawGonePost } from './ApRemoteIngestionService'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 const to = ['https://www.w3.org/ns/activitystreams#Public']
@@ -120,5 +120,34 @@ integration('private edit before Create preserves the publication time on restor
     await f.resolve({ ...f.note, to: [f.actor] })
     assert.equal((await f.feed()).length, 0)
     assert.equal((await f.read()).content, '')
+  } finally { await f.clear() }
+})
+
+integration('a post found edited or deleted while it was read for its thread or counts is read again at its own server', async () => {
+  const f = fixture()
+  const waiting = async () => (await db.select().from(jobs).where(eq(jobs.objectUri, f.uri))).length
+  try {
+    await f.seed()
+    // The same post, or an older edit, changes nothing; what the message says about the edit isn't used.
+    await receive(f.create)
+    assert.equal(await waiting(), 0)
+    await receive({ ...f.create, object: { ...f.note, updated: first, content: 'as told' } })
+    assert.equal(await waiting(), 1)
+    await f.resolve({ ...f.note, updated: first, content: 'edited' })
+    assert.equal((await f.read()).content, 'edited')
+    const counted = (updated: string, attributedTo = f.actor) => ingestPodPost({ object: { id: f.uri, type: 'Note', attributedTo, updated } }, null, true)
+    await counted(first)
+    await counted(second, 'https://post.example/other')
+    assert.equal(await waiting(), 0)
+    await counted(second)
+    await f.resolve({ ...f.note, updated: second, content: 'again' })
+    assert.equal((await f.read()).content, 'again')
+
+    assert.deepEqual(await withdrawGonePost({ type: 'Delete', object: f.uri + '/unknown' }), {})
+    assert.deepEqual(await withdrawGonePost({ type: 'Delete', object: f.uri }), { author: f.actor })
+    assert.equal((await f.feed()).length, 1)
+    await f.resolve(new Response(null, { status: 410 }))
+    assert.equal((await f.feed()).length, 0)
+    assert.deepEqual(await withdrawGonePost({ type: 'Delete', object: f.uri }), {})
   } finally { await f.clear() }
 })

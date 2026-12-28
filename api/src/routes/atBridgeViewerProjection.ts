@@ -34,8 +34,16 @@ export type ViewerModerationFilter = {
 
 export type ModerationVisibilityAction = 'off' | 'warn' | 'hide'
 
+/** Whether the viewer sees nothing by this account (its id in lower case): muted, blocked, or blocking them. */
+export const hidesAccount = (state: ViewerModerationState, key: string): boolean =>
+  state.hiddenSubjectKeys.has(key) || state.publicBlockers?.has(key) === true
+
 export type ViewerModerationState = {
   hiddenSubjectKeys: Set<string>
+  /** People on this page who block the viewer on Bluesky without being on Memory (attachPublicBlocks); lower case. */
+  publicBlockers?: Set<string>
+  /** Of the hidden ones, whom the viewer mutes with no block between them. */
+  mutedKeys?: ReadonlySet<string>
   filters: ViewerModerationFilter[]
   /** The view these rows are for; a filter limited to other contexts doesn't apply. Unset: every filter applies. */
   filterContext?: FilterContext
@@ -357,7 +365,7 @@ export function isRowHiddenForViewer(row: ThreadProjectionRow, state: ViewerMode
   if (state) {
     const rowSubjectKeys = getRowSubjectKeys(row)
     for (const key of rowSubjectKeys) {
-      if (state.hiddenSubjectKeys.has(key)) return true
+      if (hidesAccount(state, key)) return true
     }
 
     if (matchesViewerKeywordFilter(row, state)) return true
@@ -365,6 +373,20 @@ export function isRowHiddenForViewer(row: ThreadProjectionRow, state: ViewerMode
   // Without a viewer state the author's own labels and flags still apply, with the defaults (adult content off).
   if (context === 'view' || (!state && !row.contentSafety)) return false
   return decideRow(row, state, 'list').action === 'hide'
+}
+
+/** Why a post isn't shown where a reply to it is. `filter`: one of the viewer's keyword filters, with its name. */
+export type HiddenReason = { reason: 'muted' | 'filter' | 'settings' | 'unavailable', title?: string }
+
+/** What to tell the viewer of a row that isRowHiddenForViewer leaves out. Any block, whoever made it, only reads as unavailable. */
+export function hiddenReasonOf(row: ThreadProjectionRow, state: ViewerModerationState | null): HiddenReason {
+  if (!state) return { reason: 'settings' }
+  const keys = [...getRowSubjectKeys(row)]
+  if (keys.some(key => state.publicBlockers?.has(key))) return { reason: 'unavailable' }
+  if (keys.some(key => state.mutedKeys?.has(key))) return { reason: 'muted' }
+  if (keys.some(key => state.hiddenSubjectKeys.has(key))) return { reason: 'unavailable' }
+  const match = matchingViewerKeywordFilter(row, state.filters, state.filterContext, REMOVING_ACTIONS)
+  return match ? { reason: 'filter', title: match.filter.title ?? match.term } : { reason: 'settings' }
 }
 
 export function filterViewerModeratedRows<T extends ThreadProjectionRow>(
@@ -439,15 +461,29 @@ export function getPostUri(row: Pick<ThreadProjectionRow, 'atUri' | 'objectUri' 
   return normalizeString(row.atUri) ?? normalizeString(row.objectUri) ?? normalizeString(row.candidateUri)
 }
 
-/** Each address with the replies that opening it lists: those that name it as the thread's start or as their parent. */
+/** Each address with the replies that opening it lists: those that name it as the thread's start, and the answers under it at any depth. */
 export function groupRepliesByPost<T extends ThreadProjectionRow>(rows: T[], uris: readonly string[]): Map<string, T[]> {
-  const grouped = new Map<string, T[]>(uris.map(uri => [uri, []]))
-  for (const row of rows) {
-    for (const uri of new Set([normalizeString(row.replyRootUri), normalizeString(row.replyParentUri)])) {
-      if (uri) grouped.get(uri)?.push(row)
-    }
+  const byParent = new Map<string, T[]>()
+  const byRoot = new Map<string, T[]>()
+  const add = (map: Map<string, T[]>, uri: string | null, row: T) => {
+    if (!uri) return
+    const known = map.get(uri)
+    if (known) known.push(row)
+    else map.set(uri, [row])
   }
-  return grouped
+  for (const row of rows) {
+    add(byParent, normalizeString(row.replyParentUri), row)
+    add(byRoot, normalizeString(row.replyRootUri), row)
+  }
+  return new Map(uris.map(uri => {
+    const listed = new Set([...(byRoot.get(uri) ?? []), ...(byParent.get(uri) ?? [])])
+    // A Set goes on to what is added while it is read, and takes nothing twice.
+    for (const row of listed) {
+      const own = getPostUri(row)
+      if (own && own !== uri) for (const answer of byParent.get(own) ?? []) listed.add(answer)
+    }
+    return [uri, [...listed].filter(row => getPostUri(row) !== uri)]
+  }))
 }
 
 export function buildViewerThreadMetrics<T extends ThreadProjectionRow>(rows: T[]): ViewerThreadMetrics {

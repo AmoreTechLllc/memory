@@ -19,7 +19,7 @@
  */
 
 import Elysia, { t } from 'elysia'
-import { ingestApRemoteActivities, ingestPodPost } from '../services/ApRemoteIngestionService'
+import { ingestApRemoteActivities, ingestPodPost, withdrawGonePost } from '../services/ApRemoteIngestionService'
 import { parseOriginCountsHeader } from '../services/originCounts'
 import crypto from 'crypto'
 
@@ -50,6 +50,7 @@ const apBridgeWebhookPlugin = new Elysia({ name: 'ap-bridge-webhook', prefix: '/
       const originCounts = parseOriginCountsHeader(headers['x-origin-counts'])
 
       try {
+        if (headers['x-origin-fetch'] === 'gone') return { received: true, ingested: 0, skipped: 0, errors: 0, ...await withdrawGonePost(body) }
         // A post on a Pod here, read for its counts; x-counts-only: nothing is to be added for it.
         const result = headers['x-origin-fetch'] === 'own-post'
           ? await ingestPodPost(body, originCounts, headers['x-counts-only'] === '1')

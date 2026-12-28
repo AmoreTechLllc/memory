@@ -98,3 +98,16 @@ integration('a page brings the older replies that its own answer, apart from the
   expect(older.items.map((item: any) => item.objectUri)).toEqual([uri('answered')])
   expect([older.parents, (await thread('')).parents]).toEqual([[], []])
 })
+
+integration('an opened answer lists what is under it at any depth, and counts it the same in the thread', async () => {
+  await db.insert(apRemotePosts).values([
+    { objectUri: `${stranger}/deep1`, authorWebId: stranger, authorName: 'x', content: 'x', createdAt: at(14), replyParentUri: uri('answer1') },
+    { objectUri: `${stranger}/deep2`, authorWebId: stranger, authorName: 'x', content: 'x', createdAt: at(15), replyParentUri: `${stranger}/deep1` },
+  ])
+  const answered = await thread('', 'answered')
+  expect(answered.items.map((item: any) => item.objectUri)).toEqual([`${stranger}/deep2`, `${stranger}/deep1`, uri('answer2'), uri('answer1')])
+  const talk = await thread('', 'talk')
+  expect(talk.replyCount).toBe(5)
+  expect(talk.items.find((item: any) => item.objectUri === uri('answered')).replyCount).toBe(4)
+  expect(answered.replyCount).toBe(4)
+})

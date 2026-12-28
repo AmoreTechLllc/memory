@@ -26,14 +26,18 @@ export async function readMissingParents<T extends ThreadRow>(
   page: readonly T[],
   rootUris: readonly string[],
   read: (uris: string[]) => Promise<T[]>,
+  /** The thread's answers, where they are known. */
+  answers?: ReadonlySet<string> | null,
+  /** Answers to bring in as well, whatever the page answers. */
+  also: readonly string[] = [],
 ): Promise<T[]> {
   const known = new Set([...rootUris, ...page.flatMap(addresses)])
-  const inThread = (row: ThreadRow) =>
+  const inThread = (row: ThreadRow) => addresses(row).some(uri => answers?.has(uri)) ||
     [row.replyRootUri, row.replyParentUri].some(uri => uri !== null && rootUris.includes(uri))
   const parents: T[] = []
   let below: readonly T[] = page
   for (let step = 0; step < MOST_STEPS && parents.length < MOST_PARENTS; step++) {
-    const wanted = [...new Set(below.map(row => row.replyParentUri).filter((uri): uri is string => !!uri && !known.has(uri)))]
+    const wanted = [...new Set([...(step ? [] : also), ...below.map(row => row.replyParentUri)].filter((uri): uri is string => !!uri && !known.has(uri)))]
       .slice(0, MOST_PARENTS - parents.length)
     if (!wanted.length) break
     for (const uri of wanted) known.add(uri)

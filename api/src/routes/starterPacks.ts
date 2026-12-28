@@ -22,6 +22,7 @@ import {
   viewPack,
 } from '../services/StarterPacks'
 import { AppRightMissingError, appRightMissing } from '../services/appRights'
+import { blockedAmong } from '../services/blockMarks'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
@@ -60,6 +61,16 @@ function failWith(set: any, locale: ApiLocale, error: unknown, label: string) {
   }
   set.status = error.status
   return apiError(known.code, translate(locale, known.key))
+}
+
+/** A pack without the people who block the account, which the provider can't know of everyone; not found when its curator does. */
+async function openPack(user: any, uri: string) {
+  const answer = await viewPack(user, uri) as { data?: { curator?: string; members?: { id: string }[] } } | null
+  const pack = answer?.data
+  if (!pack) return answer
+  const blocked = await blockedAmong(user, [pack.curator, ...(pack.members ?? []).map(member => member.id)])
+  if (pack.curator && blocked.has(pack.curator)) throw new StarterPacksError(404, 'NOT_FOUND')
+  return { ...answer, data: { ...pack, ...(pack.members ? { members: pack.members.filter(member => !blocked.has(member.id)) } : {}) } }
 }
 
 /** Runs a call to the provider, answering its data as { data }. */
@@ -136,7 +147,7 @@ const starterPacksPlugin = new Elysia({ name: 'starterPacks' })
     body: t.Object({ approval: t.Union([t.Literal('automatic'), t.Literal('manual')]) }),
     detail: { description: 'Sets whether the account joins packs automatically or is asked first (manual): a request then waits for their answer.' },
   })
-  .get('/starter-packs/view', ({ user, query, set, headers }: any) => relay(set, headers, 'view', () => viewPack(user, query.uri)), {
+  .get('/starter-packs/view', ({ user, query, set, headers }: any) => relay(set, headers, 'view', () => openPack(user, query.uri)), {
     ...signedIn,
     query: t.Object({ uri: PACK_URI }),
     detail: { description: 'Any pack the account may see: one here, or one elsewhere read from its origin (an https collection or an at:// Bluesky starter pack). The account\'s blocks apply: a curator who stands blocked is 404, blocked members are left out. members are ids; ask POST /starter-packs/people for what to show. Errors: 400 INVALID_PACK, 404 NOT_FOUND, 429 RATE_LIMITED, 503 TRY_AGAIN.' },
