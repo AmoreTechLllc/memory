@@ -439,6 +439,38 @@ export const podAlertStories = (user: User) => call<{ people?: unknown }>(user, 
 export const podMarkStorySeen = (user: User, subject: string, id: string) =>
   call<Record<string, never>>(user, 'post', `${NOTIFICATIONS}/alerts/stories/seen`, { subject, id })
 
+// Stories people post, kept by the Pod: see services/PodStories.ts.
+const STORIES = '/api/stories'
+/** The Pod answers within 170 seconds for a video: its media server makes the file every app can play first. */
+const POST_STORY_TIMEOUT_MS = 200_000
+
+export interface NewPodStory {
+  /** The file on the account's Pod. */
+  media: string
+  type: 'image' | 'video'
+  alt: string
+  text?: string
+  warning?: string
+  seconds?: number
+  width?: number
+  height?: number
+}
+
+export const podStories = (user: User) => call<{ own?: unknown, people?: unknown }>(user, 'get', STORIES)
+
+export const podPostStory = (user: User, story: NewPodStory) =>
+  call<Record<string, unknown>>(user, 'post', STORIES, story, POST_STORY_TIMEOUT_MS)
+
+export const podStoriesSeen = (user: User, author: string, to: string) =>
+  call<Record<string, never>>(user, 'post', `${STORIES}/seen`, { author, to })
+
+/** The account's own stories that are over, newest first. */
+export const podPastStories = (user: User, before?: string) =>
+  call<{ items?: unknown, next?: unknown }>(user, 'get', `${STORIES}/past?${new URLSearchParams({ limit: '30', ...(before ? { before } : {}) })}`)
+
+export const podDeleteStory = (user: User, id: string) =>
+  call<Record<string, never>>(user, 'delete', `${STORIES}/${encodeURIComponent(id)}`)
+
 export interface PodAlert { uri?: unknown, did?: unknown, posts?: unknown, replies?: unknown, created_at?: unknown }
 
 export interface PodPushSubscription { id?: unknown, endpoint?: unknown, alerts?: Record<string, unknown>, policy?: unknown }
