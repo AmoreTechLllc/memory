@@ -85,10 +85,11 @@ function sanitizeText(value: string | null | undefined): string | null {
   return normalized.length > 0 ? normalized : null
 }
 
-/** The attributes of a tag; a value ends at the kind of quote it began with, so "Don't" stays whole. */
+/** The attributes of a tag; a value ends at the kind of quote it began with, so "Don't" stays whole. A name is tried only from
+ * its beginning, or a very long one takes seconds. */
 export function attributesOf(tag: string): Map<string, string> {
   const found = new Map<string, string>()
-  for (const match of tag.matchAll(/([a-z:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) {
+  for (const match of tag.matchAll(/(?<![a-z:-])([a-z:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) {
     const name = match[1].toLowerCase()
     if (!found.has(name)) found.set(name, match[2] ?? match[3] ?? match[4] ?? '')
   }

@@ -119,6 +119,11 @@ describe('pagePicture', () => {
     expect(picture(data({ '@type': 'Organization', image: '/logo.jpg' }))).toBeNull()
   })
 
+  test('reads each script once, whatever is in it', () => {
+    const script = (json: string) => `<script type="application/ld+json">${json}</script>`
+    expect(picture(script('<script type="application/ld+json">') + script('{"@type":"Article","image":"/a.jpg"}'))).toBe('/a.jpg')
+  })
+
   test('reads older markup', () => {
     expect(picture('<link rel="image_src" href="/old.jpg">')).toBe('/old.jpg')
     expect(picture('<img itemprop="image" src="/item.jpg">')).toBe('/item.jpg')
@@ -127,18 +132,33 @@ describe('pagePicture', () => {
   test("takes the first real picture of the article's text", () => {
     expect(picture(article('<img class="avatar" src="/ada.jpg"><img src="/x.svg"><img src="data:image/png;base64,AA"><img width="40" src="/small.jpg">'
       + '<aside><img src="/aside.jpg"></aside><!-- <img src="/gone.jpg"> --><img alt="a > b" src="/s.jpg" srcset="/s.jpg 400w, /l.jpg 1600w">'))).toBe('/l.jpg')
+    expect(picture(article('<img srcset="https://c.example/w_400,c_fill/a.jpg 400w,https://c.example/w_900,c_fill/a.jpg 900w , /s.jpg 1.5x">'))).toBe('https://c.example/w_900,c_fill/a.jpg')
     expect(picture(article('<img data-src="/late.jpg" src="data:image/gif;base64,R0">'))).toBe('/late.jpg')
     expect(picture('<img src="/banner.jpg"><p>No article here</p>')).toBeNull()
   })
 
-  test('a page broken on purpose is read quickly', () => {
-    for (const part of ['<article ', '<article><nav ', '<!--', '<img ', '<img "', '<meta ', '<link "', '<script type="application/ld+json">']) {
-      const html = part.repeat(Math.floor(500_000 / part.length))
+  test('tags with very long names are read quickly', () => {
+    for (const name of ['img', 'meta']) {
+      const html = `<article>${`<${name} ${'a'.repeat(9900)}>`.repeat(50)}</article>`
       const start = performance.now()
       picture(html)
       readPageAuthorClaims(html, 'https://a.example/')
-      readPageFacts(html, 'https://a.example/', new Map())
-      expect([part, performance.now() - start < 2000]).toEqual([part, true])
+      expect([name, performance.now() - start < 1500]).toEqual([name, true])
+    }
+  })
+
+  test('a page broken on purpose is read quickly', () => {
+    const closing = { '<article><nav ': '</nav></article>', '<!--': '-->', '<img ': '></article>', '<img "': '"></article>', '<meta ': '>', '<link "': '">', '<script type="application/ld+json">': '</script>' }
+    for (const part of ['<article ', '<article><nav ', '<!--', '<img ', '<img "', '<meta ', '<link "', '<script type="application/ld+json">']) {
+      // Never closed, and closed only at the very end.
+      for (const end of ['', closing[part as keyof typeof closing] ?? '></article>']) {
+        const html = `<article>${part.repeat(Math.floor(500_000 / part.length))}${end}`
+        const start = performance.now()
+        picture(html)
+        readPageAuthorClaims(html, 'https://a.example/')
+        readPageFacts(html, 'https://a.example/', new Map())
+        expect([part, end, performance.now() - start < 1500]).toEqual([part, end, true])
+      }
     }
   })
 })

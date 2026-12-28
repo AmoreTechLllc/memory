@@ -22,10 +22,20 @@ function named(value: unknown, depth = 0): string | null {
   return isNode(value) ? named(value.url, depth + 1) ?? named(value.contentUrl, depth + 1) : null
 }
 
-/** The widest picture of a `srcset`. */
+/** The widest picture of a `srcset`, whose addresses may hold commas themselves. */
 function widest(set: string | undefined): string | null {
-  const choices = [...(set ?? '').slice(0, 5000).matchAll(/(\S+)\s+(\d+(?:\.\d+)?)[wx]\s*(?:,|$)/g)].map(([, url, size]) => ({ url: url!, size: Number(size) }))
-  return choices.sort((a, b) => b.size - a.size)[0]?.url ?? null
+  let best: { url: string, size: number } | null = null
+  let url = ''
+  for (const word of (set ?? '').split(/\s+/)) {
+    const [, size, next] = /^(\d+(?:\.\d+)?)[wx](?:,(.*))?$/.exec(word) ?? []
+    if (!size) {
+      if (word !== ',') url = word
+      continue
+    }
+    if (url && Number(size) > (best?.size ?? 0)) best = { url, size: Number(size) }
+    url = next ?? ''
+  }
+  return best?.url ?? null
 }
 
 /** The text of the page's article, or of its main part. */

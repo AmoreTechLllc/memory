@@ -75,12 +75,15 @@ export const typesOf = (node: Node): string[] => (Array.isArray(node['@type']) ?
 export function pageNodes(html: string): Node[] {
   const found: Node[] = []
   const lower = html.toLowerCase()
+  let read = 0
   for (const { 0: tag, index } of html.matchAll(/<script\b[^>]{0,500}>/gi)) {
-    if (!/\btype\s*=\s*["']?application\/ld\+json/i.test(tag)) continue
+    // What a script holds is not markup, whatever it looks like.
+    if (index < read || !/\btype\s*=\s*["']?application\/ld\+json/i.test(tag)) continue
     const start = index + tag.length
     const end = lower.indexOf('</script', start)
     // Never closed, and so are the ones after it.
     if (end < 0) break
+    read = end
     const json = html.slice(start, end)
     try {
       for (const node of nodes(JSON.parse(json!))) found.push(node, ...nodes(node['@graph']))
