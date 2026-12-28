@@ -4,7 +4,6 @@ import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
 import {
   ProviderAccountError,
   removeOwnTranslation,
-  setOwnTranslation,
   translateTexts,
   translationLanguages,
   translationStatus,
@@ -61,7 +60,7 @@ const translationPlugin = new Elysia({ name: 'translation' })
     }
   }, {
     ...signedIn,
-    detail: { description: 'Whether the account\'s Pod translates, and through which service ({ id, name, url }): its own (`own`) or the provider\'s (`providerService`). `ownServices` are those the account can set itself; empty when the Pod takes no personal keys. A key is never answered. `own.free` is DeepL\'s free plan, whose terms let DeepL keep texts; `own.readable` is false when the key has to be entered again.' },
+    detail: { description: 'Whether the account\'s Pod translates, and through which service ({ id, name, url }): its own (`own`) or the provider\'s (`providerService`). An own key is not taken here: Paper keeps it on the person\'s devices and asks the service from there, through /tunnel. `own` is one set on the Pod before that, still in use until it is removed. A key is never answered. `own.free` is DeepL\'s free plan, whose terms let DeepL keep texts; `own.readable` is false when the key has to be entered again.' },
   })
   .get('/translation/languages', async ({ user, set, headers }: any) => {
     try {
@@ -89,21 +88,6 @@ const translationPlugin = new Elysia({ name: 'translation' })
     }),
     detail: { description: 'Translates up to 50 texts, 20,000 characters together. Leave `source` out when it is not known. Answers { service, target, translations: [{ text, source }] }: show the service\'s name, and clean translated HTML like the original. Memory keeps neither. Errors: 413 TRANSLATION_TOO_LONG, 422 TRANSLATION_LANGUAGE_UNSUPPORTED, TRANSLATION_KEY_REFUSED, TRANSLATION_KEY_USED_UP, TRANSLATION_KEY_LOST or TRANSLATION_SERVER_FAILED, 429 TRANSLATION_ACCOUNT_LIMIT or RATE_LIMITED, 503 TRANSLATION_OFF, TRANSLATION_BUSY or TRANSLATION_PROVIDER_LIMIT, 502 TRANSLATION_FAILED.' },
   })
-  .put('/translation/own', async ({ user, body, set, headers }: any) => {
-    try {
-      return { data: await setOwnTranslation(user, body) }
-    } catch (error) {
-      return failWith(set, localeFromHeaders(headers), error, 'set own')
-    }
-  }, {
-    ...signedIn,
-    body: t.Object({
-      service: t.Union([t.Literal('libretranslate'), t.Literal('deepl'), t.Literal('proton')]),
-      key: t.Optional(t.String({ maxLength: 512 })),
-      url: t.Optional(t.String({ maxLength: 2048 })),
-    }),
-    detail: { description: 'The account\'s own translation service: a DeepL or Proton `key`, or the https `url` of a LibreTranslate server with its `key` if it asks for one. The Pod tries it, then keeps it encrypted; Memory passes it on and keeps nothing. Answers the new status.' },
-  })
   .delete('/translation/own', async ({ user, set, headers }: any) => {
     try {
       return { data: await removeOwnTranslation(user) }
@@ -112,7 +96,7 @@ const translationPlugin = new Elysia({ name: 'translation' })
     }
   }, {
     ...signedIn,
-    detail: { description: 'Removes the account\'s own translation service; the provider\'s is used again. Answers the new status.' },
+    detail: { description: 'Removes a key that the account set on its Pod before keys stayed on people\'s devices; the provider\'s service is used again. Answers the new status.' },
   })
 
 export default translationPlugin

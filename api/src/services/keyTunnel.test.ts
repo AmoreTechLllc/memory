@@ -62,7 +62,7 @@ async function dial(url: string, first?: string | Uint8Array) {
 }
 
 test('it leads to the services listed and nowhere else', () => {
-  expect(tunnelHost('/v1/tunnel/api.openai.com:443', {})).toBe('api.openai.com')
+  for (const host of ['api.openai.com', 'api.deepl.com', 'api-free.deepl.com', 'translate-api.proton.me']) expect(tunnelHost(`/v1/tunnel/${host}:443`, {})).toBe(host)
   for (const path of ['/v1/tunnel/evil.example:443', '/v1/tunnel/api.openai.com:22', '/v1/tunnel/api.openai.com.evil.example:443', '/v1/tunnel/127.0.0.1:443', '/v1/tunnel/', '/v1/tunnel/constructor:443', '/v1/tunnel/x@api.openai.com:443']) {
     expect([path, tunnelHost(path, {})]).toEqual([path, null])
   }

@@ -17,8 +17,15 @@ import type { ServerWebSocket } from 'bun'
  * KEY_TUNNEL=off turns it off.
  */
 
-/** Where a tunnel may lead: services that refuse web pages, and keep nothing of what they are sent. */
-export const TUNNEL_HOSTS: ReadonlySet<string> = new Set(['api.openai.com'])
+/** Where a tunnel may lead: the services Paper takes a person's own key for that refuse web pages. */
+export const TUNNEL_HOSTS: ReadonlySet<string> = new Set([
+  // Its moderation tool, which keeps nothing.
+  'api.openai.com',
+  // Translation; the second is for keys of DeepL's free plan.
+  'api.deepl.com',
+  'api-free.deepl.com',
+  'translate-api.proton.me',
+])
 
 export const TUNNEL_LIMITS = {
   /** For the token to arrive. */
