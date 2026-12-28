@@ -1,5 +1,5 @@
 {
-  "id": "ae8784fd-3e07-489b-825a-0a017b5208a3",
+  "id": "705cdde3-26f9-4e35-8a7f-036be9103614",
   "prevId": "9281fc7d-801d-463d-afe7-e51b86236f2d",
   "version": "7",
   "dialect": "postgresql",
@@ -1967,6 +1967,22 @@
           "method": "gin",
           "with": {}
         },
+        "ap_remote_posts_videos_idx": {
+          "name": "ap_remote_posts_videos_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"ap_remote_posts\".\"attachments\" @> '[{\"type\":\"video\"}]'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "ap_remote_posts_ingested_at_idx": {
           "name": "ap_remote_posts_ingested_at_idx",
           "columns": [
@@ -2474,6 +2490,22 @@
           "method": "gin",
           "with": {}
         },
+        "at_posts_videos_idx": {
+          "name": "at_posts_videos_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "(\"at_posts\".\"embeds\" @? '$[*] ? ((@.\"$type\" == \"app.bsky.embed.video\" || @.mediaType starts with \"video/\") && !(@.presentation == \"gif\"))' OR \"at_posts\".\"embeds\" @? '$.media ? ((@.\"$type\" == \"app.bsky.embed.video\" || @.mediaType starts with \"video/\") && !(@.presentation == \"gif\"))')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "at_posts_ingested_at_idx": {
           "name": "at_posts_ingested_at_idx",
           "columns": [
@@ -2862,225 +2894,6 @@
           "isUnique": false,
           "concurrently": false,
           "method": "hash",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.entities": {
-      "name": "entities",
-      "schema": "",
-      "columns": {
-        "item": {
-          "name": "item",
-          "type": "varchar(16)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "kind": {
-          "name": "kind",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "country": {
-          "name": "country",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "names": {
-          "name": "names",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "descriptions": {
-          "name": "descriptions",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "articles": {
-          "name": "articles",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "intros": {
-          "name": "intros",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'::jsonb"
-        },
-        "intros_read_at": {
-          "name": "intros_read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "picture": {
-          "name": "picture",
-          "type": "varchar(512)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "site": {
-          "name": "site",
-          "type": "varchar(2048)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "bluesky": {
-          "name": "bluesky",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "mastodon": {
-          "name": "mastodon",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "read_at": {
-          "name": "read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.entity_names": {
-      "name": "entity_names",
-      "schema": "",
-      "columns": {
-        "name": {
-          "name": "name",
-          "type": "varchar(128)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "items": {
-          "name": "items",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "read_at": {
-          "name": "read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.entity_pages": {
-      "name": "entity_pages",
-      "schema": "",
-      "columns": {
-        "key": {
-          "name": "key",
-          "type": "varchar(64)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "url": {
-          "name": "url",
-          "type": "varchar(4096)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "title": {
-          "name": "title",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "description": {
-          "name": "description",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "image": {
-          "name": "image",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "people": {
-          "name": "people",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "items": {
-          "name": "items",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "seen_at": {
-          "name": "seen_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "entity_pages_items_idx": {
-          "name": "entity_pages_items_idx",
-          "columns": [
-            {
-              "expression": "items",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "gin",
-          "with": {}
-        },
-        "entity_pages_seen_at_idx": {
-          "name": "entity_pages_seen_at_idx",
-          "columns": [
-            {
-              "expression": "seen_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
           "with": {}
         }
       },
