@@ -86,8 +86,8 @@ const packId = (id: string) => {
   return encodeURIComponent(id)
 }
 
-/** A change to one of the account's packs: whom it had is not kept past it. */
-async function change(user: User, method: Method, path: string, options: { json?: unknown }): Promise<unknown> {
+/** A change to who is in a pack, or to the pack itself: whom it had is not kept past it. */
+async function change(user: User, method: Method, path: string, options: { json?: unknown } = {}): Promise<unknown> {
   try {
     return await call<unknown>(user, method, path, options)
   } finally {
@@ -101,7 +101,7 @@ export const getMine = async (user: User, id: string) => call<unknown>(user, 'ge
 export const createPack = (user: User, body: Record<string, unknown>) => call<unknown>(user, 'post', '/', { json: body })
 export const updatePack = async (user: User, id: string, body: Record<string, unknown>) =>
   change(user, 'patch', `/${packId(id)}`, { json: body })
-export const removePack = async (user: User, id: string) => call<unknown>(user, 'delete', `/${packId(id)}`)
+export const removePack = async (user: User, id: string) => change(user, 'delete', `/${packId(id)}`)
 export const addMembers = async (user: User, id: string, actorUris: string[]) =>
   change(user, 'post', `/${packId(id)}/members`, { json: { actorUris } })
 export const removeMembers = async (user: User, id: string, actorUris: string[]) =>
@@ -109,10 +109,10 @@ export const removeMembers = async (user: User, id: string, actorUris: string[])
 export const featuringMe = (user: User) => call<unknown>(user, 'get', '/featuring-me')
 export const listRequests = (user: User) => call<unknown>(user, 'get', '/requests')
 export const answerRequest = (user: User, answer: 'accept' | 'decline', packUri: string) =>
-  call<unknown>(user, 'post', `/requests/${answer}`, { json: { packUri } })
+  change(user, 'post', `/requests/${answer}`, { json: { packUri } })
 /** `undo` is for a Bluesky pack: it takes the account's public opt-out from it away again. */
 export const removeMe = (user: User, packUri: string, undo = false) =>
-  call<unknown>(user, 'post', '/remove-me', { json: { packUri, ...(undo ? { undo } : {}) } })
+  change(user, 'post', '/remove-me', { json: { packUri, ...(undo ? { undo } : {}) } })
 export const getApproval = (user: User) => call<unknown>(user, 'get', '/settings')
 export const setApproval = (user: User, body: Record<string, unknown>) => call<unknown>(user, 'put', '/settings', { json: body })
 /** Any pack the account may see, here or from its origin, with the account's own blocks applied by the provider. */

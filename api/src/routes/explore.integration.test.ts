@@ -12,7 +12,7 @@ import { markBlocks } from '../services/blockMarks'
 import { encryptToken } from '../services/TokenVault'
 import atBridgePlugin, { queryFeedCandidates } from './atBridge'
 import explorePlugin from './explore'
-import { addMembers } from '../services/StarterPacks'
+import { addMembers, removePack } from '../services/StarterPacks'
 import starterPacksPlugin from './starterPacks'
 import setupPlugin from './setup'
 
@@ -370,9 +370,13 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect((await packPage(pack)).status).toBe(200)
   expect(packReads).toBe(1)
   // After a change to the account's own packs, whom they hold is read again.
-  await addMembers(Object.assign(new User(), { webId: `${pod.url.origin}/${name}`, endpoint: pod.url.origin, token: 'pod-token' }), 'any', []).catch(() => undefined)
+  const owner = Object.assign(new User(), { webId: `${pod.url.origin}/${name}`, endpoint: pod.url.origin, token: 'pod-token' })
+  await addMembers(owner, 'any', []).catch(() => undefined)
   expect((await packPage(pack)).status).toBe(200)
   expect(packReads).toBe(2)
+  await removePack(owner, 'any').catch(() => undefined)
+  expect((await packPage(pack)).status).toBe(200)
+  expect(packReads).toBe(3)
   expect((await packPage(emptyPack)).body).toEqual({ items: [], nextCursor: null, hasMore: false })
   expect((await packPage('https://a.example/gone')).status).toBe(404)
 
