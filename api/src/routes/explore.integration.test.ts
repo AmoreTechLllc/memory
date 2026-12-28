@@ -191,6 +191,8 @@ integration('Explore lists people without those the account blocks or mutes, and
     embedded('b', videoEmbed), embedded('c', external(`${shared}?utm_source=x`)), embedded('d', videoEmbed, { sensitive: true }),
     // What the account hides on Home.
     embedded('f', videoEmbed, { content: 'homeonly' }),
+    // A Standard.site article is one by itself.
+    { ...embedded('g', null), atUri: `at://${did}/site.standard.document/${name}`, postType: 'article', title: 'A document', canonicalUrl: `https://${name}.invalid/document` },
     embedded('e', { $type: 'app.bsky.embed.recordWithMedia', media: videoEmbed }, { createdAt: new Date(Date.now() - 5 * 86_400_000) }),
   ] as any)
   await db.insert(apRemotePosts).values([
@@ -209,11 +211,13 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect((await sharedPosts()).map(({ uri }) => uri).filter(uri => uri.startsWith(apPost('own'))).sort()).toEqual([apPost('own-new'), apPost('own-podcast')])
   // The likes their Pod holds count, whichever app they came from.
   expect((await sharedPosts()).find(({ uri }) => uri === apPost('own-new'))!.reactions).toBe(5)
+  expect((await sharedPosts()).find(({ uri }) => uri.includes('site.standard.document') && uri.endsWith(name))!.link).toEqual({ url: `https://${name}.invalid/document`, article: true, title: 'A document' })
   const highlights = await get('/explore/highlights?limit=20')
   expect(highlights.status).toBe(200)
   const ours = highlights.body.data.filter((entry: any) => `${entry.url} ${entry.item.atUri}`.includes(name))
   expect(ours.map((entry: any) => [entry.kind, entry.url, entry.title, entry.people]).sort()).toEqual([['link', shared, 'The page', 2], ['video', null, null, 1]])
   // A card's picture fills a slide, so it comes in full size.
+  expect(ours.find((entry: any) => entry.kind === 'link')).toMatchObject({ authors: [], authorName: null, article: false })
   expect(ours.find((entry: any) => entry.kind === 'link').image).toContain('/img/feed_fullsize/')
   expect(ours.find((entry: any) => entry.kind === 'video')).toMatchObject({ image: expect.stringContaining('/thumbnail.jpg'), item: { source: 'atproto', media: [{ type: 'video' }] } })
   expect((await get('/explore/highlights', false)).status).toBe(401)

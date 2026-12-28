@@ -157,3 +157,31 @@ test('an episode from the sidecar is kept only when it can be shown', () => {
   for (const broken of [null, { ...episode('a'), url: 'http://127.0.0.1/' }, { ...episode('a'), image: null }, { ...episode('a'), platform: 'other' }, { ...episode('a'), publishedAt: 'soon' }]) expect(toEpisode(broken)).toBeNull()
   expect(toEpisode({ ...episode('a'), audio: 'javascript:alert(1)', langs: ['en', 4] })).toMatchObject({ audio: null, langs: ['en'] })
 })
+
+const author = (name: string, extra: object = {}) => ({ uri: `https://b.example/users/${name}`, did: null, handle: `@${name}@b.example`, name, avatarUrl: null, locked: false, ...extra })
+
+test('a page says who made it, whoever shares it, and its author\'s own post is shown before others\'', async () => {
+  const url = 'https://blog.example/story'
+  const bob = author('bob', { other: { ...author('bob'), uri: null, did: 'did:plc:bob' } })
+  const posts = [link(url, { reactions: 90 }), link(url, { author: 'did:plc:bob', reactions: 1, link: { url, article: true } }), link('https://news.example/1')]
+  const read = async (address: string) => page(address, address === url ? { authors: [bob] } : { authorName: 'Jane Doe' })
+  const shown = await show(posts, { read })
+  expect(shown.find(entry => entry.url === url)).toMatchObject({ article: true, authors: [bob], item: { authorWebId: 'did:plc:bob' } })
+  expect(shown.find(entry => entry.url !== url)).toMatchObject({ article: false, authors: [], authorName: 'Jane Doe' })
+  // One by someone the reader hides isn't shown by way of others.
+  expect((await show(posts, { read, hidden: ['did:plc:bob'] })).map(entry => entry.url)).toEqual(['https://news.example/1'])
+  expect((await show(posts, { read, unknownBlocks: true })).find(entry => entry.url === url)!.authors).toEqual([])
+})
+
+test('authors that are confirmed only after the page was read are asked for once more', async () => {
+  const url = 'https://blog.example/late'
+  const followed = post().author
+  let reads = 0
+  const read = async (address: string) => page(address, ++reads > 1 ? { authors: [author('bob')] } : {})
+  const posts = [link(url, { author: followed })]
+  expect((await show(posts, { read, followed: [followed] }))[0]!.authors).toEqual([])
+  await Bun.sleep(5)
+  expect((await show(posts, { read, followed: [followed] }))[0]!.authors).toMatchObject([{ name: 'bob' }])
+  await show(posts, { read, followed: [followed] })
+  expect(reads).toBe(2)
+})
