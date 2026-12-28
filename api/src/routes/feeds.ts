@@ -1,7 +1,7 @@
 import Elysia, { t } from 'elysia'
 import { eq, inArray } from 'drizzle-orm'
 import { db } from '../db/client'
-import { onboardingPreferences, users } from '../db/schema'
+import { users } from '../db/schema'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { tagsForInterests } from '../interests'
@@ -12,6 +12,7 @@ import {
 import { withoutBlocked } from '../services/blockMarks'
 import { withOriginalAccounts } from '../services/bridgedCopies'
 import { followedHashtags } from '../services/followedHashtags'
+import { savedInterests } from '../services/readerTopics'
 import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -38,12 +39,6 @@ function tooMany(set: any, headers: any) {
   set.status = 429
   set.headers['retry-after'] = '60'
   return apiError('RATE_LIMITED', translate(localeFromHeaders(headers), 'feeds.rateLimited'))
-}
-
-const savedInterests = async (userId: number): Promise<string[]> => {
-  const [saved] = await db.select({ interests: onboardingPreferences.interests }).from(onboardingPreferences)
-    .where(eq(onboardingPreferences.userId, userId)).limit(1)
-  return saved?.interests ?? []
 }
 
 /** Those of these authors that the account follows. An account made here may be followed by its web address alone, while its posts in a feed carry its DID. */
