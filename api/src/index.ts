@@ -19,8 +19,9 @@ import { startNewPostsStream } from './services/newPostsStream'
 import { expectOwnChange, handleNotingOwnChange } from './services/ownChanges'
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
 import { assertJwtSecretReadyForProduction } from './services/jwtSecret'
-import { signInFromHeaders } from './services/session'
-import { invalidJsonResponse, normalizeErrorResponse, toApiError, withoutEmptyJsonBody } from './errors'
+import { sessionFromHeaders, signInFromHeaders } from './services/session'
+import { isTunnelPath, newTunnel, tunnelFrom, tunnelHandler, tunnelHost, type TunnelData } from './services/keyTunnel'
+import { apiError, invalidJsonResponse, normalizeErrorResponse, toApiError, withoutEmptyJsonBody } from './errors'
 import { API_PREFIX, DOCS_PATH, isProtocolPath, withApiPrefix } from './apiPrefix'
 
 export { db }
@@ -148,14 +149,27 @@ export async function handleRequest(incoming: Request): Promise<Response> {
 
 const port = Number(process.env.API_PORT || 8794)
 
-Bun.serve({
+/** The account of a session token, as every signed-in route has it (routes/setup.ts). */
+async function accountOf(token: string): Promise<number | null> {
+  const session = await sessionFromHeaders({ authorization: `Bearer ${token}` }, (setupPlugin as any).decorator.jwt)
+  const id = session && Number(JSON.parse(session.user).userId)
+  return id || null
+}
+
+Bun.serve<TunnelData>({
   port,
+  websocket: tunnelHandler({ accountOf }),
   // Unified feed aggregation can exceed Bun's short default request timeout
   // during local cold-start and large replay windows.
   idleTimeout: 30,
   fetch: (request, server) => {
     // A translation service may take longer to answer, and trying an own key asks it twice.
     const { pathname } = new URL(request.url)
+    if (isTunnelPath(pathname)) {
+      const host = tunnelHost(pathname)
+      if (host && server.upgrade(request, { data: newTunnel(host, tunnelFrom(request, server.requestIP(request)?.address)) })) return
+      return Response.json(apiError('NOT_FOUND', 'Route not found'), { status: 404 })
+    }
     if (/\/translation(\/|$)/.test(pathname)) server.timeout(request, 80)
     // Posting a video as a story waits for the Pod's media server (POST_STORY_TIMEOUT_MS), with nothing sent meanwhile.
     if (request.method === 'POST' && pathname === `${API_PREFIX}/stories`) server.timeout(request, 210)
