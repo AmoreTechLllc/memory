@@ -86,16 +86,26 @@ const packId = (id: string) => {
   return encodeURIComponent(id)
 }
 
+/** A change to one of the account's packs: whom it had is not kept past it. */
+async function change(user: User, method: Method, path: string, options: { json?: unknown }): Promise<unknown> {
+  try {
+    return await call<unknown>(user, method, path, options)
+  } finally {
+    const own = `${user.getWebId()} `
+    for (const key of packMembersKept.keys()) if (key.startsWith(own)) packMembersKept.delete(key)
+  }
+}
+
 export const listMine = (user: User) => call<unknown>(user, 'get', '/')
 export const getMine = async (user: User, id: string) => call<unknown>(user, 'get', `/${packId(id)}`)
 export const createPack = (user: User, body: Record<string, unknown>) => call<unknown>(user, 'post', '/', { json: body })
 export const updatePack = async (user: User, id: string, body: Record<string, unknown>) =>
-  call<unknown>(user, 'patch', `/${packId(id)}`, { json: body })
+  change(user, 'patch', `/${packId(id)}`, { json: body })
 export const removePack = async (user: User, id: string) => call<unknown>(user, 'delete', `/${packId(id)}`)
 export const addMembers = async (user: User, id: string, actorUris: string[]) =>
-  call<unknown>(user, 'post', `/${packId(id)}/members`, { json: { actorUris } })
+  change(user, 'post', `/${packId(id)}/members`, { json: { actorUris } })
 export const removeMembers = async (user: User, id: string, actorUris: string[]) =>
-  call<unknown>(user, 'delete', `/${packId(id)}/members`, { json: { actorUris } })
+  change(user, 'delete', `/${packId(id)}/members`, { json: { actorUris } })
 export const featuringMe = (user: User) => call<unknown>(user, 'get', '/featuring-me')
 export const listRequests = (user: User) => call<unknown>(user, 'get', '/requests')
 export const answerRequest = (user: User, answer: 'accept' | 'decline', packUri: string) =>
