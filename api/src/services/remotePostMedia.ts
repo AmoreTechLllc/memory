@@ -256,7 +256,8 @@ export function shown(attachment: RemoteAttachment, account: string, known: Map<
   const { type, alt, width, height, blurhash } = attachment
   const captions = shownNamed(attachment.captions)
   // Other servers send GIFs as videos, and nothing says so: the pipeline tells by the file, as Mastodon does.
-  const looping = type === 'video' && known.get(keyOf({ url: attachment.url, account }))?.presentation === 'gif'
+  const presentation = known.get(keyOf({ url: attachment.url, account }))?.presentation
+  const looping = type === 'video' && presentation === 'gif'
   const still = type === 'video' || type === 'gif'
     ? (attachment.poster && linkOf(attachment.poster)) || (isProxied(url) ? `${url}?variant=thumbnail` : undefined)
     : undefined
@@ -264,6 +265,7 @@ export function shown(attachment: RemoteAttachment, account: string, known: Map<
     type,
     url,
     ...(looping ? { presentation: 'gif' as const } : {}),
+    ...(type === 'video' && !presentation && isProxied(url) ? { pending: true as const } : {}),
     ...(still ? { poster: still } : {}),
     ...(alt ? { alt } : {}),
     ...(width && height ? { width, height } : {}),
