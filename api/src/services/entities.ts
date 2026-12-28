@@ -50,11 +50,19 @@ PREFIX wikibase: <http://wikiba.se/ontology#> PREFIX rdfs: <http://www.w3.org/20
 PREFIX skos: <http://www.w3.org/2004/02/skos/core#> PREFIX schema: <http://schema.org/>
 `
 
-/** Every item called one of these names. Exported for tests. */
-export const namesQuery = (names: readonly string[]) => `${PREFIXES}SELECT DISTINCT ?name ?item ?links WHERE {
-  VALUES ?name { ${names.flatMap(name => LANGUAGES.map(language => `${literal(name)}@${language}`)).join(' ')} }
-  ?item rdfs:label|skos:altLabel ?name . ?item wikibase:sitelinks ?links . FILTER(?links >= ${LEAST_LINKS})
+/**
+ * Every item called one of these names. Exported for tests.
+ * Labels and other names are asked for apart: together, as `rdfs:label|skos:altLabel`, Wikidata reads all there are,
+ * which takes 10 seconds instead of a fifth of one.
+ */
+export const namesQuery = (names: readonly string[]) => {
+  const those = `VALUES ?name { ${names.flatMap(name => LANGUAGES.map(language => `${literal(name)}@${language}`)).join(' ')} }`
+  const called = ['rdfs:label', 'skos:altLabel'].map(property => `{ ${those} ?item ${property} ?name . }`).join('\n  UNION ')
+  return `${PREFIXES}SELECT DISTINCT ?name ?item ?links WHERE {
+  ${called}
+  ?item wikibase:sitelinks ?links . FILTER(?links >= ${LEAST_LINKS})
 }`
+}
 
 const TIES = '(wdt:P108|wdt:P1416|^wdt:P112)'
 const MAX_TIES = 20
