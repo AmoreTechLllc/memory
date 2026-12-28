@@ -1,8 +1,9 @@
 /** With a database only (DB_URL to an empty, migrated one): what is looked up, kept and shown again. */
 import { afterAll, expect, test } from 'bun:test'
-import { sql } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
+import { entityAccounts } from '../db/atBridgeSchema'
 import { db } from '../db/client'
-import { keep, knownOf } from './knownAccounts'
+import { forgetFormer, keep, knownOf } from './knownAccounts'
 import { describe, entityPage, lookUp, lookUpIntros, namesOf, notePages, trendNews } from './entities'
 
 const withDatabase = process.env.ENTITIES_DB_TEST === '1' ? test : test.skip
@@ -86,4 +87,33 @@ withDatabase('Wikipedia settles a name, and a confirmed account gives its page a
   await notePages([{ url: 'https://news.example/three', title: 'Three', description: null, image: null, people: 3, items: ['Q53', 'Q54', 'Q51'] }])
   expect((await entityPage('Q53', ['en']))?.page.others.map(({ id }) => id)).toEqual(['Q51', 'Q54'])
   expect(await knownOf(uri, did, ['en'])).toMatchObject({ stories: 1 })
+})
+
+withDatabase('what gave no answer is asked again a day later, and an account that no longer passes is forgotten', async () => {
+  // Merged or deleted at Wikidata: no facts, and no reason to stop everything else.
+  let asked = 0
+  const nothing = async () => { asked += 1; return 'item,fact,value,language\r\n' }
+  expect((await describe(['Q71'], nothing, 0)).get('Q71')?.kind).toBeNull()
+  await describe(['Q71'], nothing, 0)
+  expect(asked).toBe(1)
+
+  // One word that Wikipedia couldn't settle links nothing yet.
+  const names = async (query: string) => (query.includes('?name ?item ?links') ? `name,item,links\r\nTrump,${Q}Q72,99\r\n` : 'item,fact,value,language\r\n')
+  await lookUp(['Trump'], names, 0, async () => { throw new Error('busy') })
+  expect((await namesOf(['Trump raises tariffs']))[0]).toEqual([])
+
+  const did = 'did:plc:cccccccccccccccccccccccc'
+  const named = { item: 'Q73', kind: 'person', names: { en: 'Mira Sole' }, site: null, bluesky: [], mastodon: [], tieNames: ['Example Institute'] }
+  const view = { did, handle: 'mira.example', displayName: 'Mira Sole', description: 'Example Institute' }
+  const now = (shown: Record<string, unknown> | null) => ({
+    fetchJson: async () => null, blueskyProfile: async () => shown, packs: async () => [], profiles: async () => [], listed: async () => [],
+  })
+  const kept = async () => (await db.select().from(entityAccounts).where(eq(entityAccounts.account, did))).length
+  await keep('Q73', [did], ['verified', 'organization'])
+  await forgetFormer(named, [], now(null))
+  expect(await kept()).toBe(1)
+  await forgetFormer(named, [], now({ ...view, verification: { verifiedStatus: 'valid' } }))
+  expect(await kept()).toBe(1)
+  await forgetFormer(named, [], now(view))
+  expect(await kept()).toBe(0)
 })

@@ -54,6 +54,8 @@ export interface NamedItem {
   links: number
   /** What the name means on Wikipedia, where Wikidata alone doesn't settle it. */
   main?: true
+  /** Set where nothing settles what the name means, so that a headline isn't linked by it. */
+  unsettled?: true
 }
 
 /** A name of several words, or of three signs in Japanese, says more than one word does. */
@@ -68,6 +70,7 @@ const CLEARLY = 3
 export function meantBy(phrase: string, items: readonly NamedItem[]): string | null {
   const main = items.find(item => item.main)
   if (main) return main.item
+  if (items.some(item => item.unsettled)) return null
   const [best, next] = [...items].sort((a, b) => b.links - a.links)
   if (!best || !knownEnough(phrase, best.links)) return null
   return best.links >= CLEARLY * (next?.links ?? 1) ? best.item : null
@@ -104,14 +107,21 @@ const insideName = (text: string, start: number, end: number) => {
 /** "US" or "ChatGPT": nobody is called so, so a capital beside it doesn't make it part of a person's name. */
 const neverInName = (phrase: string) => isAbbreviation(phrase) || /\p{Ll}\p{Lu}{2}/u.test(phrase)
 
-/** "CV" can be a country's code or a gang: an abbreviation is only a name when its letters are those of the name. */
+/** "CV" can be a country's code or a gang: an abbreviation is only a name when its letters are those of the name, or it is the name. */
 export function abbreviates(short: string, names: readonly string[]): boolean {
   const letters = short.replace(/[^\p{L}]/gu, '').toLowerCase()
   return names.some(name => {
+    if (name.replace(/[^\p{L}]/gu, '').toLowerCase() === letters) return true
     const words = name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
     return [words, words.filter(word => !SMALL.has(word) && word !== 'für')].some(kept => kept.map(word => word[0]).join('') === letters)
   })
 }
+/** Whether a phrase ends inside a longer word, as "US" does in "BUSINESS". Japanese has no spaces to tell. */
+const insideWord = (text: string, start: number, end: number) => {
+  const letter = (sign: string | undefined) => !!sign && /[\p{L}\p{M}\p{N}]/u.test(sign) && !JAPANESE_SIGN.test(sign) && !JAPANESE.test(sign)
+  return (letter(text[start - 1]) && letter(text[start])) || (letter(text[end - 1]) && letter(text[end]))
+}
+
 export const isAbbreviation = (phrase: string) => /^[\p{Lu}.]{2,5}$/u.test(phrase)
 
 /**
@@ -128,7 +138,7 @@ export function namesIn(headline: string, items: (phrase: string) => readonly Na
     const item = meantBy(phrase, called)
     for (let start = text.indexOf(phrase); start >= 0; start = text.indexOf(phrase, start + 1)) {
       const end = start + phrase.length
-      if (taken.some(([from, to]) => start < to && end > from)) continue
+      if (insideWord(text, start, end) || taken.some(([from, to]) => start < to && end > from)) continue
       taken.push([start, end])
       if (!phrase.includes(' ') && !JAPANESE_SIGN.test(phrase) && !neverInName(phrase) && insideName(text, start, end)) continue
       if (item && fit(item, phrase) && !names.some(name => name.item === item)) names.push({ text: phrase, start, item })
