@@ -232,8 +232,8 @@ const explorePlugin = new Elysia({ name: 'explore' })
       }
       const [viewer, confirmed] = await Promise.all([viewerOf(user).catch(() => null), namedAccount(found.entity)])
       // Without the reader's blocks, an account they may have blocked isn't shown.
-      const shown = confirmed && viewer && !accountIds(confirmed).some(id => viewer.hidden.has(id.toLowerCase())) ? confirmed : null
-      const [account] = shown ? await pageAuthorsFor([shown], user, RELATIONSHIPS) : []
+      const shown = confirmed && viewer && !accountIds(confirmed).some(id => viewer.hidden.has(id.toLowerCase())) ? await withoutBlocked(user, [confirmed], accountIds) : []
+      const [account] = await pageAuthorsFor(shown, user, RELATIONSHIPS)
       return { data: { ...found.page, account: account ?? null } }
     } catch (error) {
       return unavailable(set, headers, error, 'entity')
