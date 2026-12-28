@@ -22,7 +22,7 @@ const JAPANESE = /[\p{Script=Hiragana}\p{Script=Katakana}]/u
  * whom it is about. Only the end is cut, so places in the rest stay right.
  */
 export function withoutSiteName(headline: string, url: string): string {
-  const end = /\s+[|–—-]\s+([^|–—]{2,40})$/u.exec(headline)
+  const end = /\s+[|–—-]\s+((?:(?!\s-\s)[^|–—]){2,40})$/u.exec(headline)
   if (!end?.index) return headline
   let host: string
   try { host = new URL(url).hostname.toLowerCase().replace(/^www\./, '') } catch { return headline }

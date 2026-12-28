@@ -69,6 +69,7 @@ test("a headline is read without the site's own name at its end, and with everyo
   expect(withoutSiteName("Trump says the U.S. carried out a 'precision strike' on Cuba | CBC News", 'https://www.cbc.ca/news/1')).toBe("Trump says the U.S. carried out a 'precision strike' on Cuba")
   expect(withoutSiteName('Strikes on Cuba - The Guardian', 'https://www.theguardian.com/x')).toBe('Strikes on Cuba')
   expect(withoutSiteName('Strikes on Cuba | AP News', 'https://apnews.com/x')).toBe('Strikes on Cuba')
+  expect(withoutSiteName('Canada - Cuba talks resume - CBC News', 'https://www.cbc.ca/news/1')).toBe('Canada - Cuba talks resume')
   for (const [headline, url] of [
     ["Trump will talk to Cuba - live updates", 'https://www.bbc.com/x'], ['The media fight | CBC News', 'https://example.org/x'],
     ['CBC News', 'https://cbc.ca/'], ['Who won: Canada - Cuba', 'https://cbc.ca/x'], ['Cuba | CBC', 'no address'],
