@@ -212,11 +212,19 @@ export async function describe(items: readonly string[], question: Ask = ask, pa
 
 const WIKIPEDIA_PAUSE_MS = 1_000
 
-/** Adds what Wikipedia takes a name for where Wikidata has nothing called so, or several things. */
+/**
+ * Adds what Wikipedia takes a name for where Wikidata has nothing called so, or several things. Of one word it is always
+ * asked: the item best known by the label "Trump" is a card in a game, as the president's isn't called just that.
+ */
 async function settle(names: readonly string[], found: ReadonlyMap<string, NamedItem[]>, titles: AskTitles, pause: number): Promise<Map<string, NamedItem[]> | null> {
-  const open = names.filter(name => meantBy(name, found.get(name) ?? []) === null)
+  const meant = new Map(names.flatMap(name => {
+    const item = meantBy(name, found.get(name) ?? [])
+    return item ? [[name, item] as [string, string]] : []
+  }))
+  const open = names.filter(name => !name.includes(' ') || !meant.has(name))
+  const clear = new Map([...meant].filter(([name]) => !name.includes(' ')))
   try {
-    const mains = await mainMeanings(open, LANGUAGES.filter(language => language !== 'mul'), titles, Math.min(pause, WIKIPEDIA_PAUSE_MS))
+    const mains = await mainMeanings(open, LANGUAGES.filter(language => language !== 'mul'), titles, Math.min(pause, WIKIPEDIA_PAUSE_MS), clear)
     return new Map(names.map(name => {
       const items = found.get(name) ?? []
       const main = mains.get(name)

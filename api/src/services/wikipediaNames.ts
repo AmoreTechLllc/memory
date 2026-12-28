@@ -76,15 +76,35 @@ export const findArticles: FindArticles = async name => {
   return found
 }
 
-/** The one item these names mean on every Wikipedia that has an article called so; names on which they differ are left out. */
-export async function mainMeanings(names: readonly string[], languages: readonly string[], question: AskTitles, pause: number): Promise<Map<string, string>> {
+/** How many Wikipedias have to agree where one of them, other than the English one, takes a name for something else. */
+const AGREEING = 3
+
+/** The item most Wikipedias mean, where at most one differs: "Japan" is a band in Spanish and the country in the others. */
+function agreedOn(meant: ReadonlyMap<string, string>): string | null {
+  const counts = new Map<string, number>()
+  for (const item of meant.values()) counts.set(item, (counts.get(item) ?? 0) + 1)
+  const [best] = [...counts].sort((a, b) => b[1] - a[1])
+  if (!best) return null
+  const differing = meant.size - best[1]
+  // English says whether a word also starts a sentence as itself: "Apple" there is the fruit.
+  return !differing || (differing === 1 && best[1] >= AGREEING && meant.get('en') === best[0]) ? best[0] : null
+}
+
+/**
+ * The one item each of these names means on the Wikipedias that have an article called so; names they differ on are left
+ * out. What Wikidata alone takes a name for counts as one more opinion.
+ */
+export async function mainMeanings(names: readonly string[], languages: readonly string[], question: AskTitles, pause: number, wikidata: ReadonlyMap<string, string> = new Map()): Promise<Map<string, string>> {
   const titles = names.filter(name => !/[|#<>[\]{}]/.test(name))
-  const meanings = new Map<string, Set<string>>()
+  const meanings = new Map([...wikidata].map(([name, item]) => [name, new Map([['wikidata', item]])]))
   for (const language of languages) {
     for (let at = 0; at < titles.length; at += TITLES_PER_QUESTION) {
-      for (const [name, item] of await question(language, titles.slice(at, at + TITLES_PER_QUESTION))) meanings.set(name, (meanings.get(name) ?? new Set()).add(item))
+      for (const [name, item] of await question(language, titles.slice(at, at + TITLES_PER_QUESTION))) meanings.set(name, (meanings.get(name) ?? new Map<string, string>()).set(language, item))
       await Bun.sleep(pause)
     }
   }
-  return new Map([...meanings].flatMap(([name, items]) => (items.size === 1 ? [[name, [...items][0]!] as [string, string]] : [])))
+  return new Map([...meanings].flatMap(([name, meant]) => {
+    const item = agreedOn(meant)
+    return item ? [[name, item] as [string, string]] : []
+  }))
 }

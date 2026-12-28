@@ -29,3 +29,18 @@ test('a name has a main meaning only when the Wikipedias that know it agree', as
   expect([...found]).toEqual([['Japan', 'Q17'], ['Rover', 'Q5']])
   expect(asked).not.toContain('A|B')
 })
+
+test('one Wikipedia may differ when three others, with the English one, agree; Wikidata counts as one more', async () => {
+  // As the six Wikipedias and Wikidata had it on 2026-12-28.
+  const known: Record<string, Record<string, string>> = {
+    en: { Trump: 'Q22686', Japan: 'Q17', China: 'Q148', Apple: 'Q89', Lula: 'Q37181', Texas: 'Q1439' },
+    es: { Trump: 'Q22686', Japan: 'Q174933', China: 'Q148', Apple: 'Q312', Lula: 'Q37181', Texas: 'Q1439' },
+    fr: { Apple: 'Q312', Lula: 'Q37181', Texas: 'Q1439' },
+    de: { Trump: 'Q22686', Japan: 'Q17', China: 'Q29520', Apple: 'Q312', Merz: 'Q566257' },
+    pt: { Trump: 'Q22686', China: 'Q148', Apple: 'Q312', Lula: 'Q81900', Merz: 'Q1922216' },
+    ja: { Japan: 'Q17', Apple: 'Q312', Rover: 'Q9' },
+  }
+  const found = await mainMeanings(['Trump', 'Japan', 'China', 'Apple', 'Lula', 'Merz', 'Texas', 'Rover'], Object.keys(known), async (language, titles) =>
+    new Map(titles.flatMap(title => known[language]![title] ? [[title, known[language]![title]!] as [string, string]] : [])), 0, new Map([['Trump', 'Q47883'], ['Texas', 'Q1439'], ['Rover', 'Q5']]))
+  expect(Object.fromEntries(found)).toEqual({ Trump: 'Q22686', Japan: 'Q17', China: 'Q148', Lula: 'Q37181', Texas: 'Q1439' })
+})
