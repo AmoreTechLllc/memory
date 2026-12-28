@@ -81,11 +81,24 @@ const NOT_NAMES = new Set(('why how what when where who is are was were as after
   + 'pourquoi comment quand après avant avec sans chez por qué cómo cuándo después antes con sin según '
   + 'warum wie wann nach vor mit ohne bei como quando depois antes com sem').split(' '))
 
+/**
+ * What English headlines say someone does. Where every word has a capital, one of these after a name is no surname:
+ * "Trump Raises Tariffs". Any other word there may be one, so the name is left out rather than linked to someone else.
+ */
+const HEADLINE_VERBS = new Set(('accepts accuses adds admits agrees announces approves asks attacks backs bans beats becomes begins blames blasts blocks '
+  + 'buys calls cancels claims confirms considers continues criticizes criticises cuts declares defeats defends delays demands denies dies drops eliminates '
+  + 'ends endorses expands expects explains extends faces fails fires gets gives goes has hints hires hits holds imposes insists invites joins '
+  + 'keeps kills launches leads leaves loses makes meets moves names needs nominates offers opens opposes orders outlines overturns pardons pauses picks plans pledges '
+  + 'postpones praises presses promises proposes pulls pushes raises reaches refuses rejects releases removes replaces reportedly resigns responds returns '
+  + 'reveals reverses rules says seeks sees sells sends sets shares shows signs slams speaks stops sues suggests suspends takes talks targets teases tells threatens '
+  + 'touts tries unveils urges vetoes visits vows wants warns weighs welcomes wins withdraws won will would could should can may might must').split(' '))
+
 /** Whether a word is part of a longer name nobody knows: "Etienne" in "Etienne Schellhorn" isn't Saint Etienne. */
 const insideName = (text: string, start: number, end: number) => {
   const before = /(?:^|\s)([\p{Lu}\p{Lt}][\p{L}\p{M}'’.-]*)[ -]$/u.exec(text.slice(0, start))?.[1]
   const after = /^[ -]([\p{Lu}\p{Lt}][\p{L}\p{M}'’.-]*)/u.exec(text.slice(end))?.[1]
-  return [before, after].some(word => word && !NOT_NAMES.has(word.toLowerCase()))
+  const partOfName = (word: string | undefined) => !!word && !NOT_NAMES.has(word.toLowerCase())
+  return partOfName(before) || (partOfName(after) && !HEADLINE_VERBS.has(after!.toLowerCase()))
 }
 
 /** "US" or "ChatGPT": nobody is called so, so a capital beside it doesn't make it part of a person's name. */

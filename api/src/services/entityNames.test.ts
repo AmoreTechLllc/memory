@@ -45,4 +45,9 @@ test('what a name means on Wikipedia settles it, and a capital beside an abbrevi
   expect(of('Markets fall as Trump waits')).toEqual(['Trump'])
   expect(of('US Democrats Read Your ChatGPT Chats')).toEqual(['US', 'ChatGPT'])
   expect(of('Etienne Schellhorn Resigns')).toEqual([])
+  // Every word with a capital: what follows is what the person does, but another name before it still hides it.
+  expect(of('Trump Raises Tariffs')).toEqual(['Trump'])
+  expect(of('As Markets Fall, Trump Will Speak')).toEqual(['Trump'])
+  expect(of('Kevin Trump Raises Money')).toEqual([])
+  expect(of('Trump Winery Opens')).toEqual([])
 })
