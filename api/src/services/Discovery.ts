@@ -28,6 +28,8 @@ export interface FollowSuggestion {
   name: string | null
   avatarUrl: string | null
   note: string | null
+  /** A group or community, which people post to together. */
+  group?: true
   reason: SuggestionReason
   /** The interest hashtags that matched, lower case without #. */
   tags: string[]
@@ -139,6 +141,7 @@ export function toSuggestion(raw: unknown): FollowSuggestion | null {
     name: text(entry.displayName ?? entry.name, 200),
     avatarUrl: httpsUrl(entry.avatarUrl),
     note: text(entry.summary ?? entry.note),
+    ...(entry.group === true ? { group: true as const } : {}),
     reason,
     tags,
   }
