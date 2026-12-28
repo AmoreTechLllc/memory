@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto'
 import { and, eq, inArray, or, sql } from 'drizzle-orm'
 import { db } from '../db/client'
-import { blockMarks } from '../db/atBridgeSchema'
+import { blockMarks, receivedBlocks } from '../db/atBridgeSchema'
 import { users } from '../db/schema'
 import { getJwtSecret } from './jwtSecret'
 import { publiclyBlockedBy } from './publicBlocks'
@@ -38,6 +38,8 @@ const checked = new Map<string, { digest: string; at: number }>()
 
 const keyOf = (value: unknown) => (typeof value === 'string' ? value.trim().toLowerCase() : '')
 const hashOf = (key: string) => createHmac('sha256', getJwtSecret()).update(`block-mark:${key}`).digest('hex')
+/** How marks and received blocks name the account that is blocked. */
+export const subjectHashOf = (id: string) => hashOf(keyOf(id))
 
 function batches<T>(items: readonly T[]): T[][] {
   const out: T[][] = []
@@ -122,13 +124,18 @@ export async function markBlocks(
   if (checked.size > MAX_REMEMBERED) checked.delete(checked.keys().next().value!)
 }
 
-/** The Memory accounts that block this viewer, by WebID and DID in lower case. */
+/** The accounts known to block this viewer, by WebID or actor and DID in lower case: those that use Memory, and those whose server said so. */
 export async function blockersOf(viewer: BlockOwner): Promise<Set<string>> {
   const hashes = [keyOf(viewer.webId), keyOf(viewer.did)].filter(Boolean).map(hashOf)
   const blockers = new Set<string>()
   if (!hashes.length) return blockers
-  const rows = await db.select({ webId: blockMarks.ownerWebId, did: blockMarks.ownerDid })
-    .from(blockMarks).where(inArray(blockMarks.subjectHash, hashes))
+  const [rows, received] = await Promise.all([
+    db.select({ webId: blockMarks.ownerWebId, did: blockMarks.ownerDid })
+      .from(blockMarks).where(inArray(blockMarks.subjectHash, hashes)),
+    db.select({ blocker: receivedBlocks.blocker })
+      .from(receivedBlocks).where(and(inArray(receivedBlocks.subjectHash, hashes), eq(receivedBlocks.undone, false))),
+  ])
+  for (const { blocker } of received) blockers.add(blocker)
   for (const row of rows) {
     blockers.add(row.webId)
     if (row.did) blockers.add(row.did)

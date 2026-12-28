@@ -52,7 +52,8 @@ export async function catchUpInbox(userId: number, options: { force?: boolean } 
     const inboxUri = getInboxTopicUri(user.webId)
     const itemUris = await readInboxItemUris(user, token, inboxUri)
     let processed = 0
-    for (const uri of itemUris) {
+    // Oldest first, as they came: a Block before its Undo.
+    for (const uri of [...itemUris].reverse()) {
       if (await alreadyRecorded(userId, uri)) continue
       const payload = { type: 'Add', object: uri, target: inboxUri }
       const result = await recordNotificationDelivery(userId, payload)

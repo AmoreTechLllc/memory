@@ -19,7 +19,7 @@
  */
 
 import Elysia, { t } from 'elysia'
-import { blockersOf, blockOwnerOf, markBlocks, markedBy, type BlockedListMembers, type BlockOwner } from '../services/blockMarks'
+import { blockersOf, blockOwnerOf, markBlocks, markedBy, withoutBlocked, type BlockedListMembers, type BlockOwner } from '../services/blockMarks'
 import { cacheApActorIfStale } from '../services/ApRemoteIngestionService'
 import { hashtagSpellings } from '../services/hashtagSpellings'
 import { matchesHashtag, taggedWith, type HashtagMatch, type PostTable } from '../services/hashtagMatch'
@@ -4696,7 +4696,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/posts',
-    async ({ query: { limit, offset, hashtag } }) => {
+    async ({ user, query: { limit, offset, hashtag } }) => {
       try {
         const conditions = [eq(atPosts.isPublic, true)]
 
@@ -4742,7 +4742,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
         const results = await query.orderBy(desc(atPosts.createdAt)).limit(limit).offset(offset)
 
-        return results
+        return await withoutBlocked(user, results, row => [row.authorDid])
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT posts:', err)
         throw new Error('Failed to fetch AT posts')
@@ -4760,7 +4760,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/records',
-    async ({ query: { limit, offset, collection, did, family, recordType, search, includeRaw } }) => {
+    async ({ user, query: { limit, offset, collection, did, family, recordType, search, includeRaw } }) => {
       try {
         const conditions = [eq(atRecords.isActive, true)]
 
@@ -4805,7 +4805,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           .limit(limit)
           .offset(offset)
 
-        return rows.map(row => mapRecordForResponse(row, includeRaw ?? false))
+        return (await withoutBlocked(user, rows, row => [row.authorDid])).map(row => mapRecordForResponse(row, includeRaw ?? false))
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT records:', err)
         throw new Error('Failed to fetch AT records')

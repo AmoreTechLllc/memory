@@ -15,6 +15,7 @@ import {
   normalizeIdempotencyKey,
   type MediaAttachmentRow,
 } from '../services/MediaAttachments'
+import { withoutBlocked } from '../services/blockMarks'
 import { repoFollows } from '../services/repoFollowing'
 
 const STORY_COLLECTION = 'org.activitypods.story.slide'
@@ -389,13 +390,13 @@ async function listStoryGroups(
     .limit(Math.min(options.limit * 8, 500))
 
   const now = new Date()
-  const activeRows = rows.filter(row => {
+  const activeRows = await withoutBlocked(user, rows.filter(row => {
     if (options.allowedAuthors && !options.allowedAuthors.has(row.authorDid)) return false
     const story = normalizeStoredStoryRecord(row.record)
     if (!story) return false
     const expiresAt = parseDate(story.expiresAt)
     return !!expiresAt && expiresAt > now
-  })
+  }), row => [row.authorDid])
 
   const uris = activeRows.map(row => row.atUri)
   const viewed = await resolveViewedObjectIds(user.getWebId(), uris).catch((err: unknown) => {
