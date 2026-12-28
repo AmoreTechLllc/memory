@@ -2,7 +2,7 @@ import Elysia, { t } from 'elysia'
 import { apiError } from '../errors'
 import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
 import { getOwnedMediaAttachment, markMediaAttachmentAttachedToStory } from '../services/MediaAttachments'
-import { deleteStory, listPostedStories, pastStories, postStory, STORY_ID, storiesSeen, storyMedia } from '../services/PodStories'
+import { deleteStory, listPostedStories, pastStories, postStory, STORY_ID, storiesOf, storiesSeen, storyMedia } from '../services/PodStories'
 import { APP_CONSENT_REQUIRED, ProviderAccountError } from '../services/ProviderAccount'
 import { signedIn } from './elysiaCompat'
 import setupPlugin from './setup'
@@ -43,7 +43,7 @@ const podStoriesPlugin = new Elysia({ name: 'pod-stories' })
     }
   }, {
     ...signedIn,
-    detail: { description: 'Stories that are up now: { own: [story], people: [{ uri, person, unseen, items: [story and unseen] }] }, newest person first, each person\'s oldest story first. A story is { id, type: image | video, url, alt, text, warning, seconds, width, height, createdAt, expiresAt }; url is a full address, or a path on this API. text is what the picture says and what can be tapped in it; it is drawn on the picture already. Posts from people the account has the bell on for come from GET /activity/stories. 503 STORIES_UNAVAILABLE: the Pod provider has none.' },
+    detail: { description: 'Stories that are up now, the account\'s own and those of people whose bell it turned on: { own: [story], people: [{ uri, person, unseen, items: [story and unseen] }] }, newest person first, each person\'s oldest story first. A story is { id, type: image | video, url, alt, text, warning, seconds, width, height, createdAt, expiresAt }; url is a full address, or a path on this API. text is what the picture says and what can be tapped in it; it is drawn on the picture already. Posts from the same people come from GET /activity/stories, anyone else\'s stories from GET /stories/account. 503 STORIES_UNAVAILABLE: the Pod provider has none.' },
   })
   .post('/stories', async ({ user, set, headers, body }: any) => {
     const locale = localeFromHeaders(headers)
@@ -93,6 +93,18 @@ const podStoriesPlugin = new Elysia({ name: 'pod-stories' })
     ...signedIn,
     body: t.Object({ author: t.String({ minLength: 1, maxLength: 2_048 }), to: DATE }),
     detail: { description: 'Marks a person\'s stories seen up to the one posted at `to`, on every device of the account. Nobody else is told.' },
+  })
+  .get('/stories/account', async ({ user, set, headers, query }: any) => {
+    const who = { ...(query.uri ? { uri: query.uri } : {}), ...(query.did ? { did: query.did } : {}) }
+    try {
+      return { data: await storiesOf(user, who) }
+    } catch (error) {
+      return failWith(set, localeFromHeaders(headers), error, 'account')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ uri: t.Optional(t.String({ minLength: 1, maxLength: 2_048 })), did: t.Optional(t.String({ minLength: 1, maxLength: 512 })) }),
+    detail: { description: 'One person\'s stories that are up now, for their profile: { uri, unseen, items: [story and unseen] }, oldest first; uri is null and items empty when there are none to show. Give uri, did or both. Pass uri back as author to POST /stories/seen.' },
   })
   .get('/stories/past', async ({ user, set, headers, query }: any) => {
     try {

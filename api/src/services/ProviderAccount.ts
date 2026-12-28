@@ -458,6 +458,10 @@ export interface NewPodStory {
 
 export const podStories = (user: User) => call<{ own?: unknown, people?: unknown }>(user, 'get', STORIES)
 
+/** One person's live stories, by their address or their ATProto identity. */
+export const podStoriesOf = (user: User, who: { uri?: string, did?: string }) =>
+  call<{ account?: unknown, unseen?: unknown, items?: unknown }>(user, 'get', `${STORIES}/account?${new URLSearchParams(who)}`)
+
 export const podPostStory = (user: User, story: NewPodStory) =>
   call<Record<string, unknown>>(user, 'post', STORIES, story, POST_STORY_TIMEOUT_MS)
 

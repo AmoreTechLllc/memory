@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'bun:test'
 import User from '../decorater/User'
-import { listPostedStories, pastStories, postStory, storyMedia, storyMediaPath, storyMediaTarget } from './PodStories'
+import { listPostedStories, pastStories, postStory, storiesOf, storyMedia, storyMediaPath, storyMediaTarget } from './PodStories'
 
 const BOB = 'https://pod.example/bob'
 const [LIVE, NEW, OLD] = ['3mbf2vtakc22a', '3mbf2vtakc22b', '3mbf2vtakc22c']
@@ -24,6 +24,10 @@ const pod = Bun.serve({
     }
     if (url.pathname === `/api/stories/${NEW}/media`) return new Response('<script>', { headers: { 'Content-Type': 'text/html' } })
     if (url.pathname === '/api/stories/past') return Response.json({ items: [story(OLD, { media: null })], next: '2026-12-20T00:00:00.000Z' })
+    if (url.pathname === '/api/stories/account') {
+      const none = url.searchParams.get('did') !== 'did:web:bob'
+      return Response.json(none ? { account: null, unseen: false, items: [] } : { account: { uri: BOB, did: 'did:web:bob' }, unseen: true, items: [{ ...story(LIVE), unseen: true }] })
+    }
     if (request.method === 'POST') return Response.json(story(NEW, { media: null, warning: 'nudity' }), { status: 201 })
     return Response.json({
       own: [story(NEW, { media: { url: 'javascript:alert(1)' } })],
@@ -61,6 +65,12 @@ describe('stories through the Pod', () => {
     }])
     // An address that isn't one never reaches the app: the file comes from the Pod instead.
     expect(own[0]!.url).toStartWith('/stories/media/')
+  })
+
+  it('gives one person\'s stories for their profile', async () => {
+    expect(await storiesOf(account(), { did: 'did:web:bob' })).toMatchObject({ uri: BOB, unseen: true, items: [{ id: LIVE, url: CDN, unseen: true }] })
+    expect(calls[0]!.path).toBe('/api/stories/account?did=did%3Aweb%3Abob')
+    expect(await storiesOf(account(), { uri: 'https://pod.example/carol' })).toEqual({ uri: null, unseen: false, items: [] })
   })
 
   it('posts with the account\'s Pod sign-in, and shows the file from the Pod until it is public', async () => {
