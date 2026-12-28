@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { conversationOrder } from './linkConversation'
-import { pageSite, peopleOfSite, readSite, siteHost, type SiteSources } from './pageSite'
+import { pageSite, peopleOfSite, readNamedAccount, readSite, siteHost, type SiteSources } from './pageSite'
 
 const DID = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'
 const OTHER = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb'
@@ -110,4 +110,31 @@ test('a fediverse account stands beside the one on Bluesky, or alone', async () 
   expect([...await peopleOfSite(both, [ACTOR, DID], sources(paper))].sort()).toEqual([DID, ACTOR].sort())
   expect(await readSite('news.example', sources(null, more))).toMatchObject({ did: null, account: { uri: ACTOR }, packs: [] })
   expect(await readSite('news.example', sources(null, { ...more, fetchJson: fediverse({ summary: '<p>I read news.example/today</p>' }) }))).toBeNull()
+})
+
+test('someone\'s account from Wikidata needs a proof of its own', async () => {
+  const ana = { did: DID, handle: 'ana.social.example', displayName: 'Ana', description: 'Singer. https://ana.example' }
+  const named = { item: 'Q1', site: 'https://www.ana.example/', bluesky: ['ana.social.example'], mastodon: [] }
+  const viaHandle = (view: Record<string, unknown>) => sources(view, { blueskyProfile: async actor => (actor === 'ana.example' ? null : view) })
+  expect(await readNamedAccount(named, viaHandle(ana))).toMatchObject({ did: DID, name: 'Ana' })
+  expect(await readNamedAccount(named, viaHandle({ ...ana, description: 'Fan of ana.example.evil.example' }))).toBeNull()
+  expect(await readNamedAccount({ ...named, site: null }, viaHandle(ana))).toBeNull()
+  const verified = { ...ana, description: '', verification: { verifiedStatus: 'valid' } }
+  expect(await readNamedAccount({ ...named, site: null }, viaHandle(verified))).toMatchObject({ did: DID })
+  expect(await readNamedAccount({ ...named, site: null }, viaHandle({ ...verified, verification: { verifiedStatus: 'invalid' } }))).toBeNull()
+  expect(await readNamedAccount({ ...named, site: null }, viaHandle({ ...verified, labels: [{ val: 'impersonation' }] }))).toBeNull()
+})
+
+test('a person\'s account has their name: not their employer\'s, nor another checked account', async () => {
+  const institute = { did: OTHER, handle: 'institute.example', displayName: 'The Example Institute' }
+  const mira = { did: DID, handle: 'mira.social.example', displayName: 'Dr. Mira Solé ✨', description: 'Founder: institute.example', verification: { verifiedStatus: 'valid' } }
+  const named = { item: 'Q1', kind: 'person', names: { en: 'Mira Sole' }, site: 'https://institute.example/', bluesky: ['mira.social.example'], mastodon: [] }
+  const from = (view: Record<string, unknown>) => sources(null, { blueskyProfile: views({ 'institute.example': institute, 'mira.social.example': view }) })
+  expect(await readNamedAccount(named, from(mira))).toMatchObject({ did: DID })
+  expect(await readNamedAccount({ ...named, bluesky: [] }, from(mira))).toBeNull()
+  // Wikidata was changed to list someone else, whom Bluesky did check.
+  for (const displayName of ['Jon Bell', 'Mira', '']) expect(await readNamedAccount(named, from({ ...mira, handle: 'x.example', displayName }))).toBeNull()
+  expect(await readNamedAccount(named, from({ ...mira, handle: 'mirasole.example', displayName: '✨' }))).toMatchObject({ did: DID })
+  // An organisation's site is its own.
+  expect(await readNamedAccount({ ...named, kind: 'organization', names: { en: 'EI' }, bluesky: [] }, from(mira))).toMatchObject({ did: OTHER })
 })

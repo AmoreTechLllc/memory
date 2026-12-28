@@ -66,6 +66,8 @@ test('trends keep their source and drop what has no name', () => {
   expect(toTrend({ name: 'Meteor shower', tag: null, people: null, posts: -1, networks: ['at'], source: 'bluesky', category: 'astrology' }))
     .toEqual({ name: 'Meteor shower', tag: null, people: null, posts: null, networks: ['at'], source: 'bluesky', category: null })
   expect(toTrend({ name: '  ' })).toBeNull()
+  expect(toTrend({ name: '#dawn', tag: 'dawn', pace: 'new' })?.pace).toBe('new')
+  expect(toTrend({ name: '#dawn', tag: 'dawn', pace: 'fast' })).not.toHaveProperty('pace')
 })
 
 test('trending and popular hashtags are asked for apart, with languages and nothing else about the reader', async () => {
@@ -125,8 +127,8 @@ describe('trending links', () => {
       { ...link, url: 'https://news.example.com/two', image: 'http://127.0.0.1/k.jpg', category: 'nonsense' },
     ] })
     expect(await trendingLinks(10, 'science', ['en'])).toEqual([
-      { url: link.url, title: 'Tides', description: null, image: link.image, people: 35, networks: ['ap'], category: 'science', coverage: [] },
-      { url: 'https://news.example.com/two', title: 'Tides', description: null, image: null, people: 35, networks: ['ap'], category: null, coverage: [] },
+      { url: link.url, title: 'Tides', description: null, image: link.image, people: 35, networks: ['ap'], category: 'science', coverage: [], names: [] },
+      { url: 'https://news.example.com/two', title: 'Tides', description: null, image: null, people: 35, networks: ['ap'], category: null, coverage: [], names: [] },
     ])
     expect(asked).toMatchObject([
       { path: '/internal/discovery/trending-links', auth: 'Bearer sidecar-token', body: { languages: ['en'], category: 'science' } },
@@ -143,7 +145,7 @@ describe('trending links', () => {
       return { url, title: url.endsWith('named') ? 'Tides' : 'news.example.com', domain: 'news.example.com', image: 'https://files.example.com/k.jpg' }
     }
     expect(await trendingLinks(10, undefined, [], read)).toEqual([
-      { url: 'https://news.example.com/named', title: 'Tides', description: null, image: 'https://files.example.com/k.jpg', people: 20, networks: ['at'], category: null, coverage: [] },
+      { url: 'https://news.example.com/named', title: 'Tides', description: null, image: 'https://files.example.com/k.jpg', people: 20, networks: ['at'], category: null, coverage: [], names: [] },
     ])
   })
 

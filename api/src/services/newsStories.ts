@@ -7,6 +7,10 @@ import { discoveryRequest } from './Discovery'
 
 const WAIT_MS = 3_000
 
+/** What the sidecar takes for one page; it refuses the whole list over one that has more. */
+const MAX_TITLE = 300
+const MAX_SUBJECTS = 20
+
 /** A page of another site about the same event. */
 export interface Coverage {
   url: string
@@ -16,14 +20,17 @@ export interface Coverage {
   people: number
 }
 
+/** What a headline names, which joins headlines in different languages. */
+export interface StorySubject { item: string, country: boolean }
+
 type Page = Coverage & { coverage: Coverage[] }
 
 const asCoverage = ({ url, title, description, image, people }: Coverage): Coverage => ({ url, title, description, image, people })
 
 /** The list with each story in the place of its first page, the others in that one's coverage. As it was when the sidecar can't tell. */
-export async function byStory<T extends Page>(pages: T[]): Promise<T[]> {
+export async function byStory<T extends Page>(pages: T[], about: readonly StorySubject[][] = []): Promise<T[]> {
   if (pages.length < 2) return pages
-  const { stories } = await discoveryRequest<{ stories?: unknown }>('same-story', { pages: pages.map(({ url, title }) => ({ url, title })) }, WAIT_MS).catch((error) => {
+  const { stories } = await discoveryRequest<{ stories?: unknown }>('same-story', { pages: pages.map(({ url, title }, place) => ({ url, title: title.slice(0, MAX_TITLE), ...(about[place]?.length ? { about: about[place]!.slice(0, MAX_SUBJECTS) } : {}) })) }, WAIT_MS).catch((error) => {
     console.warn('[explore] stories unavailable:', error instanceof Error ? error.message : error)
     return { stories: [] }
   })

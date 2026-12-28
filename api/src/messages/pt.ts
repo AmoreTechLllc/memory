@@ -74,6 +74,7 @@ export const pt: Record<string, string> = {
   'accounts.notFound': 'Não foi possível encontrar essa conta',
   'explore.queryTooShort': 'Digite pelo menos dois caracteres para buscar',
   'explore.notAPage': 'Esse não é o endereço de uma página da web',
+  'explore.notInTheNews': 'Nenhuma página em destaque mencionou isso ultimamente',
   'explore.rateLimited': 'Muitas buscas em pouco tempo. Tente de novo em um minuto',
   'feeds.badCursor': 'Essa página do feed não é mais válida. Comece de novo do topo',
   'feeds.rateLimited': 'Muitos pedidos em pouco tempo. Tente de novo em um minuto',
