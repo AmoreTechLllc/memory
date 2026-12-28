@@ -1,0 +1,23 @@
+name: Real lookups trial (one-off, never merged)
+on: { push: { branches: [claude/real-lookups-trial] } }
+permissions: { contents: read }
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: p, POSTGRES_DB: memory }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DB_URL: postgres://postgres:p@localhost:5432/memory
+      WIKIDATA_CONTACT: one-off test, https://github.com/AmoreTechLllc/memory
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.4.5 }
+      - run: bun install --cwd api --frozen-lockfile
+      - run: cd api && bunx drizzle-kit migrate
+      - run: cd api && bun scripts/real-lookups-trial.ts
