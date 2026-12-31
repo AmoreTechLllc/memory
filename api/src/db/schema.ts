@@ -1,5 +1,5 @@
 import { relations, eq, sql } from 'drizzle-orm'
-import { boolean, text, serial, pgTable as table, timestamp, integer, pgView, varchar, jsonb, index, uniqueIndex, uuid, check } from 'drizzle-orm/pg-core'
+import { boolean, text, serial, pgTable as table, timestamp, integer, primaryKey, pgView, varchar, jsonb, index, uniqueIndex, uuid, check } from 'drizzle-orm/pg-core'
 import type { SavedCaptions } from '../services/captions'
 import { postWords } from './postText'
 
@@ -324,4 +324,12 @@ export const onboardingPreferences = table('onboarding_preferences', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [
   check('onboarding_preferences_content_warnings_check', sql`${t.contentWarnings} IN ('collapsed', 'expanded')`),
+])
+
+/** One-time prompts the account closed in Paper (routes/closedPrompts.ts), so they stay closed on every device. */
+export const closedPrompts = table('closed_prompts', {
+  userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  prompt: varchar('prompt', { length: 40 }).notNull(),
+}, t => [
+  primaryKey({ columns: [t.userId, t.prompt] }),
 ])
