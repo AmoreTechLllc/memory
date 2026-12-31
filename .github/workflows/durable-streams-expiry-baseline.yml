@@ -6,6 +6,7 @@ on:
       - '.github/workflows/durable-streams-expiry-baseline.yml'
       - 'streams/proofs/expiry-baseline.py'
       - 'streams/proofs/metadata-count.go'
+      - 'streams/proofs/fork-recovery-pin_test.go'
   workflow_dispatch:
 
 permissions:
@@ -41,6 +42,47 @@ jobs:
           go mod init fixture-only-metadata-inspector
           go get go.etcd.io/bbolt@v1.4.3
           go build -o "$RUNNER_TEMP/durable-streams-gc-inspector" .
+      - name: Diagnose pinned store fork recovery via Go test timeout stack
+        run: |
+          set -euo pipefail
+          mkdir -p measurements/durable-streams-expiry
+          module_dir="$(go mod download -json github.com/durable-streams/durable-streams/packages/caddy-plugin@461b40267aabd644558f9b19dbb9507dd5f691cf | python3 -c 'import sys,json; print(json.load(sys.stdin)["Dir"])')"
+          target="$RUNNER_TEMP/pinned-durable-streams-store-test"
+          mkdir "$target"
+          cp -a "$module_dir/." "$target/"
+          chmod u+w "$target/store"
+          cp streams/proofs/fork-recovery-pin_test.go "$target/store/papel_fork_recovery_pin_test.go"
+          evidence="$GITHUB_WORKSPACE/measurements/durable-streams-expiry/fork-recovery-test.log"
+          cd "$target"
+          set +e
+          timeout 120s go test ./store -run '^TestPapelForkRecoveryDeadlockFixture, file and metadata retention, and abrupt restart
+        run: |
+          set -euo pipefail
+          mkdir -p measurements/durable-streams-expiry
+          STREAM_GC_VOLUME="$RUNNER_TEMP/durable-streams-expiry-proof-data" \
+          STREAM_GC_INSPECTOR="$RUNNER_TEMP/durable-streams-gc-inspector" \
+          python3 streams/proofs/expiry-baseline.py | tee measurements/durable-streams-expiry/proof.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: durable-streams-expiry-baseline
+          path: measurements/durable-streams-expiry/
+      - name: Disposable container cleanup only
+        if: always()
+        run: docker rm -f durable-stream-expiry-proof || true
+ -timeout 5s -count 1 -v > "$evidence" 2>&1
+          result=$?
+          set -e
+          # Only a genuine Go test timeout at the exact suspected call stack qualifies the diagnostic.
+          test "$result" = 1
+          grep -F 'panic: test timed out after 5s' "$evidence"
+          grep -F 'fork logical/base offset=' "$evidence"
+          grep -F 'sync.(*RWMutex).Lock' "$evidence"
+          grep -F '(*BboltMetadataStore).UpdateOffset' "$evidence"
+          grep -F 'RecoverStoreWithEvents' "$evidence"
+          grep -F '(*BboltMetadataStore).ForEach' "$evidence"
+          echo 'Confirmed exact pinned store recovery blocks in metadata write under the read lock (baseline defect, not candidate pass).'
+
       - name: Measure actual expiry, file and metadata retention, and abrupt restart
         run: |
           set -euo pipefail
