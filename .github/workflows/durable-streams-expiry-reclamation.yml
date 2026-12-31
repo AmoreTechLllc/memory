@@ -1,0 +1,82 @@
+name: Disposable Durable Streams absolute-expiry reclamation
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/durable-streams-expiry-reclamation.yml'
+      - 'streams/reclamation-proofs/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  absolute-expiry-reclamation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PAPEL_STREAM_GC_PROOF: confirmed
+      PAPEL_STREAM_RECLAMATION_PROOF: confirmed
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Prepare verified scratch source and actual store proof
+        run: |
+          set -euo pipefail
+          mkdir -p measurements/durable-streams-reclamation
+          test "$(git hash-object streams/proofs/expiry-baseline.py)" = 6097da21c4a6e939aa92008eaa033b7e765384c2
+          test "$(git hash-object streams/proofs/metadata-count.go)" = e2cd5147e25db02c0e23da57d068a41410b71b11
+          module_dir="$(go mod download -json github.com/durable-streams/durable-streams/packages/caddy-plugin@461b40267aabd644558f9b19dbb9507dd5f691cf | python3 -c 'import sys,json; print(json.load(sys.stdin)["Dir"])')"
+          target="$RUNNER_TEMP/pinned-streams-recovery-candidate"
+          mkdir "$target"
+          cp -a "$module_dir/." "$target/"
+          chmod u+w "$target" "$target/module.go" "$target/store" "$target/store/file_store.go" "$target/store/bbolt.go"
+          python3 streams/patches/patch-pinned-store.py "$target"
+          cp streams/reclamation-proofs/expiry_reclamation_candidate.go "$target/store/papel_expiry_reclamation.go"
+          cp streams/reclamation-proofs/expiry_reclamation_test.go "$target/store/papel_expiry_reclamation_test.go"
+          cd "$target"
+          gofmt -w store/file_store.go store/bbolt.go store/papel_expiry_reclamation*.go
+          go test ./store -run '^TestPapelReclaim' -timeout 90s -count 1 -v | tee "$GITHUB_WORKSPACE/measurements/durable-streams-reclamation/store-proof.log"
+          go test -race ./store -run '^TestPapelReclaim' -timeout 90s -count 1 -v | tee "$GITHUB_WORKSPACE/measurements/durable-streams-reclamation/race-proof.log"
+          go test ./store -timeout 120s -count 1 | tee "$GITHUB_WORKSPACE/measurements/durable-streams-reclamation/upstream-store.log"
+      - name: Build isolated Caddy fixture scheduler, production Dockerfile unchanged
+        run: |
+          set -euo pipefail
+          target="$RUNNER_TEMP/pinned-streams-recovery-candidate"
+          python3 streams/reclamation-proofs/fixture-scheduler.py "$target"
+          docker build -t durable-streams-reclamation-unmodified streams
+          mkdir "$RUNNER_TEMP/durable-streams-reclamation-image"
+          cd "$target"
+          gofmt -w module.go store/file_store.go
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/durable-streams-reclamation-image/durable-streams-server" ./cmd/caddy
+          cat > "$RUNNER_TEMP/durable-streams-reclamation-image/Dockerfile" <<'EOF'
+          FROM durable-streams-reclamation-unmodified
+          COPY durable-streams-server /usr/local/bin/durable-streams-server
+          EOF
+          docker build -t durable-streams-expiry-proof "$RUNNER_TEMP/durable-streams-reclamation-image"
+      - name: Build exact read-only inspector and run actual HTTP reclamation
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/durable-streams-gc-inspector-work"
+          cp streams/proofs/metadata-count.go "$RUNNER_TEMP/durable-streams-gc-inspector-work/main.go"
+          cd "$RUNNER_TEMP/durable-streams-gc-inspector-work"
+          go mod init fixture-only-metadata-inspector
+          go get go.etcd.io/bbolt@v1.4.3
+          go build -o "$RUNNER_TEMP/durable-streams-gc-inspector" .
+          cd "$GITHUB_WORKSPACE"
+          STREAM_GC_VOLUME="$RUNNER_TEMP/durable-streams-expiry-proof-data" \
+          STREAM_GC_INSPECTOR="$RUNNER_TEMP/durable-streams-gc-inspector" \
+          python3 streams/reclamation-proofs/reclamation-http.py streams/proofs/expiry-baseline.py | tee measurements/durable-streams-reclamation/http-proof.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: disposable-absolute-expiry-reclamation
+          path: measurements/durable-streams-reclamation/
+      - name: Disposable container cleanup only
+        if: always()
+        run: docker rm -f durable-stream-expiry-proof || true
