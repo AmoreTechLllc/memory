@@ -1574,18 +1574,8 @@ async function loadRepostCandidateRows(params: {
     ? [...new Set(followedAuthorIds.map(id => id.trim()).filter(id => id.length > 0))]
     : []
 
-  const recordFilters: SQL[] = [
-    eq(atRecords.isActive, true),
-    inArray(atRecords.collection, [...REPOST_RECORD_COLLECTIONS]),
-  ]
-  if (sinceDate) {
-    recordFilters.push(gt(atRecords.createdAt, sinceDate))
-  }
-  if (normalizedFollowed.length > 0) {
-    recordFilters.push(sql`${atRecords.authorDid} = ANY(${sqlTextArray(normalizedFollowed)})`)
-  }
-
-  const boostRecords = await db
+  const newest = Math.min(500, fetchLimit * 5)
+  const recordsOf = (collections: readonly string[]) => db
     .select({
       authorId: atRecords.authorDid,
       authorDisplayName: atIdentities.handle,
@@ -1596,9 +1586,23 @@ async function loadRepostCandidateRows(params: {
     })
     .from(atRecords)
     .leftJoin(atIdentities, eq(atRecords.authorDid, atIdentities.did))
-    .where(and(...recordFilters))
+    .where(and(
+      eq(atRecords.isActive, true),
+      inArray(atRecords.collection, [...collections]),
+      sinceDate ? gt(atRecords.createdAt, sinceDate) : undefined,
+      normalizedFollowed.length ? sql`${atRecords.authorDid} = ANY(${sqlTextArray(normalizedFollowed)})` : undefined,
+    ))
     .orderBy(desc(atRecords.createdAt))
-    .limit(Math.min(500, fetchLimit * 5))
+    .limit(newest)
+
+  // Everyone's reposts are read one collection at a time: the index then hands over the newest, where both at once have
+  // Postgres sort every repost there is. Those of a few people are found by who made them.
+  const boostRecords = normalizedFollowed.length
+    ? await recordsOf(REPOST_RECORD_COLLECTIONS)
+    : (await Promise.all(REPOST_RECORD_COLLECTIONS.map(collection => recordsOf([collection])))).flat()
+      // Newest first, and one without a date before all others, as Postgres orders them.
+      .sort((a, b) => (b.createdAt?.getTime() ?? Infinity) - (a.createdAt?.getTime() ?? Infinity) || 0)
+      .slice(0, newest)
 
   // Someone reposted a Bridgy Fed copy: the original is shown as reposted, where the feed can hold it.
   const originals = !source || source === 'all'
