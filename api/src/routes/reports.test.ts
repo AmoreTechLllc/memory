@@ -59,6 +59,13 @@ test('a whole server is reported by an address on it', async () => {
   expect(result.data.subject).toEqual({ kind: 'server', uri: null, host: 'mastodon.example', account: { uri: null, name: null, handle: null, avatar: null } })
 })
 
+test.each(['feed', 'list', 'pack'])('a %s is reported by its address, with who made it', async kind => {
+  answer.body = { data: { ...report, subject: { ...report.subject, kind } } }
+  const { result } = await send({ kind, uri: `${BOB}/things/1`, account: BOB, category: 'spam' })
+  expect(seen[0]!.body.data).toMatchObject({ subject: { kind, uri: `${BOB}/things/1`, account: BOB }, clientContext: { surface: kind } })
+  expect(result.data.subject.kind).toBe(kind)
+})
+
 test.each([
   [400, 'OWN_ACCOUNT', 400, 'OWN_ACCOUNT'],
   [400, 'VALIDATION_ERROR', 400, 'INVALID_REPORT'],

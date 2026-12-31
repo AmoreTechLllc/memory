@@ -7,14 +7,19 @@ import { lookupActorNames } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
-// Reports of posts, comments, accounts and whole fediverse servers. The Pod keeps them for its moderators, works out where else each one goes
-// (the other fediverse server's admins, or Bluesky's moderation service) and says what became of it; Memory passes
+// Reports of posts, comments, feeds, lists, starter packs, accounts and whole fediverse servers. The Pod keeps them
+// for its moderators, works out where else each one goes (the other fediverse server's admins, or Bluesky's moderation service) and says what became of it; Memory passes
 // them on as the app the owner approved, with the right it already has for moderation lists.
 
 const CATEGORIES = [
   'spam', 'scam', 'impersonation', 'harassment', 'hate', 'private-info', 'violence', 'sexual', 'intimate-images',
   'child-safety', 'self-harm', 'illegal', 'copyright', 'other',
 ] as const
+
+/** What is reported by its own address; the rest is an account or a whole server. */
+const THINGS = ['post', 'feed', 'list', 'pack'] as const
+const KINDS = [...THINGS, 'account', 'server'] as const
+const isThing = (kind: unknown) => (THINGS as readonly unknown[]).includes(kind)
 
 /** The Pod hands the report on before it answers, trying again when that takes a while. */
 const TIMEOUT_MS = 30_000
@@ -75,7 +80,7 @@ async function named(reports: PodReport[]) {
       createdAt: text(report.createdAt),
       closedAt: text(report.closedAt),
       subject: {
-        kind: ['account', 'server'].includes(report.subject?.kind) ? report.subject.kind : 'post',
+        kind: (KINDS as readonly unknown[]).includes(report.subject?.kind) ? report.subject.kind : 'post',
         uri: text(report.subject?.uri),
         host: text(report.subject?.host),
         account: { uri: text(account.uri), name: found?.name ?? null, handle: found?.handle ?? text(account.handle), avatar: found?.avatar ?? null },
@@ -90,7 +95,7 @@ async function named(reports: PodReport[]) {
 export async function sendReport({ user, body, set, headers }: any) {
   const answer = await callPodReports(user, '', {
     data: {
-      subject: { kind: body.kind, uri: body.uri, ...(body.kind === 'post' && body.account ? { account: body.account } : {}) },
+      subject: { kind: body.kind, uri: body.uri, ...(isThing(body.kind) && body.account ? { account: body.account } : {}) },
       category: body.category,
       ...(body.comment?.trim() ? { comment: body.comment.trim() } : {}),
       forward: body.forward !== false,
@@ -112,7 +117,7 @@ const reportsPlugin = new Elysia({ name: 'reports' })
   .post('/reports', sendReport, {
     ...signedIn,
     body: t.Object({
-      kind: t.Union([t.Literal('post'), t.Literal('account'), t.Literal('server')]),
+      kind: t.Union(KINDS.map(kind => t.Literal(kind))),
       uri: t.String({ minLength: 1, maxLength: 2048 }),
       account: t.Optional(t.String({ minLength: 1, maxLength: 2048 })),
       category: t.Union(CATEGORIES.map(category => t.Literal(category))),
@@ -121,7 +126,7 @@ const reportsPlugin = new Elysia({ name: 'reports' })
     }),
     detail: {
       description:
-        'Report a post or comment (`kind: post`, `uri` its at:// or ActivityPub address, `account` its author) an account (`uri` its DID or actor URL) or a whole fediverse server (`kind: server`, `uri` any address on it). ' +
+        'Report a post or comment (`kind: post`, `uri` its at:// or ActivityPub address, `account` its author), a feed, list or starter pack (`kind: feed | list | pack`, addressed the same way; a Mastodon collection is a `pack`), an account (`uri` its DID or actor URL) or a whole fediverse server (`kind: server`, `uri` any address on it). ' +
         'Paper\'s moderators always get it. One about someone elsewhere also goes to their server\'s admins (without the reporter\'s name) or to the ' +
         'reporter\'s Bluesky moderation service, unless `forward` is false; one about a server stays with Paper. `to` says where it went: { kind: moderators | server | bluesky, host, state: ' +
         'sending | sent | failed | not-sent, why }. Errors: 400 INVALID_REPORT or OWN_ACCOUNT, 403 APP_RIGHT_MISSING, 409 REPORTS_UNSUPPORTED (an older Pod), 429 TOO_MANY_REPORTS, 502 POD_UNAVAILABLE.',
