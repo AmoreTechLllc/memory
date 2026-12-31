@@ -288,16 +288,20 @@ async function missingPosts(uris: readonly string[]): Promise<string[]> {
   return (rows as { uri: string }[]).map(row => row.uri)
 }
 
-/** Waits briefly for posts that are being taken in, but not once the page's first screen is there; how many are still missing. */
+/** How long a page waits for its posts: with nothing to show yet, and once it has a few. */
+const NOTHING_YET_MS = 2750
+const A_FEW_MS = 1000
+
+/**
+ * Waits briefly for posts that are being taken in, until a screenful is here, wherever on the page; how many are still
+ * missing. The app asks again for those and adds them without moving the reader, so one slow server holds nobody up.
+ */
 export async function waitForPosts(uris: readonly string[], missing = missingPosts): Promise<number> {
-  if (!uris.length) return 0
   const started = Date.now()
-  for (;;) {
-    const absent = new Set(await missing(uris))
-    const left = absent.size
+  for (let left = uris.length; ; await Bun.sleep(150)) {
+    if (left) left = new Set(await missing(uris)).size
     const here = uris.length - left
-    if (!uris.slice(0, FIRST_SCREEN).some(uri => absent.has(uri)) || Date.now() - started > (here < FIRST_SCREEN ? 2750 : 1500)) return left
-    await Bun.sleep(250)
+    if (!left || here >= FIRST_SCREEN || Date.now() - started > (here ? A_FEW_MS : NOTHING_YET_MS)) return left
   }
 }
 
