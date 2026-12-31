@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
 import { and, eq, inArray, like, or, sql } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 import { db } from '../db/client'
-import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
+import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
 import { publishedFeeds, users } from '../db/schema'
 import User from '../decorater/User'
 import { recordCommunityPosts } from '../services/ApRemoteIngestionService'
@@ -444,6 +444,31 @@ integration('a published feed is there for everyone, in Paper and in other ATPro
   const page = await posts()
   expect(page).toMatchObject({ status: 'ok', hasMore: true })
   expect([...page.items, ...(await posts(page.nextCursor)).items].map(uri)).toEqual([`${host}/tag`, at('tag'), `${host}/word`, at('word'), at('friend')])
+
+  // One that Paper shows as its fediverse original goes out by its address on ATProto.
+  const fresh = `both${run}`
+  const inBoth = (id: string, author: string, minutes: number, authorDomain = `${run}.example`) => ({ objectUri: id, authorWebId: author, authorName: 'both', authorDomain, content: '<p>New</p>', hashtags: [fresh], createdAt: ago(minutes) })
+  const copyOfOther = `https://bsky.brid.gy/convert/ap/${at('other')}`
+  await db.insert(apRemotePosts).values([
+    inBoth(`${host}/pair`, `${host}/open`, 1), inBoth(`${host}/unpaired`, `${host}/open`, 2), inBoth(copyOfOther, `https://bsky.brid.gy/ap/${did('other')}`, 3, 'bsky.brid.gy'),
+  ])
+  await db.insert(postPairs).values({ firstUri: `${host}/pair`, secondUri: at('friend') })
+  await db.update(apRemotePosts).set({ hashtags: [kettle, fresh] }).where(eq(apRemotePosts.objectUri, `${host}/original2`))
+  await db.update(atPosts).set({ hashtags: [`#${fresh}`] }).where(inArray(atPosts.atUri, [at('friend'), at('copy2')]))
+  await ask('PATCH', `/feeds/mine/${id}`, { include: [word(fresh)] })
+  try {
+    expect((await posts()).items.map(uri)).toEqual([`${host}/pair`, `${host}/unpaired`, copyOfOther])
+    expect((await skeleton()).body).toEqual({ feed: [at('friend'), at('other'), at('copy2')].map(post => ({ post })) })
+    // Gone from ATProto, or for fewer than everyone there.
+    await db.update(atPosts).set({ isPublic: false }).where(eq(atPosts.atUri, at('friend')))
+    expect((await skeleton({ limit: '7' })).body.feed).toEqual([{ post: at('other') }, { post: at('copy2') }])
+  } finally {
+    await db.delete(postPairs).where(eq(postPairs.firstUri, `${host}/pair`))
+    await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [`${host}/pair`, `${host}/unpaired`, copyOfOther]))
+    await db.update(apRemotePosts).set({ hashtags: [kettle] }).where(eq(apRemotePosts.objectUri, `${host}/original2`))
+    await db.update(atPosts).set({ hashtags: null, isPublic: true }).where(inArray(atPosts.atUri, [at('friend'), at('copy2')]))
+    await ask('PATCH', `/feeds/mine/${id}`, { include: rules.include })
+  }
 
   // What stays out can name people: that is the maker's own.
   const about = (await ask('GET', `/feeds/published?uri=${encodeURIComponent(address)}`)).body.data

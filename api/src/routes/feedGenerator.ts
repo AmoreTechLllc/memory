@@ -1,4 +1,5 @@
 import Elysia, { t } from 'elysia'
+import { atprotoAddresses } from '../services/bridgedCopies'
 import { perMinute } from '../services/Explore'
 import { accountOf } from '../services/PodStories'
 import { feedServerDid, feedServerUrl, publishedFeed, publishedFeedUris } from '../services/publishedFeeds'
@@ -31,6 +32,15 @@ const kept = new Map<string, { at: number, page: Promise<Skeleton | null> }>()
 /** A reader without an account: no blocks, filters or settings of their own. */
 const NOBODY = { userId: 0, token: '', endpoint: '' }
 
+/** The posts by their address on ATProto: that of one shown by its fediverse address is looked up, and one that isn't there is left out. */
+async function onAtproto(posts: readonly { atUri?: string | null, objectUri?: string | null }[]): Promise<string[]> {
+  const known = await atprotoAddresses(posts.flatMap(({ atUri, objectUri }) => !atUri && objectUri ? [objectUri] : []))
+  return posts.flatMap(({ atUri, objectUri }) => {
+    const address = atUri ?? known.get(objectUri ?? '')
+    return address?.startsWith('at://') ? [address] : []
+  })
+}
+
 async function generalSkeleton(rkey: string, limit: number, cursor: string | undefined): Promise<Skeleton> {
   const from = decodeFeedCursor(cursor)
   const found = dedupeFeedRows(await queryFeedCandidates({ fetchLimit: Math.min(300, Math.max(60, limit * 6)), source: null, hashtag: null, sinceDate: null }))
@@ -38,22 +48,22 @@ async function generalSkeleton(rkey: string, limit: number, cursor: string | und
   const page = rkey === 'memory-unified' ? buildBalancedFeed(rows, limit + 1, 0, 50, 50) : rows.slice(0, limit + 1)
   const shown = page.slice(0, limit)
   const next = page.length > limit && shown.length > 0 ? encodeFeedCursor(shown[shown.length - 1]!) : null
-  return { feed: shown.flatMap(({ atUri }) => atUri?.startsWith('at://') ? { post: atUri } : []), ...(next ? { cursor: next } : {}) }
+  return { feed: [...new Set(await onAtproto(shown))].map(post => ({ post })), ...(next ? { cursor: next } : {}) }
 }
 
 /** Null when the cursor is none of this feed (any more). */
 async function publishedSkeleton({ rules, userId }: NonNullable<Awaited<ReturnType<typeof publishedFeed>>>, limit: number, cursor: string | undefined): Promise<Skeleton | null> {
   const maker = await accountOf(userId).catch(() => null)
-  const feed: Skeleton['feed'] = []
+  const feed = new Set<string>()
   let next = cursor
-  for (let pages = 0; pages < MOST_PAGES && feed.length < limit; pages++) {
-    const page = await readFeedPosts(NOBODY, { ...rules, limit: limit - feed.length, ...(next ? { cursor: next } : {}) }, maker ?? undefined)
+  for (let pages = 0; pages < MOST_PAGES && feed.size < limit; pages++) {
+    const page = await readFeedPosts(NOBODY, { ...rules, limit: limit - feed.size, ...(next ? { cursor: next } : {}) }, maker ?? undefined)
     if (!page) return null
-    feed.push(...page.items.flatMap(({ atUri }) => atUri?.startsWith('at://') ? { post: atUri } : []))
+    for (const post of await onAtproto(page.items)) feed.add(post)
     next = page.nextCursor ?? undefined
     if (!next) break
   }
-  return { feed, ...(next ? { cursor: next } : {}) }
+  return { feed: [...feed].map(post => ({ post })), ...(next ? { cursor: next } : {}) }
 }
 
 const feedGeneratorPlugin = new Elysia({ name: 'feedGenerator' })

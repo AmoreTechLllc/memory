@@ -206,6 +206,29 @@ export async function originalsOfCopies(uris: readonly string[]): Promise<Map<st
   return originals
 }
 
+/** Where fediverse posts, among these, are on ATProto too: the other of a pair, the original of a copy or the copy of an original. Only posts that are there now, for everyone. */
+export async function atprotoAddresses(uris: readonly string[]): Promise<Map<string, string>> {
+  if (!uris.length) return new Map()
+  const asked = textArray(uris)
+  const { rows } = await db.execute(sql`
+    SELECT DISTINCT ON (f.uri) f.uri, f.at_uri FROM (
+      SELECT first_uri::text AS uri, second_uri::text AS at_uri, 1 AS rank FROM post_pairs WHERE first_uri = ANY(${asked})
+      UNION ALL SELECT second_uri::text, first_uri::text, 1 FROM post_pairs WHERE second_uri = ANY(${asked})
+      UNION ALL SELECT c.uri, ${copiedAtUri(sql`c.uri`)}, 2 FROM unnest(${asked}) AS c(uri) WHERE starts_with(c.uri, ${`${COPIED_POST}at://`})
+      UNION ALL
+      SELECT o.uri, r.at_uri::text, 3 FROM (
+        SELECT object_uri::text AS uri, canonical_url::text AS url, author_domain::text AS domain FROM ap_remote_posts WHERE object_uri = ANY(${asked})
+        UNION ALL SELECT p.object_uri::text, NULL, split_part(u.web_id, '/', 3) FROM posts p JOIN users u ON u.id = p.author_id WHERE p.object_uri = ANY(${asked})
+      ) o
+      JOIN at_records r ON r.is_active AND r.record->>'bridgyOriginalUrl' IS NOT NULL
+        AND r.record->>'bridgyOriginalUrl' = ANY(ARRAY[o.uri, o.url]::text[])
+      JOIN at_identities ai ON ai.did = r.author_did AND ${handleFromServer(sql`ai.handle`, sql`o.domain`)}
+    ) f
+    JOIN at_posts a ON a.at_uri = f.at_uri AND a.is_public = true
+    ORDER BY f.uri, f.rank, f.at_uri`)
+  return new Map((rows as { uri: string, at_uri: string }[]).map(({ uri, at_uri }) => [uri, at_uri]))
+}
+
 export interface PostPair {
   /** The address of the post where it was written. */
   first: string
