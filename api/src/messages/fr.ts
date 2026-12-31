@@ -197,6 +197,7 @@ export const fr: Record<string, string> = {
   'followedHashtags.accessRequired': 'Memory a besoin de l’autorisation de modération sur votre Pod (Paramètres, Autorisations des applications) pour garder les hashtags que vous suivez',
   'savedFeeds.accessRequired': 'Memory a besoin de l’autorisation Modifier vos fils sur votre Pod (Paramètres, Autorisations des applications) pour cela',
   'ownFeeds.invalid': 'Ce fil ne peut pas être enregistré. Vérifiez son nom et ce qu’il contient',
+  'ownFeeds.noIdentity': 'Votre compte a besoin d’une identité ATProto pour publier un fil',
   'ownFeeds.notFound': 'Ce fil n’existe plus',
   'ownFeeds.sourceNotFound': 'Rien trouvé à cet endroit. Vérifiez le lien ou le nom',
   'ownFeeds.tooMany': 'Vous avez atteint le nombre maximal de fils. Supprimez-en un pour en créer un autre',

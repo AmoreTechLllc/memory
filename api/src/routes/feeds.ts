@@ -13,6 +13,9 @@ import { withoutBlocked } from '../services/blockMarks'
 import { withOriginalAccounts } from '../services/bridgedCopies'
 import { followedHashtags } from '../services/followedHashtags'
 import { savedInterests } from '../services/readerTopics'
+import { accountOf } from '../services/PodStories'
+import { publishedFeed } from '../services/publishedFeeds'
+import { accountsIn, readFeedPosts } from './ownFeeds'
 import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -142,6 +145,21 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
         return new Set<string>()
       }
       const follows = resolveFollowedAuthorIds(user).then(withOriginalAccounts).catch(followsUnavailable)
+      const own = await publishedFeed(uri)
+      if (own) {
+        // Made here: its posts on the fediverse too, which the feed's ATProto side can't have.
+        const maker = own.userId === user.userId ? null : await accountOf(own.userId).catch(() => null)
+        const page = await readFeedPosts(user, { ...own.rules, limit: Math.min(query.limit ?? 20, 30), ...(cursor ? { cursor } : {}) }, maker ?? undefined)
+        if (!page) {
+          set.status = 400
+          return apiError('INVALID_CURSOR', translate(localeFromHeaders(headers), 'feeds.badCursor'))
+        }
+        const followed = await followedAmong(page.items.map(item => item.authorWebId), await follows).catch(followsUnavailable)
+        return {
+          status: 'ok', items: page.items.map(item => followed.has(item.authorWebId) ? { ...item, viewerFollowsAuthor: true } : item),
+          hasMore: page.hasMore, nextCursor: page.nextCursor ? sealCursor(page.nextCursor, owner) : null, arriving: page.arriving ? 1 : 0,
+        }
+      }
       const page = await feedPosts(uri, { limit: query.limit ?? 20, cursor, ...(personal ? { viewer: user.getWebId() } : {}) })
       const arriving = await waitForPosts(page.uris)
       const posts = await feedPostsByUri(page.uris, user, { context: 'feeds', lastKnown: true, counts: page.counts })
@@ -171,6 +189,27 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
         + 'gives nothing useful without knowing who reads); gone; unavailable. arriving: how many posts of the page are still being taken in, so asking for the same page again '
         + 'shortly shows more; some never come. personal=1 tells the feed\'s operator which account reads: send it only when the person chose that. '
         + 'A nextCursor works only for the same account, feed and personal. Errors: 400 INVALID_CURSOR, 429 RATE_LIMITED, 503 TRY_AGAIN.',
+    },
+  })
+  .get('/feeds/published', async ({ user, query, headers, set }: any) => {
+    if (!mayReadFeeds(user.userId)) return tooMany(set, headers)
+    try {
+      const feed = await publishedFeed(query.uri)
+      if (!feed) {
+        set.status = 404
+        return apiError('FEED_NOT_FOUND', translate(localeFromHeaders(headers), 'ownFeeds.notFound'))
+      }
+      const { include, together, order } = feed.rules
+      return { data: { banner: feed.banner, include, together: together === true, order: order ?? 'newest', accounts: await accountsIn([{ include, exclude: [] }]) } }
+    } catch (error) {
+      return unavailable(set, headers, error, 'published')
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ uri: FEED_URI }),
+    detail: {
+      description: 'What GET /feeds/info can\'t say of a feed made and published here: { data: { banner, include, together, order, accounts } }, as in GET /feeds/mine. '
+        + 'What stays out of it is not told. Errors: 404 FEED_NOT_FOUND (any feed made elsewhere), 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
   })
   .post('/feeds/feedback', async ({ user, body, headers, set }: any) => {

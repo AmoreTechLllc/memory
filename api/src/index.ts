@@ -6,7 +6,7 @@ import { swagger } from '@elysiajs/swagger'
 import { _createPost, _selectUsers } from './types'
 import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin, podStoriesPlugin, adminPlugin, myDataPlugin, onboardingPlugin, starterPacksPlugin, savedFeedsPlugin, feedsPlugin, ownFeedsPlugin, followedHashtagsPlugin, encryptedChatPlugin, activityPlugin, accountsPlugin, explorePlugin, streamsPlugin, translationPlugin } from './routes'
 import atBridgeWebhookPlugin from './routes/atBridgeWebhook'
-import { xrpcFeedPlugin } from './routes/atBridge'
+import feedGeneratorPlugin from './routes/feedGenerator'
 import apBridgeWebhookPlugin from './routes/apBridgeWebhook'
 import { db } from './db/client'
 import { startAtBridgeRetentionService } from './services/AtBridgeRetentionService'
@@ -38,7 +38,7 @@ const publicRoutes = new Elysia({ aot: false })
   .use(mastodonApiPlugin)
   .use(apBridgeWebhookPlugin)
   .use(mediaSidecarCallbackPlugin)
-  .use(xrpcFeedPlugin)
+  .use(feedGeneratorPlugin)
 
 const protectedRoutes = new Elysia({ aot: false })
   .use(setupPlugin)

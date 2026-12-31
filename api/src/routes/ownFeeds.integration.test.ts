@@ -10,6 +10,8 @@ import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
 import { communitiesOf } from '../services/feedSources'
+import feedGeneratorPlugin from './feedGenerator'
+import feedsPlugin from './feeds'
 import ownFeedsPlugin from './ownFeeds'
 import setupPlugin from './setup'
 
@@ -31,12 +33,29 @@ let pictureType = 'image/png'
 /** A Pod that keeps feeds as the real one does, as far as Memory sees it. */
 let feeds: Record<string, unknown>[] = []
 let refuse: { status: number, type: string } | null = null
+/** The account's ATProto repo, by record key, and what makes a write to it fail. */
+const records = new Map<string, Record<string, any>>()
+let repoDown = false
+const myDid = `did:plc:${run}me`
 const pod = Bun.serve({
   port: 0,
   async fetch(request): Promise<Response> {
     const { pathname } = new URL(request.url)
     if (pathname === '/api/dashboard/starter-packs/view') return Response.json({ data: { uri: packUri, curator: `${host}/open`, name: 'Pack', members: [{ id: `${host}/open` }] } })
     if (request.method === 'POST' && pathname.endsWith('/data/semapps/file')) return new Response(null, { status: 201, headers: { location: `${pod.url.origin}/${run}/data/semapps/file/1.png` } })
+    if (pathname === '/api/atproto/records/media') {
+      const { avatar } = await request.json() as { avatar?: boolean }
+      return Response.json({ blob: { $type: 'blob', ref: { $link: 'bafy' }, mimeType: avatar ? 'image/jpeg' : 'image/webp', size: 9 } })
+    }
+    if (pathname.startsWith('/api/atproto/records')) {
+      if (repoDown) return Response.json({ error: 'UpstreamFailure' }, { status: 502 })
+      const { collection, rkey, record } = await request.json() as { collection: string, rkey: string, record?: object }
+      const action = pathname.split('/')[4]
+      if (action && !records.has(rkey)) return Response.json({ type: 'RecordNotFound', error: 'RecordNotFound' }, { status: 404 })
+      if (action === 'delete') records.delete(rkey)
+      else records.set(rkey, record!)
+      return Response.json({ uri: `at://${myDid}/${collection}/${rkey}`, cid: 'bafy' })
+    }
     if (!pathname.startsWith('/api/dashboard/feeds/mine')) return Response.json({ data: [] })
     if (refuse) return Response.json({ type: refuse.type }, { status: refuse.status })
     const [id, , kind] = pathname.split('/').slice(5)
@@ -63,6 +82,8 @@ const app = new Elysia({ aot: false })
     return jwt.sign(getTokenObject(user))
   })
   .use(ownFeedsPlugin)
+  .use(feedsPlugin)
+  .use(feedGeneratorPlugin)
 
 let token = ''
 const ask = async (method: string, path: string, body?: object, signedIn = true) => {
@@ -346,6 +367,67 @@ integration('a feed has a picture of its own, which a link shows without a sign-
   expect((await ask('GET', '/feeds/mine')).body.data.feeds[0].avatar).toBeNull()
   expect((await show(feed.avatar)).status).toBe(404)
   feeds = []
+})
+
+integration('a published feed is there for everyone, in Paper and in other ATProto apps, until it is withdrawn', async () => {
+  const identity = (atprotoDid: string | null) => db.update(users).set({ atprotoDid }).where(like(users.webId, `%/${run}`))
+  await identity(myDid)
+  const id = crypto.randomUUID()
+  const address = `at://${myDid}/app.bsky.feed.generator/${id}`
+  const q = (more: object = {}) => new URLSearchParams({ feed: address, ...more }).toString()
+  const skeleton = (more?: object) => ask('GET', `/xrpc/app.bsky.feed.getFeedSkeleton?${q(more)}`, undefined, false)
+  const banner = `${pod.url.origin}/${run}/data/semapps/file/2.png`
+  feeds = [{ id, name: 'Games', description: 'All of them', onHome: false, avatar: `${pod.url.origin}/${run}/data/semapps/file/1.png`, banner, createdAt: '2026-12-31T04:00:00.000Z', ...rules }]
+  expect(await skeleton()).toMatchObject({ status: 400, body: { error: 'UnknownFeed' } })
+  expect((await ask('POST', `/feeds/mine/${id}/publish`, undefined, false)).status).toBe(401)
+
+  // One that fails half-way leaves nothing public.
+  repoDown = true
+  expect((await ask('POST', `/feeds/mine/${id}/publish`)).status).toBeGreaterThanOrEqual(500)
+  repoDown = false
+  expect(await skeleton()).toMatchObject({ status: 400, body: { error: 'UnknownFeed' } })
+  expect(feeds[0]!.publishedAs).toBeUndefined()
+
+  expect((await ask('POST', `/feeds/mine/${id}/publish`)).body.data.feed.publishedAs).toBe(address)
+  const server = (await ask('GET', '/.well-known/did.json', undefined, false)).body
+  expect(records.get(id)).toMatchObject({ did: server.id, displayName: 'Games', description: 'All of them', avatar: { mimeType: 'image/jpeg' } })
+  expect((await ask('GET', '/xrpc/app.bsky.feed.describeFeedGenerator', undefined, false)).body).toMatchObject({ did: server.id, feeds: expect.arrayContaining([{ uri: address }]) })
+
+  // Another app gets its ATProto posts, page after page; Paper those of both networks.
+  const first = (await skeleton({ limit: '2' })).body
+  expect(first.feed).toEqual([{ post: at('tag') }, { post: at('word') }])
+  expect((await skeleton({ limit: '2', cursor: first.cursor })).body).toEqual({ feed: [{ post: at('friend') }] })
+  expect(await skeleton({ cursor: 'nonsense' })).toMatchObject({ status: 400, body: { error: 'InvalidRequest' } })
+  const posts = async (cursor?: string) => (await ask('GET', `/feeds/posts?${new URLSearchParams({ uri: address, limit: '3', ...(cursor ? { cursor } : {}) })}`)).body
+  const page = await posts()
+  expect(page).toMatchObject({ status: 'ok', hasMore: true })
+  expect([...page.items, ...(await posts(page.nextCursor)).items].map(uri)).toEqual([`${host}/tag`, at('tag'), `${host}/word`, at('word'), at('friend')])
+
+  // What stays out can name people: that is the maker's own.
+  const about = (await ask('GET', `/feeds/published?uri=${encodeURIComponent(address)}`)).body.data
+  expect(about).toMatchObject({ banner, include: rules.include, order: 'newest' })
+  expect(JSON.stringify(about)).not.toContain(did('enemy'))
+
+  // A change shows at once, and only one to what the record says writes that again.
+  records.get(id)!.untouched = true
+  await ask('PATCH', `/feeds/mine/${id}`, { include: [word(persona)] })
+  expect((await posts()).items.map(uri)).toEqual([`${host}/word`])
+  expect(records.get(id)!.untouched).toBe(true)
+  await ask('PATCH', `/feeds/mine/${id}`, { name: 'More games' })
+  expect(records.get(id)).toMatchObject({ displayName: 'More games', createdAt: '2026-12-31T04:00:00.000Z' })
+
+  expect((await ask('DELETE', `/feeds/mine/${id}/publish`)).body.data.feed.publishedAs).toBeNull()
+  expect(records.has(id)).toBe(false)
+  expect((await skeleton({ limit: '7' })).body.error).toBe('UnknownFeed')
+  // Deleting a published feed takes its public side with it.
+  await ask('POST', `/feeds/mine/${id}/publish`)
+  await ask('DELETE', `/feeds/mine/${id}`)
+  expect([records.size, feeds.length, (await skeleton({ limit: '8' })).body.error]).toEqual([0, 0, 'UnknownFeed'])
+
+  await identity(null)
+  feeds = [{ id, name: 'Games', ...rules }]
+  const refused = await ask('POST', `/feeds/mine/${id}/publish`)
+  expect([refused.status, refused.body.error.code]).toEqual([409, 'NO_ATPROTO_IDENTITY'])
 })
 
 integration('says what went wrong, in words of its own', async () => {

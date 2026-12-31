@@ -319,10 +319,12 @@ export interface OwnFeed extends FeedRules {
   /** Its own pictures: files on the account's Pod that only the account can read. */
   avatar: string | null
   banner: string | null
+  /** The at:// address of its record when everyone may see the feed. */
+  publishedAs: string | null
   createdAt: string
   updatedAt: string
 }
-export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'avatar' | 'banner' | 'include' | 'exclude' | 'together' | 'order'>>
+export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'avatar' | 'banner' | 'publishedAs' | 'include' | 'exclude' | 'together' | 'order'>>
 
 const OWN_FEEDS = '/api/dashboard/feeds/mine'
 const FEED_ENTRIES: ReadonlySet<unknown> = new Set(['word', 'account', 'list', 'pack', 'community'])
@@ -339,6 +341,7 @@ function ownFeedOf(raw: unknown): OwnFeed | null {
     onHome: feed.onHome === true,
     avatar: typeof feed.avatar === 'string' ? feed.avatar : null,
     banner: typeof feed.banner === 'string' ? feed.banner : null,
+    publishedAs: typeof feed.publishedAs === 'string' ? feed.publishedAs : null,
     include: known(feed.include),
     exclude: known(feed.exclude),
     together: feed.together === true,

@@ -363,7 +363,7 @@ export function decodeFeedCursor(cursor: string | undefined): FeedCursorPayload 
   }
 }
 
-function isBeforeFeedCursor(row: UnifiedFeedRow, cursor: FeedCursorPayload): boolean {
+export function isBeforeFeedCursor(row: UnifiedFeedRow, cursor: FeedCursorPayload): boolean {
   const sortAt = row.feedSortAt ?? row.createdAt
   if (!(sortAt instanceof Date) || Number.isNaN(sortAt.getTime())) return false
 
@@ -3321,7 +3321,7 @@ export function compareFeedRowsNewestFirst(a: UnifiedFeedRow, b: UnifiedFeedRow)
   return feedSortTimestamp(b) - feedSortTimestamp(a) || b.id - a.id
 }
 
-function buildBalancedFeed(
+export function buildBalancedFeed(
   items: UnifiedFeedRow[],
   limit: number,
   offset: number,
@@ -5104,91 +5104,3 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   )
 
 export default atBridgePlugin
-
-// ---------------------------------------------------------------------------
-// XRPC — app.bsky.feed.getFeedSkeleton
-//
-// Public endpoint that lets Bluesky clients and PDS instances treat Memory
-// as an AT Protocol custom feed generator.  Clients send the AT URI of the
-// feed (e.g. at://did:web:memory.social/app.bsky.feed.generator/unified)
-// and receive a skeleton: an ordered list of { post: atUri } objects.
-//
-// Supported feed aliases:
-//   *:memory-unified   → balanced algorithmic feed (mode=balanced)
-//   *:memory-following → following-only chronological feed (mode=following)
-//   *:memory-latest    → pure chronological feed (mode=chronological)
-// ---------------------------------------------------------------------------
-
-export const xrpcFeedPlugin = new Elysia({ name: 'xrpc-feed', prefix: '/xrpc' })
-  .use(setupPlugin)
-  .get(
-    '/app.bsky.feed.getFeedSkeleton',
-    async ({ query: { feed, limit, cursor }, set }) => {
-      const elysiaError = (code: number, body: unknown) => {
-        set.status = code
-        return body
-      }
-      // Determine mode from the feed AT URI's rkey.
-      const feedRkey = (() => {
-        if (!feed) return 'memory-unified'
-        const parts = feed.split('/')
-        return parts[parts.length - 1] ?? 'memory-unified'
-      })()
-
-      type XrpcMode = 'balanced' | 'chronological' | 'following'
-      const modeMap: Record<string, XrpcMode> = {
-        'memory-unified': 'balanced',
-        'memory-following': 'following',
-        'memory-latest': 'chronological',
-      }
-      const timelineMode: XrpcMode = modeMap[feedRkey] ?? 'balanced'
-
-      const normalizedLimit = Math.min(100, Math.max(1, limit ?? 30))
-      const keysetCursor = decodeFeedCursor(cursor)
-      const fetchLimit = Math.min(300, Math.max(60, normalizedLimit * 6))
-
-      try {
-        const candidateRows = dedupeFeedRows(await queryFeedCandidates({
-          fetchLimit,
-          source: null,
-          hashtag: null,
-          sinceDate: null,
-        }))
-
-        const cursorScopedRows = keysetCursor !== null
-          ? candidateRows.filter(row => isBeforeFeedCursor(row, keysetCursor))
-          : candidateRows
-
-        const pageRows = timelineMode === 'balanced'
-          ? buildBalancedFeed(cursorScopedRows, normalizedLimit + 1, 0, 50, 50)
-          : cursorScopedRows.slice(0, normalizedLimit + 1)
-
-        const hasMore = pageRows.length > normalizedLimit
-        const resultRows = pageRows.slice(0, normalizedLimit)
-
-        const feedItems = resultRows
-          .filter(row => typeof row.atUri === 'string' && row.atUri.startsWith('at://'))
-          .map(row => ({ post: row.atUri as string }))
-
-        const nextCursor = hasMore && resultRows.length > 0
-          ? encodeFeedCursor(resultRows[resultRows.length - 1])
-          : null
-
-        return {
-          feed: feedItems,
-          ...(nextCursor ? { cursor: nextCursor } : {}),
-        }
-      } catch (err) {
-        console.error('[XRPC getFeedSkeleton] Failed:', err)
-        return elysiaError(500, 'Feed skeleton generation failed')
-      }
-    },
-    {
-      query: t.Object({
-        feed: t.Optional(t.String({ minLength: 1, maxLength: 512 })),
-        limit: t.Optional(t.Integer({ default: 30, minimum: 1, maximum: 100 })),
-        cursor: t.Optional(t.String({ minLength: 1, maxLength: 512 })),
-      }),
-      detail: { description: 'AT Protocol feed generator skeleton — returns an ordered list of post AT URIs for Bluesky clients' },
-    },
-  )

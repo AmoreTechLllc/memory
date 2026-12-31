@@ -1,6 +1,7 @@
 import { relations, eq, sql } from 'drizzle-orm'
 import { boolean, text, serial, pgTable as table, timestamp, integer, pgView, varchar, jsonb, index, uniqueIndex, uuid, check } from 'drizzle-orm/pg-core'
 import type { SavedCaptions } from '../services/captions'
+import type { FeedRules } from '../services/ownFeeds'
 import { postWords } from './postText'
 
 export const users = table('users', {
@@ -297,6 +298,24 @@ export const viewerRelationshipCache = table('viewer_relationship_cache', {
   refreshedAt: timestamp('refreshed_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [
   index('viewer_rel_cache_viewer_subject_idx').on(t.viewerUserId, t.subjectUri),
+])
+
+/**
+ * The feeds accounts made and published, by the address of their ATProto record. Memory is the server such a record
+ * names, so it has to answer for the feed when its maker isn't here: this is a copy of what the maker's Pod keeps, made
+ * anew with each change.
+ */
+export const publishedFeeds = table('published_feeds', {
+  atUri: varchar('at_uri', { length: 1024 }).primaryKey(),
+  userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  feedId: varchar('feed_id', { length: 128 }).notNull(),
+  /** { include, exclude, together, order }. What stays out is never told to others. */
+  rules: jsonb('rules').$type<FeedRules>().notNull(),
+  /** On the maker's Pod, where anyone may read it while the feed is published. ATProto's record has no place for it. */
+  banner: text('banner'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  uniqueIndex('published_feeds_user_feed_idx').on(t.userId, t.feedId),
 ])
 
 // ---------------------------------------------------------------------------

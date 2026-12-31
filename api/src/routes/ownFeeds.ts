@@ -13,6 +13,7 @@ import { originalsOfCopies } from '../services/bridgedCopies'
 import { attachOriginCounts } from '../services/originCounts'
 import { becauseOf, type FeedEntry, feedMatch, type FeedMatch, type FeedRules, keptOutBy, type Members, staysOut } from '../services/ownFeeds'
 import { createOwnFeed, deleteOwnFeed, getOwnFeeds, type OwnFeed, ProviderAccountError, updateOwnFeed } from '../services/ProviderAccount'
+import { NoAtIdentity, publishFeed, republish, unpublishFeed, withdrawFeed } from '../services/publishedFeeds'
 import {
   compareFeedRowsNewestFirst, decodeFeedCursor, dedupeFeedRows, encodeFeedCursor, extractCurrentUserIds, feedPostsByUri, lookupActorNames, queryFeedCandidates,
 } from './atBridge'
@@ -44,6 +45,10 @@ const KNOWN: Record<number, { code: string, key: string }> = {
 }
 
 function failWith(set: any, locale: ApiLocale, error: unknown, label: string) {
+  if (error instanceof NoAtIdentity) {
+    set.status = 409
+    return apiError('NO_ATPROTO_IDENTITY', translate(locale, 'ownFeeds.noIdentity'))
+  }
   const known = error instanceof ProviderAccountError ? KNOWN[error.status] : undefined
   if (!known) {
     console.error(`[own-feeds] ${label} failed:`, error instanceof ProviderAccountError ? error.type : error instanceof Error ? error.message : error)
@@ -55,7 +60,7 @@ function failWith(set: any, locale: ApiLocale, error: unknown, label: string) {
 }
 
 /** Names and pictures of the accounts in these feeds' rules, by their address. */
-async function accountsIn(feeds: readonly FeedRules[]) {
+export async function accountsIn(feeds: readonly FeedRules[]) {
   const ids = [...new Set(feeds.flatMap(feed => [...feed.include, ...feed.exclude]).flatMap(entry => entry.type === 'account' ? entry.value : []))]
   if (!ids.length) return {}
   try {
@@ -215,6 +220,63 @@ async function leftOutPage(user: any, rules: FeedRules, match: FeedMatch, from: 
   return { ...page, leftOut: page.items.length }
 }
 
+export interface FeedRequest extends Partial<FeedRules> { include: FeedEntry[], leftOut?: boolean, cursor?: string, limit?: number }
+
+/**
+ * A page of what a feed with these rules has, as `user` may see it; null when the cursor is none of this feed (any more).
+ * `maker`: who made the feed when someone else reads it, as a starter pack in it can be one that only they can open.
+ */
+export async function readFeedPosts(user: any, body: FeedRequest, maker?: any) {
+  const order: FeedOrder = body.leftOut ? 'newest' : body.order ?? 'newest'
+  // Read once: the order it is in could run out while the rest is looked up.
+  const place = body.cursor && order !== 'newest' ? readOrderCursor(body.cursor, user.userId, order) : null
+  if (body.cursor && !(order === 'newest' ? decodeFeedCursor(body.cursor) : place)) return null
+  const wanted: FeedEntry[] = body.include
+  const isSource = ({ type }: FeedEntry) => type === 'list' || type === 'pack' || type === 'community'
+  const tooMany = new Set(wanted.filter(isSource).slice(SOURCES_MAX))
+  // One the account blocked since it made the feed no longer fills it.
+  const blocked = user.userId ? await blockedAmong(user, wanted.flatMap(({ type, value }) => type === 'community' ? value : [])) : new Set<string>()
+  const rules: FeedRules = {
+    include: wanted.filter(entry => !tooMany.has(entry) && !(entry.type === 'community' && blocked.has(entry.value))),
+    exclude: body.exclude ?? [],
+    together: body.together === true,
+  }
+  const sources = rules.include.flatMap(({ type, value }) => type === 'list' || type === 'pack' ? { type, value } : [])
+  const members = await sourceMembers(maker ?? user, sources)
+  const communities = rules.include.flatMap(({ type, value }) => type === 'community' ? value : [])
+  const unread = [...sources.filter(({ value }) => !members.get(value)), ...tooMany].map(({ value }) => value)
+  const match = await feedMatch(rules.include, members)
+  const limit = body.limit ?? 20
+  // Its newest posts are asked for whenever the feed is opened, and only an empty page waits for them.
+  const refreshing = body.cursor ? [] : takeInCommunities(communities)
+  let madeOrder: string | undefined
+  const inThatOrder = async (by: Exclude<FeedOrder, 'newest'>): Promise<Page> => {
+    const { id, ...page } = await orderedPage(user, rules, by, members, match, place, limit, madeOrder)
+    madeOrder = id
+    return page
+  }
+  const read = () => body.leftOut ? leftOutPage(user, rules, match, body.cursor, limit)
+    : order === 'newest' ? newestPage(user, rules, members, match, body.cursor, limit)
+    : inThatOrder(order)
+  let page = await read()
+  let arriving = false
+  if (!body.cursor && !body.leftOut && page.items.length < limit && (match.tags.length || communities.length)) {
+    // Memory has few posts for these yet: the sidecar takes recent ones in from both networks.
+    arriving = true
+    const taking = Promise.all([
+      takeIn(match.tags.slice(0, MAX_TAGS_TAKEN_IN)),
+      Promise.resolve(refreshing).then(failed => { unread.push(...failed) }),
+    ]).then(() => { arriving = false })
+    const started = Date.now()
+    while (arriving && page.items.length < Math.min(FIRST_SCREEN, limit) && Date.now() - started < WAIT_MS) {
+      await Promise.race([taking, Bun.sleep(1_000)])
+      page = await read()
+    }
+    if (!arriving && page.items.length < limit) page = await read()
+  }
+  return { ...page, hasMore: page.nextCursor !== null, arriving, unread }
+}
+
 const ENTRY = t.Union([
   t.Object({ type: t.Literal('word'), value: t.String({ minLength: 1, maxLength: 200 }) }),
   t.Object({ type: t.Literal('account'), value: t.String({ minLength: 8, maxLength: 2048, pattern: '^(https://|did:)' }), handle: t.Optional(t.String({ maxLength: 320 })) }),
@@ -236,7 +298,7 @@ const PICTURE_TYPES = /^image\/(png|jpeg|webp)$/
 const ORDER = t.Union(FEED_ORDERS.map(order => t.Literal(order)))
 const FEED_ID = t.Object({ id: t.String({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$' }) })
 
-const FEED_SHAPE = '{ id, name, description, onHome, avatar, banner, include, exclude, together, order, createdAt, updatedAt }'
+const FEED_SHAPE = '{ id, name, description, onHome, avatar, banner, publishedAs, include, exclude, together, order, createdAt, updatedAt }'
 const RULES = 'include and exclude are lists of up to 50 entries: { type: "word", value } (a name, word, phrase or hashtag; one entry finds both the word and the #) or '
   + '{ type: "account", value, handle? } (value: a fediverse actor URI or a DID). include can also have up to 10 { type: "list", value, name? } (a public ATProto list, by its at:// address) and { type: "pack", value, name? } (a starter pack of either network): everyone in it, as it is by then, or { type: "community", value, name? } (a fediverse group, by its actor URI): what people post to it. '
   + 'together: only posts that have one of the words and are by one of the people or in one of the communities; otherwise either is enough. order: "newest", "popular" (most likes, reposts and answers on both networks together) or "mixed" (new and popular). What is excluded always wins.'
@@ -293,7 +355,9 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
   })
   .patch('/feeds/mine/:id', async ({ user, params, body, set, headers }: any) => {
     try {
-      return await answerWith(user, await updateOwnFeed(user, params.id, body))
+      const feed = await updateOwnFeed(user, params.id, body)
+      await republish(user, feed, ['name', 'description', 'avatar'].some(field => body[field] !== undefined))
+      return await answerWith(user, feed)
     } catch (error) {
       return failWith(set, localeFromHeaders(headers), error, 'change')
     }
@@ -303,8 +367,31 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
     body: t.Object({ name: t.Optional(NAME), description: t.Optional(DESCRIPTION), onHome: t.Optional(t.Boolean()), avatar: t.Optional(PICTURE), banner: t.Optional(PICTURE), include: t.Optional(INCLUDED), together: t.Optional(t.Boolean()), order: t.Optional(ORDER), exclude: t.Optional(ENTRIES) }),
     detail: { description: 'Changes what is given of a feed the account made; include and exclude are replaced whole. Answers and errors as POST /feeds/mine, and 404 FEED_NOT_FOUND.' },
   })
+  .post('/feeds/mine/:id/publish', async ({ user, params, set, headers }: any) => {
+    try {
+      return await answerWith(user, await publishFeed(user, params.id))
+    } catch (error) {
+      return failWith(set, localeFromHeaders(headers), error, 'publish')
+    }
+  }, {
+    ...signedIn,
+    params: FEED_ID,
+    detail: { description: 'Lets everyone find, read and follow a feed the account made, in Paper and in other ATProto apps: { data: { feed, accounts } }, with publishedAs, the at:// address of its record. Its name, description, pictures and what goes in are public from then on; what stays out is not told to others. Later changes are public at once. Can be asked again. Errors: 409 NO_ATPROTO_IDENTITY, and as PATCH /feeds/mine/:id.' },
+  })
+  .delete('/feeds/mine/:id/publish', async ({ user, params, set, headers }: any) => {
+    try {
+      return await answerWith(user, await unpublishFeed(user, params.id))
+    } catch (error) {
+      return failWith(set, localeFromHeaders(headers), error, 'unpublish')
+    }
+  }, {
+    ...signedIn,
+    params: FEED_ID,
+    detail: { description: 'Only the account sees the feed again; for those who follow it, it is gone. Answers and errors as POST /feeds/mine/:id/publish.' },
+  })
   .delete('/feeds/mine/:id', async ({ user, params, set, headers }: any) => {
     try {
+      await withdrawFeed(user, params.id)
       await deleteOwnFeed(user, params.id)
       return { data: { deleted: true } }
     } catch (error) {
@@ -350,58 +437,11 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
       set.headers['retry-after'] = '60'
       return apiError('RATE_LIMITED', translate(localeFromHeaders(headers), 'feeds.rateLimited'))
     }
-    const order: FeedOrder = body.leftOut ? 'newest' : body.order ?? 'newest'
-    // Read once: the order it is in could run out while the rest is looked up.
-    const place = body.cursor && order !== 'newest' ? readOrderCursor(body.cursor, user.userId, order) : null
-    if (body.cursor && !(order === 'newest' ? decodeFeedCursor(body.cursor) : place)) {
+    try {
+      const page = await readFeedPosts(user, body)
+      if (page) return page
       set.status = 400
       return apiError('INVALID_CURSOR', translate(localeFromHeaders(headers), 'feeds.badCursor'))
-    }
-    try {
-      const wanted: FeedEntry[] = body.include
-      const isSource = ({ type }: FeedEntry) => type === 'list' || type === 'pack' || type === 'community'
-      const tooMany = new Set(wanted.filter(isSource).slice(SOURCES_MAX))
-      // One the account blocked since it made the feed no longer fills it.
-      const blocked = await blockedAmong(user, wanted.flatMap(({ type, value }) => type === 'community' ? value : []))
-      const rules: FeedRules = {
-        include: wanted.filter(entry => !tooMany.has(entry) && !(entry.type === 'community' && blocked.has(entry.value))),
-        exclude: body.exclude ?? [],
-        together: body.together === true,
-      }
-      const sources = rules.include.flatMap(({ type, value }) => type === 'list' || type === 'pack' ? { type, value } : [])
-      const members = await sourceMembers(user, sources)
-      const communities = rules.include.flatMap(({ type, value }) => type === 'community' ? value : [])
-      const unread = [...sources.filter(({ value }) => !members.get(value)), ...tooMany].map(({ value }) => value)
-      const match = await feedMatch(rules.include, members)
-      const limit = body.limit ?? 20
-      // Its newest posts are asked for whenever the feed is opened, and only an empty page waits for them.
-      const refreshing = body.cursor ? [] : takeInCommunities(communities)
-      let madeOrder: string | undefined
-      const inThatOrder = async (by: Exclude<FeedOrder, 'newest'>): Promise<Page> => {
-        const { id, ...page } = await orderedPage(user, rules, by, members, match, place, limit, madeOrder)
-        madeOrder = id
-        return page
-      }
-      const read = () => body.leftOut ? leftOutPage(user, rules, match, body.cursor, limit)
-        : order === 'newest' ? newestPage(user, rules, members, match, body.cursor, limit)
-        : inThatOrder(order)
-      let page = await read()
-      let arriving = false
-      if (!body.cursor && !body.leftOut && page.items.length < limit && (match.tags.length || communities.length)) {
-        // Memory has few posts for these yet: the sidecar takes recent ones in from both networks.
-        arriving = true
-        const taking = Promise.all([
-          takeIn(match.tags.slice(0, MAX_TAGS_TAKEN_IN)),
-          Promise.resolve(refreshing).then(failed => { unread.push(...failed) }),
-        ]).then(() => { arriving = false })
-        const started = Date.now()
-        while (arriving && page.items.length < Math.min(FIRST_SCREEN, limit) && Date.now() - started < WAIT_MS) {
-          await Promise.race([taking, Bun.sleep(1_000)])
-          page = await read()
-        }
-        if (!arriving && page.items.length < limit) page = await read()
-      }
-      return { ...page, hasMore: page.nextCursor !== null, arriving, unread }
     } catch (error) {
       console.error('[own-feeds] posts failed:', error instanceof Error ? error.message : error)
       set.status = 503

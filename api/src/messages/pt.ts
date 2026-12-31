@@ -208,6 +208,7 @@ export const pt: Record<string, string> = {
   'followedHashtags.accessRequired': 'O Memory precisa da permissão de moderação no seu Pod (Configurações, Permissões de apps) para guardar as hashtags que você segue',
   'savedFeeds.accessRequired': 'O Memory precisa da permissão Alterar os seus feeds no seu Pod (Configurações, Permissões de apps) para isto',
   'ownFeeds.invalid': 'Esse feed não pode ser salvo. Confira o nome e o que entra nele',
+  'ownFeeds.noIdentity': 'Sua conta precisa de uma identidade ATProto para publicar um feed',
   'ownFeeds.notFound': 'Esse feed não existe mais',
   'ownFeeds.sourceNotFound': 'Nada foi encontrado. Confira o link ou o nome',
   'ownFeeds.tooMany': 'Você já tem o máximo de feeds. Exclua um para criar outro',
