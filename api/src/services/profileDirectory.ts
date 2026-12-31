@@ -26,7 +26,9 @@ export interface ProfileDirectorySources {
   readActor(uri: string): Promise<void>
 }
 
-const WAIT_MS = 2_500
+const WAIT_MS = 1_000
+/** The wait when only pictures are missing. Many people have none, so a page that waited longer would do so for nothing. */
+const PICTURE_WAIT_MS = 250
 /** Pictures and names change: an account shown again after this is read again, without holding up the page. */
 const FRESH_MS = 6 * 60 * 60_000
 /** An account that couldn't be read isn't asked for again before this. */
@@ -124,7 +126,7 @@ async function within(ms: number, work: Promise<unknown>) {
   clearTimeout(timer)
 }
 
-export function createProfileDirectory(sources: ProfileDirectorySources = SOURCES, waitMs = WAIT_MS) {
+export function createProfileDirectory(sources: ProfileDirectorySources = SOURCES, waitMs = WAIT_MS, pictureWaitMs = Math.min(waitMs, PICTURE_WAIT_MS)) {
   /** When an account may be read again. */
   const checked = new Map<string, number>()
   const reading = new Map<string, Promise<void>>()
@@ -134,6 +136,8 @@ export function createProfileDirectory(sources: ProfileDirectorySources = SOURCE
     if (checked.size >= MAX_CHECKED) checked.delete(checked.keys().next().value as string)
     checked.set(id, Date.now() + ms)
   }
+
+  const waitFor = (ids: string[]): Promise<unknown> => Promise.all(ids.map(id => reading.get(id)))
 
   function read(ids: string[], known: Map<string, KnownProfile>): Promise<unknown> {
     const due = ids.filter(id => !reading.has(id) && (checked.get(id) ?? 0) <= Date.now()).slice(0, MAX_READS)
@@ -173,7 +177,7 @@ export function createProfileDirectory(sources: ProfileDirectorySources = SOURCE
         }
       }))
     }
-    return Promise.all(ids.map(id => reading.get(id)))
+    return waitFor(ids)
   }
 
   /** What is known of these accounts. Accounts nothing is known of are left out. Throws when the database fails. */
@@ -182,7 +186,12 @@ export function createProfileDirectory(sources: ProfileDirectorySources = SOURCE
     if (!wanted.length) return new Map()
     const known = await sources.stored(wanted.filter(isDid), wanted.filter(isActorUri))
     const lacking = wanted.filter(id => !complete(known.get(id)))
-    if (lacking.length) await within(waitMs, read(lacking, known))
+    if (lacking.length) {
+      const nameless = lacking.filter(id => !known.get(id)?.handle)
+      // Names first: when there are more accounts than are read at once, a missing picture never takes a name's place.
+      const work = read([...nameless, ...lacking.filter(id => known.get(id)?.handle)], known)
+      await Promise.all([within(pictureWaitMs, work), nameless.length ? within(waitMs, waitFor(nameless)) : null])
+    }
     // Complete ones are read again now and then, after the page has what it needs. They land in the next page.
     void read(wanted.filter(id => complete(known.get(id))), new Map())
     return new Map(known)
