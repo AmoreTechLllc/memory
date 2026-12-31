@@ -77,9 +77,11 @@ const feedGeneratorPlugin = new Elysia({ name: 'feedGenerator' })
     try {
       const published = GENERAL.has(rkey) ? null : await publishedFeed(feed)
       if (!published && !GENERAL.has(rkey)) return fail(400, 'UnknownFeed', 'This server has no such feed')
-      const key = JSON.stringify([feed, published?.updatedAt, limit, cursor])
+      // The general feeds go by their last part, whoever's repo the address names.
+      const which = published ? feed : rkey
+      const key = JSON.stringify([which, published?.updatedAt, limit, cursor])
       let known = kept.get(key)
-      if ((!known || now - known.at >= KEPT_MS) && mayWorkOut(feed)) {
+      if ((!known || now - known.at >= KEPT_MS) && mayWorkOut(which)) {
         const page = published ? publishedSkeleton(published, limit, cursor) : generalSkeleton(rkey, limit, cursor)
         for (const [other, { at }] of kept) if (now - at >= STALE_MS || kept.size >= MAX_KEPT) kept.delete(other)
         known = { at: now, page }

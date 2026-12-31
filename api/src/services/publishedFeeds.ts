@@ -137,18 +137,22 @@ async function takeBack(user: User, id: string): Promise<void> {
   }
 }
 
-/** Publishing takes seconds: a feed that is on its way for this long was cut off. */
-const CUT_OFF_MS = 2 * 60_000
+/** Publishing takes seconds: after this long, what the Pod says is final. */
+const SETTLED_MS = 2 * 60_000
 
-/** Finishes or takes back what was cut off, such as by a restart, so that a feed is as public as its maker is told. */
+/**
+ * Makes each feed as public as its maker is told: finishes or takes back what was cut off, such as by a restart, and
+ * takes back a feed that the Pod no longer has or no longer says is published, as after a change by another app.
+ * Runs when the account's feeds are read, which Paper does whenever it opens: until then such a feed stays up.
+ */
 export async function settlePublishing(user: User, feeds: readonly OwnFeed[]): Promise<void> {
   if (!user.atprotoDid) return
-  const cutOff = await db.select({ feedId: publishedFeeds.feedId, atUri: publishedFeeds.atUri }).from(publishedFeeds)
-    .where(and(eq(publishedFeeds.userId, user.userId), publishedFeeds.pending, lt(publishedFeeds.updatedAt, new Date(Date.now() - CUT_OFF_MS))))
-  for (const { feedId, atUri } of cutOff) {
+  const rows = await db.select({ feedId: publishedFeeds.feedId, atUri: publishedFeeds.atUri, pending: publishedFeeds.pending }).from(publishedFeeds)
+    .where(and(eq(publishedFeeds.userId, user.userId), lt(publishedFeeds.updatedAt, new Date(Date.now() - SETTLED_MS))))
+  for (const { feedId, atUri, pending } of rows) {
     const feed = feeds.find(({ id }) => id === feedId)
-    if (feed && isPublished(user, feed)) await keep(user, atUri, feed)
-    else await takeBack(user, feedId)
+    if (!feed || !isPublished(user, feed)) await takeBack(user, feedId)
+    else if (pending) await keep(user, atUri, feed)
   }
 }
 

@@ -466,9 +466,27 @@ integration('a published feed is there for everyone, in Paper and in other ATPro
   records.set(id, {})
   await db.insert(publishedFeeds).values({ atUri: address, userId: (await db.select({ id: users.id }).from(users).where(like(users.webId, `%/${run}`)))[0]!.id, feedId: id, rules: rules as never, pending: true, updatedAt: ago(5) })
   expect((await skeleton()).body.error).toBe('UnknownFeed')
-  await ask('GET', '/feeds/mine')
-  for (let i = 0; i < 50 && records.size; i++) await Bun.sleep(20)
-  expect(records.size).toBe(0)
+  const settled = async () => {
+    await ask('GET', '/feeds/mine')
+    for (let i = 0; i < 50 && records.size; i++) await Bun.sleep(20)
+    return records.size
+  }
+  expect(await settled()).toBe(0)
+  // So is one that another app deleted on the Pod, or took back there.
+  for (const change of [() => { feeds[0]!.publishedAs = null }, () => { feeds = [] }]) {
+    await ask('POST', `/feeds/mine/${id}/publish`)
+    change()
+    expect(await settled()).toBe(1)
+    await db.update(publishedFeeds).set({ updatedAt: ago(5) }).where(eq(publishedFeeds.feedId, id))
+    expect(await settled()).toBe(0)
+    expect((await skeleton()).body.error).toBe('UnknownFeed')
+  }
+
+  // The general feeds have one limit, whatever address they are asked for by.
+  const general = async (n: number) => (await ask('GET', `/xrpc/app.bsky.feed.getFeedSkeleton?feed=at://did:web:a${n}.example/app.bsky.feed.generator/memory-following&limit=1&cursor=none${n}`, undefined, false)).status
+  const answers = []
+  for (let n = 0; n < 61; n++) answers.push(await general(n))
+  expect([answers[0], answers[60]]).toEqual([200, 429])
 
   await identity(null)
   feeds = [{ id, name: 'Games', ...rules }]
