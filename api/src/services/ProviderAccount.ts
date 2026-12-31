@@ -366,13 +366,16 @@ export const updateOwnFeed = async (user: User, id: string, fields: OwnFeedField
   oneFeed(await call(user, 'patch', `${OWN_FEEDS}/${encodeURIComponent(id)}`, fields))
 export const deleteOwnFeed = async (user: User, id: string): Promise<void> => { await call(user, 'delete', `${OWN_FEEDS}/${encodeURIComponent(id)}`) }
 
-/** A picture of a feed the account made, as it is on the Pod. */
-export const podFeedPicture = (user: User, id: string, kind: 'avatar' | 'banner') =>
-  podRequest(`${providerOrigin(user.endpoint)}${OWN_FEEDS}/${encodeURIComponent(id)}/pictures/${kind}`, {
+/** A picture of a feed the account made, as it is on the Pod. The time limit is for the answer to begin. */
+export async function podFeedPicture(user: User, id: string, kind: 'avatar' | 'banner', signal?: AbortSignal): Promise<Response> {
+  const begin = new AbortController()
+  const timer = setTimeout(() => begin.abort(), 30_000)
+  return podRequest(`${providerOrigin(user.endpoint)}${OWN_FEEDS}/${encodeURIComponent(id)}/pictures/${kind}`, {
     headers: { Authorization: `Bearer ${user.token}` },
     redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
-  })
+    signal: signal ? AbortSignal.any([signal, begin.signal]) : begin.signal,
+  }).finally(() => clearTimeout(timer))
+}
 
 const TRANSLATION = '/api/translation'
 /** The Pod gives its translation service 30 seconds. */

@@ -281,8 +281,8 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
     ...signedIn,
     detail: { description: 'Puts a picture for a feed into the account\'s Pod: { url }, to send as the feed\'s avatar or banner. Multipart field file; JPEG, PNG or WebP, up to MEMORY_PROFILE_IMAGE_MAX_BYTES (10 MB). Errors: 400 FILE_REQUIRED, 413 TOO_LARGE, 415 UNSUPPORTED_TYPE, 502 POD_UPLOAD_FAILED.' },
   })
-  .get('/feeds/pictures/:token', async ({ params, set, headers }: any) => {
-    const picture = await feedPicture(params.token)
+  .get('/feeds/pictures/:token', async ({ params, set, headers, request }: any) => {
+    const picture = await feedPicture(params.token, request.signal)
     if (picture) return picture
     set.status = 404
     return apiError('FEED_NOT_FOUND', translate(localeFromHeaders(headers), 'ownFeeds.notFound'))

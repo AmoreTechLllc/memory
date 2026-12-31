@@ -38,11 +38,11 @@ export function feedPictureTarget(token: string, now = Date.now()): Target | nul
 }
 
 /** The picture a link is for, or null when there is none (any more). */
-export async function feedPicture(token: string, findAccount: (userId: number) => Promise<User | null> = accountOf): Promise<Response | null> {
+export async function feedPicture(token: string, signal?: AbortSignal, findAccount: (userId: number) => Promise<User | null> = accountOf): Promise<Response | null> {
   const target = feedPictureTarget(token)
   const user = target ? await findAccount(target.userId) : null
   if (!target || !user) return null
-  const response = await podFeedPicture(user, target.id, target.kind).catch(() => null)
+  const response = await podFeedPicture(user, target.id, target.kind, signal).catch(() => null)
   const type = response?.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
   if (!response?.ok || !TYPES.test(type)) {
     await response?.body?.cancel().catch(() => undefined)
