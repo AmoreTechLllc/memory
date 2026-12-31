@@ -28,13 +28,15 @@ export interface ListView {
 
 /**
  * Where to read a list: the copy that one made in Paper has on ATProto stands for the list itself, which also has people
- * of the fediverse on it.
+ * of the fediverse on it. For someone whose Pod is with another provider, who can't open that one, the copy is the list.
  */
 export async function listToRead(user: User, uri: string): Promise<string> {
   const did = AT_LIST.exec(uri)?.[1]
   if (!did) return uri
   const own = did === user.atprotoDid ? (await getOwnLists(user).catch(() => null))?.lists.find(({ atprotoUri }) => atprotoUri === uri)?.uri : null
-  return own ?? await originalOf(uri).catch(() => null) ?? uri
+  if (own) return own
+  const original = await originalOf(uri).catch(() => null)
+  return original && paperListAt(user, original) ? original : uri
 }
 
 export async function viewList(user: User, uri: string): Promise<ListView> {

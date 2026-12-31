@@ -72,6 +72,27 @@ describe.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')('the public lists 
     expect(await some()).toBe(true)
   })
 
+  test('no more are kept than there may be, however many one step reads', async () => {
+    const [a, b] = [did('a'), did('b')]
+    has = { [a]: ['1', '2', '3'].map(key => list(a, key, `Nier ${key}`)), [b]: [list(b, '1', 'Nier 4')] }
+    pages = { '': { repos: [{ did: a }, { did: b }] } }
+    process.env.PUBLIC_LISTS_MAX = '2'
+    try {
+      await some()
+      expect((await found('nier')).sort()).toEqual(['Nier 1', 'Nier 2'])
+      // One that goes makes room, and those kept are still brought up to date.
+      has[a] = [list(a, '2', 'Nier two')]
+      await db.update(publicListsRead).set({ endedAt: null, cursor: null })
+      await some()
+      expect((await found('nier')).sort()).toEqual(['Nier two'])
+      await db.update(publicListsRead).set({ endedAt: null, cursor: null })
+      await some()
+      expect((await found('nier')).sort()).toEqual(['Nier 4', 'Nier two'])
+    } finally {
+      delete process.env.PUBLIC_LISTS_MAX
+    }
+  })
+
   test('one made in Paper is found from its fifth person on, and its copy never instead of it', async () => {
     const copy = `at://${did('a')}/app.bsky.graph.list/1`
     await keepOwnLists(PAPER, [{ ...paper('1', 'Nier fans', copy), members: 4 }])

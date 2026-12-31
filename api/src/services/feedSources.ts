@@ -447,13 +447,20 @@ export async function foundLists(user: User, text: string, limit = 25): Promise<
   const handles = new Map<string, string | null>([...local.flat(), ...profiles.filter(profile => !labelled((profile as { labels?: unknown }).labels)).map(({ did, handle }) => [did, handle] as const)])
   const shown = found.filter(({ creator }) => handles.has(creator) && !blocked.has(creator)).slice(0, limit)
   // Memory may not have heard yet that a list made in Paper is private or gone: what its Pod shows to everyone decides.
-  const open = await Promise.all(shown.map(async ({ uri, creator }) => {
-    if (uri.startsWith('at://')) return true
+  const open = await Promise.all(shown.map(async (found): Promise<typeof shown> => {
+    const { uri, creator, copy } = found
+    if (uri.startsWith('at://')) return [found]
+    if (!paperListAt(user, uri)) {
+      // Made with another provider, which this reader's Pod can't open: its copy on ATProto, while that is there.
+      const page = copy ? await appView.getList(copy).catch(() => null) : null
+      const there = page && fromList(page.list)
+      return there ? [{ ...found, uri: there.value, members: there.members ?? found.members, copy: null }] : []
+    }
     const list = await readPaperList(user, uri, true).catch(() => undefined)
-    if (list === null && paperListAt(user, uri)) await dropPaperList(creator, uri).catch(() => undefined)
-    return Boolean(list)
+    if (list === null) await dropPaperList(creator, uri).catch(() => undefined)
+    return list ? [found] : []
   }))
-  return shown.filter((_, index) => open[index])
+  return open.flat()
     .map(({ uri, creator, name, description, avatar, members, copy }): FoundList =>
       ({ type: 'list', value: uri, name, by: byHandle(handles.get(creator)), avatar, members, creator, description, copy: copy ?? null }))
 }

@@ -95,17 +95,21 @@ const NEWER = {
   avatar: sql`excluded.avatar`, members: sql`excluded.members`, copy: sql`excluded.copy`, readAt: sql`now()`,
 }
 
-/** Puts in what these accounts have now, and takes out what they no longer have. `full`: only lists known already are brought up to date. */
-async function keep(accounts: readonly string[], lists: readonly PublicList[], full: boolean): Promise<void> {
+/** Puts in what these accounts have now, and takes out what they no longer have. `room`: how many lists may be added; those known already are brought up to date either way. */
+async function keep(accounts: readonly string[], lists: readonly PublicList[], room: number): Promise<void> {
+  let left = Math.max(0, room)
   // Account by account: a statement takes only so many values.
   for (const account of accounts) {
     const its = lists.filter(({ creator }) => creator === account)
     const uris = its.map(({ uri }) => uri)
-    await db.transaction(async (tx) => {
+    left -= await db.transaction(async (tx) => {
       await tx.delete(publicLists).where(and(eq(publicLists.creator, account), like(publicLists.uri, 'at://%'), ...(uris.length ? [notInArray(publicLists.uri, uris)] : [])))
-      const known = full && uris.length ? new Set((await tx.select({ uri: publicLists.uri }).from(publicLists).where(inArray(publicLists.uri, uris))).map(({ uri }) => uri)) : null
-      const rows = known ? its.filter(({ uri }) => known.has(uri)) : its
+      if (!uris.length) return 0
+      const known = new Set((await tx.select({ uri: publicLists.uri }).from(publicLists).where(inArray(publicLists.uri, uris))).map(({ uri }) => uri))
+      const added = its.filter(({ uri }) => !known.has(uri)).slice(0, left)
+      const rows = [...its.filter(({ uri }) => known.has(uri)), ...added]
       if (rows.length) await tx.insert(publicLists).values(rows).onConflictDoUpdate({ target: publicLists.uri, set: NEWER })
+      return added.length
     })
   }
 }
@@ -143,7 +147,7 @@ export async function readSome(get: Ask = ask, pause: () => Promise<unknown> = (
         if (++failures > 5) throw error
       }
     }
-    await keep(read, lists, await db.$count(publicLists, like(publicLists.uri, 'at://%')) >= maxLists())
+    await keep(read, lists, maxLists() - await db.$count(publicLists, like(publicLists.uri, 'at://%')))
     const next = typeof page.cursor === 'string' && page.cursor ? page.cursor : null
     // At the end the place is kept: accounts that make their first list later come after it.
     await free({ cursor: next ?? from, endedAt: next ? null : new Date(), ...(again ? { startedAt: new Date(now) } : {}) })

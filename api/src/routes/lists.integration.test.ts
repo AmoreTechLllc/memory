@@ -78,7 +78,7 @@ let gone: string[] = []
 const realProfile = profiles.publicProfile
 const spies = [
   spyOn(profiles, 'publicProfile').mockImplementation(async (id, ...more) => {
-    if (!id.startsWith(pod.url.origin)) return realProfile(id, ...more)
+    if (!id.startsWith(pod.url.origin) && !id.startsWith('https://elsewhere.example/')) return realProfile(id, ...more)
     if (gone.includes(id)) throw new profiles.AccountNotFound()
     return { id, uri: id, did: null, name: 'Viewer', handle: `@${run}`, avatarUrl: null } as any
   }),
@@ -147,6 +147,21 @@ integration('a list made private is not found, also when Memory was told late, n
   await db.insert(publicLists).values({ ...row, uri: lists[0]!.uri })
   expect(await search(run)).toEqual([])
   expect(await db.$count(publicLists)).toBe(0)
+})
+
+integration('a list made in Paper with another provider is found and opened by its copy on ATProto', async () => {
+  const row = { creator: 'https://elsewhere.example/a', name: `Afar ${run}`, members: 5 }
+  await db.insert(publicLists).values([
+    { ...row, uri: 'https://elsewhere.example/a/data/people-lists/x', copy: AT_LIST }, { ...row, uri: AT_LIST, creator: MAKER },
+    // The copy of this one is gone, and the next has none.
+    { ...row, uri: 'https://elsewhere.example/a/data/people-lists/y', copy: `at://${MAKER}/app.bsky.graph.list/none` }, { ...row, uri: 'https://elsewhere.example/a/data/people-lists/z' },
+  ])
+  try {
+    expect((await search(run)).map(({ uri }: any) => uri)).toEqual([AT_LIST])
+    expect((await view(AT_LIST)).body.data).toMatchObject({ uri: AT_LIST, atprotoUri: AT_LIST, name: 'Theirs', people: [{ id: ANN }, { id: BO }] })
+  } finally {
+    await db.delete(publicLists).where(like(publicLists.name, 'Afar %'))
+  }
 })
 
 integration('anyone\'s public list can be opened, and nobody else\'s private one', async () => {
