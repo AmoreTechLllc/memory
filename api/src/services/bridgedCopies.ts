@@ -74,13 +74,17 @@ interface FeedReach {
   authorIds?: readonly string[]
   /** The feed holds a hashtag's posts only: a copy stays when its original, a row of this table, isn't one of them. */
   holds?: (table: PostTable, alias: SQL) => SQL
+  /** The feed holds what fits either of the two, not only what fits both. */
+  either?: boolean
 }
 
-const inReach = (reach: FeedReach, author: SQL, table: PostTable): SQL => sql.join([
-  sql`true`,
-  ...(reach.authorIds?.length ? [sql`${author} = ANY(${textArray(reach.authorIds)})`] : []),
-  ...(reach.holds ? [reach.holds(table, sql`o`)] : []),
-], sql` AND `)
+const inReach = ({ authorIds, holds, either }: FeedReach, author: SQL, table: PostTable): SQL => {
+  const parts = [
+    ...(authorIds?.length ? [sql`${author} = ANY(${textArray(authorIds)})`] : []),
+    ...(holds ? [holds(table, sql`o`)] : []),
+  ]
+  return parts.length ? sql`(${sql.join(parts, either ? sql` OR ` : sql` AND `)})` : sql`true`
+}
 
 /**
  * For feed rows `c` from `ap_remote_posts`: not the copy of a Bluesky post that the same feed holds. Meant for rows

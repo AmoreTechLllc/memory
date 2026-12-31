@@ -322,7 +322,7 @@ function normalizeThreadUri(value: string): string | null {
   return trimmed
 }
 
-function encodeFeedCursor(row: UnifiedFeedRow): string | null {
+export function encodeFeedCursor(row: UnifiedFeedRow): string | null {
   const createdAt = row.feedSortAt ?? row.createdAt
   if (!(createdAt instanceof Date) || Number.isNaN(createdAt.getTime())) return null
 
@@ -338,7 +338,7 @@ function encodeFeedCursor(row: UnifiedFeedRow): string | null {
 /** The cursor value that asks /feed for its first page in cursor mode. */
 export const FEED_CURSOR_START = 'start'
 
-function decodeFeedCursor(cursor: string | undefined): FeedCursorPayload | null {
+export function decodeFeedCursor(cursor: string | undefined): FeedCursorPayload | null {
   if (!cursor) return null
 
   try {
@@ -1742,23 +1742,30 @@ export async function queryFeedCandidates(params: {
   words?: string | null
   /** Posts with any of these hashtags (written as normalizeHashtag does); reposts of them are not added. */
   anyHashtag?: readonly string[]
+  /** With `anyHashtag`: also posts that have any of these words or phrases. */
+  anyWords?: readonly string[]
   sinceDate?: Date | null
   viewerIds?: ReadonlySet<string>
   followedAuthorIds?: readonly string[]
+  /** False: only posts of their own by `followedAuthorIds`. */
+  reposts?: boolean
+  /** All that the feed holds, when this looks up only a part of it: a copy also gives way to an original in another part. */
+  partOf?: { authorIds: readonly string[], tags: readonly string[], words: readonly string[] }
   keysetCursor?: FeedCursorPayload | null
   /** Only these posts, by object URI or at:// address; reposts of them are not added. */
   uris?: readonly string[]
   /** Only posts with a video for Clips. */
   clips?: ClipsWanted
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, words, anyHashtag, sinceDate, viewerIds, followedAuthorIds, keysetCursor, uris, clips } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, sinceDate, viewerIds, followedAuthorIds, partOf, keysetCursor, uris, clips } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
   // Not something that can be a hashtag: no post has it (and never every post, as with no filter).
   if (hashtag && !normalizedTag) return []
   const tags = normalizedTag ? [normalizedTag] : [...(anyHashtag ?? [])]
-  const wanted: HashtagMatch = { tags, words: normalizedTag && words ? await hashtagSpellings(normalizedTag, words) : [], viewerIds }
+  const wanted: HashtagMatch = { tags, words: normalizedTag && words ? await hashtagSpellings(normalizedTag, words) : anyWords, viewerIds }
+  const byTopic = tags.length > 0 || !!wanted.words?.length
   const normalizedFollowed = followedAuthorIds
     ? [...new Set(followedAuthorIds.map(id => id.trim()).filter(id => id.length > 0))]
     : []
@@ -1770,7 +1777,7 @@ export async function queryFeedCandidates(params: {
     : sql`p.is_public = true`]
   const apRemoteFilters: SQL[] = [sql`apr.is_public = true`]
 
-  if (tags.length) {
+  if (byTopic) {
     // By the stored hashtags and the words index: a search through the text itself would read every post.
     atFilters.push(matchesHashtag('at_posts', sql`ap`, wanted))
     apFilters.push(matchesHashtag('posts', sql`p`, wanted))
@@ -1827,9 +1834,12 @@ export async function queryFeedCandidates(params: {
   const cteFragments: SQL[] = []
   const unionArms: SQL[] = []
   // A Bridgy Fed copy gives way to its original, and the second of a pair to the first, except in a view of one network or when asked for by address.
-  const reach = includeAt && includeAp && !uris
-    ? { authorIds: normalizedFollowed, holds: tags.length ? (table: PostTable, alias: SQL) => matchesHashtag(table, alias, wanted) : undefined }
-    : null
+  const holding = (topic: HashtagMatch) => topic.tags.length || topic.words?.length
+    ? (table: PostTable, alias: SQL) => matchesHashtag(table, alias, topic)
+    : undefined
+  const reach = !includeAt || !includeAp || uris ? null
+    : partOf ? { authorIds: partOf.authorIds, holds: holding({ tags: partOf.tags, words: partOf.words, viewerIds }), either: true }
+    : { authorIds: normalizedFollowed, holds: holding(wanted) }
 
   if (includeAt) {
     cteFragments.push(sql`at_limited AS MATERIALIZED (
@@ -1998,11 +2008,11 @@ export async function queryFeedCandidates(params: {
 
   const [result, repostRows] = await Promise.all([
     db.execute(fullQuery),
-    uris || anyHashtag ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds }),
+    uris || !reposts ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds }),
   ])
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows
   const postRows = rows.map(mapDbRowToFeedRow)
-  if (uris || anyHashtag) return postRows
+  if (uris || !reposts) return postRows
 
   return mergeRepostRows(postRows, clips ? await onlyClips(repostRows, clips, viewerIds) : repostRows, fetchLimit)
 }
@@ -3030,7 +3040,7 @@ function extractFollowAuthorIds(record: unknown): string[] {
   return collectActorIds((record as Record<string, unknown>).sourceAccountRef)
 }
 
-function extractCurrentUserIds(user: { atprotoDid?: string | null; getWebId?: (() => string) | undefined }): Set<string> {
+export function extractCurrentUserIds(user: { atprotoDid?: string | null; getWebId?: (() => string) | undefined }): Set<string> {
   const ids = new Set<string>()
 
   const did = normalizeString(user.atprotoDid)
@@ -3228,7 +3238,7 @@ async function readAuthorRows(options: {
 }
 
 // Newest first, ties by id: the order a feed cursor compares with (isBeforeFeedCursor).
-function compareFeedRowsNewestFirst(a: UnifiedFeedRow, b: UnifiedFeedRow): number {
+export function compareFeedRowsNewestFirst(a: UnifiedFeedRow, b: UnifiedFeedRow): number {
   return feedSortTimestamp(b) - feedSortTimestamp(a) || b.id - a.id
 }
 
