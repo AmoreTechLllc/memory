@@ -287,11 +287,12 @@ export async function takeInCommunities(communities: readonly string[]): Promise
 async function takeInCommunity(community: string): Promise<boolean> {
   const now = Date.now()
   try {
-    const answer = await discoveryRequest<{ posts?: unknown, read?: unknown }>('community-posts', { actorUri: community }, 10_000)
+    const answer = await discoveryRequest<{ posts?: unknown, read?: unknown, empty?: unknown }>('community-posts', { actorUri: community }, 10_000)
     if (answer?.read !== true) throw new Error('not read')
     const posts = (Array.isArray(answer.posts) ? answer.posts : [])
       .filter((post): post is { uri: string, at: string } => httpsUrl(post?.uri) !== null && Number.isFinite(Date.parse(post?.at))).slice(0, 50)
-    await recordCommunityPosts(community, posts)
+    // `empty`: its own list has nothing at all, not only nothing that is a post.
+    await recordCommunityPosts(community, posts, answer.empty === true)
     const uris = posts.map(({ uri }) => uri)
     const enough = Math.min(ENOUGH, uris.length)
     while (Date.now() - now < ARRIVE_MS) {

@@ -25,7 +25,7 @@ import { hashtagSpellings } from '../services/hashtagSpellings'
 import { blueskyVideo, CLIP_SECONDS, fediverseTooLong, fediverseVideo } from '../db/clipPosts'
 import { popularVideoUris } from '../services/popularVideos'
 import { matchesHashtag, taggedWith, type HashtagMatch, type PostTable } from '../services/hashtagMatch'
-import { COPIED_POST, notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
+import { COPIED_POST, notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, passedOnBy, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { profilesOf, storedProfilesOf, withAuthorProfiles } from '../services/profileDirectory'
@@ -1780,7 +1780,7 @@ export async function queryFeedCandidates(params: {
   /** People whose reposts are left out, in lower case. */
   hiddenReposters?: ReadonlySet<string>
   /** All that the feed holds, when this looks up only a part of it: a copy also gives way to an original in another part. */
-  partOf?: { authorIds: readonly string[], tags: readonly string[], words: readonly string[] }
+  partOf?: { authorIds: readonly string[], communities: readonly string[], tags: readonly string[], words: readonly string[] }
   keysetCursor?: FeedCursorPayload | null
   /** Only these posts, by object URI or at:// address; reposts of them are not added. */
   uris?: readonly string[]
@@ -1837,14 +1837,10 @@ export async function queryFeedCandidates(params: {
   }
 
   if (normalizedFollowed.length > 0 || communities.length > 0) {
-    const passedOn = (post: SQL) => communities.length > 0
-      ? sql` OR (${post}.reply_parent_uri IS NULL AND ${post}.object_uri IN (
-          SELECT s.record #>> '{object,canonicalObjectId}' FROM at_records s
-          WHERE s.author_did = ANY(${sqlTextArray(communities)}) AND s.collection = 'canonical.share' AND s.is_active = true))`
-      : sql``
+    const passedOn = (post: SQL, table: PostTable) => communities.length > 0 ? sql` OR ${passedOnBy(communities, post, table)}` : sql``
     atFilters.push(sql`ap.author_did = ANY(${sqlTextArray(normalizedFollowed)})`)
-    apFilters.push(sql`(u.web_id = ANY(${sqlTextArray(normalizedFollowed)})${passedOn(sql`p`)})`)
-    apRemoteFilters.push(sql`(apr.author_web_id = ANY(${sqlTextArray(normalizedFollowed)})${passedOn(sql`apr`)})`)
+    apFilters.push(sql`(u.web_id = ANY(${sqlTextArray(normalizedFollowed)})${passedOn(sql`p`, 'posts')})`)
+    apRemoteFilters.push(sql`(apr.author_web_id = ANY(${sqlTextArray(normalizedFollowed)})${passedOn(sql`apr`, 'ap_remote_posts')})`)
   }
 
   if (keysetCursor) {
@@ -1878,8 +1874,8 @@ export async function queryFeedCandidates(params: {
     ? (table: PostTable, alias: SQL) => matchesHashtag(table, alias, topic)
     : undefined
   const reach = !includeAt || !includeAp || uris || mostReacted ? null
-    : partOf ? { authorIds: partOf.authorIds, holds: holding({ tags: partOf.tags, words: partOf.words, viewerIds }), either: true }
-    : { authorIds: normalizedFollowed, holds: holding(wanted) }
+    : partOf ? { authorIds: partOf.authorIds, communities: partOf.communities, holds: holding({ tags: partOf.tags, words: partOf.words, viewerIds }), either: true }
+    : { authorIds: normalizedFollowed, communities, holds: holding(wanted) }
 
   if (includeAt) {
     cteFragments.push(sql`at_limited AS MATERIALIZED (

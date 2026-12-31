@@ -72,15 +72,26 @@ const isBridgedHandle = (handle: SQL) => sql`lower(${handle}) LIKE ${sql.raw(`'%
 interface FeedReach {
   /** The feed holds these accounts' posts only: a copy stays when its original's account isn't one of them. */
   authorIds?: readonly string[]
+  /** Or, with or without those, the posts these communities passed on to their members. */
+  communities?: readonly string[]
   /** The feed holds a hashtag's posts only: a copy stays when its original, a row of this table, isn't one of them. */
   holds?: (table: PostTable, alias: SQL) => SQL
   /** The feed holds what fits either of the two, not only what fits both. */
   either?: boolean
 }
 
-const inReach = ({ authorIds, holds, either }: FeedReach, author: SQL, table: PostTable): SQL => {
-  const parts = [
+/** A post, no comment, that one of these communities passed on to its members. */
+export const passedOnBy = (communities: readonly string[], post: SQL, table: PostTable): SQL => sql`(${post}.reply_parent_uri IS NULL AND ${post}.${sql.raw(table === 'at_posts' ? 'at_uri' : 'object_uri')} IN (
+  SELECT s.record #>> '{object,canonicalObjectId}' FROM at_records s
+  WHERE s.author_did = ANY(${textArray(communities)}) AND s.collection = 'canonical.share' AND s.is_active = true))`
+
+const inReach = ({ authorIds, communities, holds, either }: FeedReach, author: SQL, table: PostTable): SQL => {
+  const people = [
     ...(authorIds?.length ? [sql`${author} = ANY(${textArray(authorIds)})`] : []),
+    ...(communities?.length ? [passedOnBy(communities, sql`o`, table)] : []),
+  ]
+  const parts = [
+    ...(people.length ? [sql`(${sql.join(people, sql` OR `)})`] : []),
     ...(holds ? [holds(table, sql`o`)] : []),
   ]
   return parts.length ? sql`(${sql.join(parts, either ? sql` OR ` : sql` AND `)})` : sql`true`
