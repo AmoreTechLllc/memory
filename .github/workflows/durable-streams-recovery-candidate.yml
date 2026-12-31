@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: AmoreTechLllc/memory
-          ref: e27b08f4133663f4e71f1dcd846c732671f196cc
+          ref: e27b08f4133663f4e71f1dcd846c98b0c0236446
           path: baseline-proof
           persist-credentials: false
       - uses: actions/setup-go@v5
@@ -34,7 +34,7 @@ jobs:
       - name: Prepare exact upstream store copy and apply recovery-only candidate
         run: |
           set -euo pipefail
-          test "$(git -C baseline-proof rev-parse HEAD)" = e27b08f4133663f4e71f1dcd846c732671f196cc
+          test "$(git -C baseline-proof rev-parse HEAD)" = e27b08f4133663f4e71f1dcd846c98b0c0236446
           module_dir="$(go mod download -json github.com/durable-streams/durable-streams/packages/caddy-plugin@461b40267aabd644558f9b19dbb9507dd5f691cf | python3 -c 'import sys,json; print(json.load(sys.stdin)["Dir"])')"
           target="$RUNNER_TEMP/pinned-streams-recovery-candidate"
           mkdir "$target"
