@@ -3228,6 +3228,10 @@ interface Listed { more: boolean, through?: Date | null, /** Listed as often as 
 /** Without `listed`, the account couldn't be listed. */
 interface AuthorRows { rows: UnifiedFeedRow[], more: boolean, unread: boolean, arriving?: boolean, listed?: Listed }
 
+async function isMember(uri?: string): Promise<boolean> {
+  return uri ? (await db.select({ id: users.id }).from(users).where(eq(users.webId, uri)).limit(1)).length > 0 : false
+}
+
 /**
  * A page of one account's posts. Memory only has those somebody here had a use for, so the sidecar lists them where
  * the account lives and takes in what is missing; the page waits for those for a few seconds. The first page goes
@@ -3239,7 +3243,7 @@ async function listAuthorRows(options: AuthorPage): Promise<AuthorRows> {
   const { uri, did, cursor, read } = options
   // Memory has what a member posted with it, but not what they posted with another app or before they came: that is
   // listed on their Pod like anyone's. When it can't be, what Memory has is still their own posts, nothing to warn of.
-  const [member] = uri ? await db.select({ id: users.id }).from(users).where(eq(users.webId, uri)).limit(1) : []
+  const member = await isMember(uri)
   let before = cursor?.createdAt
   // An account on both networks has the same posts on each: its fediverse side, or the other when that can't be read.
   const list = async () => (uri ? await takeInAuthorPosts({ actorUri: uri }, before) : null)
@@ -3296,18 +3300,20 @@ const listedBefore = new Map<string, Listed & { at: number, arriving: boolean }>
 const LISTED_MS = 6 * 60 * 60_000
 const LIST_AGAIN_MS = 30_000
 const MAX_LISTED = 2_000
-const listingNow = new Set<string>()
+/** Settles, never fails, once the account's listing is done. */
+const listingNow = new Map<string, Promise<unknown>>()
 
 /**
  * listAuthorRows, which can take seconds as it asks where the account lives. A profile opened before shows what Memory
  * has of the stretch listed then, at once, and says more may be `arriving` while the account is listed again behind it.
+ * So does, after a moment, the first visit to someone who uses Memory: a Pod's outbox holds likes and follows too, so
+ * listing it can take many pages, while Memory has all they posted with it. Older posts are then listed as it is scrolled.
  */
 async function readAuthorRows(options: AuthorPage): Promise<AuthorRows> {
   if (options.cursor) return listAuthorRows(options)
   const key = `${options.uri ?? ''}|${options.did ?? ''}`
-  const list = async () => {
-    listingNow.add(key)
-    try {
+  const list = () => {
+    const listing = (async () => {
       const page = await listAuthorRows(options)
       // Not when the account couldn't be read, nor a page of nothing, which is worth the wait again.
       if (page.listed && page.rows.length) {
@@ -3316,12 +3322,31 @@ async function readAuthorRows(options: AuthorPage): Promise<AuthorRows> {
         if (listedBefore.size > MAX_LISTED) listedBefore.delete(listedBefore.keys().next().value!)
       }
       return page
-    } finally {
-      listingNow.delete(key)
+    })()
+    const settled = listing.catch((error) => { console.warn('[AT Bridge] could not list an account:', error instanceof Error ? error.message : error) })
+      .finally(() => { if (listingNow.get(key) === settled) listingNow.delete(key) })
+    listingNow.set(key, settled)
+    return listing
+  }
+  const known = () => {
+    const last = listedBefore.get(key)
+    return last && Date.now() - last.at <= LISTED_MS ? last : null
+  }
+  let before = known()
+  if (!before) {
+    if (!await isMember(options.uri)) return list()
+    // Only the wait is shared with a listing somebody else began: what it read was theirs to see.
+    const running = listingNow.get(key)
+    const listing = running ? null : list()
+    const page = await Promise.race([listing ?? running, Bun.sleep(FEW_WAIT_MS)])
+    if (listing && page) return page as AuthorRows
+    before = known()
+    if (!before) {
+      const rows = await options.read()
+      if (rows.length) return { rows, more: true, unread: false, arriving: true }
+      return listing ?? list()
     }
   }
-  const before = listedBefore.get(key)
-  if (!before || Date.now() - before.at > LISTED_MS) return list()
   const { through, gaveUp } = before
   let rows = await options.read()
   let more = false
@@ -3336,7 +3361,7 @@ async function readAuthorRows(options: AuthorPage): Promise<AuthorRows> {
   if (!rows.length) return list()
   const again = Date.now() - before.at > LIST_AGAIN_MS
   if (again && !listingNow.has(key)) {
-    void list().catch((error) => { console.warn('[AT Bridge] could not list an account again:', error instanceof Error ? error.message : error) })
+    void list().catch(() => undefined)
   }
   return { rows, more, unread: false, arriving: again || before.arriving }
 }
