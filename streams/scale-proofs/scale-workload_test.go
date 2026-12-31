@@ -231,7 +231,7 @@ func (l scaleLayout) verify(t *testing.T, fs *FileStore) (int, int, uint64, int)
 }
 
 func TestPapelGCScaleScenario(t *testing.T) {
-	const iterations = 2500 // actual 125s per equal fixed-rate lane
+	const iterations = 3800 // ~190s, three nominal 60s opportunities; at least two actual work sweeps required
 	const seed = int64(20261231)
 	type lane struct {
 		name string
@@ -244,10 +244,6 @@ func TestPapelGCScaleScenario(t *testing.T) {
 		t.Run(lane.name,func(t *testing.T){
 			t.Logf("scale lane order seed=%d name=%s interval=%s",seed,lane.name,lane.interval)
 			results[lane.name]=runDutyFixture(t,lane.interval,iterations)
-			result:=results[lane.name]
-			t.Logf("scale startup lane=%s actual RecoverStore=%s NewFileStore=%s internalTotal=%s readinessBudgetReference=60s CPU user/system=%s/%s readBytes=%d writeBytes=%d RSS start/end=%d/%d",lane.name,result.startupRecovery,result.startupLoad,result.startupRecovery+result.startupLoad,
-				result.startupAfter.userCPU-result.startupBefore.userCPU,result.startupAfter.systemCPU-result.startupBefore.systemCPU,
-				result.startupAfter.readBytes-result.startupBefore.readBytes,result.startupAfter.writeBytes-result.startupBefore.writeBytes,result.startupBefore.rssBytes,result.startupAfter.rssBytes)
 		})
 	}
 	baseline,ok:=results["off"];if !ok{t.Fatal("OFF baseline unavailable")}
@@ -255,7 +251,14 @@ func TestPapelGCScaleScenario(t *testing.T) {
 		result,ok:=results[name];if !ok{t.Fatal("active lane unavailable")}
 		minSweeps:=2;if name=="30s"{minSweeps=4}
 		if len(result.reports)<minSweeps{t.Fatalf("lane %s not enough actual sweeps: %d",name,len(result.reports))}
-		dutyCompare(t,"scale-"+name,baseline.samples,result.samples,result.reports,iterations)
+		var baselineLast time.Duration
+		for _,sample:=range baseline.samples{if sample.at>baselineLast{baselineLast=sample.at}}
+		var matchedReports []dutyReport
+		for _,report:=range result.reports{
+			if report.at<=baselineLast+time.Second{matchedReports=append(matchedReports,report)}else{t.Logf("scale lane=%s unmatched extra actual sweep at=%s baselineLastSample=%s (capacity counted, no paired near-latency claim)",name,report.at,baselineLast)}
+		}
+		if len(matchedReports)<minSweeps{t.Fatalf("lane %s insufficient paired sweep windows: %d",name,len(matchedReports))}
+		dutyCompare(t,"scale-"+name,baseline.samples,result.samples,matchedReports,iterations)
 		t.Logf("scale lane=%s actualSweeps=%d expiredInitial=%d maturedDuring=%d metadataCommitted=%d physicalDrained=%d pending=%d remainingPhysical=%d creditedBytes=%d elapsed=%s CPU user/system=%s/%s readBytes=%d writeBytes=%d syscr/syscw=%d/%d RSS start/end=%d/%d",
 			name,len(result.reports),result.scaleExpired,result.scaleMatured,result.stats.Committed,result.stats.Drained,result.stats.Pending,uint64(result.scaleExpired+result.scaleMatured)-result.stats.Drained,result.stats.ReclaimedBytes,result.scaleElapsed,
 			result.usageAfter.userCPU-result.usageBefore.userCPU,result.usageAfter.systemCPU-result.usageBefore.systemCPU,

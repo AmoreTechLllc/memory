@@ -41,7 +41,7 @@ jobs:
           python3 streams/scale-proofs/patch-scale-duty-fixture.py "$target"
           cd "$target"
           gofmt -w module.go store/file_store.go store/bbolt.go store/papel_absolute_expiry_gc.go store/papel_expiry_reclamation_test.go store/papel_expiry_duty_cycle_test.go store/papel_scale_workload_test.go
-          go test ./store -run '^TestPapelGCScaleScenario$' -timeout 18m -count 1 -v | tee "$GITHUB_WORKSPACE/measurements/durable-streams-scale/scale-duty.log"
+          go test ./store -run '^TestPapelGCScaleScenario$' -timeout 22m -count 1 -v | tee "$GITHUB_WORKSPACE/measurements/durable-streams-scale/scale-duty.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
