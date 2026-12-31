@@ -56,6 +56,20 @@ def ready():
     print("disposable container state:", state.stdout.strip(), flush=True)
     logs = subprocess.run(["docker", "logs", "--tail", "100", container], text=True, capture_output=True, timeout=10)
     print(logs.stdout + logs.stderr, flush=True)
+    if state.stdout.startswith("running"):
+        # Only this disposable fixture container: Go's SIGQUIT captures the
+        # exact blocked goroutine stack. Keep the diagnostic bounded to the
+        # metadata recovery and mutex frames, never dump a live service.
+        subprocess.run(["docker", "kill", "--signal=QUIT", container], check=False, timeout=10, capture_output=True)
+        time.sleep(.5)
+        trace = subprocess.run(["docker", "logs", "--tail", "3000", container], text=True, capture_output=True, timeout=10)
+        lines = (trace.stdout + trace.stderr).splitlines()
+        wanted = set()
+        for index, line in enumerate(lines):
+            if any(fragment in line for fragment in ("RecoverStore", "BboltMetadataStore).ForEach",
+                    "BboltMetadataStore).UpdateOffset", "RWMutex).Lock", "RWMutex).RLock", "SIGQUIT")):
+                wanted.update(range(max(0,index-1), min(len(lines),index+3)))
+        print("bounded fixture recovery stack:", "\n".join(lines[i] for i in sorted(wanted)[:60]), flush=True)
     raise AssertionError("disposable server not healthy within original readiness budget")
 
 
@@ -85,7 +99,7 @@ def status(path, expected):
 started = False
 try:
     cmd("docker", "run", "-d", "--name", container, "-p", "127.0.0.1:24437:4437",
-        "-v", f"{volume}:/data", "-e", f"DURABLE_STREAMS_TOKEN={token}", "durable-streams-expiry-proof")
+        "-v", f"{volume}:/data", "-e", f"DURABLE_STREAMS_TOKEN={token}", "-e", "GOTRACEBACK=all", "durable-streams-expiry-proof")
     started = True
     ready()
     assert request("GET", live, authorized=False)[0] == 401
@@ -157,6 +171,9 @@ try:
     assert fork_meta["expired"] == count + 1
     assert fork_meta["expiredUnreferenced"] == count
     assert fork_meta["forkParents"] == 1 and fork_meta["forkLinks"] == 1
+    assert fork_meta["forkLogicalOffset"] == fork_meta["forkBaseOffset"]
+    assert int(fork_meta["forkLogicalOffset"].split("_")[1]) > 0
+    assert fork_meta["forkPhysicalBytes"] == 0
     print(json.dumps({"stage": "fork-offline-metadata", "metadata": fork_meta,
         "parentHidden": True, "forkReadableBeforeCrash": True, "liveReadableBeforeCrash": True,
         "beforeForkExpiry": before_fork_expired, "afterForkExpiry": after_fork_expired}), flush=True)

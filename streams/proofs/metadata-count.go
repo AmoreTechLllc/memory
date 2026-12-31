@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,6 +18,9 @@ type streamMeta struct {
 	RefCount int `json:"ref_count"`
 	ForkedFrom string `json:"forked_from"`
 	SoftDeleted bool `json:"soft_deleted"`
+	CurrentOffset string `json:"current_offset"`
+	ForkOffset string `json:"fork_offset"`
+	DirectoryName string `json:"directory_name"`
 }
 type result struct {
 	Entries int `json:"entries"`
@@ -28,6 +32,9 @@ type result struct {
 	FreePages int `json:"freePages"`
 	PendingPages int `json:"pendingPages"`
 	FileBytes int64 `json:"fileBytes"`
+	ForkLogicalOffset string `json:"forkLogicalOffset,omitempty"`
+	ForkBaseOffset string `json:"forkBaseOffset,omitempty"`
+	ForkPhysicalBytes *int64 `json:"forkPhysicalBytes,omitempty"`
 }
 
 func main() {
@@ -52,7 +59,18 @@ func main() {
 			if m.Path != string(k) { return fmt.Errorf("metadata path mismatch") }
 			out.Entries++
 			if m.RefCount > 0 { out.ForkParents++ }
-			if m.ForkedFrom != "" { out.ForkLinks++ }
+			if m.ForkedFrom != "" {
+				out.ForkLinks++
+				if filepath.Base(m.DirectoryName) != m.DirectoryName || m.DirectoryName == "." {
+					return fmt.Errorf("invalid fixture directory")
+				}
+				fi, err := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(os.Args[1])), "streams", m.DirectoryName, "data.seg"))
+				if err != nil { return err }
+				size := fi.Size()
+				out.ForkLogicalOffset = m.CurrentOffset
+				out.ForkBaseOffset = m.ForkOffset
+				out.ForkPhysicalBytes = &size
+			}
 			if m.SoftDeleted { out.SoftDeleted++ }
 			if m.ExpiresAt != nil && *m.ExpiresAt < now {
 				out.Expired++
