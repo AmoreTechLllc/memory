@@ -4,15 +4,25 @@
  * A feed keeps the address of a list, never its members, so it keeps up when people join or leave. Lists are public
  * ATProto records read from the AppView; one read serves everyone for a few minutes. Starter packs of both networks
  * are read through the account's own Pod (StarterPacks), which applies its blocks. The fediverse has no public lists.
+ *
+ * A community is a fediverse group (Lemmy, PieFed, Mbin and others). It passes on what people post to it by announcing
+ * it, so what is in it is what it announced, whoever wrote it.
  */
+import { and, eq, inArray, sql } from 'drizzle-orm'
+import { db } from '../db/client'
+import { apRemotePosts, atRecords } from '../db/atBridgeSchema'
 import type User from '../decorater/User'
 import { AccountNotFound, publicProfile, requireOpenTo } from './AccountProfiles'
+import { recordCommunityPosts } from './ApRemoteIngestionService'
 import { blockedAmong } from './blockMarks'
 import { BlueskyAppViewClient, type BlueskyListView } from './BlueskyAppViewClient'
+import { discoveryRequest, httpsUrl } from './Discovery'
+import { searchPeople } from './Explore'
+import { podFollowedActorIds } from './podFollowing'
 import { profileCollections } from './ProfileCollections'
 import { listMine, packMembers, viewPack } from './StarterPacks'
 
-export type SourceType = 'list' | 'pack'
+export type SourceType = 'list' | 'pack' | 'community'
 export interface FeedSource {
   type: SourceType
   value: string
@@ -24,7 +34,7 @@ export interface FeedSource {
   members: number | null
 }
 /** What a feed's rules name. */
-export interface SourceEntry { type: SourceType, value: string }
+export interface SourceEntry { type: 'list' | 'pack', value: string }
 
 export class SourceNotFound extends Error {}
 
@@ -123,7 +133,7 @@ const fromList = (list: BlueskyListView): FeedSource | null => list.purpose === 
   : { type: 'list', value: list.uri, name: list.name, by: byHandle(list.creatorHandle), avatar: list.avatar, members: list.members }
 
 /** What an account made: its lists, or its starter packs on both networks. */
-async function madeBy(id: string, type: SourceType, by: string | null): Promise<FeedSource[]> {
+async function madeBy(id: string, type: SourceEntry['type'], by: string | null): Promise<FeedSource[]> {
   const items: Awaited<ReturnType<typeof profileCollections>>['items'] = []
   let cursor: string | undefined
   for (let pages = 0; pages < PAGES_OF_ONE_ACCOUNT; pages++) {
@@ -137,7 +147,7 @@ async function madeBy(id: string, type: SourceType, by: string | null): Promise<
 }
 
 /** The account's own. Packs come from its Pod, private ones too, and from its ATProto side, each name once. */
-async function ownSources(user: User, type: SourceType): Promise<FeedSource[]> {
+async function ownSources(user: User, type: SourceEntry['type']): Promise<FeedSource[]> {
   const elsewhere = user.atprotoDid ? madeBy(user.atprotoDid, type, null) : Promise.resolve([])
   if (type === 'list') return elsewhere
   const [inPod, public_] = await Promise.allSettled([listMine(user) as Promise<{ data?: unknown }>, elsewhere])
@@ -205,6 +215,93 @@ async function oneSource(user: User, { type, value }: SourceEntry): Promise<Feed
   }
 }
 
+/** Where Lemmy, PieFed, Mbin and others keep communities, so that following hundreds of people asks about none of them. */
+const COMMUNITY_PATH = /^\/(?:c|m|groups?)\/[^/]+\/?$/i
+/** As many accounts as the sidecar reads at once. */
+const MOST_FOLLOWED = 50
+
+/** The communities among the accounts someone follows. */
+async function followedCommunities(user: User): Promise<FeedSource[]> {
+  const likely = [...await podFollowedActorIds(user)].filter(id => httpsUrl(id) && COMMUNITY_PATH.test(new URL(id).pathname)).slice(0, MOST_FOLLOWED)
+  if (!likely.length) return []
+  const { profiles } = await discoveryRequest<{ profiles?: unknown }>('profiles', { accounts: likely }, 10_000)
+  return (Array.isArray(profiles) ? profiles : []).flatMap((answer): FeedSource[] => {
+    const profile = answer?.ok === true ? answer.profile as Record<string, unknown> : null
+    if (profile?.group !== true || typeof profile.id !== 'string') return []
+    const handle = typeof profile.handle === 'string' ? profile.handle : null
+    const name = typeof profile.displayName === 'string' && profile.displayName ? profile.displayName : handle
+    return name ? [{ type: 'community', value: profile.id, name, by: byHandle(handle), avatar: httpsUrl(profile.avatarUrl), members: null }] : []
+  }).sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** Communities to add: those followed, one by its address (!games@lemmy.example, @games@lemmy.example or its page), or by name. */
+async function findCommunities(user: User, text: string): Promise<FeedSource[]> {
+  if (!text) return followedCommunities(user)
+  if (/^https:\/\//i.test(text) || /^[!@][^\s@]+@[^\s@]+$/.test(text)) {
+    const id = text.replace(/^!/, '@')
+    const profile = await publicProfile(id)
+    if (!profile.group || !profile.uri) throw new SourceNotFound()
+    await requireOpenTo(user, profile.uri)
+    if ((await blockedAmong(user, [profile.uri])).size) throw new SourceNotFound()
+    return [{ type: 'community', value: profile.uri, name: profile.name, by: byHandle(profile.handle), avatar: profile.avatarUrl, members: profile.counts.followers }]
+  }
+  const { people } = await searchPeople(text, { hidden: new Set(), followed: new Set() })
+  const groups = people.filter(({ group, actorUri }) => group && actorUri)
+  const blocked = await blockedAmong(user, groups.map(({ actorUri }) => actorUri!))
+  return groups.filter(({ actorUri }) => !blocked.has(actorUri!))
+    .map(({ actorUri, name, handle, avatarUrl }): FeedSource => ({ type: 'community', value: actorUri!, name: name ?? handle ?? actorUri!, by: byHandle(handle), avatar: avatarUrl, members: null }))
+}
+
+const asked = new Map<string, number>()
+/** How long the first look at a community waits for its posts, and how many are enough. */
+const ARRIVE_MS = 5_000
+const ENOUGH = 5
+
+/**
+ * Has the newest posts of these communities taken in; nobody here may follow them, so nothing would come by itself.
+ * Ends once some are there. Addresses of those that couldn't be read. Never throws.
+ */
+export async function takeInCommunities(communities: readonly string[]): Promise<string[]> {
+  const now = Date.now()
+  for (const [community, at] of asked) if (now - at > KEPT_MS) asked.delete(community)
+  const unread = await Promise.all(communities.filter(community => !asked.has(community)).map(async (community): Promise<string[]> => {
+    asked.set(community, now)
+    try {
+      const answer = await discoveryRequest<{ posts?: unknown, read?: unknown }>('community-posts', { actorUri: community }, 10_000)
+      if (answer?.read !== true) throw new Error('not read')
+      const posts = (Array.isArray(answer.posts) ? answer.posts : [])
+        .filter((post): post is { uri: string, at: string } => httpsUrl(post?.uri) !== null && Number.isFinite(Date.parse(post?.at))).slice(0, 50)
+      await recordCommunityPosts(community, posts)
+      const uris = posts.map(({ uri }) => uri)
+      const enough = Math.min(ENOUGH, uris.length)
+      while (Date.now() - now < ARRIVE_MS) {
+        const here = enough ? await db.select({ id: apRemotePosts.id }).from(apRemotePosts).where(inArray(apRemotePosts.objectUri, uris)).limit(enough) : []
+        if (here.length >= enough) break
+        await Bun.sleep(500)
+      }
+      return []
+    } catch (error) {
+      // Asked again with the next look.
+      asked.delete(community)
+      console.warn('[feed-sources] a community can\'t be read:', error instanceof Error ? error.message : error)
+      return [community]
+    }
+  }))
+  return unread.flat()
+}
+
+const SHARED_URI = sql<string>`${atRecords.record} #>> '{object,canonicalObjectId}'`
+
+/** In which of these communities each post is. */
+export async function communitiesOf(uris: readonly string[], communities: readonly string[]): Promise<Map<string, Set<string>>> {
+  const found = new Map<string, Set<string>>()
+  if (!uris.length || !communities.length) return found
+  const rows = await db.select({ uri: SHARED_URI, community: atRecords.authorDid }).from(atRecords)
+    .where(and(eq(atRecords.collection, 'canonical.share'), eq(atRecords.isActive, true), inArray(SHARED_URI, [...uris]), inArray(atRecords.authorDid, [...communities])))
+  for (const { uri, community } of rows) found.set(uri, (found.get(uri) ?? new Set()).add(community))
+  return found
+}
+
 /**
  * Lists or packs to add to a feed. Nothing typed: the account's own. A link: that one, whichever kind it is. An
  * @account: what it made. Words: packs of that name on ATProto, and for lists, which no network can search, the
@@ -212,6 +309,7 @@ async function oneSource(user: User, { type, value }: SourceEntry): Promise<Feed
  */
 export async function findSources(user: User, type: SourceType, typed: string): Promise<FeedSource[]> {
   const text = typed.trim()
+  if (type === 'community') return findCommunities(user, text)
   if (!text) return ownSources(user, type)
   const link = await sourceAt(text, async actor => (await publicProfile(actor)).did)
   if (link) return [await oneSource(user, link)]
@@ -235,4 +333,5 @@ export const isSourceMissing = (error: unknown) => error instanceof SourceNotFou
 export function forgetFeedSources() {
   lists.clear()
   failed.clear()
+  asked.clear()
 }

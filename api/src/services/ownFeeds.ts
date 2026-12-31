@@ -14,8 +14,8 @@ import { apart, hashtagSpellings } from './hashtagSpellings'
 export type FeedEntry =
   | { type: 'word', value: string }
   | { type: 'account', value: string, handle?: string }
-  | { type: 'list' | 'pack', value: string, name?: string }
-/** `together`: only posts that have one of the words and are by one of the people; otherwise either is enough. */
+  | { type: 'list' | 'pack' | 'community', value: string, name?: string }
+/** `together`: only posts that have one of the words and are by one of the people or in one of the communities; otherwise either is enough. */
 export interface FeedRules { include: FeedEntry[], exclude: FeedEntry[], together?: boolean }
 /** Who is in each list and starter pack, by its address; null for one that can't be read now. */
 export type Members = ReadonlyMap<string, readonly string[] | null>
@@ -24,7 +24,8 @@ const NOBODY: Members = new Map()
 /** The accounts an entry stands for. */
 const accountsOf = (entry: FeedEntry, members: Members): readonly string[] =>
   entry.type === 'word' ? [] : entry.type === 'account' ? [entry.value] : members.get(entry.value) ?? []
-export interface FeedMatch { tags: string[], words: string[], authorIds: string[] }
+/** `communities`: fediverse groups; what they passed on to their members is in the feed, whoever wrote it. */
+export interface FeedMatch { tags: string[], words: string[], authorIds: string[], communities: string[] }
 
 /**
  * The hashtag of a name: "Final Fantasy" is #finalfantasy. Null when it can't be one. What already is a hashtag stays
@@ -47,6 +48,7 @@ export async function feedMatch(include: readonly FeedEntry[], members: Members 
     tags: [...new Set(tags.filter((tag): tag is string => !!tag))],
     words: [...new Set(found.flat())],
     authorIds: [...withOriginalAccounts(include.flatMap(entry => accountsOf(entry, members)))],
+    communities: [...new Set(include.flatMap(entry => entry.type === 'community' ? entry.value : []))],
   }
 }
 
@@ -106,11 +108,12 @@ function has({ words, lower, tags }: Read, value: string): boolean {
 }
 
 /** Which of what goes in a post is there for: the first entry that fits, to say so with the post. */
-export function becauseOf(include: readonly FeedEntry[], members: Members = NOBODY): (post: MatchedPost) => FeedEntry | null {
+export function becauseOf(include: readonly FeedEntry[], members: Members = NOBODY): (post: MatchedPost, communities?: ReadonlySet<string>) => FeedEntry | null {
   const accounts = include.map(entry => entry.type === 'word' ? null : withOriginalAccounts(accountsOf(entry, members)))
-  return (post) => {
+  return (post, communities) => {
     const text = read(ownTexts(post), post.hashtags ?? [])
-    return include.find((entry, index) => entry.type === 'word' ? has(text, entry.value) : accounts[index]!.has(post.authorWebId)) ?? null
+    return include.find((entry, index) => entry.type === 'word' ? has(text, entry.value)
+      : entry.type === 'community' ? !!communities?.has(entry.value) : accounts[index]!.has(post.authorWebId)) ?? null
   }
 }
 

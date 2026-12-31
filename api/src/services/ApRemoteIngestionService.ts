@@ -224,6 +224,11 @@ async function recordAnnounceActivity(
     })
 }
 
+/** Has what a community passed on to its members counted as in it, as when its announcements arrive by themselves. */
+export async function recordCommunityPosts(community: string, posts: readonly { uri: string, at: string }[]): Promise<void> {
+  for (const { uri, at } of posts) await recordAnnounceActivity({ type: 'Announce', actor: community, published: at }, uri)
+}
+
 function extractInReplyTo(noteObject: Record<string, unknown>): string | null {
   const inReplyTo = noteObject['inReplyTo']
   if (typeof inReplyTo === 'string' && isHttpsUrl(inReplyTo)) return inReplyTo

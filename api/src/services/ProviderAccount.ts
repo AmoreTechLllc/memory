@@ -321,7 +321,7 @@ export interface OwnFeed extends FeedRules {
 export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'include' | 'exclude' | 'together'>>
 
 const OWN_FEEDS = '/api/dashboard/feeds/mine'
-const FEED_ENTRIES: ReadonlySet<unknown> = new Set(['word', 'account', 'list', 'pack'])
+const FEED_ENTRIES: ReadonlySet<unknown> = new Set(['word', 'account', 'list', 'pack', 'community'])
 
 /** Only the fields and entries Memory knows; an entry of a kind it doesn't know is left out of what it shows. */
 function ownFeedOf(raw: unknown): OwnFeed | null {

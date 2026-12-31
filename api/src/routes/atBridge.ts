@@ -1748,6 +1748,8 @@ export async function queryFeedCandidates(params: {
   sinceDate?: Date | null
   viewerIds?: ReadonlySet<string>
   followedAuthorIds?: readonly string[]
+  /** Also, or without `followedAuthorIds` only, what these fediverse communities passed on to their members; no comments. */
+  communities?: readonly string[]
   /** False: only posts of their own by `followedAuthorIds`. */
   reposts?: boolean
   /** All that the feed holds, when this looks up only a part of it: a copy also gives way to an original in another part. */
@@ -1758,7 +1760,7 @@ export async function queryFeedCandidates(params: {
   /** Only posts with a video for Clips. */
   clips?: ClipsWanted
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, sinceDate, viewerIds, followedAuthorIds, partOf, keysetCursor, uris, clips } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, sinceDate, viewerIds, followedAuthorIds, communities = [], partOf, keysetCursor, uris, clips } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
@@ -1805,10 +1807,15 @@ export async function queryFeedCandidates(params: {
     apRemoteFilters.push(sql`apr.object_uri = ANY(${sqlTextArray(uris)})`)
   }
 
-  if (normalizedFollowed.length > 0) {
+  if (normalizedFollowed.length > 0 || communities.length > 0) {
+    const passedOn = (post: SQL) => communities.length > 0
+      ? sql` OR (${post}.reply_parent_uri IS NULL AND ${post}.object_uri IN (
+          SELECT s.record #>> '{object,canonicalObjectId}' FROM at_records s
+          WHERE s.author_did = ANY(${sqlTextArray(communities)}) AND s.collection = 'canonical.share' AND s.is_active = true))`
+      : sql``
     atFilters.push(sql`ap.author_did = ANY(${sqlTextArray(normalizedFollowed)})`)
-    apFilters.push(sql`u.web_id = ANY(${sqlTextArray(normalizedFollowed)})`)
-    apRemoteFilters.push(sql`apr.author_web_id = ANY(${sqlTextArray(normalizedFollowed)})`)
+    apFilters.push(sql`(u.web_id = ANY(${sqlTextArray(normalizedFollowed)})${passedOn(sql`p`)})`)
+    apRemoteFilters.push(sql`(apr.author_web_id = ANY(${sqlTextArray(normalizedFollowed)})${passedOn(sql`apr`)})`)
   }
 
   if (keysetCursor) {

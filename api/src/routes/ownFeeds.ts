@@ -3,7 +3,7 @@ import { apiError } from '../errors'
 import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
 import { FIRST_SCREEN, perMinute } from '../services/Explore'
 import { MAX_TAGS_TAKEN_IN, takeIn } from '../services/followedHashtags'
-import { findSources, isSourceMissing, sourceMembers } from '../services/feedSources'
+import { communitiesOf, findSources, isSourceMissing, sourceMembers, takeInCommunities } from '../services/feedSources'
 import { becauseOf, type FeedEntry, feedMatch, type FeedMatch, type FeedRules, type Members, staysOut } from '../services/ownFeeds'
 import { createOwnFeed, deleteOwnFeed, getOwnFeeds, type OwnFeed, ProviderAccountError, updateOwnFeed } from '../services/ProviderAccount'
 import {
@@ -74,16 +74,18 @@ async function pageOf(user: any, rules: FeedRules, members: Members, match: Feed
   let nextCursor = from
   for (let round = 0; round < MOST_ROUNDS && items.length < limit; round++) {
     const wide = { fetchLimit: LOOKED_UP, viewerIds, keysetCursor: decodeFeedCursor(nextCursor) }
-    const [byTopic, byPeople] = [match.tags.length > 0 || match.words.length > 0, match.authorIds.length > 0]
+    const { communities } = match
+    const [byTopic, byPeople] = [match.tags.length > 0 || match.words.length > 0, match.authorIds.length > 0 || communities.length > 0]
     const topic = { anyHashtag: match.tags, anyWords: match.words }
     const people = { followedAuthorIds: match.authorIds, reposts: false }
     // Side by side, so that each uses the indexes made for it. The newest of both together are the feed's newest.
     const found = await Promise.all(rules.together
       // Without one of the two nothing can have both, and never everything the other has.
-      ? [byTopic && byPeople ? queryFeedCandidates({ ...wide, ...topic, ...people }) : []]
+      ? [byTopic && byPeople ? queryFeedCandidates({ ...wide, ...topic, ...people, communities }) : []]
       : [
           byTopic ? queryFeedCandidates({ ...wide, partOf: match, ...topic }) : [],
-          byPeople ? queryFeedCandidates({ ...wide, partOf: match, ...people }) : [],
+          match.authorIds.length ? queryFeedCandidates({ ...wide, partOf: match, ...people }) : [],
+          communities.length ? queryFeedCandidates({ ...wide, communities, reposts: false }) : [],
         ])
     const rows = dedupeFeedRows(found.flat()).sort(compareFeedRowsNewestFirst).slice(0, LOOKED_UP)
     // As many as the page still has room for, and those left out on the way there.
@@ -96,10 +98,11 @@ async function pageOf(user: any, rules: FeedRules, members: Members, match: Feed
       else wanted.push((row.atUri ?? row.objectUri)!)
     }
     nextCursor = last ? encodeFeedCursor(last) ?? undefined : undefined
+    const places = await communitiesOf(wanted, communities)
     for (const post of await feedPostsByUri(wanted, user, { context: 'feeds', lastKnown: true })) {
       // Now with its quote, its link and its pictures' descriptions.
       if (out(post)) { leftOut++; continue }
-      const reason = because(post)
+      const reason = because(post, places.get((post.atUri ?? post.objectUri)!))
       items.push(reason ? { ...post, because: reason } : post)
     }
     if (!nextCursor) break
@@ -111,13 +114,13 @@ const ENTRY = t.Union([
   t.Object({ type: t.Literal('word'), value: t.String({ minLength: 1, maxLength: 200 }) }),
   t.Object({ type: t.Literal('account'), value: t.String({ minLength: 8, maxLength: 2048, pattern: '^(https://|did:)' }), handle: t.Optional(t.String({ maxLength: 320 })) }),
 ])
-const SOURCE_TYPE = t.Union([t.Literal('list'), t.Literal('pack')])
+const SOURCE_TYPE = t.Union([t.Literal('list'), t.Literal('pack'), t.Literal('community')])
 const SOURCE = t.Object({ type: SOURCE_TYPE, value: t.String({ minLength: 8, maxLength: 2048, pattern: '^(https|at)://' }), name: t.Optional(t.String({ maxLength: 300 })) })
-/** A list or starter pack only goes in. */
+/** A list, starter pack or community only goes in. */
 const GOES_IN = t.Union([...ENTRY.anyOf, SOURCE])
 const INCLUDED = t.Array(GOES_IN, { maxItems: 50 })
 const ENTRIES = t.Array(ENTRY, { maxItems: 50 })
-/** As many lists and packs as the Pod keeps in one feed. */
+/** As many lists, packs and communities as the Pod keeps in one feed. */
 const SOURCES_MAX = 10
 // The Pod checks the rest, and says what is wrong.
 const NAME = t.String({ minLength: 1, maxLength: 200 })
@@ -126,8 +129,8 @@ const FEED_ID = t.Object({ id: t.String({ minLength: 1, maxLength: 128, pattern:
 
 const FEED_SHAPE = '{ id, name, description, onHome, include, exclude, together, createdAt, updatedAt }'
 const RULES = 'include and exclude are lists of up to 50 entries: { type: "word", value } (a name, word, phrase or hashtag; one entry finds both the word and the #) or '
-  + '{ type: "account", value, handle? } (value: a fediverse actor URI or a DID). include can also have up to 10 { type: "list", value, name? } (a public ATProto list, by its at:// address) and { type: "pack", value, name? } (a starter pack of either network): everyone in it, as it is by then. '
-  + 'together: only posts that have one of the words and are by one of the people; otherwise either is enough. What is excluded always wins.'
+  + '{ type: "account", value, handle? } (value: a fediverse actor URI or a DID). include can also have up to 10 { type: "list", value, name? } (a public ATProto list, by its at:// address) and { type: "pack", value, name? } (a starter pack of either network): everyone in it, as it is by then, or { type: "community", value, name? } (a fediverse group, by its actor URI): what people post to it. '
+  + 'together: only posts that have one of the words and are by one of the people or in one of the communities; otherwise either is enough. What is excluded always wins.'
 const ACCOUNTS = 'accounts: { [address]: { name, handle, avatar } } for the accounts in the rules, as far as they are known.'
 
 /** The feeds an account makes. Their rules are private and kept in its Pod; which posts they have is found here. */
@@ -203,8 +206,8 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
     ...signedIn,
     query: t.Object({ type: SOURCE_TYPE, q: t.Optional(t.String({ maxLength: 2048 })) }),
     detail: {
-      description: 'Lists or starter packs that can go into a feed: { data: [{ type, value, name, by, avatar, members }] }. Without q: the account\'s own. '
-        + 'q can be a link or at:// address (that one, whichever type it is), an @account (what it made) or words (starter packs of that name on ATProto; no network can search lists, so only the account\'s own). '
+      description: 'Lists, starter packs or fediverse communities that can go into a feed: { data: [{ type, value, name, by, avatar, members }] }. Without q: the account\'s own. '
+        + 'q can be a link or at:// address (that one, whichever type it is), an @account (what it made) or words (starter packs of that name on ATProto; no network can search lists, so only the account\'s own). Communities: those the account follows, one by !name@server or its page, or by name. '
         + 'by is null for the account\'s own. Errors: 404 NOT_FOUND, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
   })
@@ -221,23 +224,30 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
     }
     try {
       const rules: FeedRules = { include: body.include, exclude: body.exclude ?? [], together: body.together === true }
-      const sources = rules.include.flatMap(entry => entry.type === 'list' || entry.type === 'pack' ? entry : [])
+      const sources = rules.include.flatMap(({ type, value }) => type === 'list' || type === 'pack' ? { type, value } : [])
       const members = await sourceMembers(user, sources.slice(0, SOURCES_MAX))
+      const communities = rules.include.flatMap(({ type, value }) => type === 'community' ? value : [])
       const unread = sources.filter(({ value }) => !members.get(value)).map(({ value }) => value)
       const match = await feedMatch(rules.include, members)
       const limit = body.limit ?? 20
+      // Its newest posts are asked for whenever the feed is opened, and only an empty page waits for them.
+      const refreshing = body.cursor ? [] : takeInCommunities(communities.slice(0, SOURCES_MAX))
       const read = () => pageOf(user, rules, members, match, body.cursor, limit)
       let page = await read()
       let arriving = false
-      if (!body.cursor && page.items.length < limit && match.tags.length) {
+      if (!body.cursor && page.items.length < limit && (match.tags.length || communities.length)) {
         // Memory has few posts for these yet: the sidecar takes recent ones in from both networks.
         arriving = true
-        const taking = takeIn(match.tags.slice(0, MAX_TAGS_TAKEN_IN)).then(() => { arriving = false })
+        const taking = Promise.all([
+          takeIn(match.tags.slice(0, MAX_TAGS_TAKEN_IN)),
+          Promise.resolve(refreshing).then(failed => { unread.push(...failed) }),
+        ]).then(() => { arriving = false })
         const started = Date.now()
         while (arriving && page.items.length < Math.min(FIRST_SCREEN, limit) && Date.now() - started < WAIT_MS) {
           await Promise.race([taking, Bun.sleep(1_000)])
           page = await read()
         }
+        if (!arriving && page.items.length < limit) page = await read()
       }
       return { ...page, hasMore: page.nextCursor !== null, arriving, unread }
     } catch (error) {

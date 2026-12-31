@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
-import { inArray, like } from 'drizzle-orm'
+import { eq, inArray, like, or } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 import { db } from '../db/client'
 import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
 import { users } from '../db/schema'
 import User from '../decorater/User'
+import { recordCommunityPosts } from '../services/ApRemoteIngestionService'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
@@ -22,6 +23,7 @@ const at = (name: string) => `at://${did(name)}/app.bsky.feed.post/1`
 const names = ['tag', 'word', 'out', 'quoted', 'quoting', 'other', 'friend', 'enemy', 'late', 'copy', 'copy2'] as const
 const word = (value: string) => ({ type: 'word' as const, value })
 
+const games = `${host}/c/games`
 const packUri = `${host}/packs/1`
 /** A Pod that keeps feeds as the real one does, as far as Memory sees it. */
 let feeds: Record<string, unknown>[] = []
@@ -77,9 +79,11 @@ beforeAll(async () => {
     remote('word', 'open', `<p>I love ${persona.toUpperCase()}</p>`, 3),
     remote('closed-word', 'closed', `<p>${persona}</p>`, 4),
     remote('out', 'open', `<p>${persona} #${spoilers}</p>`, 5, { hashtags: [spoilers] }),
+    remote('comment', 'passer', '<p>Me too</p>', 2, { replyParentUri: `${host}/word` }),
     remote('original', 'bridged', `<p>${lantern}</p>`, 20),
     remote('original2', 'bridged2', '<p>New</p>', 22, { hashtags: [kettle] }),
   ])
+  await recordCommunityPosts(games, ['word', 'closed-word', 'out', 'comment'].map(id => ({ uri: `${host}/${id}`, at: ago(3).toISOString() })))
   const bluesky = (name: typeof names[number], content: string, minutes: number, more: object = {}) => ({ authorDid: did(name), rkey: '1', atUri: at(name), content, createdAt: ago(minutes), ...more })
   await db.insert(atPosts).values([
     bluesky('tag', `#${nier}`, 2, { hashtags: [`#${nier}`] }),
@@ -106,7 +110,7 @@ afterAll(async () => {
   await db.delete(users).where(like(users.webId, `%/${run}`))
   await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `${host}/%`))
   await db.delete(atPosts).where(inArray(atPosts.atUri, names.map(at)))
-  await db.delete(atRecords).where(inArray(atRecords.atUri, names.map(at)))
+  await db.delete(atRecords).where(or(inArray(atRecords.atUri, names.map(at)), eq(atRecords.authorDid, games)))
   await db.delete(atIdentities).where(inArray(atIdentities.did, names.map(did)))
   await db.delete(apActorCache).where(like(apActorCache.actorUri, `${host}/%`))
 })
@@ -125,6 +129,21 @@ integration('a feed has the posts of both networks that its rules let in, and ne
   expect(body.items.map((item: any) => item.because.value)).toEqual([nier, nier, persona, nier, did('friend')])
   // A fediverse post, two Bluesky ones (one for its quote) and an account's.
   expect(body).toMatchObject({ leftOut: 4, hasMore: false, nextCursor: null })
+})
+
+integration('a community lets in what people post to it, not the comments, and says so', async () => {
+  const community = { type: 'community' as const, value: games, name: 'Games' }
+  const { body } = await ask('POST', '/feeds/mine/posts', { include: [community] })
+  expect(body.items.map(uri)).toEqual([`${host}/word`, `${host}/closed-word`, `${host}/out`])
+  expect(body.items.map((item: any) => item.because.value)).toEqual([games, games, games])
+  // The sidecar isn't there to ask for newer ones, which is said.
+  expect(body.unread).toEqual([games])
+  const both = await ask('POST', '/feeds/mine/posts', { include: [word(nier), community], exclude: [word(spoilers)] })
+  expect(both.body.items.map(uri)).toContain(at('tag'))
+  expect(both.body.items.map(uri)).toContain(`${host}/closed-word`)
+  expect(both.body.items.map(uri)).not.toContain(`${host}/out`)
+  const together = await ask('POST', '/feeds/mine/posts', { include: [word(persona), community], together: true })
+  expect(together.body.items.map(uri)).toEqual([`${host}/word`, `${host}/out`])
 })
 
 integration('its pages follow on from each other, and the last says so', async () => {
