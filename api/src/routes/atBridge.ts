@@ -1880,8 +1880,7 @@ export async function queryFeedCandidates(params: {
       FROM at_posts ap
       LEFT JOIN at_identities ai ON ap.author_did = ai.did
       WHERE ${atWhere}
-      -- The same order as by LEAST(created_at, NOW()), which no index serves: posts dated ahead come first either way.
-      ORDER BY ap.created_at DESC
+      ORDER BY LEAST(ap.created_at, NOW()) DESC
       LIMIT ${fetchLimit}
     )`)
     unionArms.push(sql`SELECT * FROM at_limited c WHERE ${reach ? notCopyOfApPost(reach) : sql`true`}`)

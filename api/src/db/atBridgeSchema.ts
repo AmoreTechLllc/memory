@@ -173,8 +173,6 @@ export const atPosts = table('at_posts', {
   index('at_posts_words_idx').using('gin', postWords(t.title, t.content)),
   // Clips: the videos among all posts, newest first.
   index('at_posts_videos_idx').on(t.createdAt).where(blueskyVideo(t.embeds)),
-  // Everyone's posts, newest first.
-  index('at_posts_created_at_idx').on(t.createdAt),
   // The oldest first, for AtBridgeRetentionService.
   index('at_posts_ingested_at_idx').on(t.ingestedAt),
   // A post's replies and quotes, for its counts. Hash: only looked up by equality, and an address can be longer than a btree entry.
@@ -355,7 +353,6 @@ export const apRemotePosts = table('ap_remote_posts', {
   index('ap_remote_posts_hashtags_idx').using('gin', t.hashtags),
   index('ap_remote_posts_words_idx').using('gin', postWords(t.title, t.content)),
   index('ap_remote_posts_videos_idx').on(t.createdAt).where(fediverseVideo(t.attachments)),
-  index('ap_remote_posts_created_at_idx').on(t.createdAt),
   index('ap_remote_posts_ingested_at_idx').on(t.ingestedAt),
   index('ap_remote_posts_reply_root_uri_idx').using('hash', t.replyRootUri),
   index('ap_remote_posts_reply_parent_uri_idx').using('hash', t.replyParentUri),
