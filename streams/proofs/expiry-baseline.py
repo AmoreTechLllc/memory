@@ -51,7 +51,12 @@ def ready():
         except OSError:
             pass
         time.sleep(.2)
-    raise AssertionError("disposable server not healthy")
+    state = subprocess.run(["docker", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}} {{.State.Error}}", container],
+                           text=True, capture_output=True, timeout=10)
+    print("disposable container state:", state.stdout.strip(), flush=True)
+    logs = subprocess.run(["docker", "logs", "--tail", "100", container], text=True, capture_output=True, timeout=10)
+    print(logs.stdout + logs.stderr, flush=True)
+    raise AssertionError("disposable server not healthy within original readiness budget")
 
 
 def instant(ts):
@@ -91,62 +96,87 @@ try:
         code, _, _ = request("PUT", path, [{"fixture": index, "payload": "x" * 131072}],
                              {"Stream-Expires-At": instant(deadline)})
         assert code == 201, (path, code)
-    assert request("PUT", parent, [{"parent": "retained via fork"}],
-                   {"Stream-Expires-At": instant(deadline)})[0] == 201
-    assert request("PUT", fork, headers={"Stream-Forked-From": parent,
-                   "Stream-Expires-At": instant(retained_until)})[0] == 201
     assert request("PUT", live, [{"live": True}], {"Stream-Expires-At": instant(retained_until)})[0] == 201
     assert time.time() < deadline - 2
     assert status(expired_paths[0], 200)[0]["fixture"] == 0
-    assert status(fork, 200) == [{"parent": "retained via fork"}]
     before = snapshot()
-    assert before["directories"] == count + 3
+    assert before["directories"] == count + 1
     assert before["segmentBytes"] > count * 131072
     time.sleep(max(0, deadline - time.time()) + 2)
     for path in expired_paths:
         status(path, 404)
-    status(parent, 404)
     assert request("POST", expired_paths[0], [{"must": "not append"}])[0] == 404
     assert status(live, 200) == [{"live": True}]
-    assert status(fork, 200) == [{"parent": "retained via fork"}]
     after_logical_expiry = snapshot()
-    # The code has no active cleanup interval. Read, then wait long enough for
-    # a hypothetical 60 s maintenance pass. We never recreate/delete a path.
     time.sleep(65)
     after_wait = snapshot()
     assert after_logical_expiry["segmentBytes"] == before["segmentBytes"]
     assert after_wait["directories"] == before["directories"]
     assert after_wait["segmentBytes"] == before["segmentBytes"]
-    # A process crash before any physical sweep, followed by the same-volume
-    # restart, must not be mistaken for garbage reclamation.
+    print(json.dumps({"stage": "unforked-before-restart", "before": before,
+        "afterLogicalExpiry": after_logical_expiry, "after65s": after_wait,
+        "directExpiredHttp": 404, "physicalReclamationObserved": False}), flush=True)
+    # A process crash before physical sweeping, followed by restart with no
+    # fork in this arm. Inspect metadata offline, without any mutation.
     cmd("docker", "kill", container)
+    meta = json.loads(cmd("sudo", "env", "CI=true", str(inspector), str(volume / "metadata" / "metadata.db")))
+    assert meta["entries"] == count + 1
+    assert meta["expired"] == count
+    assert meta["expiredUnreferenced"] == count
+    assert meta["forkParents"] == 0 and meta["forkLinks"] == 0
+    print(json.dumps({"stage": "unforked-offline-metadata", "metadata": meta}), flush=True)
     cmd("docker", "start", container)
     ready()
     for path in expired_paths:
         status(path, 404)
-    status(parent, 404)
     assert status(live, 200) == [{"live": True}]
-    assert status(fork, 200) == [{"parent": "retained via fork"}]
     after_restart = snapshot()
     assert after_restart["directories"] == before["directories"]
     assert after_restart["segmentBytes"] == before["segmentBytes"]
+    print(json.dumps({"stage": "unforked-restart", "afterAbruptRestart": after_restart,
+        "unaffectedLiveReadable": True, "physicalReclamationObserved": False}), flush=True)
+    # Separately exercise the actual fork/reference path. A short-lived source
+    # must remain available to the retained fork even while hidden directly.
+    fork_deadline = time.time() + 12
+    assert request("PUT", parent, [{"parent": "retained via fork"}],
+                   {"Stream-Expires-At": instant(fork_deadline)})[0] == 201
+    assert request("PUT", fork, headers={"Stream-Forked-From": parent,
+                   "Stream-Expires-At": instant(retained_until)})[0] == 201
+    assert status(fork, 200) == [{"parent": "retained via fork"}]
+    before_fork_expired = snapshot()
+    time.sleep(max(0, fork_deadline - time.time()) + 2)
+    status(parent, 404)
+    assert status(fork, 200) == [{"parent": "retained via fork"}]
+    assert status(live, 200) == [{"live": True}]
+    after_fork_expired = snapshot()
+    assert after_fork_expired["directories"] == before_fork_expired["directories"]
+    assert after_fork_expired["segmentBytes"] == before_fork_expired["segmentBytes"]
+    cmd("docker", "kill", container)
+    fork_meta = json.loads(cmd("sudo", "env", "CI=true", str(inspector), str(volume / "metadata" / "metadata.db")))
+    assert fork_meta["entries"] == count + 3
+    assert fork_meta["expired"] == count + 1
+    assert fork_meta["expiredUnreferenced"] == count
+    assert fork_meta["forkParents"] == 1 and fork_meta["forkLinks"] == 1
+    print(json.dumps({"stage": "fork-offline-metadata", "metadata": fork_meta,
+        "parentHidden": True, "forkReadableBeforeCrash": True, "liveReadableBeforeCrash": True,
+        "beforeForkExpiry": before_fork_expired, "afterForkExpiry": after_fork_expired}), flush=True)
+    cmd("docker", "start", container)
+    try:
+        ready()
+        status(parent, 404)
+        assert status(fork, 200) == [{"parent": "retained via fork"}]
+        assert status(live, 200) == [{"live": True}]
+        final = snapshot()
+        print(json.dumps({"stage": "fork-restart", "forkRestartQualified": True, "afterRestart": final}, indent=2), flush=True)
+    except Exception:
+        print(json.dumps({"stage": "fork-restart", "forkRestartQualified": False,
+              "reason": "actual same-volume restart/readback failed; do not activate cleanup based on this baseline"}), flush=True)
+        raise
     cmd("docker", "stop", container)
-    # Offline bbolt READ ONLY: no database vacuum, compaction, delete or repair.
-    meta = json.loads(cmd("sudo", "env", "CI=true", str(inspector), str(volume / "metadata" / "metadata.db")))
-    assert meta["entries"] == count + 3
-    assert meta["expired"] == count + 1
-    assert meta["expiredUnreferenced"] == count
-    assert meta["forkParents"] == 1 and meta["forkLinks"] == 1
     print(json.dumps({
         "proof": "pinned-durable-streams-logical-expiry-without-physical-gc",
-        "fixtureExpiredUnreferenced": count,
-        "directExpiredHttp": 404,
-        "forkAndLiveReadable": True,
-        "before": before,
-        "afterLogicalExpiry": after_logical_expiry,
-        "after65s": after_wait,
-        "afterAbruptRestart": after_restart,
-        "offlineMetadata": meta,
+        "fixtureExpiredUnreferenced": count, "directExpiredHttp": 404,
+        "unforkedRestartQualified": True, "forkRestartQualified": True,
         "physicalReclamationObserved": False,
     }, indent=2))
 finally:
