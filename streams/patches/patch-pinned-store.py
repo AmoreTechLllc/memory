@@ -1,23 +1,23 @@
-"""Proof-only patch of exact upstream Caddy store source in isolated CI copy."""
+"""Recovery-only patch of the checksum-pinned upstream Caddy store source."""
 from pathlib import Path
-import os
-import subprocess
+import hashlib
 import sys
 
-assert os.environ.get("CI") == "true"
-assert os.environ.get("PAPEL_STREAM_RECOVERY_PROOF") == "confirmed"
 root = Path(sys.argv[1]).resolve()
-assert root.parent == Path(os.environ["RUNNER_TEMP"]).resolve()
-assert root.name == "pinned-streams-recovery-candidate"
+if root.name not in ("pinned-streams-recovery-candidate", "pinned-streams-recovery-build"):
+    raise ValueError("patch requires an isolated pinned module copy")
 
 def source(path, expected):
     file = root / path
-    actual = subprocess.check_output(["git", "hash-object", str(file)], text=True).strip()
-    assert actual == expected, (path, actual)
-    return file, file.read_text()
+    data = file.read_bytes()
+    actual = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+    if actual != expected:
+        raise ValueError(f"source mismatch: {path}: {actual}")
+    return file, data.decode("utf-8")
 
 def replace_once(s, old, new):
-    assert s.count(old) == 1
+    if s.count(old) != 1:
+        raise ValueError("patch anchor mismatch")
     return s.replace(old, new, 1)
 
 file, s = source("store/bbolt.go", "5f41b35d98fa957e73cab2a559fb134fe21fed24")
@@ -63,7 +63,8 @@ file, s = source("store/file_store.go", "c81b84c602e60abd417193984f4176a2676a974
 start = s.index("\treturn metaStore.ForEach(func(meta *StreamMetadata, dirName string) error {", s.index("func RecoverStoreWithEvents("))
 end = s.index("\n}\n\nfunc recoverSegment(", start)
 old = s[start:end]
-assert "metaStore.UpdateOffset(meta.Path, trueOffset" in old and "metaStore.Delete(meta.Path)" in old
+if "metaStore.UpdateOffset(meta.Path, trueOffset" not in old or "metaStore.Delete(meta.Path)" not in old:
+    raise ValueError("recovery body mismatch")
 new = r'''	// Recovery runs before the HTTP store is published. Never mutate metadata
 	// while ForEach holds its read mutex/transaction; walk bounded key pages.
 	const pageLimit = 256
@@ -111,4 +112,4 @@ new = r'''	// Recovery runs before the HTTP store is published. Never mutate met
 s = s[:start] + new + s[end:]
 s = replace_once(s, '\t"errors"\n', "")
 file.write_text(s)
-print("Qualified-source patch applied to disposable module only; no expiry cleanup enabled.")
+print("Qualified-source recovery patch applied to pinned module copy; no expiry cleanup enabled.")
