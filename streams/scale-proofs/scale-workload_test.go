@@ -244,6 +244,10 @@ func TestPapelGCScaleScenario(t *testing.T) {
 		t.Run(lane.name,func(t *testing.T){
 			t.Logf("scale lane order seed=%d name=%s interval=%s",seed,lane.name,lane.interval)
 			results[lane.name]=runDutyFixture(t,lane.interval,iterations)
+			result:=results[lane.name]
+			t.Logf("scale startup lane=%s actual RecoverStore=%s NewFileStore=%s internalTotal=%s readinessBudgetReference=60s CPU user/system=%s/%s readBytes=%d writeBytes=%d RSS start/end=%d/%d",lane.name,result.startupRecovery,result.startupLoad,result.startupRecovery+result.startupLoad,
+				result.startupAfter.userCPU-result.startupBefore.userCPU,result.startupAfter.systemCPU-result.startupBefore.systemCPU,
+				result.startupAfter.readBytes-result.startupBefore.readBytes,result.startupAfter.writeBytes-result.startupBefore.writeBytes,result.startupBefore.rssBytes,result.startupAfter.rssBytes)
 		})
 	}
 	baseline,ok:=results["off"];if !ok{t.Fatal("OFF baseline unavailable")}

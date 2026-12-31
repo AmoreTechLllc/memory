@@ -16,7 +16,7 @@ def one(s,old,new):
     if s.count(old)!=1:
         raise ValueError("scale fixture anchor mismatch")
     return s.replace(old,new,1)
-s = one(s,"type dutyResult struct {\n","type dutyResult struct {\n\tscaleExpired,scaleMatured int\n\tscaleElapsed time.Duration\n\tusageBefore,usageAfter scaleUsage\n")
+s = one(s,"type dutyResult struct {\n","type dutyResult struct {\n\tscaleExpired,scaleMatured int\n\tscaleElapsed,startupRecovery,startupLoad time.Duration\n\tusageBefore,usageAfter,startupBefore,startupAfter scaleUsage\n")
 s = one(s,"\tconst streamCount = 10000\n","")
 start = s.index("\tnow := time.Now().UTC().Truncate(time.Second)")
 end = s.index("\tif err := fs.Close(); err != nil {", start)
@@ -26,7 +26,14 @@ s = s[:start]+'''	layout:=seedScaleFixture(t,fs)
 		if _,created,err:=fs.Create(fmt.Sprintf("/foreground/%03d",i),CreateOptions{ContentType:"application/json",ExpiresAt:&future});err!=nil||!created{t.Fatalf("foreground JSON setup: %v",err)}
 	}
 '''+s[end:]
-s = one(s,"var result dutyResult\n","var result dutyResult\n\tresult.scaleExpired=layout.expired\n\tresult.usageBefore=readScaleUsage(t)\n")
+s = one(s,"\t// Both lanes start from the same cardinality, payload, expiry mix and",'''\tstartupBefore:=readScaleUsage(t)
+\trecoveryStart:=time.Now()
+\tif err:=RecoverStoreWithEvents(dir,nil);err!=nil{t.Fatal(err)}
+\trecoveryElapsed:=time.Since(recoveryStart)
+\t// Both lanes start from the same cardinality, payload, expiry mix and''')
+s = one(s,"fs, err = NewFileStore(FileStoreConfig{\n","loadStart:=time.Now()\n\tfs, err = NewFileStore(FileStoreConfig{\n")
+s = one(s,"\tclosed := false\n","\tloadElapsed:=time.Since(loadStart)\n\tstartupAfter:=readScaleUsage(t)\n\tclosed := false\n")
+s = one(s,"var result dutyResult\n","var result dutyResult\n\tresult.scaleExpired=layout.expired\n\tresult.startupRecovery=recoveryElapsed;result.startupLoad=loadElapsed;result.startupBefore=startupBefore;result.startupAfter=startupAfter\n\tresult.usageBefore=readScaleUsage(t)\n")
 s = one(s,'message := []byte(fmt.Sprintf("worker-%d-message-%d", worker, i))','''expected:=[]byte(fmt.Sprintf(`{"c":"activity","fixture":%d,"worker":%d}`,i,worker))
 				message:=append([]byte{'['},expected...)
 				message=append(message,']')''')

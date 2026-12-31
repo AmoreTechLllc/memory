@@ -18,9 +18,10 @@ if not marker:
 exec(compile(helpers, "<exact-baseline-helpers>", "exec"), globals())
 
 original = volume
-restored = original.parent / "durable-streams-restore-proof-data"
+restore_root = original.parent / "durable-streams-restore-proof-root"
+restored = restore_root / original.name
 archive = original.parent / "durable-streams-synthetic-backup.tar"
-if restored.exists() or archive.exists() or original.parent != Path(os.environ["RUNNER_TEMP"]).resolve():
+if restore_root.exists() or restored.exists() or archive.exists() or original.parent != Path(os.environ["RUNNER_TEMP"]).resolve() or restored == original:
     raise ValueError("unexpected existing fixture destination")
 state_inspector = Path(os.environ["STREAM_GC_STATE_INSPECTOR"]).resolve()
 assert state_inspector.is_file() and state_inspector.parent == original.parent
@@ -32,6 +33,12 @@ def hdr(headers, name):
 
 def state(path):
     return json.loads(cmd("sudo", "env", "CI=true", str(state_inspector), str(path / "metadata" / "metadata.db")))
+
+def metadata(path):
+    x=subprocess.run(["sudo","env","CI=true",str(inspector),str(path/"metadata"/"metadata.db")],timeout=30,text=True,capture_output=True)
+    if x.returncode!=0:
+        raise AssertionError(("offline synthetic metadata inspector failed",x.stderr[:200]))
+    return json.loads(x.stdout)
 
 def aggregate_digest(path):
     # Root-owned synthetic files on the disposable runner only. No tree
@@ -106,18 +113,20 @@ try:
     before=state(original)
     assert before["committed"]==1 and before["pending"]==1 and before["drained"]==0 and before["journalEntries"]==1
     assert before["pendingBytes"]>0 and before["cursorStatePresent"] is True
-    before_meta=json.loads(cmd("sudo","env","CI=true",str(inspector),str(original/"metadata"/"metadata.db")))
+    before_meta=metadata(original)
     assert before_meta["entries"]==3 and before_meta["forkParents"]==1 and before_meta["forkLinks"]==1
     original_hash=aggregate_digest(original)
+    print(json.dumps({"stage":"quiesced-original-pending","metadata":before_meta,"durableCounters":before,"aggregateFilesBytesHash":original_hash}),flush=True)
     # Quiesced synthetic archive, restore to a DIFFERENT directory. No
     # Railway volume/backup, live settings, real credentials or user data.
     cmd("sudo","tar","-C",str(original),"-cf",str(archive),".")
     saved_archive_digest=archive_digest()
-    cmd("sudo","mkdir",str(restored))
+    cmd("sudo","mkdir","-p",str(restored))
     cmd("sudo","tar","-C",str(restored),"-xf",str(archive))
     assert aggregate_digest(restored)==original_hash
     assert state(restored)==before
-    restored_meta=json.loads(cmd("sudo","env","CI=true",str(inspector),str(restored/"metadata"/"metadata.db")))
+    print(json.dumps({"stage":"restored-byte-state-identity","aggregateFilesBytesHash":original_hash,"archiveSha256":saved_archive_digest,"durableCountersEqual":True}),flush=True)
+    restored_meta=metadata(restored)
     assert restored_meta==before_meta
     print(json.dumps({"stage":"synthetic-quiesced-archive-restore","aggregateFilesBytesHash":original_hash,
        "archiveSha256":saved_archive_digest,"restoredMetadata":restored_meta,"pending":before["pending"],"pendingBytes":before["pendingBytes"]}),flush=True)
