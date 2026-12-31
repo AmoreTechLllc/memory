@@ -1,0 +1,89 @@
+name: Disposable Durable Streams fork recovery correction
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/durable-streams-recovery-candidate.yml'
+      - 'streams/proofs/recovery/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  pinned-recovery-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PAPEL_STREAM_GC_PROOF: confirmed
+      PAPEL_STREAM_RECOVERY_PROOF: confirmed
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: AmoreTechLllc/memory
+          ref: e27b08f4133663f4e71f1dcd846c98b0c0236446
+          path: baseline-proof
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Prepare exact upstream store copy and apply recovery-only candidate
+        run: |
+          set -euo pipefail
+          test "$(git -C baseline-proof rev-parse HEAD)" = e27b08f4133663f4e71f1dcd846c98b0c0236446
+          module_dir="$(go mod download -json github.com/durable-streams/durable-streams/packages/caddy-plugin@461b40267aabd644558f9b19dbb9507dd5f691cf | python3 -c 'import sys,json; print(json.load(sys.stdin)["Dir"])')"
+          target="$RUNNER_TEMP/pinned-streams-recovery-candidate"
+          mkdir "$target"
+          cp -a "$module_dir/." "$target/"
+          chmod u+w "$target/store" "$target/store/file_store.go" "$target/store/bbolt.go"
+          python3 streams/proofs/recovery/patch-pinned-store.py "$target"
+          cp streams/proofs/recovery/recovery_candidate_test.go "$target/store/papel_recovery_candidate_test.go"
+          cd "$target"
+          gofmt -w store/file_store.go store/bbolt.go store/papel_recovery_candidate_test.go
+      - name: Actual Go store tests and candidate race lane
+        run: |
+          set -euo pipefail
+          mkdir -p measurements/durable-streams-recovery
+          cd "$RUNNER_TEMP/pinned-streams-recovery-candidate"
+          go test ./store -timeout 90s -count 1 | tee "$GITHUB_WORKSPACE/measurements/durable-streams-recovery/store-tests.log"
+          go test -race ./store -run '^TestPapelRecovery' -timeout 60s -count 1 -v | tee "$GITHUB_WORKSPACE/measurements/durable-streams-recovery/race-proof.log"
+      - name: Build original existing image and isolated derived candidate
+        run: |
+          set -euo pipefail
+          grep -Fx 'ARG DURABLE_STREAMS_COMMIT=461b40267aabd644558f9b19dbb9507dd5f691cf' streams/Dockerfile
+          docker build -t durable-streams-recovery-original streams
+          mkdir "$RUNNER_TEMP/durable-streams-recovery-image"
+          cd "$RUNNER_TEMP/pinned-streams-recovery-candidate"
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/durable-streams-recovery-image/durable-streams-server" ./cmd/caddy
+          cat > "$RUNNER_TEMP/durable-streams-recovery-image/Dockerfile" <<'EOF'
+          FROM durable-streams-recovery-original
+          COPY durable-streams-server /usr/local/bin/durable-streams-server
+          EOF
+          docker build -t durable-streams-expiry-proof "$RUNNER_TEMP/durable-streams-recovery-image"
+      - name: Build read-only exact metadata inspector from baseline proof
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/durable-streams-gc-inspector-work"
+          cp baseline-proof/streams/proofs/metadata-count.go "$RUNNER_TEMP/durable-streams-gc-inspector-work/main.go"
+          cd "$RUNNER_TEMP/durable-streams-gc-inspector-work"
+          go mod init fixture-only-metadata-inspector
+          go get go.etcd.io/bbolt@v1.4.3
+          go build -o "$RUNNER_TEMP/durable-streams-gc-inspector" .
+      - name: Run exact prior Caddy fixture on derived candidate, physical cleanup intentionally disabled
+        run: |
+          set -euo pipefail
+          STREAM_GC_VOLUME="$RUNNER_TEMP/durable-streams-expiry-proof-data" \
+          STREAM_GC_INSPECTOR="$RUNNER_TEMP/durable-streams-gc-inspector" \
+          python3 baseline-proof/streams/proofs/expiry-baseline.py | tee measurements/durable-streams-recovery/http-recovery-proof.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: durable-streams-recovery-candidate
+          path: measurements/durable-streams-recovery/
+      - name: Disposable container cleanup only
+        if: always()
+        run: docker rm -f durable-stream-expiry-proof || true
