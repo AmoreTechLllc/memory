@@ -163,10 +163,14 @@ integration('a feed\'s posts keep its order, with the reader\'s blocks, mutes an
     { atUri: repost, authorDid: viewer, collection: 'canonical.share', rkey: `${name}-2`, record: { object: { canonicalObjectId: postUri('ada', 'b') } } },
   ])
   const order = ['a', 'c', 'f', 'd', 'e', 'g', 'b'].map(id => postUri(({ c: 'blocked', d: 'muted' } as Record<string, string>)[id] ?? 'ada', id))
-  // One of the first screen is still on its way, so the page waits for it.
+  // One post is still on its way. A screenful is here, so the page doesn't wait for it but says so.
   page = { status: 'ok', uris: [order[0], postUri('ada', 'late'), ...order.slice(1), order[0], 'https://a.example/not-a-post'], cursor: 'page-2' }
-  setTimeout(() => { void db.insert(atPosts).values(post('ada', 'late') as any).execute() }, 400)
+  const early = await read({ limit: '10' })
+  expect(addresses(early.body)).toEqual([order[0], order[2], order[6]])
+  expect(early.body).toMatchObject({ status: 'ok', hasMore: true, arriving: 1 })
 
+  // Asked again once it is here, the page has it in its place.
+  await db.insert(atPosts).values(post('ada', 'late') as any)
   const first = await read({ limit: '10' })
   expect(first.status).toBe(200)
   expect(addresses(first.body)).toEqual([order[0], postUri('ada', 'late'), order[2], order[6]])
