@@ -34,6 +34,7 @@ import {
 } from './pageSite'
 import { identityOf, type ProfileIdentity, profilesNamedOn, verifyLinks } from './profileLinks'
 import { frontPageHost } from './siteAccounts'
+import { isVerified } from './verification'
 import { mayAskWikidata } from './wikidata'
 
 /** What Wikidata and Wikipedia give for someone: names, website, ties, and the accounts to look at. */
@@ -62,12 +63,6 @@ export interface Closer {
   linkedBack?: boolean
   /** The handle is on a domain that an organisation of theirs keeps for its own people. */
   onTheirDomain?: boolean
-}
-
-/** Bluesky's trusted verifiers, or Bluesky itself, checked who this is. */
-export const isVerified = (view: Json): boolean => {
-  const verification = isJson(view.verification) ? view.verification : {}
-  return verification.verifiedStatus === 'valid' || verification.trustedVerifierStatus === 'valid'
 }
 
 const wordsOf = (text: string): string[] => text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)

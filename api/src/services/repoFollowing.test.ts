@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from 'bun:test'
-import { forgetRepoFollows, noteFollow, noteUnfollow, readRepoFollows, repoFollows, type RepoFollows } from './repoFollowing'
+import { allRepoFollows, forgetRepoFollows, noteFollow, noteUnfollow, readRepoFollows, repoFollows, type RepoFollows } from './repoFollowing'
 
 const ME = 'did:plc:aliceaaaaaaaaaaaaaaaaaaa'
 const BOB = 'did:plc:bobbbbbbbbbbbbbbbbbbbbbb'
@@ -45,4 +45,23 @@ test('uses what Memory has while the repository can\'t be read', async () => {
   expect([...(await repoFollows(ME, {}, sources)).keys()]).toEqual([CAT])
   noteFollow(ME, BOB, '3new')
   expect([...(await repoFollows(ME, {}, sources)).keys()]).toEqual([CAT, BOB])
+})
+
+test('says when the follows are not all of them: an older read, what Memory has, or a list that was cut', async () => {
+  let up = false
+  const sources = { read: async () => { if (up) return new Map([[BOB, ['3a']]]) as RepoFollows; throw new Error('down') }, stored: async () => new Map([[CAT, ['3b']]]) as RepoFollows }
+  const all = async () => { const { follows, complete } = await allRepoFollows(ME, sources); return [[...follows.keys()], complete] }
+  expect(await all()).toEqual([[CAT], false])
+  up = true
+  expect(await all()).toEqual([[BOB], true])
+  up = false
+  expect(await all()).toEqual([[BOB], false])
+
+  forgetRepoFollows()
+  let page = 0
+  const endless = { ...sources, read: () => readRepoFollows(ME, async url => url.startsWith('https://plc.directory/')
+    ? { id: ME, service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: 'https://pds.example' }] }
+    : { records: [record(`3${page}`, BOB)], cursor: `next${++page}` }, async () => null) }
+  expect((await allRepoFollows(ME, endless)).complete).toBe(false)
+  expect(page).toBe(50)
 })

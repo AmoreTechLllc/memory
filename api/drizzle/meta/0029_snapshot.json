@@ -1,5 +1,5 @@
 {
-  "id": "3c5a1650-896d-4db5-b14d-e803870f60cc",
+  "id": "5076dd9a-87e8-4621-81d6-5e6fb3747243",
   "prevId": "835c6703-df41-47c9-b78f-d25268073f1c",
   "version": "7",
   "dialect": "postgresql",
@@ -150,6 +150,53 @@
         }
       },
       "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.closed_prompts": {
+      "name": "closed_prompts",
+      "schema": "",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "prompt": {
+          "name": "prompt",
+          "type": "varchar(40)",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "closed_prompts_user_id_users_id_fk": {
+          "name": "closed_prompts_user_id_users_id_fk",
+          "tableFrom": "closed_prompts",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "closed_prompts_user_id_prompt_pk": {
+          "name": "closed_prompts_user_id_prompt_pk",
+          "columns": [
+            "user_id",
+            "prompt"
+          ]
+        }
+      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
@@ -1983,21 +2030,6 @@
           "method": "btree",
           "with": {}
         },
-        "ap_remote_posts_created_at_idx": {
-          "name": "ap_remote_posts_created_at_idx",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "ap_remote_posts_ingested_at_idx": {
           "name": "ap_remote_posts_ingested_at_idx",
           "columns": [
@@ -2517,21 +2549,6 @@
           ],
           "isUnique": false,
           "where": "(\"at_posts\".\"embeds\" @? '$[*] ? ((@.\"$type\" == \"app.bsky.embed.video\" || @.mediaType starts with \"video/\") && !(@.presentation == \"gif\"))' OR \"at_posts\".\"embeds\" @? '$.media ? ((@.\"$type\" == \"app.bsky.embed.video\" || @.mediaType starts with \"video/\") && !(@.presentation == \"gif\"))')",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "at_posts_created_at_idx": {
-          "name": "at_posts_created_at_idx",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
