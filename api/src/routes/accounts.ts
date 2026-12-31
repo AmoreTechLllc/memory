@@ -2,7 +2,7 @@ import Elysia, { t } from 'elysia'
 import { HTTPError } from 'ky'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
-import { AccountNotFound, accountProfile, accountRelationships, follow, FollowBlocked, FollowSelf, isSelf, NoAtprotoIdentity, publicProfile, requireOpenTo, sentFollowRequest, unfollow, verifiedLinks } from '../services/AccountProfiles'
+import { AccountNotFound, accountProfile, accountRelationships, bridgedCopyOf, follow, FollowBlocked, FollowSelf, isSelf, NoAtprotoIdentity, publicProfile, requireOpenTo, sentFollowRequest, unfollow, verifiedLinks } from '../services/AccountProfiles'
 import { AppRightMissingError, appRightMissing } from '../services/appRights'
 import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds } from './atBridge'
@@ -178,7 +178,7 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
     try {
       const person = await publicProfile(body.id)
       const hidden = body.hidden && !isSelf(user, person)
-      await setRepostsHidden(user, person, hidden)
+      await setRepostsHidden(user, person, hidden, hidden ? await bridgedCopyOf(person, body.id) : null)
       return { data: { hidden } }
     } catch (error) {
       return failWith(set, headers, error, 'reposts')

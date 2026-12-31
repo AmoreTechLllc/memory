@@ -204,6 +204,17 @@ async function askBridge(actorUri: string): Promise<string | null> {
 }
 
 /**
+ * The Bluesky account the bridge keeps for someone who is only on the fediverse, where what they repost shows up too;
+ * null when there is none or the bridge doesn't answer. `asked`: what `person` was found by, which can be that account.
+ */
+export async function bridgedCopyOf({ uri, did }: Pick<PublicProfile, 'uri' | 'did'>, asked: string, ask: typeof askBridge = askBridge): Promise<string | null> {
+  if (!uri || did) return null
+  const id = blueskyPageAccount(asked.trim()) ?? asked.trim()
+  // publicProfile only takes a DID to someone without one when it has made sure that it is their copy.
+  return isDid(id) ? id : ask(uri)
+}
+
+/**
  * The fediverse account a Bridgy Fed copy on Bluesky stands for. Its DID document names a PDS on the bridge's own
  * hosts, and links (alsoKnownAs) the original actor, or its website does: older copies' documents name no actor. The
  * actor is read from its own server, and must be on the host the copy's handle names, or be the one the bridge itself
