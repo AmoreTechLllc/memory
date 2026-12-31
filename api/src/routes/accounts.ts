@@ -7,7 +7,7 @@ import { AppRightMissingError, appRightMissing } from '../services/appRights'
 import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds } from './atBridge'
 import { authorArticles } from '../services/authorArticles'
-import { forgetFriends } from '../services/friends'
+import { dropTopFriend, forgetFriends } from '../services/friends'
 import { setRepostsHidden } from '../services/hiddenReposts'
 import { readerLanguages } from '../services/Explore'
 import { knownAs } from '../services/knownAccounts'
@@ -205,6 +205,7 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
     try {
       const data = await unfollow(user, body.id)
       forgetFriends(user)
+      await dropTopFriend(user, body.id)
       return { data }
     } catch (error) {
       return failWith(set, headers, error, 'unfollow')

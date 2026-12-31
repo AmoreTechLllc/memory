@@ -96,3 +96,11 @@ test('an endless list is not read to its end', async () => {
   expect(complete).toBe(false)
   expect(ids).toHaveLength(11)
 })
+
+test('a page with more accounts than a list may hold is cut', async () => {
+  const { ids, complete } = await publicList('https://social.example/f', 'https://social.example', async () => ({
+    orderedItems: Array.from({ length: 6_000 }, (_, i) => uri(`p${i}`)),
+  }))
+  expect(ids).toHaveLength(5_000)
+  expect(complete).toBe(false)
+})

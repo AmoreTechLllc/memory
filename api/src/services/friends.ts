@@ -6,7 +6,7 @@
  * their servers show everyone, so follow lists that someone hides stay hidden. People who use Memory choose who sees
  * their friends, and up to 16 of them to show first.
  */
-import { eq, inArray, or } from 'drizzle-orm'
+import { eq, inArray, or, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { friendChoices, users } from '../db/schema'
 import type User from '../decorater/User'
@@ -28,6 +28,8 @@ const MAX_OWN = 5_000
 const MAX_OWN_PAGES = 50
 /** Other servers are asked for little: a profile opening must not read someone's whole follow list. */
 const MAX_PUBLIC_PAGES = 10
+/** A server decides how much it puts on a page; no more of it than this is kept. */
+const MAX_LISTED = 5_000
 /** The accounts followed on Bluesky that are checked for following back, newest first: 30 a request. */
 const MAX_BLUESKY_CHECKS = 1_500
 const CHECKS_AT_ONCE = 6
@@ -99,6 +101,7 @@ export async function publicList(uri: string | null, origin: string, fetchJson: 
   const seen = new Set<string>()
   let next = uri
   for (let read = 0; next && read <= MAX_PUBLIC_PAGES; read++) {
+    if (ids.length >= MAX_LISTED) return { ids: ids.slice(0, MAX_LISTED), complete: false }
     if (seen.has(next) || !URL.canParse(next) || new URL(next).origin !== origin) return { ids, complete: false }
     seen.add(next)
     const page = await fetchJson(next, ACTOR_ACCEPT)
@@ -112,7 +115,7 @@ export async function publicList(uri: string | null, origin: string, fetchJson: 
     next = idOf(first && itemsOf(first).length ? first.next : page.first ?? page.next)
     if (!next && !items.length && !ids.length && Number(page.totalItems) > 0) return { ids, complete: false }
   }
-  return { ids, complete: !next }
+  return { ids: ids.slice(0, MAX_LISTED), complete: !next && ids.length <= MAX_LISTED }
 }
 
 const FEDIVERSE: FriendSources['fediverse'] = async ({ uri }, user) => {
@@ -243,6 +246,21 @@ export function forgetFriends(user: User) {
   cache.delete(`own:${accountId(ownAccount(user))}`)
 }
 
+/**
+ * Someone unfollowed is no longer a friend. Others are shown the chosen friends even while the account's follow list
+ * can't be read (its server may hide it), so the choice itself has to go. Never throws: the unfollow is already done.
+ */
+export async function dropTopFriend(user: User, id: string, profile: FriendLookups['profile'] = publicProfile): Promise<void> {
+  try {
+    const { uri, did } = await profile(id)
+    await db.update(friendChoices)
+      .set({ top: sql`array_remove(array_remove(${friendChoices.top}, ${uri}::text), ${did}::text)` })
+      .where(eq(friendChoices.userId, user.userId))
+  } catch (error) {
+    console.warn('[friends] could not take someone unfollowed out of the top friends:', error instanceof Error ? error.message : error)
+  }
+}
+
 export interface FriendChoices { top: string[], visibility: FriendVisibility }
 
 async function choicesOf({ uri, did }: Account): Promise<FriendChoices | null> {
@@ -314,13 +332,20 @@ export async function friendsPage(user: User, id: string | null, options: { curs
     if (self || !choices?.top.length) throw error
     return { friends: [], complete: false }
   })
-  const chosen = topOf(choices?.top ?? [], list)
+  const isMe = (person: Account) => (!!person.uri && person.uri === mine.uri) || (!!person.did && person.did === mine.did)
+  // The viewer's own lists say they are friends; where the account's list was read in full, it has to say so too.
+  if (!self && visibility === 'friends' && list.complete && !list.friends.some(isMe)) return NOBODY
+
+  let chosen = topOf(choices?.top ?? [], list)
+  if (!self && chosen.length) {
+    // Someone the account blocked after choosing them isn't put first any more.
+    const barred = await lookups.blocked({ webId: account.uri, atprotoDid: account.did }, chosen.flatMap(person => [person.uri, person.did]))
+    chosen = chosen.filter(person => !barred.has(person.uri ?? '') && !barred.has(person.did ?? ''))
+  }
   const listed = new Set(list.friends.map(accountId))
   let friends = [...list.friends, ...chosen.filter(person => !listed.has(accountId(person)))]
-  if (!self) {
-    const blocked = await lookups.blocked(user, friends.flatMap(person => [person.uri, person.did]))
-    friends = friends.filter(person => !blocked.has(person.uri ?? '') && !blocked.has(person.did ?? ''))
-  }
+  const blocked = await lookups.blocked(user, friends.flatMap(person => [person.uri, person.did]))
+  friends = friends.filter(person => !blocked.has(person.uri ?? '') && !blocked.has(person.did ?? ''))
   const shown = new Set(friends.map(accountId))
   const top = chosen.filter(person => shown.has(accountId(person)))
   // People you both know come first.
@@ -350,7 +375,14 @@ export async function friendsPage(user: User, id: string | null, options: { curs
 /** Keeps the account's top friends and who sees its friends. People who are not (or no longer) friends are left out. */
 export async function saveFriendChoices(user: User, { top, visibility }: FriendChoices, read: typeof cachedFriends = cachedFriends): Promise<FriendChoices> {
   const account = ownAccount(user)
-  const [list, before] = await Promise.all([top.length ? read(account, user) : null, choicesOf(account)])
+  const before = await choicesOf(account)
+  const list = top.length
+    ? await read(account, user).catch((error) => {
+        // Who sees them can always be changed: with nobody new among the top friends, the follow lists aren't needed.
+        if (top.every(id => before?.top.includes(id))) return null
+        throw error
+      })
+    : null
   const byId = byAddress(list?.friends ?? [])
   const kept = top.flatMap((id) => {
     const person = byId.get(id)
