@@ -3212,6 +3212,11 @@ function noteNeverCame(uris: string[]): void {
   for (const uri of uris) neverCame.set(uri, now + NEVER_CAME_MS)
 }
 
+/** How long listed posts get to arrive: with nothing to show, and before one counts as never coming. */
+const LONG_WAIT_MS = 6000
+/** The same with a few posts to show, fewer than a screenful. */
+const FEW_WAIT_MS = 1000
+
 interface AuthorPage {
   uri?: string
   did?: string
@@ -3226,7 +3231,7 @@ interface AuthorRows { rows: UnifiedFeedRow[], more: boolean, unread: boolean, a
 /**
  * A page of one account's posts. Memory only has those somebody here had a use for, so the sidecar lists them where
  * the account lives and takes in what is missing; the page waits for those for a few seconds. The first page goes
- * ahead with a first screen of posts and says that more are `arriving`. While the account has more, nothing older than the listed stretch is shown: a post stored earlier would hide the gap above it for good.
+ * ahead with a first screen of posts, or after a moment with the few there are, and says that more are `arriving`. While the account has more, nothing older than the listed stretch is shown: a post stored earlier would hide the gap above it for good.
  * The first page goes on until it fills a screen, since an app asks for more only when its reader can scroll. After
  * three listings without enough (an outbox holds likes and other activities too), what Memory has is shown as it is.
  */
@@ -3244,6 +3249,7 @@ async function listAuthorRows(options: AuthorPage): Promise<AuthorRows> {
     ? rows.some(row => reached(row, through) && isBeforeFeedCursor(row, cursor))
     : rows.filter(row => reached(row, through)).length >= FIRST_SCREEN
   const started = Date.now()
+  let arriving = false
   for (let asked = 1; ; asked++) {
     const listing = await list()
     if (!listing) return { rows: await read(), more: false, unread: !member && asked === 1 }
@@ -3251,18 +3257,27 @@ async function listAuthorRows(options: AuthorPage): Promise<AuthorRows> {
     const listed = Date.now()
     const awaited = listing.uris.filter(post => !((neverCame.get(post) ?? 0) > listed))
     let rows = await read()
-    let arriving = false
+    const missingOf = (from: UnifiedFeedRow[]) => {
+      const here = new Set(from.flatMap(row => [row.atUri, row.objectUri]))
+      return awaited.filter(post => !here.has(post))
+    }
     for (;;) {
-      const here = new Set(rows.flatMap(row => [row.atUri, row.objectUri]))
-      const missing = awaited.filter(post => !here.has(post))
+      const missing = missingOf(rows)
       if (!missing.length) break
-      const screenful = (more && through ? rows.filter(row => reached(row, through)) : rows).length >= FIRST_SCREEN
-      if (screenful && !cursor) {
+      const showable = (more && through ? rows.filter(row => reached(row, through)) : rows).length
+      const screenful = showable >= FIRST_SCREEN
+      if (!cursor && (screenful || (showable > 0 && Date.now() - listed > FEW_WAIT_MS))) {
         arriving = true
+        // The page doesn't wait to see which of them never come, so that is seen to behind it.
+        if (!screenful) {
+          setTimeout(() => {
+            read().then(later => noteNeverCame(missingOf(later))).catch(() => undefined)
+          }, LONG_WAIT_MS - (Date.now() - listed)).unref()
+        }
         break
       }
       // Each listing's posts get a moment to arrive; with little to show yet, up to six seconds in all.
-      if (Date.now() - listed > 1500 && (screenful || Date.now() - started > 6000)) {
+      if (Date.now() - listed > 1500 && (screenful || Date.now() - started > LONG_WAIT_MS)) {
         // Only after the long wait: a post can take longer than the short one.
         if (!screenful) noteNeverCame(missing)
         break
