@@ -9,6 +9,7 @@
 import { normalizeHashtag } from '../utils/hashtags'
 import { plainText } from '../utils/plainText'
 import { withCopiesOf, withOriginalAccounts } from './bridgedCopies'
+import type { FeedOrder } from './feedOrder'
 import { apart, hashtagSpellings } from './hashtagSpellings'
 
 export type FeedEntry =
@@ -16,7 +17,7 @@ export type FeedEntry =
   | { type: 'account', value: string, handle?: string }
   | { type: 'list' | 'pack' | 'community', value: string, name?: string }
 /** `together`: only posts that have one of the words and are by one of the people or in one of the communities; otherwise either is enough. */
-export interface FeedRules { include: FeedEntry[], exclude: FeedEntry[], together?: boolean }
+export interface FeedRules { include: FeedEntry[], exclude: FeedEntry[], together?: boolean, order?: FeedOrder }
 /** Who is in each list and starter pack, by its address; null for one that can't be read now. */
 export type Members = ReadonlyMap<string, readonly string[] | null>
 const NOBODY: Members = new Map()
@@ -117,22 +118,33 @@ export function becauseOf(include: readonly FeedEntry[], members: Members = NOBO
   }
 }
 
-/** Whether a post stays out: by its author or a word anywhere in what it shows, its quote and the post it answers included. */
-export function staysOut(exclude: readonly FeedEntry[]): (post: MatchedPost) => boolean {
-  const words = exclude.flatMap(entry => entry.type === 'word' ? entry.value : [])
+/** What keeps a post out, if anything does: its author or a word anywhere in what it shows, its quote and the post it answers included. */
+export function keptOutBy(exclude: readonly FeedEntry[]): (post: MatchedPost) => FeedEntry | null {
+  const words = exclude.filter(entry => entry.type === 'word')
   // Both network's sides of an account, however its address is written.
-  const accounts = withCopiesOf(exclude.flatMap(entry => entry.type === 'account' ? [entry.value, entry.value.toLowerCase()] : []))
-  const out = (post: MatchedPost): boolean => {
-    if (accounts.has(post.authorWebId) || accounts.has(post.authorWebId.toLowerCase())) return true
+  const accounts = exclude.flatMap(entry => entry.type === 'account' ? [{ entry, ids: withCopiesOf([entry.value, entry.value.toLowerCase()]) }] : [])
+  const out = (post: MatchedPost): FeedEntry | null => {
+    const author = accounts.find(({ ids }) => ids.has(post.authorWebId) || ids.has(post.authorWebId.toLowerCase()))
+    if (author) return author.entry
     if (words.length) {
       const { linkCard } = post
       const text = read([
         ...ownTexts(post), post.summary, ...(post.media ?? []).map(item => item.alt),
         linkCard?.title, linkCard?.description,
       ], post.hashtags ?? [])
-      if (words.some(word => has(text, word))) return true
+      const word = words.find(({ value }) => has(text, value))
+      if (word) return word
     }
-    return [post.quoted?.post, post.answered?.post].some(shown => !!shown && out(shown))
+    for (const shown of [post.quoted?.post, post.answered?.post]) {
+      const found = shown && out(shown)
+      if (found) return found
+    }
+    return null
   }
-  return exclude.length ? out : () => false
+  return exclude.length ? out : () => null
+}
+
+export function staysOut(exclude: readonly FeedEntry[]): (post: MatchedPost) => boolean {
+  const by = keptOutBy(exclude)
+  return post => by(post) !== null
 }

@@ -1762,8 +1762,10 @@ export async function queryFeedCandidates(params: {
   uris?: readonly string[]
   /** Only posts with a video for Clips. */
   clips?: ClipsWanted
+  /** Those with the most reactions, as last read from where they live, in place of the newest. Not for paging. */
+  mostReacted?: boolean
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, sinceDate, viewerIds, followedAuthorIds, communities = [], partOf, keysetCursor, uris, clips } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, sinceDate, viewerIds, followedAuthorIds, communities = [], partOf, keysetCursor, uris, clips, mostReacted = false } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
@@ -1842,6 +1844,9 @@ export async function queryFeedCandidates(params: {
   const apWhere = sql.join(apFilters, sql` AND `)
   const apRemoteWhere = sql.join(apRemoteFilters, sql` AND `)
 
+  const first = (post: SQL) => mostReacted
+    ? sql`COALESCE(${post}.origin_like_count, 0) + COALESCE(${post}.origin_repost_count, 0) + COALESCE(${post}.origin_reply_count, 0) DESC, `
+    : sql``
   const cteFragments: SQL[] = []
   const unionArms: SQL[] = []
   // A Bridgy Fed copy gives way to its original, and the second of a pair to the first, except in a view of one network or when asked for by address.
@@ -1874,7 +1879,7 @@ export async function queryFeedCandidates(params: {
       FROM at_posts ap
       LEFT JOIN at_identities ai ON ap.author_did = ai.did
       WHERE ${atWhere}
-      ORDER BY LEAST(ap.created_at, NOW()) DESC
+      ORDER BY ${first(sql`ap`)}LEAST(ap.created_at, NOW()) DESC
       LIMIT ${fetchLimit}
     )`)
     unionArms.push(sql`SELECT * FROM at_limited c WHERE ${reach ? notCopyOfApPost(reach) : sql`true`}`)
@@ -1897,7 +1902,7 @@ export async function queryFeedCandidates(params: {
       FROM posts p
       JOIN users u ON p.author_id = u.id
       WHERE ${apWhere}
-      ORDER BY p.created_at DESC
+      ORDER BY ${first(sql`p`)}p.created_at DESC
       LIMIT ${fetchLimit}
     )`)
     unionArms.push(sql`SELECT * FROM ap_limited c WHERE ${reach ? notCopyOfAtPost(reach) : sql`true`}`)
@@ -1919,7 +1924,7 @@ export async function queryFeedCandidates(params: {
         apr.object_uri AS candidate_uri
       FROM ap_remote_posts apr
       WHERE ${apRemoteWhere}
-      ORDER BY apr.created_at DESC
+      ORDER BY ${first(sql`apr`)}apr.created_at DESC
       LIMIT ${fetchLimit}
     )`)
     unionArms.push(sql`SELECT * FROM ap_remote_limited c WHERE ${reach ? notCopyOfAtPost(reach) : sql`true`}`)
@@ -2014,7 +2019,7 @@ export async function queryFeedCandidates(params: {
     LEFT JOIN like_counts lc ON lc.subject_uri = c.candidate_uri
     LEFT JOIN quote_counts qc ON qc.subject_uri = c.candidate_uri
     ORDER BY LEAST(c.created_at, NOW()) DESC
-    LIMIT ${fetchLimit}
+    LIMIT ${mostReacted ? fetchLimit * 3 : fetchLimit}
   `
 
   const [result, repostRows] = await Promise.all([

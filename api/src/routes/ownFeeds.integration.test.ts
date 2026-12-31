@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
-import { eq, inArray, like, or } from 'drizzle-orm'
+import { and, eq, inArray, like, or, sql } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 import { db } from '../db/client'
 import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
@@ -168,6 +168,53 @@ integration('its pages follow on from each other, and the last says so', async (
   expect(cursor).toBeUndefined()
   expect(seen).toEqual([`${host}/tag`, at('tag'), `${host}/word`, at('word'), at('friend')])
   expect((await ask('POST', '/feeds/mine/posts', { ...rules, cursor: 'nonsense' })).status).toBe(400)
+})
+
+integration('puts a feed in order by reactions, page after page', async () => {
+  await db.update(atPosts).set({ originLikeCount: 50, originCountsAt: new Date() }).where(eq(atPosts.atUri, at('word')))
+  await db.update(apRemotePosts).set({ originLikeCount: 5, originCountsAt: new Date() }).where(eq(apRemotePosts.objectUri, `${host}/word`))
+  try {
+    const first = (await ask('POST', '/feeds/mine/posts', { ...rules, order: 'popular', limit: 2 })).body
+    expect(first.items.map(uri)).toEqual([at('word'), `${host}/word`])
+    // The fourth only shows with its quote, once its page is read.
+    expect(first).toMatchObject({ hasMore: true, leftOut: 3 })
+    const second = (await ask('POST', '/feeds/mine/posts', { ...rules, order: 'popular', limit: 5, cursor: first.nextCursor })).body
+    expect(second.items.map(uri)).toEqual([`${host}/tag`, at('tag'), at('friend')])
+    expect(second).toMatchObject({ hasMore: false, nextCursor: null, leftOut: 1 })
+    expect((await ask('POST', '/feeds/mine/posts', { ...rules, order: 'mixed' })).body.items).toHaveLength(5)
+    // A place in one order is none in another.
+    expect((await ask('POST', '/feeds/mine/posts', { ...rules, cursor: first.nextCursor })).status).toBe(400)
+  } finally {
+    await db.update(atPosts).set({ originLikeCount: null, originCountsAt: null }).where(eq(atPosts.atUri, at('word')))
+    await db.update(apRemotePosts).set({ originLikeCount: null, originCountsAt: null }).where(eq(apRemotePosts.objectUri, `${host}/word`))
+  }
+})
+
+integration('lists what stays out, each with what keeps it out', async () => {
+  const { body } = await ask('POST', '/feeds/mine/posts', { ...rules, leftOut: true })
+  expect(body.items.map((item: any) => [uri(item), item.out.value])).toEqual([
+    [`${host}/out`, spoilers], [at('out'), spoilers], [at('quoting'), spoilers], [at('enemy'), did('enemy')],
+  ])
+  expect(body).toMatchObject({ hasMore: false, arriving: false })
+  expect((await ask('POST', '/feeds/mine/posts', { include: rules.include, leftOut: true })).body.items).toEqual([])
+})
+
+integration('a pinned post at the top of a community\'s list takes nothing out, nor does a share that came by itself', async () => {
+  const group = `${host}/c/pinned`
+  const list = (...posts: [string, number][]) => recordCommunityPosts(group, posts.map(([id, minutes]) => ({ uri: `${host}/${id}`, at: ago(minutes).toISOString() })))
+  const inIt = async () => [...(await communitiesOf([`${host}/word`, `${host}/out`, `${host}/tag`], [group])).keys()].sort()
+  try {
+    await list(['word', 50])
+    // Its list now starts with an old pinned post and reaches back 30 minutes: the one from 50 minutes ago is only further down.
+    await list(['out', 9000], ['tag', 30])
+    expect(await inIt()).toEqual(['out', 'tag', 'word'].map(id => `${host}/${id}`))
+    await db.update(atRecords).set({ sourceRelay: 'activitypub:relay' }).where(and(eq(atRecords.authorDid, group), like(sql`${atRecords.record}::text`, `%${host}/tag"%`)))
+    await list(['tag', 20])
+    await list(['word', 40])
+    expect(await inIt()).toContain(`${host}/tag`)
+  } finally {
+    await db.delete(atRecords).where(eq(atRecords.authorDid, group))
+  }
 })
 
 integration('a bridged copy gives way to its original, also when another entry let that one in', async () => {

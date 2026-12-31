@@ -4,6 +4,7 @@ import { podKy as ky } from './podRequest'
 import { missingRightIn } from './appRights'
 import type User from '../decorater/User'
 import { newKeywordFilters, PROVIDER_SENSITIVE_MEDIA, providerFilterFor, type SafetyChoices } from '../onboarding'
+import { FEED_ORDERS } from './feedOrder'
 import type { FeedEntry, FeedRules } from './ownFeeds'
 import { LABELS_PATH, labelSettingsCache, parseLabelSettings, sessionKey } from './labelPreferences'
 
@@ -318,7 +319,7 @@ export interface OwnFeed extends FeedRules {
   createdAt: string
   updatedAt: string
 }
-export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'include' | 'exclude' | 'together'>>
+export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'include' | 'exclude' | 'together' | 'order'>>
 
 const OWN_FEEDS = '/api/dashboard/feeds/mine'
 const FEED_ENTRIES: ReadonlySet<unknown> = new Set(['word', 'account', 'list', 'pack', 'community'])
@@ -336,6 +337,7 @@ function ownFeedOf(raw: unknown): OwnFeed | null {
     include: known(feed.include),
     exclude: known(feed.exclude),
     together: feed.together === true,
+    order: FEED_ORDERS.find(order => order === feed.order) ?? 'newest',
     createdAt: String(feed.createdAt ?? ''),
     updatedAt: String(feed.updatedAt ?? ''),
   }

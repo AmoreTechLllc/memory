@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { becauseOf, type FeedEntry, feedMatch, type MatchedPost, staysOut, tagOf } from './ownFeeds'
+import { becauseOf, type FeedEntry, feedMatch, keptOutBy, type MatchedPost, staysOut, tagOf } from './ownFeeds'
 
 const word = (value: string): FeedEntry => ({ type: 'word', value })
 const post = (content: string, more: Partial<MatchedPost> = {}): MatchedPost => ({ content, authorWebId: 'did:plc:someone', ...more })
@@ -60,6 +60,14 @@ test('two letters count in capitals only, and scripts without spaces anywhere', 
   expect(staysOut([word('it')])(post('Our IT team'))).toBe(true)
   expect(staysOut([word('ネタバレ')])(post('これはネタバレです'))).toBe(true)
   for (const value of ['初音ミク・ライブ', '初音ミク ライブ']) expect(staysOut([word(value)])(post('昨日の初音ミク・ライブです'))).toBe(true)
+})
+
+test('says what keeps a post out, in its quote too', () => {
+  const [spoilers, enemy] = [word('spoilers'), { type: 'account' as const, value: 'did:plc:abc' }]
+  const by = keptOutBy([spoilers, enemy])
+  expect(by(post('Look', { quoted: { post: post('spoilers') } }))).toBe(spoilers)
+  expect(by(post('Hello', { authorWebId: 'https://bsky.brid.gy/ap/did:plc:abc' }))).toBe(enemy)
+  expect(by(post('Hello'))).toBeNull()
 })
 
 test('nothing to keep out keeps nothing out', () => {
