@@ -577,7 +577,8 @@ integration('a published feed is there for everyone, in Paper and in other ATPro
   expect((await skeleton()).body.error).toBe('UnknownFeed')
   const settled = async () => {
     await ask('GET', '/feeds/mine')
-    for (let i = 0; i < 50 && records.size; i++) await Bun.sleep(20)
+    // Its record goes first, then what this server knows of it.
+    for (let i = 0; i < 50 && (records.size || await db.$count(publishedFeeds, eq(publishedFeeds.feedId, id))); i++) await Bun.sleep(20)
     return records.size
   }
   expect(await settled()).toBe(0)
