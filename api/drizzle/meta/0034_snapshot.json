@@ -1,6 +1,6 @@
 {
-  "id": "4f411919-9a80-4def-80d1-6561c949bdd5",
-  "prevId": "6ce70305-c030-4e2d-9800-f169862f9405",
+  "id": "cfd200e2-e053-43c2-9725-c1883f2ca500",
+  "prevId": "56aa0acf-d66e-46d6-974b-eccd68c33d3f",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2226,6 +2226,21 @@
           "method": "btree",
           "with": {}
         },
+        "ap_remote_posts_created_at_idx": {
+          "name": "ap_remote_posts_created_at_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "ap_remote_posts_ingested_at_idx": {
           "name": "ap_remote_posts_ingested_at_idx",
           "columns": [
@@ -2745,6 +2760,21 @@
           ],
           "isUnique": false,
           "where": "(\"at_posts\".\"embeds\" @? '$[*] ? ((@.\"$type\" == \"app.bsky.embed.video\" || @.mediaType starts with \"video/\") && !(@.presentation == \"gif\"))' OR \"at_posts\".\"embeds\" @? '$.media ? ((@.\"$type\" == \"app.bsky.embed.video\" || @.mediaType starts with \"video/\") && !(@.presentation == \"gif\"))')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "at_posts_created_at_idx": {
+          "name": "at_posts_created_at_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -3482,160 +3512,6 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.public_lists": {
-      "name": "public_lists",
-      "schema": "",
-      "columns": {
-        "uri": {
-          "name": "uri",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "creator": {
-          "name": "creator",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "description": {
-          "name": "description",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "avatar": {
-          "name": "avatar",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "members": {
-          "name": "members",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "copy": {
-          "name": "copy",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "read_at": {
-          "name": "read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "public_lists_creator_idx": {
-          "name": "public_lists_creator_idx",
-          "columns": [
-            {
-              "expression": "creator",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "public_lists_copy_idx": {
-          "name": "public_lists_copy_idx",
-          "columns": [
-            {
-              "expression": "copy",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"public_lists\".\"copy\" IS NOT NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "public_lists_words_idx": {
-          "name": "public_lists_words_idx",
-          "columns": [
-            {
-              "expression": "to_tsvector('simple'::regconfig, left(COALESCE(\"description\", ''::text) || ' '::text || \"name\", 100000))",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "gin",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.public_lists_read": {
-      "name": "public_lists_read",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "cursor": {
-          "name": "cursor",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "started_at": {
-          "name": "started_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "ended_at": {
-          "name": "ended_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "leased_until": {
-          "name": "leased_until",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
