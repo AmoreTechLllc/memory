@@ -11,6 +11,7 @@ import { conversationOrder, postsAbout, someMissing } from '../services/linkConv
 import { fetchLinkPreview } from '../services/LinkPreviewService'
 import { pageAuthorsFor } from '../services/pageAuthors'
 import { lookAhead, lookForAccountsBehind, namedAccount } from '../services/knownAccounts'
+import { takeInAuthorPosts } from '../services/Discovery'
 import { accountIds, pageSite, peopleOfSite, siteIds } from '../services/pageSite'
 import { ENTITY_ID, entityPage, KEEP_PAGES_DAYS, trendNews } from '../services/entities'
 import { sentFollowRequest } from '../services/AccountProfiles'
@@ -69,9 +70,11 @@ const explorePlugin = new Elysia({ name: 'explore' })
       return apiError('RATE_LIMITED', translate(localeFromHeaders(headers), 'explore.rateLimited'))
     }
     try {
-      const { people, partial } = await searchPeople(q, await viewerOf(user))
-      // Whoever is opened next is most likely among the first.
-      lookAhead(people.slice(0, LOOKED_AHEAD).flatMap(({ did }) => did ?? []))
+      const { people, partial } = await searchPeople(q, viewerOf(user))
+      // Whoever is opened next is most likely among the first: who they are is looked up, and their posts are taken in.
+      const first = people.slice(0, LOOKED_AHEAD)
+      lookAhead(first.flatMap(({ did }) => did ?? []))
+      for (const { actorUri, did } of first) if (actorUri || did) void takeInAuthorPosts(actorUri ? { actorUri } : { did: did! })
       return { data: await withoutBlocked(user, people, idsOfPerson), partial }
     } catch (error) {
       return unavailable(set, headers, error, 'people search')

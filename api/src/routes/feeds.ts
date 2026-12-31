@@ -13,7 +13,7 @@ import { withoutBlocked } from '../services/blockMarks'
 import { withOriginalAccounts } from '../services/bridgedCopies'
 import { followedHashtags } from '../services/followedHashtags'
 import { savedInterests } from '../services/readerTopics'
-import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
+import { feedPostsByUri, readFeedModeration, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
@@ -142,15 +142,23 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
         return new Set<string>()
       }
       const follows = resolveFollowedAuthorIds(user).then(withOriginalAccounts).catch(followsUnavailable)
+      // What the reader hides is asked for now too, not once the posts are here.
+      const moderation = readFeedModeration(user)
+      moderation.catch(() => undefined)
+      const started = Date.now()
       const page = await feedPosts(uri, { limit: query.limit ?? 20, cursor, ...(personal ? { viewer: user.getWebId() } : {}) })
+      const listedAt = Date.now()
       const arriving = await waitForPosts(page.uris)
-      const posts = await feedPostsByUri(page.uris, user, { context: 'feeds', lastKnown: true, counts: page.counts })
+      const hereAt = Date.now()
+      const posts = await feedPostsByUri(page.uris, user, { context: 'feeds', lastKnown: true, counts: page.counts, moderation })
       const followed = await followedAmong(posts.map(item => item.authorWebId), await follows).catch(followsUnavailable)
       const items = posts.map((item) => {
         const feedToken = page.tokens.get(item.atUri ?? '')
         return { ...item, ...(followed.has(item.authorWebId) ? { viewerFollowsAuthor: true } : {}), ...(feedToken ? { feedToken } : {}) }
       })
       const nextCursor = page.cursor ? sealCursor(page.cursor, owner) : null
+      // Where the time went, in ms: asking the feed, its posts arriving, and what is shown with them.
+      console.log('[feeds] posts ready', JSON.stringify({ listing: listedAt - started, arriving: hereAt - listedAt, details: Date.now() - hereAt, items: items.length }))
       return { status: page.status, items, hasMore: nextCursor !== null, nextCursor, arriving }
     } catch (error) {
       return unavailable(set, headers, error, 'posts')
