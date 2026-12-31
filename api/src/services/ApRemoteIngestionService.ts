@@ -670,9 +670,18 @@ async function noteEdit(objectId: string, author: string, updated: unknown): Pro
 export async function withdrawGonePost(activity: unknown): Promise<{ author?: string }> {
   const uri = asObject(activity)?.['object']
   if (!isHttpsUrl(uri)) return {}
-  const [post] = await db.select({ author: apRemotePosts.authorWebId }).from(apRemotePosts)
-    .where(and(eq(apRemotePosts.objectUri, uri), isNull(apRemotePosts.deletedAt))).limit(1)
-  if (!post || !(await queueReference({ type: 'Delete', id: `${uri}#gone` }, post.author, uri))) return {}
+  const target = new URL(uri)
+  if (target.protocol !== 'https:' || target.username || target.password || target.hash) return {}
+  const [post] = await db.select({ author: apRemotePosts.authorWebId, deletedAt: apRemotePosts.deletedAt }).from(apRemotePosts)
+    .where(eq(apRemotePosts.objectUri, uri)).limit(1)
+  if (!post || !isHttpsUrl(post.author)) return {}
+  const author = new URL(post.author)
+  if (author.origin !== target.origin || author.username || author.password) return {}
+  // Memory may already have committed the withdrawal while the sidecar
+  // lost its search publication receipt. Return the retained same-origin
+  // author for idempotent replay; never resurrect or enqueue another job.
+  if (post.deletedAt) return { author: post.author }
+  if (!(await queueReference({ type: 'Delete', id: `${uri}#gone` }, post.author, uri))) return {}
   return { author: post.author }
 }
 

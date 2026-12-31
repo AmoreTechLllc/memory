@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { eq, inArray } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apActorCache, apObjectResolution as jobs, apRemotePosts, atRecords } from '../db/atBridgeSchema'
-import { ingestApRemoteActivities, resolvePendingSubjects } from './ApRemoteIngestionService'
+import { ingestApRemoteActivities, resolvePendingSubjects, withdrawGonePost } from './ApRemoteIngestionService'
 
 const to = ['https://www.w3.org/ns/activitystreams#Public']
 const enabled = process.env.MEMORY_REPOST_DB_TEST === 'true'
@@ -98,5 +98,52 @@ test.skipIf(!enabled)('a live lease excludes another worker and an expired final
     assert.equal((await db.select().from(jobs).where(eq(jobs.objectUri, object))).length, 0)
   } finally {
     await db.delete(jobs).where(eq(jobs.objectUri, object))
+  }
+})
+
+test.skipIf(!enabled)('withdrawal receipt survives Memory commit and retries without replaying the deleted content', async () => {
+  const prefix = 'https://social.example/' + crypto.randomUUID()
+  const object = prefix + '/note'
+  const foreign = prefix + '/foreign'
+  const unknown = prefix + '/unknown'
+  const author = prefix + '/author#me'
+  const pending = () => db.select().from(jobs).where(eq(jobs.objectUri, object))
+  const activity = {type:'Delete',object}
+  try {
+    await db.insert(apRemotePosts).values([
+      {objectUri:object,authorWebId:author,authorName:'fixture',content:'fixture',createdAt:new Date()},
+      {objectUri:foreign,authorWebId:'https://other.example/u/a',authorName:'',content:'',createdAt:new Date(),deletedAt:new Date(),isPublic:false},
+    ])
+    // Repeated sidecar requests before the independent origin verification
+    // create exactly one durable resolution job.
+    assert.deepEqual(await withdrawGonePost(activity),{author})
+    assert.deepEqual(await withdrawGonePost(activity),{author})
+    assert.equal((await pending()).length,1)
+    let originReads=0
+    await resolvePendingSubjects(async uri=>{
+      assert.equal(uri,object)
+      originReads++
+      return {finalUrl:uri,response:new Response(null,{status:410})}
+    })
+    assert.equal(originReads,1)
+    assert.equal((await pending()).length,0)
+    const [deleted]=await db.select().from(apRemotePosts).where(eq(apRemotePosts.objectUri,object))
+    assert.ok(deleted?.deletedAt)
+    assert.equal(deleted.isPublic,false)
+    assert.equal(deleted.content,'')
+    // Memory committed, but the sidecar search/broker receipt was lost.
+    // The same exact author remains available, with zero new jobs/writes.
+    assert.deepEqual(await withdrawGonePost(activity),{author})
+    assert.deepEqual(await withdrawGonePost(activity),{author})
+    assert.equal((await pending()).length,0)
+    const [after]=await db.select().from(apRemotePosts).where(eq(apRemotePosts.objectUri,object))
+    assert.equal(after.deletedAt?.getTime(),deleted.deletedAt?.getTime())
+    assert.equal(after.content,'')
+    assert.deepEqual(await withdrawGonePost({type:'Delete',object:foreign}),{})
+    assert.deepEqual(await withdrawGonePost({type:'Delete',object:unknown}),{})
+    assert.equal((await db.select().from(jobs).where(inArray(jobs.objectUri,[foreign,unknown]))).length,0)
+  } finally {
+    await db.delete(jobs).where(inArray(jobs.objectUri,[object,foreign,unknown]))
+    await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri,[object,foreign]))
   }
 })
