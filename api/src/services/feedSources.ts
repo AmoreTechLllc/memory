@@ -252,7 +252,8 @@ async function findCommunities(user: User, text: string): Promise<FeedSource[]> 
     .map(({ actorUri, name, handle, avatarUrl }): FeedSource => ({ type: 'community', value: actorUri!, name: name ?? handle ?? actorUri!, by: byHandle(handle), avatar: avatarUrl, members: null }))
 }
 
-const asked = new Map<string, number>()
+/** The last read of each community, shared by everyone who looks meanwhile: whether it could be read. */
+const asked = new Map<string, { at: number, failed: boolean, run: Promise<boolean> }>()
 /** How long the first look at a community waits for its posts, and how many are enough. */
 const ARRIVE_MS = 5_000
 const ENOUGH = 5
@@ -263,31 +264,36 @@ const ENOUGH = 5
  */
 export async function takeInCommunities(communities: readonly string[]): Promise<string[]> {
   const now = Date.now()
-  for (const [community, at] of asked) if (now - at > KEPT_MS) asked.delete(community)
-  const unread = await Promise.all(communities.filter(community => !asked.has(community)).map(async (community): Promise<string[]> => {
-    asked.set(community, now)
-    try {
-      const answer = await discoveryRequest<{ posts?: unknown, read?: unknown }>('community-posts', { actorUri: community }, 10_000)
-      if (answer?.read !== true) throw new Error('not read')
-      const posts = (Array.isArray(answer.posts) ? answer.posts : [])
-        .filter((post): post is { uri: string, at: string } => httpsUrl(post?.uri) !== null && Number.isFinite(Date.parse(post?.at))).slice(0, 50)
-      await recordCommunityPosts(community, posts)
-      const uris = posts.map(({ uri }) => uri)
-      const enough = Math.min(ENOUGH, uris.length)
-      while (Date.now() - now < ARRIVE_MS) {
-        const here = enough ? await db.select({ id: apRemotePosts.id }).from(apRemotePosts).where(inArray(apRemotePosts.objectUri, uris)).limit(enough) : []
-        if (here.length >= enough) break
-        await Bun.sleep(500)
-      }
-      return []
-    } catch (error) {
-      // Asked again with the next look.
-      asked.delete(community)
-      console.warn('[feed-sources] a community can\'t be read:', error instanceof Error ? error.message : error)
-      return [community]
-    }
+  for (const [community, { at, failed }] of asked) if (now - at > (failed ? FAILED_MS : KEPT_MS)) asked.delete(community)
+  const unread = await Promise.all(communities.map(async (community) => {
+    let entry = asked.get(community)
+    if (!entry) asked.set(community, entry = { at: now, failed: false, run: takeInCommunity(community) })
+    entry.failed = !await entry.run
+    return entry.failed ? [community] : []
   }))
   return unread.flat()
+}
+
+async function takeInCommunity(community: string): Promise<boolean> {
+  const now = Date.now()
+  try {
+    const answer = await discoveryRequest<{ posts?: unknown, read?: unknown }>('community-posts', { actorUri: community }, 10_000)
+    if (answer?.read !== true) throw new Error('not read')
+    const posts = (Array.isArray(answer.posts) ? answer.posts : [])
+      .filter((post): post is { uri: string, at: string } => httpsUrl(post?.uri) !== null && Number.isFinite(Date.parse(post?.at))).slice(0, 50)
+    await recordCommunityPosts(community, posts)
+    const uris = posts.map(({ uri }) => uri)
+    const enough = Math.min(ENOUGH, uris.length)
+    while (Date.now() - now < ARRIVE_MS) {
+      const here = enough ? await db.select({ id: apRemotePosts.id }).from(apRemotePosts).where(inArray(apRemotePosts.objectUri, uris)).limit(enough) : []
+      if (here.length >= enough) break
+      await Bun.sleep(500)
+    }
+    return true
+  } catch (error) {
+    console.warn('[feed-sources] a community can\'t be read:', error instanceof Error ? error.message : error)
+    return false
+  }
 }
 
 const SHARED_URI = sql<string>`${atRecords.record} #>> '{object,canonicalObjectId}'`

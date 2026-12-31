@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
 import User from '../decorater/User'
 import { BlueskyAppViewClient, type BlueskyListView } from './BlueskyAppViewClient'
-import { forgetFeedSources, MOST_FROM_ONE, sourceAt, sourceMembers } from './feedSources'
+import { forgetFeedSources, MOST_FROM_ONE, sourceAt, sourceMembers, takeInCommunities } from './feedSources'
 
 const MAKER = 'did:plc:abcdefghijklmnopqrstuvwx'
 const LIST = `at://${MAKER}/app.bsky.graph.list/3k`
@@ -47,6 +47,25 @@ test('a list that fails is not asked for again at once', async () => {
   getList.mockImplementation(async () => { throw new Error('down') })
   expect([await read(), await read()]).toEqual([null, null])
   expect(getList).toHaveBeenCalledTimes(1)
+})
+
+test('a community is read once for everyone who looks meanwhile, and one that fails is left alone for a while', async () => {
+  let asked = 0
+  const sidecar = Bun.serve({ port: 0, fetch: async () => { asked++; await Bun.sleep(50); return Response.json({ posts: [], read: false }) } })
+  const before = { url: process.env.FEDIFY_SIDECAR_URL, token: process.env.SIDECAR_TOKEN }
+  Object.assign(process.env, { FEDIFY_SIDECAR_URL: sidecar.url.origin, SIDECAR_TOKEN: 'test' })
+  try {
+    const games = 'https://lemmy.example/c/games'
+    expect(await Promise.all([takeInCommunities([games]), takeInCommunities([games])])).toEqual([[games], [games]])
+    expect(await takeInCommunities([games])).toEqual([games])
+    expect(asked).toBe(1)
+  } finally {
+    sidecar.stop(true)
+    for (const [key, value] of [['FEDIFY_SIDECAR_URL', before.url], ['SIDECAR_TOKEN', before.token]] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
 })
 
 test('links and addresses stand for what they open', async () => {

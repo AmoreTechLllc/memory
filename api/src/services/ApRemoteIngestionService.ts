@@ -27,7 +27,7 @@ import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { noteNewPost } from './newPostsStream'
 import { db } from '../db/client'
 import { apRemotePosts, atRecords, apActorCache } from '../db/atBridgeSchema'
-import { eq, and, sql, isNull, isNotNull } from 'drizzle-orm'
+import { eq, and, gte, sql, isNull, isNotNull } from 'drizzle-orm'
 import crypto from 'crypto'
 import { signedFetch } from './signedFetch'
 import { removePostDeletedElsewhere } from './ownPostCopies'
@@ -224,9 +224,23 @@ async function recordAnnounceActivity(
     })
 }
 
-/** Has what a community passed on to its members counted as in it, as when its announcements arrive by themselves. */
+/** Marks the announcements read from a community's own list, apart from those that arrive by themselves. */
+export const LISTED_BY_COMMUNITY = 'community:listed'
+
+/**
+ * Has the newest that a community passed on to its members counted as in it, as when its announcements arrive by
+ * themselves. What was read from its list before and is missing now, within the time this list covers, was taken out
+ * of the community since (nobody here may follow it, so no Undo comes), and is let go.
+ */
 export async function recordCommunityPosts(community: string, posts: readonly { uri: string, at: string }[]): Promise<void> {
-  for (const { uri, at } of posts) await recordAnnounceActivity({ type: 'Announce', actor: community, published: at }, uri)
+  if (!posts.length) return
+  for (const { uri, at } of posts) await recordAnnounceActivity({ type: 'Announce', actor: community, published: at }, uri, LISTED_BY_COMMUNITY)
+  const listed = sql`${atRecords.atUri} IN (${sql.join(posts.map(({ uri }) => sql`${`canonical://share/${stableRepostId(community, uri)}`}`), sql`, `)})`
+  const oldest = new Date(Math.min(...posts.map(({ at }) => Date.parse(at))))
+  const own = and(eq(atRecords.authorDid, community), eq(atRecords.collection, 'canonical.share'), eq(atRecords.sourceRelay, LISTED_BY_COMMUNITY))
+  await db.update(atRecords).set({ isActive: false }).where(and(own, eq(atRecords.isActive, true), gte(atRecords.createdAt, oldest), sql`NOT ${listed}`))
+  // Put back in the community.
+  await db.update(atRecords).set({ isActive: true }).where(and(own, eq(atRecords.isActive, false), listed))
 }
 
 function extractInReplyTo(noteObject: Record<string, unknown>): string | null {

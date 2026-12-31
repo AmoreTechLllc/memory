@@ -1,6 +1,7 @@
 import Elysia, { t } from 'elysia'
 import { apiError } from '../errors'
 import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
+import { blockedAmong } from '../services/blockMarks'
 import { FIRST_SCREEN, perMinute } from '../services/Explore'
 import { MAX_TAGS_TAKEN_IN, takeIn } from '../services/followedHashtags'
 import { communitiesOf, findSources, isSourceMissing, sourceMembers, takeInCommunities } from '../services/feedSources'
@@ -223,15 +224,24 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
       return apiError('INVALID_CURSOR', translate(localeFromHeaders(headers), 'feeds.badCursor'))
     }
     try {
-      const rules: FeedRules = { include: body.include, exclude: body.exclude ?? [], together: body.together === true }
+      const wanted: FeedEntry[] = body.include
+      const isSource = ({ type }: FeedEntry) => type === 'list' || type === 'pack' || type === 'community'
+      const tooMany = new Set(wanted.filter(isSource).slice(SOURCES_MAX))
+      // One the account blocked since it made the feed no longer fills it.
+      const blocked = await blockedAmong(user, wanted.flatMap(({ type, value }) => type === 'community' ? value : []))
+      const rules: FeedRules = {
+        include: wanted.filter(entry => !tooMany.has(entry) && !(entry.type === 'community' && blocked.has(entry.value))),
+        exclude: body.exclude ?? [],
+        together: body.together === true,
+      }
       const sources = rules.include.flatMap(({ type, value }) => type === 'list' || type === 'pack' ? { type, value } : [])
-      const members = await sourceMembers(user, sources.slice(0, SOURCES_MAX))
+      const members = await sourceMembers(user, sources)
       const communities = rules.include.flatMap(({ type, value }) => type === 'community' ? value : [])
-      const unread = sources.filter(({ value }) => !members.get(value)).map(({ value }) => value)
+      const unread = [...sources.filter(({ value }) => !members.get(value)), ...tooMany].map(({ value }) => value)
       const match = await feedMatch(rules.include, members)
       const limit = body.limit ?? 20
       // Its newest posts are asked for whenever the feed is opened, and only an empty page waits for them.
-      const refreshing = body.cursor ? [] : takeInCommunities(communities.slice(0, SOURCES_MAX))
+      const refreshing = body.cursor ? [] : takeInCommunities(communities)
       const read = () => pageOf(user, rules, members, match, body.cursor, limit)
       let page = await read()
       let arriving = false
@@ -268,7 +278,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
       description: `A page of what a feed with these rules has, newest first, whether it is saved or still being made: { items, nextCursor, hasMore, leftOut, arriving, unread }. ${RULES} `
         + 'Items are public posts of both networks as in GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied; fediverse posts are found by a word only when their author asks to be searchable. '
         + 'because: the entry an item is there for. leftOut: how many posts of the stretch this page covers stay out by the rules, their quotes and what they answer included. '
-        + 'unread: the addresses of lists and packs that could not be read, or are more than a feed can have, whose people are missing from this page. '
+        + 'unread: the addresses of lists, packs and communities that could not be read, or are more than a feed can have, whose posts are missing from this page. '
         + 'arriving, on the first page: more posts are being taken in, so asking again a few seconds later shows more. A page can be empty and have more after it. '
         + 'Errors: 400 INVALID_CURSOR, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },

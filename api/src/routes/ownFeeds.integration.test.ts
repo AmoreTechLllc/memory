@@ -9,6 +9,7 @@ import { recordCommunityPosts } from '../services/ApRemoteIngestionService'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
+import { communitiesOf } from '../services/feedSources'
 import ownFeedsPlugin from './ownFeeds'
 import setupPlugin from './setup'
 
@@ -144,6 +145,15 @@ integration('a community lets in what people post to it, not the comments, and s
   expect(both.body.items.map(uri)).not.toContain(`${host}/out`)
   const together = await ask('POST', '/feeds/mine/posts', { include: [word(persona), community], together: true })
   expect(together.body.items.map(uri)).toEqual([`${host}/word`, `${host}/out`])
+})
+
+integration('a post a community took out leaves its feed, and comes back with the community\'s list', async () => {
+  const shown = async () => (await communitiesOf([`${host}/word`, `${host}/out`], [games])).size
+  const list = (...ids: string[]) => recordCommunityPosts(games, ids.map(id => ({ uri: `${host}/${id}`, at: ago(3).toISOString() })))
+  await recordCommunityPosts(games, [{ uri: `${host}/word`, at: ago(60).toISOString() }])
+  expect(await shown()).toBe(1)
+  await list('word', 'closed-word', 'out', 'comment')
+  expect(await shown()).toBe(2)
 })
 
 integration('its pages follow on from each other, and the last says so', async () => {

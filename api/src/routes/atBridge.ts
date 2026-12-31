@@ -20,7 +20,7 @@
 
 import Elysia, { t } from 'elysia'
 import { blockersOf, blockOwnerOf, markBlocks, markedBy, withoutBlocked, type BlockedListMembers, type BlockOwner } from '../services/blockMarks'
-import { cacheApActorIfStale } from '../services/ApRemoteIngestionService'
+import { cacheApActorIfStale, LISTED_BY_COMMUNITY } from '../services/ApRemoteIngestionService'
 import { hashtagSpellings } from '../services/hashtagSpellings'
 import { blueskyVideo, CLIP_SECONDS, fediverseTooLong, fediverseVideo } from '../db/clipPosts'
 import { popularVideoUris } from '../services/popularVideos'
@@ -1583,6 +1583,9 @@ async function loadRepostCandidateRows(params: {
   }
   if (normalizedFollowed.length > 0) {
     recordFilters.push(sql`${atRecords.authorDid} = ANY(${sqlTextArray(normalizedFollowed)})`)
+  } else {
+    // Read for someone's feed: a few busy communities would crowd out what people here repost.
+    recordFilters.push(sql`${atRecords.sourceRelay} IS DISTINCT FROM ${LISTED_BY_COMMUNITY}`)
   }
 
   const boostRecords = await db
