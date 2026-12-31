@@ -9,12 +9,13 @@ import atBridgePlugin from '../routes/atBridge'
 import setupPlugin from '../routes/setup'
 import { getTokenObject } from './jwt'
 import { encryptToken } from './TokenVault'
+import { bridgedCopyOf } from './AccountProfiles'
 import { hiddenReposters, hidesRepostsOf, setRepostsHidden } from './hiddenReposts'
 
 const enabled = process.env.MEMORY_REPOST_DB_TEST === 'true'
 const integration = test.skipIf(!enabled)
 const run = crypto.randomUUID().slice(0, 8)
-const names = [`hides-${run}`, `other-${run}`, `reads-${run}`]
+const names = [`hides-${run}`, `other-${run}`, `reads-${run}`, `bridge-${run}`]
 const ada = { uri: `https://social.example/Users/Ada-${run}`, did: `did:plc:${run}ada` }
 const bo = { uri: null, did: `did:plc:${run}bo` }
 
@@ -40,6 +41,33 @@ integration('hiding someone\'s reposts covers both their addresses, only for the
   expect(await hidesRepostsOf(other, ada)).toBe(false)
   await setRepostsHidden(me, ada, false)
   expect((await hiddenReposters(me)).size).toBe(0)
+})
+
+integration('the Bluesky account the bridge keeps for someone is hidden with them, and comes back with them', async () => {
+  const [row] = await db.insert(users).values({ name: names[3]!, email: `${names[3]}@example.com`, webId: `https://pod.example/${names[3]}`, providerEndpoint: 'https://pod.example' }).returning()
+  const me = { userId: row!.id }
+  const cy = { uri: `https://social.example/users/Cy-${run}`, did: null }
+  const copy = `did:plc:${run}copy`
+  await setRepostsHidden(me, cy, true, copy)
+  expect([...await hiddenReposters(me)].sort()).toEqual([copy, `https://bsky.brid.gy/ap/${copy}`, cy.uri.toLowerCase()].sort())
+  await setRepostsHidden(me, bo, true)
+  await setRepostsHidden(me, cy, false)
+  expect((await hiddenReposters(me)).has(copy)).toBe(false)
+  expect(await hidesRepostsOf(me, bo)).toBe(true)
+})
+
+test('the bridge is only asked about someone on the fediverse who was not found by their copy', async () => {
+  const asked: string[] = []
+  const copy = `did:plc:${'c'.repeat(24)}`
+  const ask = async (uri: string) => { asked.push(uri); return 'did:plc:found' }
+  const cy = { uri: 'https://social.example/users/cy', did: null }
+  expect(await bridgedCopyOf(cy, copy, ask)).toBe(copy)
+  expect(await bridgedCopyOf(cy, `https://bsky.app/profile/${copy}`, ask)).toBe(copy)
+  expect(await bridgedCopyOf({ uri: cy.uri, did: 'did:plc:own' }, cy.uri, ask)).toBeNull()
+  expect(await bridgedCopyOf(bo, bo.did, ask)).toBeNull()
+  expect(asked).toEqual([])
+  expect(await bridgedCopyOf(cy, cy.uri, ask)).toBe('did:plc:found')
+  expect(asked).toEqual([cy.uri])
 })
 
 const reader = `did:plc:${run}reader`
