@@ -7,12 +7,12 @@ import User from '../decorater/User'
 import friendsPlugin from '../routes/friends'
 import setupPlugin from '../routes/setup'
 import { getTokenObject } from './jwt'
-import { friendsPage, saveFriendChoices, type Account, type FriendList, type FriendLookups } from './friends'
+import { dropTopFriend, friendsPage, FriendsUnavailable, saveFriendChoices, type Account, type FriendList, type FriendLookups } from './friends'
 
 const enabled = process.env.MEMORY_REPOST_DB_TEST === 'true'
 const integration = test.skipIf(!enabled)
 const run = crypto.randomUUID().slice(0, 8)
-const names = [`owner-${run}`, `viewer-${run}`]
+const names = [`owner-${run}`, `viewer-${run}`, `keeper-${run}`, `reader-${run}`]
 
 afterAll(async () => {
   if (enabled) await db.delete(users).where(inArray(users.name, names))
@@ -79,6 +79,51 @@ integration('top friends are kept in order, only for friends, and shown only to 
   expect(named((await seen(viewer.user)).top)).toEqual(['bo', 'cy'])
   await saveFriendChoices(owner.user, { top: [bo.uri!], visibility: 'me' }, read)
   expect(await seen(viewer.user)).toEqual(nobody)
+  expect(named((await seen(owner.user)).top)).toEqual(['bo'])
+})
+
+integration('the choices hold when lists can not be read, and leave out who was unfollowed or blocked', async () => {
+  const owner = await account(names[2])
+  const viewer = await account(names[3])
+  const [ada, bo] = ['ada', 'bo'].map(at)
+  let friendsOfOwner = list([ada, bo])
+  const blocks = new Map<string, string>()
+  const lookups: FriendLookups = {
+    profile: async () => owner.me,
+    friends: async who => (who.uri === owner.me.uri ? friendsOfOwner : list([owner.me])),
+    blocked: async (who) => {
+      const { webId, getWebId } = who as { webId?: string, getWebId?: () => string }
+      const by = getWebId?.call(who) ?? webId ?? ''
+      return new Set(blocks.has(by) ? [blocks.get(by)!] : [])
+    },
+    people: async people => new Map(people.map(({ uri }) => [String(uri), { id: String(uri), name: String(uri).split('/').pop()!, handle: null, avatarUrl: null, protocol: 'activitypub' }])),
+  }
+  const seen = (who: User) => friendsPage(who, who === owner.user ? null : owner.webId, {}, lookups)
+  const named = (people: Array<{ name: string }>) => people.map(({ name }) => name)
+  const down = async () => { throw new FriendsUnavailable() }
+
+  await saveFriendChoices(owner.user, { top: [ada.uri!, bo.uri!], visibility: 'everyone' }, async () => friendsOfOwner)
+
+  // Hiding them works while the follow lists can't be read; adding someone waits until they can.
+  expect(await saveFriendChoices(owner.user, { top: [bo.uri!, ada.uri!], visibility: 'friends' }, down)).toEqual({ top: [bo.uri!, ada.uri!], visibility: 'friends' })
+  await expect(saveFriendChoices(owner.user, { top: ['https://social.example/new'], visibility: 'me' }, down)).rejects.toThrow()
+
+  // The viewer's word that they are friends isn't enough when the owner's full list says otherwise.
+  expect(await seen(viewer.user)).toMatchObject({ top: [], items: [], total: 0 })
+  friendsOfOwner = list([ada, bo, viewer.me])
+  expect(named((await seen(viewer.user)).top)).toEqual(['bo', 'ada'])
+
+  // Someone the owner blocks isn't put first for others, nor on the owner's own list.
+  friendsOfOwner = list([], false)
+  blocks.set(owner.webId, bo.uri!)
+  expect(named((await seen(viewer.user)).top)).toEqual(['ada'])
+  expect(named((await seen(owner.user)).items)).toEqual(['ada'])
+  blocks.clear()
+
+  // Unfollowed: gone for everyone, also while the list is hidden.
+  await dropTopFriend(owner.user, ada.uri!, async () => ada)
+  expect(named((await seen(viewer.user)).top)).toEqual(['bo'])
+  await dropTopFriend(owner.user, 'x', down)
   expect(named((await seen(owner.user)).top)).toEqual(['bo'])
 })
 
