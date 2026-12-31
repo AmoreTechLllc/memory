@@ -23,7 +23,7 @@ export type Entity = typeof entities.$inferSelect & { kind: EntityKind | null }
 export const ENTITY_ID = /^Q[1-9][0-9]{0,14}$/
 
 /** Languages names are looked up and described in: those of the API, and "mul", which is Wikidata's for all of them. */
-const LANGUAGES = ['en', 'es', 'fr', 'de', 'pt', 'ja', 'mul'] as const
+export const LANGUAGES = ['en', 'es', 'fr', 'de', 'pt', 'ja', 'mul'] as const
 /** Fewer pages about an item than this say that hardly anyone would know who is meant. */
 const LEAST_LINKS = 5
 const KEEP_NAMES_DAYS = 30
@@ -44,8 +44,8 @@ const MAX_BYTES = 10_000_000
 const MAX_STORIES = 30
 const MAX_OTHERS = 8
 
-const literal = (text: string) => `"${text.replace(/[\\"]/g, '\\$&')}"`
-const PREFIXES = `PREFIX wd: <http://www.wikidata.org/entity/> PREFIX wdt: <http://www.wikidata.org/prop/direct/>
+export const literal = (text: string) => `"${text.replace(/[\\"]/g, '\\$&')}"`
+export const PREFIXES = `PREFIX wd: <http://www.wikidata.org/entity/> PREFIX wdt: <http://www.wikidata.org/prop/direct/>
 PREFIX wikibase: <http://wikiba.se/ontology#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 PREFIX skos: <http://www.w3.org/2004/02/skos/core#> PREFIX schema: <http://schema.org/>
 `
@@ -96,8 +96,8 @@ export const itemsQuery = (items: readonly string[]) => {
 const HUMAN = 'Q5'
 const COUNTRIES = new Set(['Q6256', 'Q3624078', 'Q7275', 'Q3336843'])
 /** Pages listing meanings, given names and surnames, Wikimedia's own pages: things nobody writes a headline about. */
-const NOTHING = new Set(['Q4167410', 'Q202444', 'Q12308941', 'Q11879590', 'Q3409032', 'Q101352', 'Q4167836', 'Q13406463', 'Q11266439', 'Q22808320', 'Q66480858'])
-const itemOf = (uri: string | undefined) => /^https?:\/\/www\.wikidata\.org\/entity\/(Q[1-9][0-9]{0,14})$/.exec(uri ?? '')?.[1] ?? null
+export const NOTHING = new Set(['Q4167410', 'Q202444', 'Q12308941', 'Q11879590', 'Q3409032', 'Q101352', 'Q4167836', 'Q13406463', 'Q11266439', 'Q22808320', 'Q66480858'])
+export const itemOf = (uri: string | undefined) => /^https?:\/\/www\.wikidata\.org\/entity\/(Q[1-9][0-9]{0,14})$/.exec(uri ?? '')?.[1] ?? null
 
 /** The names in an answer to namesQuery, best known first; null when it isn't one. Exported for tests. */
 export function readNames(csv: string): Map<string, NamedItem[]> | null {
@@ -175,7 +175,7 @@ function pictureName(address: string): string | null {
 
 // ---- Looking names up behind the readers
 
-type Ask = (query: string) => Promise<string | null>
+export type Ask = (query: string) => Promise<string | null>
 const ask: Ask = query => askWikidata('PaperEntities', query, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES })
 
 /** Does one thing after the other, in the order they came. */
@@ -194,7 +194,7 @@ function line() {
 const inTurn = line()
 const forReader = line()
 const READER_TIMEOUT_MS = 15_000
-const askNow: Ask = query => forReader(() => askWikidata('PaperEntities', query, { timeoutMs: READER_TIMEOUT_MS, maxBytes: MAX_BYTES }))
+export const askNow: Ask = query => forReader(() => askWikidata('PaperEntities', query, { timeoutMs: READER_TIMEOUT_MS, maxBytes: MAX_BYTES }))
 const askTitlesNow: AskTitles = (language, titles) => forReader(() => askTitles(language, titles))
 const askIntrosNow: AskIntros = (language, titles) => forReader(() => askIntros(language, titles))
 

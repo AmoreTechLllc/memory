@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
 import { and, eq, inArray, like, or, sql } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 import { db } from '../db/client'
-import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
+import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords, wordMeanings } from '../db/atBridgeSchema'
 import { publishedFeeds, users } from '../db/schema'
 import User from '../decorater/User'
 import { recordCommunityPosts } from '../services/ApRemoteIngestionService'
@@ -247,6 +247,27 @@ integration('lists what stays out, each with what keeps it out', async () => {
   expect(one).toMatchObject({ hasMore: true, items: [{ objectUri: `${host}/out` }] })
   expect((await ask('POST', '/feeds/mine/posts', { ...rules, leftOut: true, limit: 2, cursor: one.nextCursor })).body.items.map(uri)).toEqual([at('out'), at('quoting')])
   expect((await ask('POST', '/feeds/mine/posts', { include: rules.include, leftOut: true })).body.items).toEqual([])
+})
+
+integration('a word that means one thing: posts that mean another stay out, and are listed with it', async () => {
+  const about = { ...word(nier), about: { id: 'Q1572908', name: 'NieR' } }
+  await db.insert(wordMeanings).values({ word: nier, item: 'Q1572908', withIt: ['Playing'], withOthers: [], needed: true, capital: false })
+  try {
+    const one = (await ask('POST', '/feeds/mine/posts', { include: [about] })).body
+    expect(one.items.map(uri)).toEqual([at('word')])
+    expect(one.items[0].because).toEqual(about)
+    expect(one.leftOut).toBeGreaterThan(3)
+    expect((await ask('POST', '/feeds/mine/posts', { include: [about], order: 'popular' })).body.items.map(uri)).toEqual([at('word')])
+    const out = (await ask('POST', '/feeds/mine/posts', { include: [about], exclude: [word(spoilers)], leftOut: true })).body.items
+    expect(out.map(uri)).not.toContain(at('word'))
+    expect(out.find((item: any) => uri(item) === at('out')).out).toEqual(word(spoilers))
+    expect(out.find((item: any) => uri(item) === at('enemy')).out).toEqual(about)
+    // One nothing is known of, while Wikidata can't be asked, means whatever it means.
+    expect((await ask('POST', '/feeds/mine/posts', { include: [{ ...about, about: { id: 'Q2', name: 'x' } }] })).body.items.length).toBeGreaterThan(3)
+    expect((await ask('GET', `/feeds/meanings?word=${nier}`)).body).toEqual({ data: [] })
+  } finally {
+    await db.delete(wordMeanings).where(eq(wordMeanings.word, nier))
+  }
 })
 
 integration('a pinned post at the top of a community\'s list takes nothing out, nor does a share that came by itself', async () => {

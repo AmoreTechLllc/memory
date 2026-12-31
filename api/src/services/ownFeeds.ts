@@ -13,9 +13,10 @@ import type { FeedOrder } from './feedOrder'
 import { apart, hashtagSpellings } from './hashtagSpellings'
 
 export type FeedEntry =
-  | { type: 'word', value: string }
+  | { type: 'word', value: string, about?: { id: string, name: string } }
   | { type: 'account', value: string, handle?: string }
   | { type: 'list' | 'pack' | 'community', value: string, name?: string }
+/** `about`: the one thing the word means here, by its Wikidata item ("Cloud", the character); without it, whatever it means. */
 /** `together`: only posts that have one of the words and are by one of the people or in one of the communities; otherwise either is enough. */
 export interface FeedRules { include: FeedEntry[], exclude: FeedEntry[], together?: boolean, order?: FeedOrder }
 /** Who is in each list and starter pack, by its address; null for one that can't be read now. */
@@ -70,10 +71,10 @@ export interface MatchedPost {
 }
 
 /** Scripts written without spaces between words, where a word is found anywhere in the text. */
-const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u
+export const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u
 const LONGEST_READ = 100_000
 
-const wordsIn = (text: string): string[] => text.slice(0, LONGEST_READ).normalize('NFKC').match(/[\p{L}\p{M}\p{N}]+/gu) ?? []
+export const wordsIn = (text: string): string[] => text.slice(0, LONGEST_READ).normalize('NFKC').match(/[\p{L}\p{M}\p{N}]+/gu) ?? []
 
 interface Read { words: string[], lower: string[], tags: Set<string> }
 
@@ -106,6 +107,18 @@ function has({ words, lower, tags }: Read, value: string): boolean {
     for (let at = start; at < lower.length && joined.length < key.length; at++) joined += lower[at]
     return joined === key && (!inCapitals || words[start] === key.toUpperCase())
   })
+}
+
+/** Whether a post itself says a word, as it is looked up. */
+export const saysWord = (post: MatchedPost, word: string): boolean => has(read(ownTexts(post), post.hashtags ?? []), word)
+
+/** Everything a post shows as text, with its quote and the post it answers. */
+export function shownTexts(post: MatchedPost): { text: string, hashtags: string[] } {
+  const all = [post, post.quoted?.post, post.answered?.post].filter((shown): shown is MatchedPost => !!shown)
+  return {
+    text: all.flatMap(shown => [...ownTexts(shown), shown.summary, ...(shown.media ?? []).map(item => item.alt), shown.linkCard?.title, shown.linkCard?.description]).filter(Boolean).join('\n').slice(0, LONGEST_READ),
+    hashtags: all.flatMap(shown => shown.hashtags ?? []),
+  }
 }
 
 /** Which of what goes in a post is there for: the first entry that fits, to say so with the post. */

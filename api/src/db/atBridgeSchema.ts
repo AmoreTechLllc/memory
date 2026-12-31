@@ -760,6 +760,25 @@ export const entityNames = table('entity_names', {
   readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
 })
 
+/**
+ * How to tell that a post which says a word means this item, for the feeds people make (services/wordMeanings.ts):
+ * names that go with it, such as those of a character's friends, and names that go with other things called so.
+ */
+export const wordMeanings = table('word_meanings', {
+  word: varchar('word', { length: 128 }).notNull(),
+  /** The Wikidata item, such as Q42. */
+  item: varchar('item', { length: 16 }).notNull(),
+  withIt: text('with_it').array().notNull(),
+  withOthers: text('with_others').array().notNull(),
+  /** From a story with others in it: a post that means it nearly always names one of them. */
+  needed: boolean('needed').notNull(),
+  /** A name that is written with a capital, while the same word with a small letter is something else ("Apple", "apple"). */
+  capital: boolean('capital').notNull(),
+  readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
+}, row => [
+  primaryKey({ columns: [row.word, row.item] }),
+])
+
 /** People, places, organisations and other things that headlines name, as Wikidata describes them. */
 export const entities = table('entities', {
   /** The Wikidata item, such as Q42. */
