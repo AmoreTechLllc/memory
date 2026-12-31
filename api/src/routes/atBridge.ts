@@ -71,6 +71,7 @@ import {
   type RepostRecordInput,
 } from '../utils/repostGroups'
 import type User from '../decorater/User'
+import { hiddenRepostersOrNone } from '../services/hiddenReposts'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
@@ -1568,8 +1569,10 @@ async function loadRepostCandidateRows(params: {
   sinceDate?: Date | null
   viewerIds?: ReadonlySet<string>
   followedAuthorIds?: readonly string[]
+  /** People whose reposts are left out, in lower case. */
+  hiddenReposters?: ReadonlySet<string>
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, sinceDate, viewerIds = new Set<string>(), followedAuthorIds } = params
+  const { fetchLimit, source, hashtag, sinceDate, viewerIds = new Set<string>(), followedAuthorIds, hiddenReposters } = params
   const normalizedFollowed = followedAuthorIds
     ? [...new Set(followedAuthorIds.map(id => id.trim()).filter(id => id.length > 0))]
     : []
@@ -1587,8 +1590,12 @@ async function loadRepostCandidateRows(params: {
     // Read for someone's feed: a few busy communities would crowd out what people here repost.
     recordFilters.push(sql`${atRecords.sourceRelay} IS DISTINCT FROM ${LISTED_BY_COMMUNITY}`)
   }
+  if (hiddenReposters?.size) {
+    recordFilters.push(sql`lower(${atRecords.authorDid}) <> ALL(${sqlTextArray([...hiddenReposters])})`)
+  }
 
-  const boostRecords = await db
+  const newest = Math.min(500, fetchLimit * 5)
+  const readRecords = (collection?: string) => db
     .select({
       authorId: atRecords.authorDid,
       authorDisplayName: atIdentities.handle,
@@ -1599,9 +1606,17 @@ async function loadRepostCandidateRows(params: {
     })
     .from(atRecords)
     .leftJoin(atIdentities, eq(atRecords.authorDid, atIdentities.did))
-    .where(and(...recordFilters))
+    .where(and(...recordFilters, collection ? eq(atRecords.collection, collection) : undefined))
     .orderBy(desc(atRecords.createdAt))
-    .limit(Math.min(500, fetchLimit * 5))
+    .limit(newest)
+  // Everyone's reposts are read one collection at a time: the index then hands over the newest, where both at once have
+  // Postgres sort every repost there is. Those of a few people are found by who made them.
+  const boostRecords = normalizedFollowed.length
+    ? await readRecords()
+    : (await Promise.all(REPOST_RECORD_COLLECTIONS.map(readRecords))).flat()
+      // Newest first, and one without a date before all others, as Postgres orders them.
+      .sort((a, b) => (b.createdAt?.getTime() ?? Infinity) - (a.createdAt?.getTime() ?? Infinity) || 0)
+      .slice(0, newest)
 
   // Someone reposted a Bridgy Fed copy: the original is shown as reposted, where the feed can hold it.
   const originals = !source || source === 'all'
@@ -1686,6 +1701,9 @@ async function repostsOf(uris: readonly string[], viewerIds: ReadonlySet<string>
   return new Map((rows as { uri: string, count: number, viewer: boolean }[]).map(row => [row.uri, { count: Number(row.count), viewer: row.viewer === true }]))
 }
 
+/** What the viewer hides, or what is known of it when their Pod doesn't say in time, for feedPostsByUri. */
+export const readFeedModeration = (user: any) => safeResolveViewerModerationState(user, 'feed')
+
 /**
  * These posts as the viewer sees them in a feed (their blocks, mutes, filters, labels and settings applied), in the
  * order given. Posts Memory doesn't have are left out. Throws when the Pod can't say what the viewer hides, unless
@@ -1696,15 +1714,19 @@ export async function feedPostsByUri(
   uris: readonly string[],
   user: any,
   /** counts: what Bluesky has just said of these posts, by address. */
-  { context = 'public', lastKnown = false, counts }: { context?: FilterContext, lastKnown?: boolean, counts?: ReadonlyMap<string, StatedCounts> } = {},
+  { context = 'public', lastKnown = false, counts, moderation }: {
+    context?: FilterContext, lastKnown?: boolean, counts?: ReadonlyMap<string, StatedCounts>
+    /** From readFeedModeration, when it was asked for before the posts were known. */
+    moderation?: ReturnType<typeof readFeedModeration>
+  } = {},
 ): Promise<UnifiedFeedResponseItem[]> {
   if (!uris.length) return []
   const viewerIds = extractCurrentUserIds(user)
   const [moderationState, found, reposts] = await Promise.all([
-    lastKnown ? safeResolveViewerModerationState(user, 'feed') : resolveViewerModerationState(user).catch((error) => {
+    moderation ?? (lastKnown ? readFeedModeration(user) : resolveViewerModerationState(user).catch((error) => {
       if (error instanceof ViewerModerationLookupError && error.status === 403) return moderationWithoutPod(user)
       throw error
-    }),
+    })),
     queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }),
     repostsOf(uris, viewerIds),
   ])
@@ -1755,6 +1777,8 @@ export async function queryFeedCandidates(params: {
   communities?: readonly string[]
   /** False: only posts of their own by `followedAuthorIds`. */
   reposts?: boolean
+  /** People whose reposts are left out, in lower case. */
+  hiddenReposters?: ReadonlySet<string>
   /** All that the feed holds, when this looks up only a part of it: a copy also gives way to an original in another part. */
   partOf?: { authorIds: readonly string[], tags: readonly string[], words: readonly string[] }
   keysetCursor?: FeedCursorPayload | null
@@ -1765,7 +1789,7 @@ export async function queryFeedCandidates(params: {
   /** Those with the most reactions, as last read from where they live, in place of the newest. Not for paging, and with copies whose original is there too: their counts differ. */
   mostReacted?: boolean
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, sinceDate, viewerIds, followedAuthorIds, communities = [], partOf, keysetCursor, uris, clips, mostReacted = false } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, hiddenReposters, sinceDate, viewerIds, followedAuthorIds, communities = [], partOf, keysetCursor, uris, clips, mostReacted = false } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
@@ -2024,7 +2048,7 @@ export async function queryFeedCandidates(params: {
 
   const [result, repostRows] = await Promise.all([
     db.execute(fullQuery),
-    uris || !reposts ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds }),
+    uris || !reposts ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds, hiddenReposters }),
   ])
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows
   const postRows = rows.map(mapDbRowToFeedRow)
@@ -3625,6 +3649,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // One hashtag's posts are not a For You of their own.
         const timelineMode: TimelineMode = authorIds.length || pack ? 'chronological' : mode === 'foryou' && hashtag?.trim() ? 'balanced' : mode ?? 'balanced'
         const tagsRead = timelineMode === 'foryou' ? followedHashtags(user) : null
+        // On someone's own page their reposts are what was asked for.
+        const hiddenRepostersRead = authorIds.length ? undefined : hiddenRepostersOrNone(user)
         const normalizedApWeight = apWeight ?? 50
         const normalizedAtWeight = atWeight ?? 50
         // Keep the initial candidate window modest for local dev responsiveness.
@@ -3663,6 +3689,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             viewerIds: extractCurrentUserIds(user),
             keysetCursor,
             clips,
+            hiddenReposters: await hiddenRepostersRead,
           }
           return dedupeFeedRows(followedTags && followedIds
             ? await queryForYouCandidates(wanted, followedIds, followedTags)

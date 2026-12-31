@@ -181,7 +181,9 @@ integration('Explore lists people without those the account blocks or mutes, and
   const found = await get('/explore/people?q=sh')
   expect(found.status).toBe(200)
   expect(found.body.data.map((person: any) => person.id)).toEqual(['did:plc:shown'])
-  expect(sidecarCalls.at(-1)).toEqual({ path: '/internal/discovery/search-people', body: { q: 'sh', limit: 25 } })
+  expect(sidecarCalls.at(-2)).toEqual({ path: '/internal/discovery/search-people', body: { q: 'sh', limit: 25 } })
+  // Who was found first is most likely opened next: their posts are taken in ahead.
+  expect(sidecarCalls.at(-1)).toEqual({ path: '/internal/discovery/author-posts', body: { did: 'did:plc:shown' } })
 
   // Someone who blocks the account isn't found either, nor suggested.
   const blocker = { webId: `https://a.example/users/${name}-blocker`, did: 'did:plc:shown' }

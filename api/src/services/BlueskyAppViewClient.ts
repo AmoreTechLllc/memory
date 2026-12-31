@@ -190,6 +190,16 @@ export class BlueskyAppViewClient {
       .flatMap(found => (typeof found?.did === 'string' && (found.blockedBy || found.blockedByList) ? [found.did] : [])))
   }
 
+  /** Which of these accounts (30 at most) follow this one. Throws when the AppView fails. */
+  async getFollowersAmong(actor: string, others: readonly string[]): Promise<Set<string>> {
+    const asked = uniqueDids([...others]).slice(0, 30)
+    if (!asked.length) return new Set()
+    const data = await this.getJson<{ relationships?: Array<{ did?: unknown, followedBy?: unknown } | null> }>(
+      `/app.bsky.graph.getRelationships?actor=${encodeURIComponent(actor)}&${asked.map(did => `others=${encodeURIComponent(did)}`).join('&')}`)
+    if (!Array.isArray(data?.relationships)) throw new Error('Bluesky AppView gave no relationships')
+    return new Set(data.relationships.flatMap(found => (typeof found?.did === 'string' && found.followedBy ? [found.did] : [])))
+  }
+
   /** A post as the network has it now (its CID, and the thread it belongs to); null when it isn't there. */
   async getPost(atUri: string): Promise<{ uri: string, cid: string, replyRootUri: string | null } | null> {
     try {
