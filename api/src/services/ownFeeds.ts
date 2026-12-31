@@ -15,8 +15,14 @@ export type FeedEntry = { type: 'word', value: string } | { type: 'account', val
 export interface FeedRules { include: FeedEntry[], exclude: FeedEntry[] }
 export interface FeedMatch { tags: string[], words: string[], authorIds: string[] }
 
-/** The hashtag of a name: "Final Fantasy" is #finalfantasy. Null when it can't be one. The Pod does the same. */
-export const tagOf = (word: string): string | null => normalizeHashtag(word.normalize('NFKC').replace(/[^\p{L}\p{M}\p{N}_]+/gu, ''))
+/**
+ * The hashtag of a name: "Final Fantasy" is #finalfantasy. Null when it can't be one. What already is a hashtag stays
+ * as it is written: some have a dot or joiner inside ("初音ミク・ライブ"). The Pod does the same.
+ */
+export function tagOf(word: string): string | null {
+  const written = word.normalize('NFKC').trim()
+  return normalizeHashtag(written.replace(/[\u00B7\u30FB\u200C]+$/u, '')) ?? normalizeHashtag(written.replace(/[^\p{L}\p{M}\p{N}_]+/gu, ''))
+}
 
 /** What to look up for what goes into a feed. */
 export async function feedMatch(include: readonly FeedEntry[], spellings = hashtagSpellings): Promise<FeedMatch> {
@@ -69,11 +75,15 @@ const ownTexts = (post: MatchedPost) => [post.title, isHtml(post) ? plainText(po
 
 /** Whether a text has the word: joined, apart or as a hashtag, never as part of another word. */
 function has({ words, lower, tags }: Read, value: string): boolean {
-  const wanted = wordsIn(value).join('')
+  const parts = wordsIn(value)
+  const wanted = parts.join('')
   const key = wanted.toLowerCase()
   if (!key) return false
   if (tags.has(key)) return true
-  if (UNSPACED.test(key)) return lower.join(' ').includes(key)
+  if (UNSPACED.test(key)) {
+    const text = lower.join(' ')
+    return text.includes(key) || text.includes(parts.join(' ').toLowerCase())
+  }
   // "IT" and "US" are also everyday words: written small they say nothing. As in a hashtag's timeline.
   const inCapitals = /^[a-z]{1,2}$/.test(key)
   return lower.some((first, start) => {

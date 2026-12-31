@@ -57,6 +57,7 @@ test('two letters count in capitals only, and scripts without spaces anywhere', 
   expect(staysOut([word('IT')])(post('it is fine'))).toBe(false)
   expect(staysOut([word('it')])(post('Our IT team'))).toBe(true)
   expect(staysOut([word('ネタバレ')])(post('これはネタバレです'))).toBe(true)
+  for (const value of ['初音ミク・ライブ', '初音ミク ライブ']) expect(staysOut([word(value)])(post('昨日の初音ミク・ライブです'))).toBe(true)
 })
 
 test('nothing to keep out keeps nothing out', () => {
@@ -68,4 +69,11 @@ test('says what a post is there for: the first entry that fits', () => {
   expect(because(post('Persona and #NieR'))).toEqual(word('NieR'))
   expect(because(post('Hi', { authorWebId: 'did:plc:abc' }))).toEqual({ type: 'account', value: 'did:plc:abc' })
   expect(because(post('Hi'))).toBeNull()
+})
+
+test('a hashtag with a dot or joiner inside stays as it is written', () => {
+  expect(tagOf('初音ミク・ライブ')).toBe('#初音ミク・ライブ')
+  expect(tagOf('paral·lel')).toBe('#paral·lel')
+  expect(tagOf('Final Fantasy')).toBe('#finalfantasy')
+  expect(tagOf("Baldur's Gate 3")).toBe('#baldursgate3')
 })
