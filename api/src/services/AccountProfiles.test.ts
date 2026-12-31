@@ -89,7 +89,7 @@ describe('profiles read from where the account lives', () => {
     expect(p).toMatchObject({
       id: BOB, protocol: 'activitypub', uri: BOB, did: null, handle: '@bob@remote.example', name: 'Bob',
       avatarUrl: 'https://remote.example/a.png', bannerUrl: null, bio: 'Tide & weather\n\nLine two\nthree',
-      counts: { posts: 9, followers: 42, following: 7 }, locked: true, alertsAllow: 'followers',
+      counts: { posts: 9, followers: 42, following: 7 }, locked: true, alertsAllow: 'followers', verifiedBy: null,
     })
   })
 
@@ -124,8 +124,10 @@ describe('profiles read from where the account lives', () => {
   it('reads a Bluesky-only account from the AppView', async () => {
     const p = await publicProfile('solo.bsky.social', sources({}, {
       'solo.bsky.social': { did: SOLO, handle: 'solo.bsky.social', displayName: 'Solo', description: 'a < b', postsCount: 3, followersCount: 4, followsCount: 5,
-        associated: { activitySubscription: { allowSubscriptions: 'none' } } },
+        associated: { activitySubscription: { allowSubscriptions: 'none' } },
+        verification: { verifiedStatus: 'valid', trustedVerifierStatus: 'none', verifications: [{ issuer: 'did:plc:z72i7hdynmk6r22z27h6tvur', isValid: true, createdAt: '2026-02-03T00:00:00Z' }] } },
     }))
+    expect(p.verifiedBy).toMatchObject([{ name: 'Bluesky', trusted: false }])
     expect(p).toMatchObject({ id: SOLO, protocol: 'atproto', handle: '@solo.bsky.social', bio: 'a < b', counts: { posts: 3, followers: 4, following: 5 }, alertsAllow: 'none' })
   })
 

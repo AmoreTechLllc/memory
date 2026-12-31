@@ -345,3 +345,11 @@ export const friendChoices = table('friend_choices', {
   check('friend_choices_top_check', sql`cardinality(${t.top}) <= 16`),
   check('friend_choices_visibility_check', sql`${t.visibility} IN ('everyone', 'friends', 'me')`),
 ])
+
+/** People whose reposts an account keeps out of its feeds (services/hiddenReposts.ts), by each address of theirs, in lower case. */
+export const hiddenReposts = table('hidden_reposts', {
+  userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  accountId: text('account_id').notNull(),
+}, t => [
+  primaryKey({ columns: [t.userId, t.accountId] }),
+])
