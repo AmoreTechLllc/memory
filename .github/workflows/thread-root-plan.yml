@@ -1,0 +1,57 @@
+name: PostgreSQL 18 conversation root plan
+on:
+  pull_request:
+    paths:
+      - 'api/src/services/threadTree.ts'
+      - 'api/src/services/threadTree.integration.test.ts'
+      - 'api/src/db/**'
+      - 'api/drizzle/**'
+      - '.github/workflows/thread-root-plan.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'api/src/services/threadTree.ts'
+      - 'api/src/services/threadTree.integration.test.ts'
+      - 'api/src/db/**'
+      - 'api/drizzle/**'
+      - '.github/workflows/thread-root-plan.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: thread-root-plan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgres18:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: localpassword
+          POSTGRES_DB: memory
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d memory"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DB_URL: postgres://postgres:localpassword@localhost:5432/memory
+      MEMORY_REPOST_DB_TEST: "true"
+      MEMORY_THREAD_PLAN_TEST: "true"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --cwd api --frozen-lockfile
+      - run: bun --cwd api drizzle:migrate
+      - name: Run conversation correctness and representative plan checks
+        working-directory: api
+        run: bun test src/services/threadTree.integration.test.ts

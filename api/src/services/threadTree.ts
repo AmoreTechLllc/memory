@@ -28,15 +28,19 @@ const SERVED = sql.raw(`(
  * Finds the first post of the thread that the fediverse post at `uri` is in, and notes it with the post and with every
  * answer under it that was waiting for it. Null while a post on the way up is missing.
  */
-export async function joinThread(uri: string): Promise<string | null> {
-  const [found] = await rowsOf(sql`
+export function conversationRootQuery(uri: string): SQL {
+  return sql`
     WITH RECURSIVE up (uri, parent, root, depth) AS (
       SELECT s.uri, s.parent, s.root, 0 FROM ${SERVED} s WHERE s.uri = ${uri}
       UNION
       SELECT s.uri, s.parent, s.root, up.depth + 1 FROM up JOIN ${SERVED} s ON s.uri = up.parent
       WHERE up.root IS NULL AND up.depth < ${DEEPEST}
     )
-    SELECT COALESCE(root, uri) AS root FROM up WHERE root IS NOT NULL OR parent IS NULL ORDER BY depth LIMIT 1`)
+    SELECT COALESCE(root, uri) AS root FROM up WHERE root IS NOT NULL OR parent IS NULL ORDER BY depth LIMIT 1`
+}
+
+export async function joinThread(uri: string): Promise<string | null> {
+  const [found] = await rowsOf(conversationRootQuery(uri))
   const root = found?.root as string | undefined
   if (!root) return null
   await db.execute(sql`
