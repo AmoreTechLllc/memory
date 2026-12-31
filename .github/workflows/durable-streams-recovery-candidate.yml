@@ -7,6 +7,7 @@ on:
       - 'streams/proofs/**'
       - 'streams/patches/**'
       - 'streams/Dockerfile'
+      - 'streams/reclamation-proofs/inspect-gc-buckets.go'
   workflow_dispatch:
 permissions:
   contents: read
@@ -73,6 +74,10 @@ jobs:
           STREAM_GC_VOLUME="$RUNNER_TEMP/durable-streams-expiry-proof-data" \
           STREAM_GC_INSPECTOR="$RUNNER_TEMP/durable-streams-gc-inspector" \
           python3 streams/proofs/expiry-baseline.py | tee measurements/durable-streams-recovery/http-recovery-proof.log
+          cp streams/reclamation-proofs/inspect-gc-buckets.go "$RUNNER_TEMP/durable-streams-gc-inspector-work/main.go"
+          cd "$RUNNER_TEMP/durable-streams-gc-inspector-work"
+          go build -o "$RUNNER_TEMP/durable-streams-gc-state-inspector" .
+          sudo env CI=true "$RUNNER_TEMP/durable-streams-gc-state-inspector" off "$RUNNER_TEMP/durable-streams-expiry-proof-data/metadata/metadata.db" | tee "$GITHUB_WORKSPACE/measurements/durable-streams-recovery/default-off-state.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
