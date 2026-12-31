@@ -1,6 +1,6 @@
 {
-  "id": "6ce70305-c030-4e2d-9800-f169862f9405",
-  "prevId": "04710264-ffdf-4fb2-94d3-e26bbd72b30a",
+  "id": "56aa0acf-d66e-46d6-974b-eccd68c33d3f",
+  "prevId": "b8a06dfc-4a5e-4edd-910d-6fa2cc74d80a",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2226,6 +2226,21 @@
           "method": "btree",
           "with": {}
         },
+        "ap_remote_posts_created_at_idx": {
+          "name": "ap_remote_posts_created_at_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "ap_remote_posts_ingested_at_idx": {
           "name": "ap_remote_posts_ingested_at_idx",
           "columns": [
@@ -2745,6 +2760,21 @@
           ],
           "isUnique": false,
           "where": "(\"at_posts\".\"embeds\" @? '$[*] ? ((@.\"$type\" == \"app.bsky.embed.video\" || @.mediaType starts with \"video/\") && !(@.presentation == \"gif\"))' OR \"at_posts\".\"embeds\" @? '$.media ? ((@.\"$type\" == \"app.bsky.embed.video\" || @.mediaType starts with \"video/\") && !(@.presentation == \"gif\"))')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "at_posts_created_at_idx": {
+          "name": "at_posts_created_at_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -3772,70 +3802,6 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.word_meanings": {
-      "name": "word_meanings",
-      "schema": "",
-      "columns": {
-        "word": {
-          "name": "word",
-          "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "item": {
-          "name": "item",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "with_it": {
-          "name": "with_it",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "with_others": {
-          "name": "with_others",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "needed": {
-          "name": "needed",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "capital": {
-          "name": "capital",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "read_at": {
-          "name": "read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "word_meanings_word_item_pk": {
-          "name": "word_meanings_word_item_pk",
-          "columns": [
-            "word",
-            "item"
-          ]
-        }
-      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
