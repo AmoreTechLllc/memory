@@ -2,14 +2,14 @@ import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
 import { and, eq, inArray, like, or, sql } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 import { db } from '../db/client'
-import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords, wordMeanings } from '../db/atBridgeSchema'
+import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords, postPairs, wordMeanings } from '../db/atBridgeSchema'
 import { publishedFeeds, users } from '../db/schema'
 import User from '../decorater/User'
 import { recordCommunityPosts } from '../services/ApRemoteIngestionService'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
-import { communitiesOf } from '../services/feedSources'
+import { communitiesOf, forgetFeedSources, takeInCommunities } from '../services/feedSources'
 import { forgetPacks } from '../services/StarterPacks'
 import { evidenceIn } from '../services/wordMeanings'
 import feedGeneratorPlugin from './feedGenerator'
@@ -333,6 +333,46 @@ integration('looks a meaning up behind whoever reads, keeps it, and only so many
   }
 })
 
+integration('a bridged copy stays in a community\'s feed, unless the feed has its original too', async () => {
+  const group = `${host}/c/copies`
+  const copy = `https://bsky.brid.gy/convert/ap/${at('friend')}`
+  const community = { type: 'community', value: group }
+  const shown = async (body: object) => (await ask('POST', '/feeds/mine/posts', body)).body.items.map(uri)
+  await db.insert(apRemotePosts).values({ objectUri: copy, authorWebId: `https://bsky.brid.gy/ap/${did('friend')}`, authorName: 'friend', authorDomain: 'bsky.brid.gy', content: `<p>Good morning</p>`, hashtags: [lantern], createdAt: ago(11) })
+  await recordCommunityPosts(group, [{ uri: copy, at: ago(11).toISOString() }])
+  try {
+    expect(await shown({ include: [community] })).toEqual([copy])
+    expect(await shown({ include: [community, word(lantern)], together: true })).toEqual([copy])
+    expect(await shown({ include: [community, { type: 'account', value: did('friend') }] })).toEqual([at('friend')])
+  } finally {
+    await db.delete(apRemotePosts).where(eq(apRemotePosts.objectUri, copy))
+    await db.delete(atRecords).where(eq(atRecords.authorDid, group))
+  }
+})
+
+integration('what a community had goes when its server says it is empty, not when only nothing in it is a post', async () => {
+  const group = `${host}/c/emptied`
+  let answer: object = { posts: [], read: true }
+  const sidecar = Bun.serve({ port: 0, fetch: request => new URL(request.url).pathname === '/internal/discovery/community-posts' ? Response.json(answer) : new Response(null, { status: 404 }) })
+  const before = { url: process.env.FEDIFY_SIDECAR_URL, token: process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN }
+  process.env.FEDIFY_SIDECAR_URL = sidecar.url.origin
+  process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN = 'sidecar-token'
+  const left = async () => { forgetFeedSources(); expect(await takeInCommunities([group])).toEqual([]); return (await communitiesOf([`${host}/word`], [group])).size }
+  try {
+    await recordCommunityPosts(group, [{ uri: `${host}/word`, at: ago(3).toISOString() }])
+    expect(await left()).toBe(1)
+    answer = { posts: [], read: true, empty: true }
+    expect(await left()).toBe(0)
+  } finally {
+    sidecar.stop(true)
+    for (const [key, value] of [['FEDIFY_SIDECAR_URL', before.url], ['MEMORY_DISCOVERY_SIDECAR_TOKEN', before.token]] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await db.delete(atRecords).where(eq(atRecords.authorDid, group))
+  }
+})
+
 integration('takes in everyone on a list or in a pack, or only what they post about the words', async () => {
   const maker = 'did:plc:abcdefghijklmnopqrstuvwx'
   const list = { type: 'list', value: `at://${maker}/app.bsky.graph.list/${run}` }
@@ -461,6 +501,31 @@ integration('a published feed is there for everyone, in Paper and in other ATPro
   const page = await posts()
   expect(page).toMatchObject({ status: 'ok', hasMore: true })
   expect([...page.items, ...(await posts(page.nextCursor)).items].map(uri)).toEqual([`${host}/tag`, at('tag'), `${host}/word`, at('word'), at('friend')])
+
+  // One that Paper shows as its fediverse original goes out by its address on ATProto.
+  const fresh = `both${run}`
+  const inBoth = (id: string, author: string, minutes: number, authorDomain = `${run}.example`) => ({ objectUri: id, authorWebId: author, authorName: 'both', authorDomain, content: '<p>New</p>', hashtags: [fresh], createdAt: ago(minutes) })
+  const copyOfOther = `https://bsky.brid.gy/convert/ap/${at('other')}`
+  await db.insert(apRemotePosts).values([
+    inBoth(`${host}/pair`, `${host}/open`, 1), inBoth(`${host}/unpaired`, `${host}/open`, 2), inBoth(copyOfOther, `https://bsky.brid.gy/ap/${did('other')}`, 3, 'bsky.brid.gy'),
+  ])
+  await db.insert(postPairs).values({ firstUri: `${host}/pair`, secondUri: at('friend') })
+  await db.update(apRemotePosts).set({ hashtags: [kettle, fresh] }).where(eq(apRemotePosts.objectUri, `${host}/original2`))
+  await db.update(atPosts).set({ hashtags: [`#${fresh}`] }).where(inArray(atPosts.atUri, [at('friend'), at('copy2')]))
+  await ask('PATCH', `/feeds/mine/${id}`, { include: [word(fresh)] })
+  try {
+    expect((await posts()).items.map(uri)).toEqual([`${host}/pair`, `${host}/unpaired`, copyOfOther])
+    expect((await skeleton()).body).toEqual({ feed: [at('friend'), at('other'), at('copy2')].map(post => ({ post })) })
+    // Gone from ATProto, or for fewer than everyone there.
+    await db.update(atPosts).set({ isPublic: false }).where(eq(atPosts.atUri, at('friend')))
+    expect((await skeleton({ limit: '7' })).body.feed).toEqual([{ post: at('other') }, { post: at('copy2') }])
+  } finally {
+    await db.delete(postPairs).where(eq(postPairs.firstUri, `${host}/pair`))
+    await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [`${host}/pair`, `${host}/unpaired`, copyOfOther]))
+    await db.update(apRemotePosts).set({ hashtags: [kettle] }).where(eq(apRemotePosts.objectUri, `${host}/original2`))
+    await db.update(atPosts).set({ hashtags: null, isPublic: true }).where(inArray(atPosts.atUri, [at('friend'), at('copy2')]))
+    await ask('PATCH', `/feeds/mine/${id}`, { include: rules.include })
+  }
 
   // What stays out can name people: that is the maker's own.
   const about = (await ask('GET', `/feeds/published?uri=${encodeURIComponent(address)}`)).body.data
