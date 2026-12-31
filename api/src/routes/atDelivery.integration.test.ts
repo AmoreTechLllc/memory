@@ -1,4 +1,4 @@
-import { test } from 'bun:test'
+import { afterAll, beforeAll, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { eq, inArray, like } from 'drizzle-orm'
 import User from '../decorater/User'
@@ -6,8 +6,14 @@ import { db } from '../db/client'
 import { atPosts, atRecords } from '../db/atBridgeSchema'
 import { changeLike, changeRepost, queryFeedCandidates } from './atBridge'
 import { publishPost, PublishError } from '../services/publishPost'
+import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
+
+// Posts Memory doesn't hold are looked up at Bluesky. None of these exist there, and a slow answer must not fail the tests.
+let lookUp: ReturnType<typeof spyOn<BlueskyAppViewClient, 'getPost'>>
+beforeAll(() => { lookUp = spyOn(BlueskyAppViewClient.prototype, 'getPost').mockResolvedValue(null) })
+afterAll(() => { lookUp.mockRestore() })
 
 // path is the record's at-URI path (/atproto/record/did/collection/rkey) so assertions read the target; route is the URL path.
 type Call = { method: string, path: string, route?: string, body?: { record?: Record<string, any> } }

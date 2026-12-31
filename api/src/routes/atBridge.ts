@@ -1591,7 +1591,8 @@ async function loadRepostCandidateRows(params: {
     recordFilters.push(sql`lower(${atRecords.authorDid}) <> ALL(${sqlTextArray([...hiddenReposters])})`)
   }
 
-  const boostRecords = await db
+  const newest = Math.min(500, fetchLimit * 5)
+  const readRecords = (collection?: string) => db
     .select({
       authorId: atRecords.authorDid,
       authorDisplayName: atIdentities.handle,
@@ -1602,9 +1603,17 @@ async function loadRepostCandidateRows(params: {
     })
     .from(atRecords)
     .leftJoin(atIdentities, eq(atRecords.authorDid, atIdentities.did))
-    .where(and(...recordFilters))
+    .where(and(...recordFilters, collection ? eq(atRecords.collection, collection) : undefined))
     .orderBy(desc(atRecords.createdAt))
-    .limit(Math.min(500, fetchLimit * 5))
+    .limit(newest)
+  // Everyone's reposts are read one collection at a time: the index then hands over the newest, where both at once have
+  // Postgres sort every repost there is. Those of a few people are found by who made them.
+  const boostRecords = normalizedFollowed.length
+    ? await readRecords()
+    : (await Promise.all(REPOST_RECORD_COLLECTIONS.map(readRecords))).flat()
+      // Newest first, and one without a date before all others, as Postgres orders them.
+      .sort((a, b) => (b.createdAt?.getTime() ?? Infinity) - (a.createdAt?.getTime() ?? Infinity) || 0)
+      .slice(0, newest)
 
   // Someone reposted a Bridgy Fed copy: the original is shown as reposted, where the feed can hold it.
   const originals = !source || source === 'all'
@@ -1689,6 +1698,9 @@ async function repostsOf(uris: readonly string[], viewerIds: ReadonlySet<string>
   return new Map((rows as { uri: string, count: number, viewer: boolean }[]).map(row => [row.uri, { count: Number(row.count), viewer: row.viewer === true }]))
 }
 
+/** What the viewer hides, or what is known of it when their Pod doesn't say in time, for feedPostsByUri. */
+export const readFeedModeration = (user: any) => safeResolveViewerModerationState(user, 'feed')
+
 /**
  * These posts as the viewer sees them in a feed (their blocks, mutes, filters, labels and settings applied), in the
  * order given. Posts Memory doesn't have are left out. Throws when the Pod can't say what the viewer hides, unless
@@ -1699,15 +1711,19 @@ export async function feedPostsByUri(
   uris: readonly string[],
   user: any,
   /** counts: what Bluesky has just said of these posts, by address. */
-  { context = 'public', lastKnown = false, counts }: { context?: FilterContext, lastKnown?: boolean, counts?: ReadonlyMap<string, StatedCounts> } = {},
+  { context = 'public', lastKnown = false, counts, moderation }: {
+    context?: FilterContext, lastKnown?: boolean, counts?: ReadonlyMap<string, StatedCounts>
+    /** From readFeedModeration, when it was asked for before the posts were known. */
+    moderation?: ReturnType<typeof readFeedModeration>
+  } = {},
 ): Promise<UnifiedFeedResponseItem[]> {
   if (!uris.length) return []
   const viewerIds = extractCurrentUserIds(user)
   const [moderationState, found, reposts] = await Promise.all([
-    lastKnown ? safeResolveViewerModerationState(user, 'feed') : resolveViewerModerationState(user).catch((error) => {
+    moderation ?? (lastKnown ? readFeedModeration(user) : resolveViewerModerationState(user).catch((error) => {
       if (error instanceof ViewerModerationLookupError && error.status === 403) return moderationWithoutPod(user)
       throw error
-    }),
+    })),
     queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }),
     repostsOf(uris, viewerIds),
   ])

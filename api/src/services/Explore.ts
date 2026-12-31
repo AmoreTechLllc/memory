@@ -109,9 +109,11 @@ const accountsOf = (body: { accounts?: unknown }) =>
   (Array.isArray(body.accounts) ? body.accounts : []).map(toSuggestion).filter((account): account is FollowSuggestion => account !== null)
 
 /** People matching a name, handle or address on both networks. `partial` is true when a source did not answer in time. */
-export async function searchPeople(q: string, viewer: Viewer): Promise<{ people: ExplorePerson[], partial: boolean }> {
-  const body = await discoveryRequest<{ accounts?: unknown, partial?: unknown }>('search-people', { q, limit: MAX_PEOPLE }, 10_000)
-  return { people: forViewer(accountsOf(body), viewer), partial: body.partial === true }
+export async function searchPeople(q: string, viewer: Viewer | Promise<Viewer>): Promise<{ people: ExplorePerson[], partial: boolean }> {
+  const [body, known] = await Promise.all([
+    discoveryRequest<{ accounts?: unknown, partial?: unknown }>('search-people', { q, limit: MAX_PEOPLE }, 10_000), viewer,
+  ])
+  return { people: forViewer(accountsOf(body), known), partial: body.partial === true }
 }
 
 /** The hashtag that opens a trend: its own, or a topic's name written as one. Exported for tests. */
