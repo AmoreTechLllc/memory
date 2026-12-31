@@ -1,0 +1,58 @@
+name: Durable Streams logical expiry versus physical reclamation (disposable baseline)
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/durable-streams-expiry-baseline.yml'
+      - 'streams/proofs/expiry-baseline.py'
+      - 'streams/proofs/metadata-count.go'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pinned-expiry-baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PAPEL_STREAM_GC_PROOF: confirmed
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Build exact existing Durable Streams image, without patch
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          grep -Fx 'ARG DURABLE_STREAMS_COMMIT=461b40267aabd644558f9b19dbb9507dd5f691cf' streams/Dockerfile
+          docker build -t durable-streams-expiry-proof streams
+      - name: Build disposable read-only bbolt metadata inspector at server dependency version
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/durable-streams-gc-inspector-work"
+          cp streams/proofs/metadata-count.go "$RUNNER_TEMP/durable-streams-gc-inspector-work/main.go"
+          cd "$RUNNER_TEMP/durable-streams-gc-inspector-work"
+          go mod init fixture-only-metadata-inspector
+          go get go.etcd.io/bbolt@v1.4.3
+          go build -o "$RUNNER_TEMP/durable-streams-gc-inspector" .
+      - name: Measure actual expiry, file and metadata retention, and abrupt restart
+        run: |
+          set -euo pipefail
+          mkdir -p measurements/durable-streams-expiry
+          STREAM_GC_VOLUME="$RUNNER_TEMP/durable-streams-expiry-proof-data" \
+          STREAM_GC_INSPECTOR="$RUNNER_TEMP/durable-streams-gc-inspector" \
+          python3 streams/proofs/expiry-baseline.py | tee measurements/durable-streams-expiry/proof.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: durable-streams-expiry-baseline
+          path: measurements/durable-streams-expiry/
+      - name: Disposable container cleanup only
+        if: always()
+        run: docker rm -f durable-stream-expiry-proof || true
