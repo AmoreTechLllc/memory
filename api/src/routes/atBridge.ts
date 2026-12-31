@@ -2112,7 +2112,8 @@ function countedUris(rows: UnifiedFeedRow[]): string[] {
 
 /** The rows of an opened thread; by its first post alone when it has too many answers to walk through. */
 const inThreadTree = ({ roots, answers }: ThreadTree): SQL => answers
-  ? answers.length ? sql`${unifiedFeedCandidatesView.candidateUri} = ANY(${sqlTextArray(answers)})` : sql`false`
+  // By the two addresses, of which a row has one: "candidate_uri" is worked out from them, so asking by it reads every post there is.
+  ? answers.length ? sql`(${unifiedFeedCandidatesView.atUri} = ANY(${sqlTextArray(answers)}) OR ${unifiedFeedCandidatesView.objectUri} = ANY(${sqlTextArray(answers)}))` : sql`false`
   : or(inArray(unifiedFeedCandidatesView.replyRootUri, roots), inArray(unifiedFeedCandidatesView.replyParentUri, roots))!
 
 async function loadViewerThreadMetricsByRootUri(
