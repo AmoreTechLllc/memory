@@ -361,14 +361,25 @@ integration('Explore lists people without those the account blocks or mutes, and
     Date.now = realNow
     slowListing = 0
   }
-  // A post that never comes is waited for once, not at every visit.
+  // An account with few posts shows them after a moment, though one that is listed never comes.
   await db.insert(apRemotePosts).values({ ...authored('q1'), authorWebId: `${author}-quiet` })
-  expect(ids(await page('start', `${author}-quiet`))).toEqual([apPost('q1')])
   const quietStarted = Date.now()
   const quiet = await page('start', `${author}-quiet`)
-  expect(Date.now() - quietStarted).toBeLessThan(1000)
+  expect(Date.now() - quietStarted).toBeLessThan(2000)
   expect(ids(quiet)).toEqual([apPost('q1')])
-  expect(quiet.body.arriving).toBeUndefined()
+  expect(quiet.body.arriving).toBe(true)
+  // It is waited for once, not at every visit: when the account is listed again, nothing is on its way any more.
+  await Bun.sleep(6000)
+  try {
+    Date.now = () => realNow() + 60_000
+    expect(ids(await page('start', `${author}-quiet`))).toEqual([apPost('q1')])
+    await Bun.sleep(500)
+    const settled = await page('start', `${author}-quiet`)
+    expect(ids(settled)).toEqual([apPost('q1')])
+    expect(settled.body.arriving).toBeUndefined()
+  } finally {
+    Date.now = realNow
+  }
 
   // What a page with a filter found of an account doesn't pass for all there is: the next page of everything stops
   // where the listing did, and not at an old post below what was never listed.
