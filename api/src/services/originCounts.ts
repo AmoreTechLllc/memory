@@ -43,6 +43,12 @@ export function countOf(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < MAX_SANE_COUNT ? value : undefined
 }
 
+/** Outside reactions are a subset of the corresponding total in the same observation. */
+function outsideOf(total: number | undefined, value: unknown): number | undefined {
+  const outside = countOf(value)
+  return total !== undefined && outside !== undefined && outside <= total ? outside : undefined
+}
+
 /** Reads the sidecar's x-origin-counts header; anything malformed is ignored rather than guessed. */
 export function parseOriginCountsHeader(value: unknown, now: Date = new Date()): OriginCounts | null {
   if (typeof value !== 'string' || value.length === 0 || value.length > MAX_HEADER_LENGTH) return null
@@ -65,21 +71,29 @@ export function parseOriginCountsHeader(value: unknown, now: Date = new Date()):
     ...(likeCount !== undefined ? { likeCount } : {}),
     ...(repostCount !== undefined ? { repostCount } : {}),
     ...(replyCount !== undefined ? { replyCount } : {}),
-    ...Object.fromEntries((['outsideLikeCount', 'outsideRepostCount', 'outsideReplyCount'] as const)
-      .flatMap(name => (countOf(record[name]) === undefined ? [] : [[name, countOf(record[name])]]))),
+    ...Object.fromEntries(([
+      ['outsideLikeCount', likeCount], ['outsideRepostCount', repostCount], ['outsideReplyCount', replyCount],
+    ] as const).flatMap(([name, total]) => {
+      const outside = outsideOf(total, record[name])
+      return outside === undefined ? [] : [[name, outside]]
+    })),
     readAt,
   }
 }
 
 /** Keeps a post's newest origin reading; an older reading never replaces a newer one. */
 export async function recordOriginCounts(objectUri: string, authorWebId: string, counts: OriginCounts): Promise<void> {
+  const like = countOf(counts.likeCount)
+  const repost = countOf(counts.repostCount)
+  const reply = countOf(counts.replyCount)
+  if (like === undefined && repost === undefined && reply === undefined) return
+  // Totals and their outside-network subsets are one observation. A new total
+  // without a qualified subset must not inherit an old subset (even if the
+  // total is unchanged). Fields not observed at all retain their previous pair.
   const reading = {
-    ...(counts.outsideLikeCount !== undefined ? { originOutsideLikeCount: counts.outsideLikeCount } : {}),
-    ...(counts.outsideRepostCount !== undefined ? { originOutsideRepostCount: counts.outsideRepostCount } : {}),
-    ...(counts.outsideReplyCount !== undefined ? { originOutsideReplyCount: counts.outsideReplyCount } : {}),
-    ...(counts.likeCount !== undefined ? { originLikeCount: counts.likeCount } : {}),
-    ...(counts.repostCount !== undefined ? { originRepostCount: counts.repostCount } : {}),
-    ...(counts.replyCount !== undefined ? { originReplyCount: counts.replyCount } : {}),
+    ...(like !== undefined ? { originLikeCount: like, originOutsideLikeCount: outsideOf(like, counts.outsideLikeCount) ?? null } : {}),
+    ...(repost !== undefined ? { originRepostCount: repost, originOutsideRepostCount: outsideOf(repost, counts.outsideRepostCount) ?? null } : {}),
+    ...(reply !== undefined ? { originReplyCount: reply, originOutsideReplyCount: outsideOf(reply, counts.outsideReplyCount) ?? null } : {}),
     originCountsAt: counts.readAt,
   }
   await db.update(posts)

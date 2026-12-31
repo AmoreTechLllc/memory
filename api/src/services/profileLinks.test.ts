@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'bun:test'
+import { beforeEach, describe, expect, it, setSystemTime } from 'bun:test'
 import { actorDetails, blueskyDetails, forgetLinkChecks, identityOf, linksBack, mergeDetails, ProfileLinkInvalid, verifyLinks, withLinks, type ReadPage } from './profileLinks'
 
 const ME = 'https://social.example/users/ada'
@@ -124,4 +124,32 @@ describe('withLinks', () => {
   it('refuses what is not a web address', () => {
     for (const url of ['javascript:alert(1)', 'hello', 'mailto:a@b.example', 'http://localhost/']) expect(() => withLinks(actor, [{ title: '', url }])).toThrow(ProfileLinkInvalid)
   })
+})
+
+it('a link saved before the other side links back is looked at again soon, then less and less often', async () => {
+  let now = Date.now()
+  setSystemTime(now)
+  let html = ''
+  let reads = 0
+  const read: ReadPage = async (url) => { reads += 1; return { html, finalUrl: url } }
+  const look = async (later: number) => {
+    setSystemTime(now += later)
+    return (await verifyLinks(linkTo('https://later.example/'), { pages: [PAGE], domain: null }, read))[0]!.verified
+  }
+  try {
+    expect(await look(0)).toBe(false)
+    expect(await look(50_000)).toBe(false)
+    expect(reads).toBe(1)
+    expect(await look(20_000)).toBe(false)
+    expect(reads).toBe(2)
+    await look(70_000)
+    expect(reads).toBe(2)
+    html = back
+    expect(await look(5 * 60_000)).toBe(true)
+    expect(reads).toBe(3)
+    await look(60 * 60_000)
+    expect(reads).toBe(3)
+  } finally {
+    setSystemTime()
+  }
 })

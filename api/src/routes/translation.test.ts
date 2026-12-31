@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import User from '../decorater/User'
-import { ProviderAccountError, removeOwnTranslation, setOwnTranslation, translateTexts, translationStatus } from '../services/ProviderAccount'
+import { ProviderAccountError, removeOwnTranslation, translateTexts, translationStatus } from '../services/ProviderAccount'
 import translationPlugin, { failWith } from './translation'
 
 const LIBRE = { id: 'libretranslate', name: 'LibreTranslate', url: 'https://libretranslate.com' }
@@ -36,7 +36,7 @@ test('the routes are part of the signed-in API and need an account', async () =>
   const json = { 'content-type': 'application/json' }
   for (const [method, path, body] of [
     ['GET', '/translation'], ['GET', '/translation/languages'], ['DELETE', '/translation/own'],
-    ['POST', '/translation', { texts: ['a'], target: 'en' }], ['PUT', '/translation/own', { service: 'deepl', key: 'k' }],
+    ['POST', '/translation', { texts: ['a'], target: 'en' }],
   ] as const) {
     const response = await translationPlugin.handle(new Request(`http://localhost${path}`, { method, headers: json, body: body && JSON.stringify(body) }))
     expect([path, response.status]).toEqual([path, 401])
@@ -58,14 +58,13 @@ test('a Pod without translation, or without personal keys, is no error', async (
   expect(await translationStatus(user())).toEqual({ available: true, service: LIBRE, providerService: LIBRE, own: null, ownServices: [] })
 })
 
-test('an own key is set and removed on the Pod', async () => {
+test('a key still on the Pod can be removed there, and none is taken here', async () => {
   answer.body = { available: true, service: DEEPL, providerService: null, own: { service: DEEPL, url: null, free: false, readable: true }, ownServices: [DEEPL] }
-  expect((await setOwnTranslation(user(), { service: 'deepl', key: 'k' })).own?.service).toEqual(DEEPL)
+  expect(await translationStatus(user())).toMatchObject({ own: { service: DEEPL }, ownServices: [] })
   await removeOwnTranslation(user())
-  expect(seen.map(({ method, path, body }) => [method, path, body])).toEqual([
-    ['PUT', '/api/translation/own', { service: 'deepl', key: 'k' }],
-    ['DELETE', '/api/translation/own', null],
-  ])
+  expect(seen.map(({ method, path }) => [method, path])).toEqual([['GET', '/api/translation'], ['DELETE', '/api/translation/own']])
+  const put = await translationPlugin.handle(new Request('http://localhost/translation/own', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"service":"deepl","key":"k"}' }))
+  expect(put.status).toBe(404)
 })
 
 test('the Pod\'s reasons are passed on', async () => {

@@ -4,7 +4,7 @@
  */
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { secureFetch } from '../utils/secureFetch'
-import { wikimediaClient } from './wikidata'
+import { noteAnswer, throwIfRefused, wikimediaClient } from './wikidata'
 
 /** The most articles whose beginnings Wikipedia gives in one answer. */
 export const ARTICLES_PER_QUESTION = 20
@@ -55,12 +55,14 @@ export const askIntros: AskIntros = async (language, titles) => {
     action: 'query', format: 'json', formatversion: '2', redirects: '1', maxlag: '5', prop: 'extracts|pageprops', ppprop: 'wikibase_item',
     exintro: '1', explaintext: '1', exlimit: String(ARTICLES_PER_QUESTION), titles: titles.join('|'),
   })
+  throwIfRefused()
   const { response } = await secureFetch(`https://${language}.wikipedia.org/w/api.php?${query}`, {
     headers: { 'Accept': 'application/json', 'User-Agent': wikimediaClient('PaperEntities') },
     timeoutMs: TIMEOUT_MS,
     signal: AbortSignal.timeout(TIMEOUT_MS),
     maxRedirects: 0,
   })
+  noteAnswer(response.status)
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined)
     throw new Error(`Wikipedia answered ${response.status}`)

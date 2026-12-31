@@ -208,7 +208,7 @@ export async function storedProfilesOf(ids: Iterable<string>): Promise<Map<strin
 
 type Shown = { authorWebId: string, authorAvatar: string | null, authorName: string, source: string, repostGroup?: { actors: Array<{ actorId: string, displayName: string, avatar?: string | null }> } | null }
 
-/** Posts about to be shown, with the pictures and handles their authors and reposters lack. Never fails a page. */
+/** Posts about to be shown, with the pictures, handles and names their authors and reposters lack. Never fails a page. */
 export async function withAuthorProfiles<T extends object>(items: T[], profiles: typeof profilesOf = profilesOf): Promise<T[]> {
   const shown = items as Array<T & Shown>
   const reposters = shown.flatMap(item => item.repostGroup?.actors ?? [])
@@ -231,6 +231,8 @@ export async function withAuthorProfiles<T extends object>(items: T[], profiles:
       authorName: nameless && name ? name : item.authorName,
       // An actor's address doesn't always end in its username (Bridgy Fed's ends in a DID), so the handle is sent too.
       authorHandle: author?.handle ?? null,
+      // authorName can be a handle or a username; this is only ever the name the person chose.
+      authorDisplayName: author?.name?.trim() || null,
       ...(item.repostGroup ? {
         repostGroup: {
           ...item.repostGroup,

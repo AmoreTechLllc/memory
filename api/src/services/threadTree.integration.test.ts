@@ -1,9 +1,9 @@
 import { afterAll, afterEach, expect, test } from 'bun:test'
-import { eq, inArray, like } from 'drizzle-orm'
+import { eq, inArray, like, sql } from 'drizzle-orm'
 import { apRemotePosts, atPosts, postPairs } from '../db/atBridgeSchema'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
-import { asShown, joinThread, joinWaitingThreads, readContinuation, readThreadTree } from './threadTree'
+import { asShown, conversationRootQuery, joinThread, joinWaitingThreads, readContinuation, readThreadTree } from './threadTree'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 const run = crypto.randomUUID().replaceAll('-', '').slice(0, 12)
@@ -74,6 +74,7 @@ integration('a post for fewer people than everyone joins nothing and is not amon
   await came('a', null)
   await came('b', ap('a'), { isPublic: false })
   await came('c', ap('b'))
+  expect(await joinThread(ap('c'))).toBeNull()
   await joinWaitingThreads()
   expect(await rootOf('c')).toBeNull()
   expect((await readThreadTree(ap('a'))).answers).toEqual([])
@@ -165,3 +166,97 @@ integration('the author\'s own thread is their first answer to each part, on eit
   await skeet('s2', at('s'))
   expect(await readContinuation(await readThreadTree(at('s')))).toEqual([at('s2')])
 })
+
+integration('a public local and federated copy of an ancestor resolve once without losing the root', async () => {
+  await own('shared', null)
+  await came('shared', null)
+  await came('reply', ap('shared'))
+  expect(await joinThread(ap('reply'))).toBe(ap('shared'))
+  expect(await rootOf('reply')).toBe(ap('shared'))
+  await came('cached', ap('missing'), { replyRootUri: ap('shared') })
+  expect(await joinThread(ap('cached'))).toBe(ap('shared'))
+})
+
+integration('root lookup preserves the depth bound, then repairs waiting replies when an ancestor resolves', async () => {
+  await db.insert(apRemotePosts).values(Array.from({ length: 102 }, (_, i) => ({
+    objectUri: ap(`chain-${i}`), authorWebId: `${host}/bob`, authorName: 'bob',
+    content: `chain-${i}`, createdAt, replyParentUri: i === 0 ? null : ap(`chain-${i - 1}`),
+  })))
+  // At depth 101 the root is beyond the existing bound. Do not invent one.
+  expect(await joinThread(ap('chain-101'))).toBeNull()
+  expect(await rootOf('chain-101')).toBeNull()
+  // At depth exactly 100, resolve the root and repair the waiting descendant.
+  expect(await joinThread(ap('chain-100'))).toBe(ap('chain-0'))
+  expect(await rootOf('chain-100')).toBe(ap('chain-0'))
+  expect(await rootOf('chain-101')).toBe(ap('chain-0'))
+  await came('self', ap('self'))
+  expect(await joinThread(ap('self'))).toBeNull()
+  expect(await rootOf('self')).toBeNull()
+}, 30_000)
+
+type PlanNode = {
+  'Node Type': string
+  'Relation Name'?: string
+  'Index Cond'?: string
+  'Shared Hit Blocks'?: number
+  'Shared Read Blocks'?: number
+  Plans?: PlanNode[]
+}
+function allPlanNodes(node: PlanNode): PlanNode[] {
+  return [node, ...(node.Plans ?? []).flatMap(allPlanNodes)]
+}
+function planDocument(rows: Record<string, unknown>[]): { Plan: PlanNode; 'Execution Time'?: number } {
+  const value = rows[0]?.['QUERY PLAN']
+  const parsed: unknown = typeof value === 'string' ? JSON.parse(value) : value
+  if (!Array.isArray(parsed) || !parsed[0]?.Plan) throw new Error('Missing PostgreSQL EXPLAIN JSON plan')
+  return parsed[0]
+}
+
+// Runs only on the isolated PostgreSQL plan lane, not the normal suite or live data.
+const planIntegration = test.skipIf(
+  process.env.MEMORY_REPOST_DB_TEST !== 'true' || process.env.MEMORY_THREAD_PLAN_TEST !== 'true',
+)
+planIntegration('conversation-root recursion uses a bounded URI lookup at representative relation size', async () => {
+  const rollback = new Error('discard synthetic plan fixture')
+  try {
+    await db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL statement_timeout = '120s'`)
+      await tx.execute(sql`SET LOCAL lock_timeout = '2s'`)
+      await tx.execute(sql`
+        INSERT INTO ap_remote_posts (object_uri, author_web_id, author_name, content, created_at, is_public)
+        SELECT ${host} || '/notes/plan-filler-' || n::text,
+               ${host} || '/people/author-' || (n % 10000)::text,
+               'Synthetic author', repeat('synthetic federated content ', 5), ${createdAt.toISOString()}::timestamptz, true
+        FROM generate_series(1, 300000) n`)
+      await tx.insert(apRemotePosts).values(Array.from({ length: 33 }, (_, i) => ({
+        objectUri: ap(`plan-chain-${i}`), authorWebId: `${host}/bob`, authorName: 'bob',
+        content: `plan chain ${i}`, createdAt, replyParentUri: i === 0 ? null : ap(`plan-chain-${i - 1}`),
+      })))
+      await tx.execute(sql`ANALYZE ap_remote_posts`)
+      const uri = ap('plan-chain-32')
+      const planned = await tx.execute(sql`EXPLAIN (FORMAT JSON) ${conversationRootQuery(uri)}`)
+      const { Plan } = planDocument(planned.rows)
+      const recursive = allPlanNodes(Plan).find(node => node['Node Type'] === 'Recursive Union')
+      expect(recursive?.Plans?.length).toBe(2)
+      const recursiveArm = recursive!.Plans![1]!
+      const remoteScans = allPlanNodes(recursiveArm).filter(node => node['Relation Name'] === 'ap_remote_posts')
+      expect(remoteScans.length).toBeGreaterThan(0)
+      expect(remoteScans.some(node => node['Node Type'] === 'Seq Scan')).toBe(false)
+      expect(remoteScans.some(node => node['Index Cond']?.includes('parent'))).toBe(true)
+
+      // Execute only once the plan-shape guard excludes the full-table recursive scan.
+      const actual = await tx.execute(sql`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ${conversationRootQuery(uri)}`)
+      const actualPlan = planDocument(actual.rows)
+      const roots = await tx.execute(conversationRootQuery(uri))
+      expect(roots.rows).toEqual([{ root: ap('plan-chain-0') }])
+      console.info('Conversation root synthetic PostgreSQL plan', JSON.stringify({
+        unrelatedRows: 300000, ancestorDepth: 32, executionMs: actualPlan['Execution Time'],
+        sharedHitBlocks: actualPlan.Plan['Shared Hit Blocks'],
+        sharedReadBlocks: actualPlan.Plan['Shared Read Blocks'],
+      }))
+      throw rollback
+    })
+  } catch (error) {
+    if (error !== rollback) throw error
+  }
+}, 240_000)

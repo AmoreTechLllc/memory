@@ -73,7 +73,8 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
   .get('/accounts/known-as', async ({ user, set, headers, query }: any) => {
     try {
       await requireOpenTo(user, query.id)
-      return { data: await knownAs(query.id, readerLanguages(headers['accept-language'])) }
+      const { known, pending } = await knownAs(query.id, readerLanguages(headers['accept-language']))
+      return { data: known, pending }
     } catch (error) {
       return failWith(set, headers, error, 'known as')
     }
@@ -85,7 +86,7 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
         + 'wikipedia, stories, signals } }, as in GET /explore/entity, which opens id, their Wikidata item. stories is how many trending pages of the last '
         + 'days named them. signals say why: verified (on Bluesky), listed (by Wikidata), domain (their own or their employer\'s as handle), back-link (their own site '
         + 'names the account with rel="me"), website, profile, organization, article, description, account (their account on the other network). null for everyone '
-        + 'else; for a verified account nobody asked about yet it can be there some minutes later. 404 ACCOUNT_NOT_FOUND.',
+        + 'else. The first time anyone asks about a verified account this takes some seconds; pending: true beside data: null means it takes longer, and to ask again. 404 ACCOUNT_NOT_FOUND.',
     },
   })
   .get('/accounts/verified-links', async ({ user, set, headers, query }: any) => {

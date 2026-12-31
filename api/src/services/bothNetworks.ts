@@ -45,6 +45,10 @@ export function combinedCounts({ fediverse, bluesky, outside, both }: PostReadin
   const total = (kind: typeof KINDS[number]): number | null | undefined => {
     const [there, here] = [bluesky?.[kind], fediverse?.[kind]]
     if (there == null) return here
+    // Old stored readings may have retained an outside subset from a newer or
+    // older observation. An impossible subset is not evidence of extra reactions.
+    const extra = outside?.[kind]
+    if (here != null && extra != null && extra > here) return Math.max(here, there)
     // Of a copy by the bridge, `outside` says nothing of a kind that could not be read.
     if (here == null || (outside && (outside[kind] != null || !both))) return Math.max(here ?? 0, there + (outside?.[kind] ?? 0))
     return Math.max(here, there, here + there - (both?.[kind] ?? 0))

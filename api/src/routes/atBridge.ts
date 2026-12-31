@@ -171,6 +171,8 @@ type UnifiedFeedResponseItem = Omit<UnifiedFeedRow, 'feedSortAt'> & {
   media?: FeedMediaItem[]
   /** The author's handle with its @, as the account's own server gives it; null while it isn't known. */
   authorHandle?: string | null
+  /** The name the author chose, on either network; null when they set none or it isn't known. */
+  authorDisplayName?: string | null
   /** Bluesky posts: the link preview the post carries, and where its text leads. */
   linkCard?: FeedLinkCard
   textLinks?: TextLink[]
@@ -320,7 +322,7 @@ function normalizeThreadUri(value: string): string | null {
   return trimmed
 }
 
-function encodeFeedCursor(row: UnifiedFeedRow): string | null {
+export function encodeFeedCursor(row: UnifiedFeedRow): string | null {
   const createdAt = row.feedSortAt ?? row.createdAt
   if (!(createdAt instanceof Date) || Number.isNaN(createdAt.getTime())) return null
 
@@ -336,7 +338,7 @@ function encodeFeedCursor(row: UnifiedFeedRow): string | null {
 /** The cursor value that asks /feed for its first page in cursor mode. */
 export const FEED_CURSOR_START = 'start'
 
-function decodeFeedCursor(cursor: string | undefined): FeedCursorPayload | null {
+export function decodeFeedCursor(cursor: string | undefined): FeedCursorPayload | null {
   if (!cursor) return null
 
   try {
@@ -1032,6 +1034,7 @@ export async function resolveHiddenSubjects(user: ModerationUser): Promise<Set<s
 // What each viewer hid when their Pod last answered, kept for when it doesn't: a block must not lapse with the Pod.
 const LAST_KNOWN_MS = 24 * 60 * 60_000
 const MAX_LAST_KNOWN = 500
+const SLOW_POD_MS = 2_000
 const lastKnownModeration = new Map<string, { state: ViewerModerationState; at: number }>()
 
 /**
@@ -1740,23 +1743,30 @@ export async function queryFeedCandidates(params: {
   words?: string | null
   /** Posts with any of these hashtags (written as normalizeHashtag does); reposts of them are not added. */
   anyHashtag?: readonly string[]
+  /** With `anyHashtag`: also posts that have any of these words or phrases. */
+  anyWords?: readonly string[]
   sinceDate?: Date | null
   viewerIds?: ReadonlySet<string>
   followedAuthorIds?: readonly string[]
+  /** False: only posts of their own by `followedAuthorIds`. */
+  reposts?: boolean
+  /** All that the feed holds, when this looks up only a part of it: a copy also gives way to an original in another part. */
+  partOf?: { authorIds: readonly string[], tags: readonly string[], words: readonly string[] }
   keysetCursor?: FeedCursorPayload | null
   /** Only these posts, by object URI or at:// address; reposts of them are not added. */
   uris?: readonly string[]
   /** Only posts with a video for Clips. */
   clips?: ClipsWanted
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, words, anyHashtag, sinceDate, viewerIds, followedAuthorIds, keysetCursor, uris, clips } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, sinceDate, viewerIds, followedAuthorIds, partOf, keysetCursor, uris, clips } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
   // Not something that can be a hashtag: no post has it (and never every post, as with no filter).
   if (hashtag && !normalizedTag) return []
   const tags = normalizedTag ? [normalizedTag] : [...(anyHashtag ?? [])]
-  const wanted: HashtagMatch = { tags, words: normalizedTag && words ? await hashtagSpellings(normalizedTag, words) : [], viewerIds }
+  const wanted: HashtagMatch = { tags, words: normalizedTag && words ? await hashtagSpellings(normalizedTag, words) : anyWords, viewerIds }
+  const byTopic = tags.length > 0 || !!wanted.words?.length
   const normalizedFollowed = followedAuthorIds
     ? [...new Set(followedAuthorIds.map(id => id.trim()).filter(id => id.length > 0))]
     : []
@@ -1768,7 +1778,7 @@ export async function queryFeedCandidates(params: {
     : sql`p.is_public = true`]
   const apRemoteFilters: SQL[] = [sql`apr.is_public = true`]
 
-  if (tags.length) {
+  if (byTopic) {
     // By the stored hashtags and the words index: a search through the text itself would read every post.
     atFilters.push(matchesHashtag('at_posts', sql`ap`, wanted))
     apFilters.push(matchesHashtag('posts', sql`p`, wanted))
@@ -1825,9 +1835,12 @@ export async function queryFeedCandidates(params: {
   const cteFragments: SQL[] = []
   const unionArms: SQL[] = []
   // A Bridgy Fed copy gives way to its original, and the second of a pair to the first, except in a view of one network or when asked for by address.
-  const reach = includeAt && includeAp && !uris
-    ? { authorIds: normalizedFollowed, holds: tags.length ? (table: PostTable, alias: SQL) => matchesHashtag(table, alias, wanted) : undefined }
-    : null
+  const holding = (topic: HashtagMatch) => topic.tags.length || topic.words?.length
+    ? (table: PostTable, alias: SQL) => matchesHashtag(table, alias, topic)
+    : undefined
+  const reach = !includeAt || !includeAp || uris ? null
+    : partOf ? { authorIds: partOf.authorIds, holds: holding({ tags: partOf.tags, words: partOf.words, viewerIds }), either: true }
+    : { authorIds: normalizedFollowed, holds: holding(wanted) }
 
   if (includeAt) {
     cteFragments.push(sql`at_limited AS MATERIALIZED (
@@ -1996,11 +2009,11 @@ export async function queryFeedCandidates(params: {
 
   const [result, repostRows] = await Promise.all([
     db.execute(fullQuery),
-    uris || anyHashtag ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds }),
+    uris || !reposts ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds }),
   ])
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows
   const postRows = rows.map(mapDbRowToFeedRow)
-  if (uris || anyHashtag) return postRows
+  if (uris || !reposts) return postRows
 
   return mergeRepostRows(postRows, clips ? await onlyClips(repostRows, clips, viewerIds) : repostRows, fetchLimit)
 }
@@ -2139,10 +2152,17 @@ async function safeResolveViewerModerationState(
   contextLabel: 'feed' | 'thread',
   filterContext?: FilterContext,
 ): Promise<ViewerModerationState | null> {
-  const state = await resolveViewerModerationState(user).catch((error) => {
+  const asked = resolveViewerModerationState(user).catch((error) => {
     console.warn(`[AT Bridge] ${contextLabel} moderation unavailable from the Pod, using what is known:`, error)
     return moderationWithoutPod(user)
   })
+  // A Pod that is slow holds no page up when it is known what it last said: that is what a Pod that is down leads to too.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const kept = lastKnownModeration.get(normalizeModerationSubjectKey(blockOwnerOf(user).webId) ?? '')
+  const state = await (kept && Date.now() - kept.at < LAST_KNOWN_MS
+    ? Promise.race([asked, new Promise<ViewerModerationState | null>((resolve) => { timer = setTimeout(() => resolve(moderationWithoutPod(user)), SLOW_POD_MS) })])
+    : asked)
+  clearTimeout(timer)
   return state && filterContext ? { ...state, filterContext } : state
 }
 
@@ -3028,7 +3048,7 @@ function extractFollowAuthorIds(record: unknown): string[] {
   return collectActorIds((record as Record<string, unknown>).sourceAccountRef)
 }
 
-function extractCurrentUserIds(user: { atprotoDid?: string | null; getWebId?: (() => string) | undefined }): Set<string> {
+export function extractCurrentUserIds(user: { atprotoDid?: string | null; getWebId?: (() => string) | undefined }): Set<string> {
   const ids = new Set<string>()
 
   const did = normalizeString(user.atprotoDid)
@@ -3167,6 +3187,17 @@ function noteNeverCame(uris: string[]): void {
   for (const uri of uris) neverCame.set(uri, now + NEVER_CAME_MS)
 }
 
+interface AuthorPage {
+  uri?: string
+  did?: string
+  cursor: FeedCursorPayload | null
+  read: () => Promise<UnifiedFeedRow[]>
+}
+/** How far back an account's posts were listed, and whether it has older ones. True of the account, whatever a page of it leaves out. */
+interface Listed { more: boolean, through?: Date | null, /** Listed as often as a page waits for. */ gaveUp: boolean }
+/** Without `listed`, the account couldn't be listed. */
+interface AuthorRows { rows: UnifiedFeedRow[], more: boolean, unread: boolean, arriving?: boolean, listed?: Listed }
+
 /**
  * A page of one account's posts. Memory only has those somebody here had a use for, so the sidecar lists them where
  * the account lives and takes in what is missing; the page waits for those for a few seconds. The first page goes
@@ -3174,12 +3205,7 @@ function noteNeverCame(uris: string[]): void {
  * The first page goes on until it fills a screen, since an app asks for more only when its reader can scroll. After
  * three listings without enough (an outbox holds likes and other activities too), what Memory has is shown as it is.
  */
-async function readAuthorRows(options: {
-  uri?: string
-  did?: string
-  cursor: FeedCursorPayload | null
-  read: () => Promise<UnifiedFeedRow[]>
-}): Promise<{ rows: UnifiedFeedRow[], more: boolean, unread: boolean, arriving?: boolean }> {
+async function listAuthorRows(options: AuthorPage): Promise<AuthorRows> {
   const { uri, did, cursor, read } = options
   // Memory has what a member posted with it, but not what they posted with another app or before they came: that is
   // listed on their Pod like anyone's. When it can't be, what Memory has is still their own posts, nothing to warn of.
@@ -3219,14 +3245,64 @@ async function readAuthorRows(options: {
       await Bun.sleep(250)
       rows = await read()
     }
-    if (more && through && enough(rows, through)) return { rows: rows.filter(row => reached(row, through)), more, unread: false, arriving }
-    if (!more || !through || asked === 3) return { rows, more: false, unread: false, arriving }
+    if (more && through && enough(rows, through)) return { rows: rows.filter(row => reached(row, through)), more, unread: false, arriving, listed: { more, through, gaveUp: false } }
+    if (!more || !through || asked === 3) return { rows, more: false, unread: false, arriving, listed: { more, through, gaveUp: more } }
     before = through.toISOString()
   }
 }
 
+/** How far back each account was listed when its profile was last opened. */
+const listedBefore = new Map<string, Listed & { at: number, arriving: boolean }>()
+const LISTED_MS = 6 * 60 * 60_000
+const LIST_AGAIN_MS = 30_000
+const MAX_LISTED = 2_000
+const listingNow = new Set<string>()
+
+/**
+ * listAuthorRows, which can take seconds as it asks where the account lives. A profile opened before shows what Memory
+ * has of the stretch listed then, at once, and says more may be `arriving` while the account is listed again behind it.
+ */
+async function readAuthorRows(options: AuthorPage): Promise<AuthorRows> {
+  if (options.cursor) return listAuthorRows(options)
+  const key = `${options.uri ?? ''}|${options.did ?? ''}`
+  const list = async () => {
+    listingNow.add(key)
+    try {
+      const page = await listAuthorRows(options)
+      // Not when the account couldn't be read, nor a page of nothing, which is worth the wait again.
+      if (page.listed && page.rows.length) {
+        listedBefore.delete(key)
+        listedBefore.set(key, { ...page.listed, at: Date.now(), arriving: page.arriving === true })
+        if (listedBefore.size > MAX_LISTED) listedBefore.delete(listedBefore.keys().next().value!)
+      }
+      return page
+    } finally {
+      listingNow.delete(key)
+    }
+  }
+  const before = listedBefore.get(key)
+  if (!before || Date.now() - before.at > LISTED_MS) return list()
+  const { through, gaveUp } = before
+  let rows = await options.read()
+  let more = false
+  if (before.more && through) {
+    // Older posts Memory happens to have come after a stretch that wasn't listed: they'd hide the gap. As in
+    // listAuthorRows, they are shown only when the listed stretch has too few for this page and listing on gave up.
+    const within = rows.filter(row => row.createdAt instanceof Date && row.createdAt >= through)
+    more = within.length >= FIRST_SCREEN
+    if (more) rows = within
+    else if (!gaveUp) return list()
+  }
+  if (!rows.length) return list()
+  const again = Date.now() - before.at > LIST_AGAIN_MS
+  if (again && !listingNow.has(key)) {
+    void list().catch((error) => { console.warn('[AT Bridge] could not list an account again:', error instanceof Error ? error.message : error) })
+  }
+  return { rows, more, unread: false, arriving: again || before.arriving }
+}
+
 // Newest first, ties by id: the order a feed cursor compares with (isBeforeFeedCursor).
-function compareFeedRowsNewestFirst(a: UnifiedFeedRow, b: UnifiedFeedRow): number {
+export function compareFeedRowsNewestFirst(a: UnifiedFeedRow, b: UnifiedFeedRow): number {
   return feedSortTimestamp(b) - feedSortTimestamp(a) || b.id - a.id
 }
 

@@ -31,7 +31,7 @@ describe('handles on a page of posts', () => {
     const [known, unknown] = await withAuthorProfiles([post(bridged), post(CAROL)] as never[], profiles as never) as unknown as Array<{ authorHandle: string | null, repostGroup: { actors: Array<{ handle: string | null }> } }>
     expect(known.authorHandle).toBe('@ada.bsky.social@bsky.brid.gy')
     expect(known.repostGroup.actors[0].handle).toBe('@ada.bsky.social@bsky.brid.gy')
-    expect(unknown.authorHandle).toBeNull()
+    expect(unknown).toMatchObject({ authorHandle: null, authorDisplayName: null })
   })
 })
 
@@ -95,7 +95,7 @@ describe('posts and people shown', () => {
   it('gives posts the handle and picture they lack, and leaves alone what they have', async () => {
     const lookup = createProfileDirectory(fake().sources)
     const [plain, own] = await withAuthorProfiles([post, { ...post, authorName: 'x.example', authorAvatar: 'https://a.example/x.png' }], lookup)
-    expect(plain).toMatchObject({ authorName: 'ada.bsky.social', authorAvatar: ada.avatar })
+    expect(plain).toMatchObject({ authorName: 'ada.bsky.social', authorDisplayName: 'Ada', authorAvatar: ada.avatar })
     expect(own).toMatchObject({ authorName: 'x.example', authorAvatar: 'https://a.example/x.png' })
   })
 

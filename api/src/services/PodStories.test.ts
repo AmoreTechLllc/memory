@@ -4,6 +4,7 @@ import { listPostedStories, pastStories, postStory, storiesOf, storyMedia, story
 
 const BOB = 'https://pod.example/bob'
 const [LIVE, NEW, OLD] = ['3mbf2vtakc22a', '3mbf2vtakc22b', '3mbf2vtakc22c']
+const DAN = 'did:plc:abcdefghijklmnopqrstuvwx'
 const CDN = 'https://media.example/abc.jpg'
 const story = (id: string, over: object = {}) => ({
   id, uri: `https://pod.example/alice/data/stories/${id}`, author: BOB, type: 'image', alt: 'Waves', text: 'Low tide #Beach', warning: null, seconds: 5,
@@ -25,6 +26,7 @@ const pod = Bun.serve({
     if (url.pathname === `/api/stories/${NEW}/media`) return new Response('<script>', { headers: { 'Content-Type': 'text/html' } })
     if (url.pathname === '/api/stories/past') return Response.json({ items: [story(OLD, { media: null })], next: '2026-12-20T00:00:00.000Z' })
     if (url.pathname === '/api/stories/account') {
+      if (url.searchParams.get('did') === DAN) return Response.json({ account: { uri: null, did: DAN }, unseen: true, items: [{ ...story(LIVE), unseen: true }] })
       const none = url.searchParams.get('did') !== 'did:web:bob'
       return Response.json(none ? { account: null, unseen: false, items: [] } : { account: { uri: BOB, did: 'did:web:bob' }, unseen: true, items: [{ ...story(LIVE), unseen: true }] })
     }
@@ -34,6 +36,7 @@ const pod = Bun.serve({
       people: [
         { account: { uri: BOB }, unseen: true, items: [{ ...story(LIVE), unseen: false }, { ...story('../x'), unseen: true }] },
         { account: { uri: 'https://pod.example/empty' }, unseen: false, items: [] },
+        { account: { uri: null, did: DAN }, unseen: true, items: [{ ...story(OLD, { uri: `at://${DAN}/so.sprk.story.post/x`, author: DAN, seconds: null }), unseen: true }] },
       ],
     })
   },
@@ -51,19 +54,21 @@ function account() {
   return user
 }
 const people = async (accounts: any[]) =>
-  new Map(accounts.map(a => [a.uri, { id: a.uri, name: 'Bob', handle: '@bob@pod.example', avatarUrl: null, protocol: 'activitypub' } as const]))
+  new Map(accounts.filter(a => a.uri).map(a => [a.uri, { id: a.uri, name: 'Bob', handle: '@bob@pod.example', avatarUrl: null, protocol: 'activitypub' } as const]))
 const tokenOf = (path: string) => path.split('/').at(-1)!
 
 describe('stories through the Pod', () => {
   it('gives each person their name and only what an app needs of a story', async () => {
     const { own, people: rows } = await listPostedStories(account(), 'following', people as any)
     expect(calls[0]!.path).toBe('/api/stories?people=following')
-    expect(rows).toHaveLength(1)
+    expect(rows).toHaveLength(2)
     expect(rows[0]).toMatchObject({ uri: BOB, person: { name: 'Bob' }, unseen: false })
     expect(rows[0]!.items).toEqual([{
       id: LIVE, type: 'image', url: CDN, alt: 'Waves', text: 'Low tide #Beach', warning: null, seconds: 5, width: 1080, height: 1920,
       createdAt: '2026-12-28T01:00:00.000Z', expiresAt: '2026-12-29T01:00:00.000Z', unseen: false,
     }])
+    // Someone from Spark has no address: their DID stands for them, also for marking what was seen.
+    expect(rows[1]).toMatchObject({ uri: DAN, person: { id: DAN, protocol: 'atproto' }, unseen: true, items: [{ id: OLD, seconds: 5 }] })
     // An address that isn't one never reaches the app: the file comes from the Pod instead.
     expect(own[0]!.url).toStartWith('/stories/media/')
   })
@@ -71,6 +76,7 @@ describe('stories through the Pod', () => {
   it('gives one person\'s stories for their profile', async () => {
     expect(await storiesOf(account(), { did: 'did:web:bob' })).toMatchObject({ uri: BOB, unseen: true, items: [{ id: LIVE, url: CDN, unseen: true }] })
     expect(calls[0]!.path).toBe('/api/stories/account?did=did%3Aweb%3Abob')
+    expect(await storiesOf(account(), { did: DAN })).toMatchObject({ uri: DAN, unseen: true })
     expect(await storiesOf(account(), { uri: 'https://pod.example/carol' })).toEqual({ uri: null, unseen: false, items: [] })
   })
 

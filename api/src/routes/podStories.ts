@@ -44,7 +44,7 @@ const podStoriesPlugin = new Elysia({ name: 'pod-stories' })
   }, {
     ...signedIn,
     query: t.Object({ people: t.Optional(t.Union([t.Literal('close'), t.Literal('following')])) }),
-    detail: { description: 'Stories that are up now, the account\'s own and those of people it follows: with people=close, the default, those whose bell it turned on or whom it interacts with most; with people=following, all of them. { own: [story], people: [{ uri, person, unseen, items: [story and unseen] }] }, newest person first, each person\'s oldest story first. A story is { id, type: image | video, url, alt, text, warning, seconds, width, height, createdAt, expiresAt }; url is a full address, or a path on this API. text is what the picture says and what can be tapped in it; it is drawn on the picture already. Posts from people whose bell is on come from GET /activity/stories, anyone else\'s stories from GET /stories/account. 503 STORIES_UNAVAILABLE: the Pod provider has none.' },
+    detail: { description: 'Stories that are up now, the account\'s own and those of people it follows: with people=close, the default, those whose bell it turned on or whom it interacts with most; with people=following, all of them. { own: [story], people: [{ uri, person, unseen, items: [story and unseen] }] }, newest person first, each person\'s oldest story first. They can come from other apps and servers too; uri is the person\'s address, or their DID when they are known only on ATProto. A story is { id, type: image | video, url, alt, text, warning, seconds, width, height, createdAt, expiresAt }; url is a full address, or a path on this API. text is what the picture says and what can be tapped in it; it is drawn on the picture already. Posts from people whose bell is on come from GET /activity/stories, anyone else\'s stories from GET /stories/account. 503 STORIES_UNAVAILABLE: the Pod provider has none.' },
   })
   .post('/stories', async ({ user, set, headers, body }: any) => {
     const locale = localeFromHeaders(headers)
@@ -105,7 +105,7 @@ const podStoriesPlugin = new Elysia({ name: 'pod-stories' })
   }, {
     ...signedIn,
     query: t.Object({ uri: t.Optional(t.String({ minLength: 1, maxLength: 2_048 })), did: t.Optional(t.String({ minLength: 1, maxLength: 512 })) }),
-    detail: { description: 'One person\'s stories that are up now, for their profile: { uri, unseen, items: [story and unseen] }, oldest first; uri is null and items empty when there are none to show. Give uri, did or both. Pass uri back as author to POST /stories/seen.' },
+    detail: { description: 'One person\'s stories that are up now, for their profile: { uri, unseen, items: [story and unseen] }, oldest first; uri (or, on ATProto only, their DID) is null and items empty when there are none to show. Give uri, did or both. Pass uri back as author to POST /stories/seen.' },
   })
   .get('/stories/past', async ({ user, set, headers, query }: any) => {
     try {
