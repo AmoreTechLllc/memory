@@ -1773,7 +1773,7 @@ export async function queryFeedCandidates(params: {
   sinceDate?: Date | null
   viewerIds?: ReadonlySet<string>
   followedAuthorIds?: readonly string[]
-  /** Also, or without `followedAuthorIds` only, what these fediverse communities passed on to their members; no comments. */
+  /** Also, or without `followedAuthorIds` only, what these communities, of either network, passed on to their members; no comments. */
   communities?: readonly string[]
   /** False: only posts of their own by `followedAuthorIds`. */
   reposts?: boolean
@@ -1837,12 +1837,12 @@ export async function queryFeedCandidates(params: {
   }
 
   if (normalizedFollowed.length > 0 || communities.length > 0) {
-    const passedOn = (post: SQL) => communities.length > 0
-      ? sql` OR (${post}.reply_parent_uri IS NULL AND ${post}.object_uri IN (
+    const passedOn = (post: SQL, address = sql`object_uri`) => communities.length > 0
+      ? sql` OR (${post}.reply_parent_uri IS NULL AND ${post}.${address} IN (
           SELECT s.record #>> '{object,canonicalObjectId}' FROM at_records s
           WHERE s.author_did = ANY(${sqlTextArray(communities)}) AND s.collection = 'canonical.share' AND s.is_active = true))`
       : sql``
-    atFilters.push(sql`ap.author_did = ANY(${sqlTextArray(normalizedFollowed)})`)
+    atFilters.push(sql`(ap.author_did = ANY(${sqlTextArray(normalizedFollowed)})${passedOn(sql`ap`, sql`at_uri`)})`)
     apFilters.push(sql`(u.web_id = ANY(${sqlTextArray(normalizedFollowed)})${passedOn(sql`p`)})`)
     apRemoteFilters.push(sql`(apr.author_web_id = ANY(${sqlTextArray(normalizedFollowed)})${passedOn(sql`apr`)})`)
   }

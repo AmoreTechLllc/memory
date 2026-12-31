@@ -34,6 +34,7 @@ import { contentSafetyFromCanonical, hasSensitiveSelfLabel, normalizeContentWarn
 import { db } from '../db/client'
 import { noteNewPost } from './newPostsStream'
 import { findArticlePage } from './articlePages'
+import { asPostRecord, COVES_POST } from './covesCommunities'
 import { documentPage, DOCUMENT, isStandardSite } from './standardSite'
 import { ownPostOf, removeDeletedPairs, removeOwnPostOf } from './ownPostCopies'
 import { atPosts, atIdentities, atFirehoseCursors, atRecords, postPairs } from '../db/atBridgeSchema'
@@ -223,6 +224,7 @@ function isSupportedLexiconCollection(collection: string): boolean {
   return (
     collection.startsWith('app.bsky.') ||
     isStandardSite(collection) ||
+    collection === COVES_POST ||
     // ActivityPods-specific lexicons (e.g. org.activitypods.wall.post)
     collection.startsWith('org.activitypods.')
   )
@@ -286,7 +288,7 @@ export function extractRecordCanonicalUrl(record: any): string | null {
 }
 
 export function shouldProjectToFeed(collection: string, record: any): boolean {
-  if (collection === 'app.bsky.feed.post') return true
+  if (collection === 'app.bsky.feed.post' || collection === COVES_POST) return true
   return collection === DOCUMENT && extractRecordContent(record) !== null
 }
 
@@ -593,8 +595,13 @@ export class AtBridgeIngestionService {
       return
     }
 
+    await this.keepAsPost(event, atUri, commit.collection === COVES_POST ? asPostRecord(did, commit.rkey, record ?? {}) : record, createdAt)
+  }
+
+  /** The post a record is, as feeds read it. */
+  private async keepAsPost({ commit, did, source, seq }: AtIngressCommitEvent, atUri: string, record: any, createdAt: Date): Promise<void> {
     // A post may be a picture, a video or a quote alone.
-    const content = extractRecordContent(record) ?? (commit.collection === 'app.bsky.feed.post' && record?.embed ? '' : null)
+    const content = extractRecordContent(record) ?? (commit.collection !== DOCUMENT && record?.embed ? '' : null)
     if (content === null) return
     if (commit.operation === 'update') await updateOwnPostOf(did, atUri, content)
     const postType = inferFeedPostType(commit.collection, record)

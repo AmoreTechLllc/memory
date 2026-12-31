@@ -4,7 +4,7 @@ installConsoleRedaction()
 import { Elysia } from 'elysia'
 import { swagger } from '@elysiajs/swagger'
 import { _createPost, _selectUsers } from './types'
-import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin, podStoriesPlugin, adminPlugin, myDataPlugin, onboardingPlugin, closedPromptsPlugin, friendsPlugin, starterPacksPlugin, savedFeedsPlugin, feedsPlugin, followedHashtagsPlugin, encryptedChatPlugin, activityPlugin, accountsPlugin, explorePlugin, streamsPlugin, translationPlugin, ownFeedsPlugin } from './routes'
+import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin, podStoriesPlugin, adminPlugin, myDataPlugin, onboardingPlugin, closedPromptsPlugin, friendsPlugin, starterPacksPlugin, savedFeedsPlugin, feedsPlugin, followedHashtagsPlugin, encryptedChatPlugin, activityPlugin, accountsPlugin, explorePlugin, streamsPlugin, translationPlugin, ownFeedsPlugin, listsPlugin } from './routes'
 import atBridgeWebhookPlugin from './routes/atBridgeWebhook'
 import feedGeneratorPlugin from './routes/feedGenerator'
 import apBridgeWebhookPlugin from './routes/apBridgeWebhook'
@@ -14,6 +14,7 @@ import { startApRemoteReconciliationService, startSubjectResolution } from './se
 import { sweepDeletedPosts } from './services/ownPostCopies'
 import { startBlockSweep } from './services/blockSweep'
 import { startSiteAccounts } from './services/siteAccounts'
+import { startPublicLists } from './services/publicLists'
 import { startHighlights } from './services/Highlights'
 import { startNewPostsStream } from './services/newPostsStream'
 import { expectOwnChange, handleNotingOwnChange } from './services/ownChanges'
@@ -73,6 +74,7 @@ const protectedRoutes = new Elysia({ aot: false })
   .use(translationPlugin)
   .use(feedsPlugin)
   .use(ownFeedsPlugin)
+  .use(listsPlugin)
   .use(followedHashtagsPlugin)
   .use(encryptedChatPlugin)
   .use(activityPlugin)
@@ -188,6 +190,7 @@ sweepDeletedPosts()
 startNewPostsStream()
 startBlockSweep()
 startSiteAccounts()
+startPublicLists()
 startHighlights()
 
 export type App = typeof app

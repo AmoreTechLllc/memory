@@ -4,21 +4,28 @@
  * A feed keeps the address of a list, never its members, so it keeps up when people join or leave. Lists are public
  * ATProto records read from the AppView; one read serves everyone for a few minutes. Starter packs of both networks
  * are read through the account's own Pod (StarterPacks), which applies its blocks. The fediverse has no public lists.
+ * Lists made in Paper hold people of both networks and are read from their maker's Pod (paperLists).
  *
  * A community is a fediverse group (Lemmy, PieFed, Mbin and others). It passes on what people post to it by announcing
- * it, so what is in it is what it announced, whoever wrote it.
+ * it, so what is in it is what it announced, whoever wrote it. One made in Paper will be such a group too. Communities on
+ * ATProto (covesCommunities) are kept the same way: what is in them is what they took.
  */
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'
-import { apRemotePosts, atRecords } from '../db/atBridgeSchema'
+import { apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
 import type User from '../decorater/User'
 import { AccountNotFound, publicProfile, requireOpenTo } from './AccountProfiles'
 import { recordCommunityPosts } from './ApRemoteIngestionService'
+import { atBridgeIngestionService } from './AtBridgeIngestionService'
 import { blockedAmong } from './blockMarks'
 import { BlueskyAppViewClient, type BlueskyListView } from './BlueskyAppViewClient'
-import { discoveryRequest, httpsUrl } from './Discovery'
+import { atCommunity, atCommunityNamed, atCommunityPosts, COVES_POST, isAtCommunity, searchAtCommunities, type AtCommunity } from './covesCommunities'
+import { discoveryRequest, httpsUrl, takeInAuthorPosts } from './Discovery'
 import { searchPeople } from './Explore'
+import { isPrivateList, paperListAt, readPaperList } from './paperLists'
 import { podFollowedActorIds } from './podFollowing'
+import { getOwnLists } from './ProviderAccount'
+import { labelled, searchLists } from './publicLists'
 import { profileCollections } from './ProfileCollections'
 import { listMine, openPack, viewPack } from './StarterPacks'
 
@@ -80,7 +87,14 @@ async function readList(uri: string): Promise<string[]> {
 }
 
 /** Who is on a list. Throws when it can't be read and wasn't lately. */
-async function listMembers(uri: string): Promise<string[]> {
+export async function listMembers(user: User, uri: string, forOthers: boolean): Promise<string[]> {
+  if (paperListAt(user, uri)) {
+    // Each time anew: it is close by, and what one reader may see another may not.
+    const list = await readPaperList(user, uri, forOthers)
+    if (!list) throw new SourceNotFound()
+    return list.members
+  }
+  if (!uri.startsWith('at://')) throw new SourceNotFound()
   const kept = lists.get(uri)
   if (kept && Date.now() - kept.at < KEPT_MS) return kept.members
   const failure = failed.get(uri)
@@ -117,9 +131,13 @@ async function listMembers(uri: string): Promise<string[]> {
 /** Whether only the account itself can open this starter pack. */
 export const isPrivatePack = async (user: User, uri: string) => (await openPack(user, uri)).isPrivate
 
-/** What of a feed others may be told: not a starter pack that only its maker can open, or that can't be read now to know. */
+/** Whether only its maker can see this list or starter pack. */
+export const isPrivateSource = (user: User, { type, value }: { type: string, value: string }): Promise<boolean> =>
+  type === 'pack' ? isPrivatePack(user, value) : type === 'list' ? isPrivateList(user, value) : Promise.resolve(false)
+
+/** What of a feed others may be told: not a list or starter pack that only its maker can open, or that can't be read now to know. */
 export async function openToOthers<T extends { type: string, value: string }>(maker: User | null, include: readonly T[]): Promise<T[]> {
-  const told = await Promise.all(include.map(async ({ type, value }) => type !== 'pack' || (maker !== null && !await isPrivatePack(maker, value).catch(() => true))))
+  const told = await Promise.all(include.map(async (entry) => (entry.type !== 'pack' && !(entry.type === 'list' && !entry.value.startsWith('at://'))) || (maker !== null && !await isPrivateSource(maker, entry).catch(() => true))))
   return include.filter((_, index) => told[index])
 }
 
@@ -128,7 +146,7 @@ export async function sourceMembers(user: User, sources: readonly SourceEntry[],
   return new Map(await Promise.all(sources.map(async ({ type, value }): Promise<[string, string[] | null]> => {
     try {
       if (type === 'pack' && forOthers && await isPrivatePack(user, value)) return [value, null]
-      const members = type === 'list' ? await listMembers(value) : (await openPack(user, value)).members
+      const members = type === 'list' ? await listMembers(user, value, forOthers) : (await openPack(user, value)).members
       return [value, members.slice(0, MOST_FROM_ONE)]
     } catch (error) {
       console.warn(`[feed-sources] a ${type} can't be read:`, error instanceof Error ? error.message || error.name : error)
@@ -159,7 +177,17 @@ async function madeBy(id: string, type: SourceEntry['type'], by: string | null):
 /** The account's own. Packs come from its Pod, private ones too, and from its ATProto side, each name once. */
 async function ownSources(user: User, type: SourceEntry['type']): Promise<FeedSource[]> {
   const elsewhere = user.atprotoDid ? madeBy(user.atprotoDid, type, null) : Promise.resolve([])
-  if (type === 'list') return elsewhere
+  if (type === 'list') {
+    const [inPod, public_] = await Promise.allSettled([getOwnLists(user), elsewhere])
+    if (inPod.status === 'rejected' && public_.status === 'rejected') throw inPod.reason
+    const made = inPod.status === 'fulfilled' ? inPod.value.lists : []
+    // The copy of a public one on ATProto is the same list.
+    const copies = new Set(made.map(({ atprotoUri }) => atprotoUri))
+    return [
+      ...made.map(({ uri, name, memberCount }): FeedSource => ({ type, value: uri, name, by: null, avatar: null, members: memberCount })),
+      ...(public_.status === 'fulfilled' ? public_.value : []).filter(({ value }) => !copies.has(value)),
+    ]
+  }
   const [inPod, public_] = await Promise.allSettled([listMine(user) as Promise<{ data?: unknown }>, elsewhere])
   if (inPod.status === 'rejected' && public_.status === 'rejected') throw inPod.reason
   const packs = inPod.status === 'fulfilled' && Array.isArray(inPod.value?.data) ? inPod.value.data as Record<string, unknown>[] : []
@@ -205,6 +233,12 @@ export async function sourceAt(text: string, didOf: (actor: string) => Promise<s
 
 async function oneSource(user: User, { type, value }: SourceEntry): Promise<FeedSource> {
   if (type === 'list') {
+    if (paperListAt(user, value)) {
+      const list = await readPaperList(user, value)
+      if (!list || (await blockedAmong(user, [list.owner])).size) throw new SourceNotFound()
+      const by = list.owner === user.webId ? null : byHandle((await publicProfile(list.owner).catch(() => null))?.handle)
+      return { type, value, name: list.name, by, avatar: null, members: list.members.length }
+    }
     const page = await appView.getList(value)
     const source = page && fromList(page.list)
     if (!source || (await blockedAmong(user, [page.list.creator])).size) throw new SourceNotFound()
@@ -244,9 +278,19 @@ async function followedCommunities(user: User): Promise<FeedSource[]> {
   }).sort((a, b) => a.name.localeCompare(b.name))
 }
 
-/** Communities to add: those followed, one by its address (!games@lemmy.example, @games@lemmy.example or its page), or by name. */
+const fromAtCommunity = ({ uri, name, handle, avatar, members }: AtCommunity): FeedSource => ({ type: 'community', value: uri, name, by: handle, avatar, members })
+/** The account a community is, for blocks. */
+export const accountOf = (community: string) => isAtCommunity(community) ? community.split('/')[2]! : community
+
+/** Communities to add: those followed, one by its address (!games@lemmy.example, @games@lemmy.example, !nba@coves.social or its page), or by name on both networks. */
 async function findCommunities(user: User, text: string): Promise<FeedSource[]> {
   if (!text) return followedCommunities(user)
+  const named = atCommunityNamed(text)
+  if (named) {
+    const found = await atCommunity(named)
+    if (!found || (await blockedAmong(user, [found.did, accountOf(found.uri)])).size) throw new SourceNotFound()
+    return [fromAtCommunity(found)]
+  }
   if (/^https:\/\//i.test(text) || /^[!@][^\s@]+@[^\s@]+$/.test(text)) {
     const id = text.replace(/^!/, '@')
     const profile = await publicProfile(id)
@@ -255,11 +299,17 @@ async function findCommunities(user: User, text: string): Promise<FeedSource[]> 
     if ((await blockedAmong(user, [profile.uri])).size) throw new SourceNotFound()
     return [{ type: 'community', value: profile.uri, name: profile.name, by: byHandle(profile.handle), avatar: profile.avatarUrl, members: profile.counts.followers }]
   }
-  const { people } = await searchPeople(text, { hidden: new Set(), followed: new Set() })
-  const groups = people.filter(({ group, actorUri }) => group && actorUri)
-  const blocked = await blockedAmong(user, groups.map(({ actorUri }) => actorUri!))
-  return groups.filter(({ actorUri }) => !blocked.has(actorUri!))
+  const [people, elsewhere] = await Promise.allSettled([searchPeople(text, { hidden: new Set(), followed: new Set() }), searchAtCommunities(text)])
+  if (people.status === 'rejected' && elsewhere.status === 'rejected') throw people.reason
+  for (const { status, reason } of [people, elsewhere] as { status: string, reason?: unknown }[]) if (status === 'rejected') console.warn('[feed-sources] communities of one network can\'t be searched:', reason instanceof Error ? reason.message : reason)
+  const groups = (people.status === 'fulfilled' ? people.value.people : []).filter(({ group, actorUri }) => group && actorUri)
     .map(({ actorUri, name, handle, avatarUrl }): FeedSource => ({ type: 'community', value: actorUri!, name: name ?? handle ?? actorUri!, by: byHandle(handle), avatar: avatarUrl, members: null }))
+  const known = new Set(groups.map(({ value }) => value))
+  const others = (elsewhere.status === 'fulfilled' ? elsewhere.value : []).filter(({ uri }) => !known.has(uri) && known.add(uri))
+  const blocked = await blockedAmong(user, [...groups.map(({ value }) => value), ...others.flatMap(({ did, uri }) => [did, accountOf(uri)])])
+  // One of each in turn, as each network puts its best first.
+  const [here, there] = [groups.filter(({ value }) => !blocked.has(value)), others.filter(({ did, uri }) => !blocked.has(did) && !blocked.has(accountOf(uri))).map(fromAtCommunity)]
+  return Array.from({ length: Math.max(here.length, there.length) }, (_, index) => [here[index], there[index]]).flat().filter(source => source !== undefined)
 }
 
 /** The last read of each community, shared by everyone who looks meanwhile: whether it could be read. */
@@ -284,9 +334,31 @@ export async function takeInCommunities(communities: readonly string[]): Promise
   return unread.flat()
 }
 
+/** The newest posts of a community on ATProto, taken in as if they had come over the network. */
+async function takeInAtCommunity(community: string): Promise<boolean> {
+  const posts = await atCommunityPosts(community)
+  if (!posts) return false
+  if (!posts.length) return true
+  const uris = posts.map(({ uri }) => uri)
+  const known = new Map((await db.select({ uri: atPosts.atUri, cid: atPosts.cid }).from(atPosts).where(and(inArray(atPosts.atUri, uris), eq(atPosts.isPublic, true)))).map(({ uri, cid }) => [uri, cid]))
+  const names = new Map(posts.flatMap(({ did, handle }) => handle && !handle.endsWith('.invalid') ? [[did, handle] as const] : []))
+  if (names.size) await db.insert(atIdentities).values([...names].map(([did, handle]) => ({ did, handle }))).onConflictDoNothing()
+  const verifiedAt = new Date().toISOString()
+  // The oldest first, so that the newest is the last to arrive.
+  for (const { uri, did, rkey, cid, record } of [...posts].reverse()) {
+    if (known.get(uri) === cid) continue
+    await atBridgeIngestionService.processIngressEvent({ seq: -1, did, eventType: '#commit', verifiedAt, source: 'coves',
+      commit: { rev: '', operation: known.has(uri) ? 'update' : 'create', collection: COVES_POST, rkey, cid, record, signatureValid: true } })
+  }
+  const gone = await recordCommunityPosts(community, posts)
+  if (gone.length) await db.update(atPosts).set({ isPublic: false }).where(inArray(atPosts.atUri, gone))
+  return true
+}
+
 async function takeInCommunity(community: string): Promise<boolean> {
   const now = Date.now()
   try {
+    if (isAtCommunity(community)) return await takeInAtCommunity(community)
     const answer = await discoveryRequest<{ posts?: unknown, read?: unknown }>('community-posts', { actorUri: community }, 10_000)
     if (answer?.read !== true) throw new Error('not read')
     const posts = (Array.isArray(answer.posts) ? answer.posts : [])
@@ -306,6 +378,36 @@ async function takeInCommunity(community: string): Promise<boolean> {
   }
 }
 
+/** People of a feed whose newest posts are asked for when it is opened: those at the start of its lists. */
+const PEOPLE_ASKED = 24
+const askedPeople = new Map<string, number>()
+const due = (key: string) => {
+  const now = Date.now()
+  for (const [known, at] of askedPeople) if (now - at > KEPT_MS) askedPeople.delete(known)
+  if (askedPeople.has(key)) return false
+  askedPeople.set(key, now)
+  return true
+}
+
+/**
+ * Has the newest posts of what a feed's people wrote taken in, as nobody here may follow them. A public ATProto list is
+ * read as a whole; of other lists, packs and single accounts, the first PEOPLE_ASKED people. Never throws; whether
+ * anything was asked for.
+ */
+export async function takeInPeople(lists: readonly string[], people: readonly string[]): Promise<boolean> {
+  const whole = lists.filter(uri => uri.startsWith('at://') && due(uri))
+  const single = [...new Set(people)].filter(due).slice(0, PEOPLE_ASKED)
+  const asks = [
+    ...whole.map(uri => () => discoveryRequest('feed-posts', { uri, limit: 30 }, 12_000)),
+    ...single.map(id => () => takeInAuthorPosts(id.startsWith('did:') ? { did: id } : { actorUri: id })),
+  ]
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(6, asks.length) }, async () => {
+    while (next < asks.length) await asks[next++]!().catch(error => console.warn('[feed-sources] posts of a list were not taken in:', error instanceof Error ? error.message : error))
+  }))
+  return asks.length > 0
+}
+
 const SHARED_URI = sql<string>`${atRecords.record} #>> '{object,canonicalObjectId}'`
 
 /** In which of these communities each post is. */
@@ -318,16 +420,35 @@ export async function communitiesOf(uris: readonly string[], communities: readon
   return found
 }
 
+export interface FoundList extends FeedSource { creator: string, description: string | null, copy: string | null }
+
+/** Public lists by their words. Left out: those of accounts that are gone, hidden by the network, or blocked by the reader. */
+export async function foundLists(user: User, text: string, limit = 25): Promise<FoundList[]> {
+  // More than are shown, as some makers fall away.
+  const found = await searchLists(text, limit * 2)
+  if (!found.length) return []
+  const dids = [...new Set(found.flatMap(({ creator }) => creator.startsWith('did:') ? creator : []))]
+  const others = [...new Set(found.flatMap(({ creator }) => creator.startsWith('did:') ? [] : creator))]
+  const [profiles, local, blocked] = await Promise.all([
+    appView.getProfiles(dids),
+    Promise.all(others.map(async id => [id, (await publicProfile(id).catch(() => null))?.handle ?? null] as const)),
+    blockedAmong(user, [...dids, ...others]),
+  ])
+  const handles = new Map<string, string | null>([...local, ...profiles.filter(profile => !labelled((profile as { labels?: unknown }).labels)).map(({ did, handle }) => [did, handle] as const)])
+  return found.filter(({ creator }) => handles.has(creator) && !blocked.has(creator)).slice(0, limit)
+    .map(({ uri, creator, name, description, avatar, members, copy }): FoundList =>
+      ({ type: 'list', value: uri, name, by: byHandle(handles.get(creator)), avatar, members, creator, description, copy: copy ?? null }))
+}
+
 /**
  * Lists or packs to add to a feed. Nothing typed: the account's own. A link: that one, whichever kind it is. An
- * @account: what it made. Words: packs of that name on ATProto, and for lists, which no network can search, the
- * account's own by name.
+ * @account: what it made. Words: public ones about that, the account's own first.
  */
 export async function findSources(user: User, type: SourceType, typed: string): Promise<FeedSource[]> {
   const text = typed.trim()
   if (type === 'community') return findCommunities(user, text)
   if (!text) return ownSources(user, type)
-  const link = await sourceAt(text, async actor => (await publicProfile(actor)).did)
+  const link = type === 'list' && paperListAt(user, text) ? { type, value: text } : await sourceAt(text, async actor => (await publicProfile(actor)).did)
   if (link) return [await oneSource(user, link)]
   if (/^@[^\s@]+(@[^\s@]+)?$/.test(text)) {
     await requireOpenTo(user, text)
@@ -335,7 +456,11 @@ export async function findSources(user: User, type: SourceType, typed: string): 
     return madeBy(profile.id, type, byHandle(profile.handle))
   }
   const own = (await ownSources(user, type).catch((): FeedSource[] => [])).filter(({ name }) => name.toLowerCase().includes(text.toLowerCase()))
-  if (type === 'list') return own
+  if (type === 'list') {
+    const mine = new Set(own.map(({ value }) => value))
+    return [...own, ...(await foundLists(user, text)).filter(({ value, copy }) => !mine.has(value) && !(copy && mine.has(copy)))
+      .map(({ copy: _copy, creator: _creator, description: _description, ...source }) => source)]
+  }
   const found = await appView.searchStarterPacks(text)
   const blocked = await blockedAmong(user, found.map(({ creator }) => creator))
   const known = new Set(own.map(({ value }) => value))
@@ -350,4 +475,5 @@ export function forgetFeedSources() {
   lists.clear()
   failed.clear()
   asked.clear()
+  askedPeople.clear()
 }

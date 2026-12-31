@@ -1,0 +1,177 @@
+/**
+ * Communities on ATProto. Coves (https://coves.social, open source) is the service that has them today: a community is
+ * an account, a post in it is a `social.coves.community.postv2` record in its author's own repository, and the
+ * community says which posts it takes. Read through Coves' public API, as its guide for apps asks (/llms.txt).
+ *
+ * Most communities there are copies of fediverse ones, made by a bridge. Those stand for the community they copy, at its
+ * own address, so that each is there once and answers go where its people are.
+ *
+ * Bluesky has announced communities of its own; they are not out and their records are not published (December 2026).
+ */
+import { httpsUrl } from './Discovery'
+import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
+
+const SERVICE = 'https://coves.social'
+const TIMEOUT_MS = 8_000
+const MOST_BYTES = 4_000_000
+const PLC_OR_WEB = 'did:(?:plc:[a-z2-7]{24}|web:[A-Za-z0-9.%:-]{1,253})'
+export const COVES_POST = 'social.coves.community.postv2'
+const COMMUNITY = new RegExp(`^at://(${PLC_OR_WEB})/social\\.coves\\.community\\.profile/self$`)
+const POST = new RegExp(`^at://(${PLC_OR_WEB})/social\\.coves\\.community\\.postv2/([A-Za-z0-9._:~-]{1,512})$`)
+const ONE_DID = new RegExp(`^${PLC_OR_WEB}$`)
+
+type Json = Record<string, any>
+const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null
+
+export interface AtCommunity {
+  /** Where the community is: its fediverse address when it is a copy of one there, else its at:// address. */
+  uri: string
+  /** On Coves, also of a copy. */
+  did: string
+  name: string
+  /** As people write it: !nba@coves.social. */
+  handle: string | null
+  avatar: string | null
+  members: number | null
+}
+
+export const isAtCommunity = (uri: string) => COMMUNITY.test(uri)
+
+/** Off with COVES_COMMUNITIES=false. */
+const off = () => process.env.COVES_COMMUNITIES === 'false'
+
+async function ask(method: string, params: Record<string, string>): Promise<Json | null> {
+  const response = await fetch(`${SERVICE}/xrpc/${method}?${new URLSearchParams(params)}`,
+    { headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) })
+  if (response.status === 400 || response.status === 404) return null
+  if (!response.ok) throw new Error(`Coves answered ${response.status}`)
+  return await readJsonBodyCapped(response, MOST_BYTES) as Json
+}
+
+function community(value: Json | null): AtCommunity | null {
+  const did = text(value?.did)
+  const name = text(value?.displayName) ?? text(value?.name)
+  if (!value || !did || !ONE_DID.test(did) || !name || (value.visibility && value.visibility !== 'public')) return null
+  const origin = httpsUrl(value.originUrl)
+  // A copy that doesn't say of what can't be told apart from its original.
+  if (!origin && text(value.origin) && value.origin !== new URL(SERVICE).hostname) return null
+  return {
+    uri: origin ?? `at://${did}/social.coves.community.profile/self`,
+    did,
+    name: name.slice(0, 200),
+    handle: text(value.displayHandle),
+    avatar: httpsUrl(value.avatar),
+    members: !origin && Number.isInteger(value.subscriberCount) ? value.subscriberCount : null,
+  }
+}
+
+/** Communities by their words. */
+export async function searchAtCommunities(words: string, limit = 25): Promise<AtCommunity[]> {
+  if (off()) return []
+  const answer = await ask('social.coves.community.search', { q: words.slice(0, 100), limit: String(limit) })
+  // Its search is a loose one: "nba" also finds a community about trains.
+  const parts = words.toLowerCase().split(/\s+/).filter(Boolean)
+  const about = ({ name, displayName, displayHandle, description }: Json) => {
+    const all = [name, displayName, displayHandle, description].join(' ').toLowerCase()
+    return parts.every(part => all.includes(part))
+  }
+  return (Array.isArray(answer?.communities) ? answer.communities : []).filter(about).flatMap((one: Json) => community(one) ?? [])
+}
+
+/** One by its at:// address, its page on Coves, or its name there (!nba@coves.social); null when `typed` is none of these. */
+export function atCommunityNamed(typed: string): string | null {
+  const byAddress = COMMUNITY.exec(typed)
+  if (byAddress) return byAddress[1]!
+  const byName = /^[!@]([a-z0-9-]{1,63})@coves\.social$/i.exec(typed)
+  if (byName) return `${byName[1]!.toLowerCase()}.coves.social`
+  if (!/^https:\/\/coves\.social\//i.test(typed)) return null
+  try {
+    return /^\/c\/([^/]{1,300})\/?$/.exec(decodeURIComponent(new URL(typed).pathname))?.[1] ?? null
+  } catch {
+    return null
+  }
+}
+
+export async function atCommunity(id: string): Promise<AtCommunity | null> {
+  return off() ? null : community(await ask('social.coves.community.get', { community: id }))
+}
+
+export interface AtCommunityPost {
+  uri: string
+  did: string
+  rkey: string
+  cid: string
+  at: string
+  record: Json
+  handle: string | null
+}
+
+/** The newest posts a community took; null when it can't be read. */
+export async function atCommunityPosts(uri: string): Promise<AtCommunityPost[] | null> {
+  const did = COMMUNITY.exec(uri)?.[1]
+  if (!did || off()) return null
+  const answer = await ask('social.coves.communityFeed.getCommunity', { community: did, sort: 'new', limit: '50' })
+  if (!Array.isArray(answer?.feed)) return null
+  return answer.feed.flatMap(({ post }: Json): AtCommunityPost[] => {
+    const [, author, rkey] = POST.exec(text(post?.uri) ?? '') ?? []
+    const { record } = post ?? {}
+    // In its author's own repository, and in this community.
+    if (!author || !rkey || post.author?.did !== author || record?.community !== did || !text(post.cid)) return []
+    if (!Number.isFinite(Date.parse(record.createdAt)) || (post.status && post.status !== 'accepted')) return []
+    return [{ uri: post.uri, did: author, rkey, cid: post.cid, at: record.createdAt, record, handle: text(post.author.handle) }]
+  })
+}
+
+const FACETS: Record<string, string> = {
+  'social.coves.richtext.facet#link': 'app.bsky.richtext.facet#link',
+  'social.coves.richtext.facet#mention': 'app.bsky.richtext.facet#mention',
+}
+
+function embedOf(embed: Json | undefined): Json | undefined {
+  switch (embed?.$type) {
+    case 'social.coves.embed.images': {
+      const images = (Array.isArray(embed.images) ? embed.images : []).filter((image: Json) => image?.image).map((image: Json) => ({ ...image, alt: image.alt ?? '' }))
+      return images.length ? { $type: 'app.bsky.embed.images', images } : undefined
+    }
+    case 'social.coves.embed.external': {
+      const { uri, title, description, thumb } = embed.external ?? {}
+      return httpsUrl(uri) || /^http:\/\//i.test(uri ?? '')
+        ? { $type: 'app.bsky.embed.external', external: { uri, title: title ?? '', description: description ?? '', ...(thumb ? { thumb } : {}) } }
+        : undefined
+    }
+    case 'social.coves.embed.post':
+      return text(embed.post?.uri) && text(embed.post?.cid) ? { $type: 'app.bsky.embed.record', record: { uri: embed.post.uri, cid: embed.post.cid } } : undefined
+    case 'social.coves.embed.imagesWithAttachment': {
+      const media = embedOf({ $type: 'social.coves.embed.images', ...embed.images })
+      const attached = embedOf(embed.attachment)
+      if (media && attached?.$type === 'app.bsky.embed.record') return { $type: 'app.bsky.embed.recordWithMedia', media, record: attached }
+      return media ?? attached
+    }
+  }
+  return undefined
+}
+
+/** A community's post as Paper keeps those of ATProto: its title is the first line of its text. */
+export function asPostRecord(did: string, rkey: string, record: Json): Json {
+  const title = text(record.title)
+  const content = typeof record.content === 'string' ? record.content : ''
+  const before = title ? (content.trim() ? `${title}\n\n` : title) : ''
+  const moved = Buffer.byteLength(before)
+  const facets = (Array.isArray(record.facets) ? record.facets : []).flatMap((facet: Json) => {
+    const features = (Array.isArray(facet?.features) ? facet.features : []).flatMap((feature: Json) =>
+      FACETS[feature?.$type] ? [{ ...feature, $type: FACETS[feature.$type] }] : [])
+    const { byteStart, byteEnd } = facet?.index ?? {}
+    return features.length && Number.isInteger(byteStart) && Number.isInteger(byteEnd) ? [{ features, index: { byteStart: byteStart + moved, byteEnd: byteEnd + moved } }] : []
+  })
+  return {
+    text: before + content,
+    createdAt: record.createdAt,
+    ...(facets.length ? { facets } : {}),
+    ...(Array.isArray(record.tags) ? { tags: record.tags } : {}),
+    ...(Array.isArray(record.langs) ? { langs: record.langs } : {}),
+    ...(record.labels ? { labels: record.labels } : {}),
+    embed: embedOf(record.embed),
+    // Where it can be read and answered.
+    ...(ONE_DID.test(record.community) ? { url: `${SERVICE}/c/${encodeURIComponent(record.community)}/post/${encodeURIComponent(did)}/${encodeURIComponent(rkey)}` } : {}),
+  }
+}

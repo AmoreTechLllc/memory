@@ -9,7 +9,7 @@ import { recordCommunityPosts } from '../services/ApRemoteIngestionService'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
-import { communitiesOf } from '../services/feedSources'
+import { communitiesOf, forgetFeedSources, takeInCommunities } from '../services/feedSources'
 import { forgetPacks } from '../services/StarterPacks'
 import { evidenceIn } from '../services/wordMeanings'
 import feedGeneratorPlugin from './feedGenerator'
@@ -176,6 +176,40 @@ integration('a community lets in what people post to it, not the comments, and s
   expect(both.body.items.map(uri)).not.toContain(`${host}/out`)
   const together = await ask('POST', '/feeds/mine/posts', { include: [word(persona), community], together: true })
   expect(together.body.items.map(uri)).toEqual([`${host}/word`, `${host}/out`])
+})
+
+integration('a community on ATProto lets in the posts it took, with their title, and lets go of those it removed', async () => {
+  forgetFeedSources()
+  const place = `did:plc:${'c'.repeat(24)}`
+  const writer = `did:plc:${'w'.repeat(24)}`
+  const community = { type: 'community' as const, value: `at://${place}/social.coves.community.profile/self`, name: 'Games' }
+  const post = (rkey: string, minutes: number, more: object = {}, author = writer) => ({ post: {
+    uri: `at://${writer}/social.coves.community.postv2/${run}${rkey}`, cid: 'bafy', author: { did: author, handle: `${run}.example` }, status: 'accepted',
+    record: { $type: 'social.coves.community.postv2', community: place, title: `Title ${rkey}`, content: 'a é link', createdAt: ago(minutes).toISOString(), ...more },
+  } })
+  const link = [{ index: { byteStart: 5, byteEnd: 9 }, features: [{ $type: 'social.coves.richtext.facet#link', uri: 'https://example.com/' }] }]
+  let feed = [post('a', 1, { facets: link }), post('b', 2, { community: writer }), post('c', 3, {}, place), post('d', 4), post('e', 5)]
+  const real = globalThis.fetch
+  const asked = spyOn(globalThis, 'fetch').mockImplementation(((input: any, init: any) => String(input).startsWith('https://coves.social/')
+    ? Promise.resolve(Response.json({ feed }))
+    : real(input, init)) as typeof fetch)
+  try {
+    // Not one of another community, nor one that isn't in its author's own repository.
+    const { body } = await ask('POST', '/feeds/mine/posts', { include: [community] })
+    expect(body.unread).toEqual([])
+    expect(body.items.map(uri)).toEqual(['a', 'd', 'e'].map(rkey => `at://${writer}/social.coves.community.postv2/${run}${rkey}`))
+    expect(body.items[0]).toMatchObject({ because: community, content: 'Title a\n\na é link', canonicalUrl: expect.stringContaining(`https://coves.social/c/${encodeURIComponent(place)}/post/`) })
+    const [kept] = await db.select({ facets: atPosts.facets }).from(atPosts).where(eq(atPosts.atUri, uri(body.items[0])))
+    expect(kept!.facets).toMatchObject([{ index: { byteStart: 14, byteEnd: 18 }, features: [{ $type: 'app.bsky.richtext.facet#link' }] }])
+    feed = [post('a', 1), post('e', 5)]
+    forgetFeedSources()
+    await takeInCommunities([community.value])
+    expect((await ask('POST', '/feeds/mine/posts', { include: [community] })).body.items.map(uri)).toEqual(['a', 'e'].map(rkey => `at://${writer}/social.coves.community.postv2/${run}${rkey}`))
+  } finally {
+    asked.mockRestore()
+    await db.delete(atPosts).where(eq(atPosts.authorDid, writer))
+    await db.delete(atRecords).where(inArray(atRecords.authorDid, [writer, community.value]))
+  }
 })
 
 integration('a post a community took out leaves its feed, and comes back with the community\'s list', async () => {

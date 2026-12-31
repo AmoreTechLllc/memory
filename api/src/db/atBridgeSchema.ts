@@ -753,6 +753,37 @@ export const siteAccounts = table('site_accounts', {
   primaryKey({ columns: [row.host, row.item] }),
 ])
 
+/** Public lists of people, to find one by its words (services/publicLists.ts): no network searches them itself. */
+export const publicLists = table('public_lists', {
+  /** Its at:// address, or for one made in Paper its address on its maker's Pod. */
+  uri: text('uri').primaryKey(),
+  /** The maker's DID or actor URI. */
+  creator: text('creator').notNull(),
+  name: text('name').notNull(),
+  description: text('description'),
+  avatar: text('avatar'),
+  members: integer('members').notNull(),
+  /** For one made in Paper: its copy on ATProto, which is then not listed beside it. */
+  copy: text('copy'),
+  readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
+}, row => [
+  index('public_lists_creator_idx').on(row.creator),
+  index('public_lists_copy_idx').on(row.copy).where(sql`${row.copy} IS NOT NULL`),
+  index('public_lists_words_idx').using('gin', postWords(row.description, row.name)),
+])
+
+/** How far the reading of everyone's public lists has come: one row. */
+export const publicListsRead = table('public_lists_read', {
+  id: integer('id').primaryKey(),
+  /** Where the relay's list of accounts goes on; null at its start. */
+  cursor: text('cursor'),
+  startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+  /** When the last account was reached; null while on the way. */
+  endedAt: timestamp('ended_at', { withTimezone: true }),
+  /** The server that reads now has it until then. */
+  leasedUntil: timestamp('leased_until', { withTimezone: true }).notNull().defaultNow(),
+})
+
 /** What Wikidata calls a name, asked once for a while (services/entities.ts). Names of nothing well known have no items. */
 export const entityNames = table('entity_names', {
   name: varchar('name', { length: 128 }).primaryKey(),
