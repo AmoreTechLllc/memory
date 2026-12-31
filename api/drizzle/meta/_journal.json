@@ -204,6 +204,27 @@
       "when": 1798462354192,
       "tag": "0028_known_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798472409103,
+      "tag": "0029_closed_prompts",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798472417631,
+      "tag": "0030_friend_choices",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798686608082,
+      "tag": "0031_hidden_reposts",
+      "breakpoints": true
     }
   ]
 }

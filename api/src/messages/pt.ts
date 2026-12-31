@@ -133,6 +133,7 @@ export const pt: Record<string, string> = {
   'posts.pinLimit': 'Você já fixou o máximo de posts. Desafixe um primeiro',
   'posts.pinFailed': 'Não foi possível mudar a fixação. Tente de novo',
   'accounts.featuredUnavailable': 'Não foi possível ler agora os posts fixados dessa conta',
+  'accounts.friendsUnavailable': 'Não foi possível ler os amigos agora',
   'featuredHashtags.invalid': 'Um perfil pode mostrar até 10 hashtags, cada uma com uma só palavra',
   'posts.idempotencyKeyInvalid': 'Essa chave de idempotência não é válida',
   'posts.idempotencyKeyConflict': 'Essa chave de idempotência já foi usada em outro post',
