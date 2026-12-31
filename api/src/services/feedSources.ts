@@ -33,6 +33,12 @@ export const MOST_FROM_ONE = 1_000
 const KEPT_MS = 5 * 60_000
 /** A list that can't be read now is used as it last was for this long. */
 const STALE_MS = 24 * 60 * 60_000
+/** One that is gone or can't be read is not asked for again within this time. */
+const FAILED_MS = 60_000
+/** The AppView gives 100 people a page; one that gives none of them must still come to an end. */
+const MOST_PAGES = 15
+/** Pages of an account's lists or packs, 50 each. */
+const PAGES_OF_ONE_ACCOUNT = 4
 const MOST_KEPT = 1_000
 
 const appView = BlueskyAppViewClient.fromEnv(process.env, console)
@@ -40,22 +46,26 @@ const appView = BlueskyAppViewClient.fromEnv(process.env, console)
 const DID = 'did:(?:plc:[a-z2-7]{24}|web:[A-Za-z0-9.%:-]{1,253})'
 const KEY = '[A-Za-z0-9._:~-]{1,512}'
 const RECORD = new RegExp(`^at://${DID}/app\\.bsky\\.graph\\.(list|starterpack)/${KEY}$`)
+/** The same with a handle, as some apps copy it. */
+const NAMED_RECORD = new RegExp(`^at://([a-zA-Z0-9.-]{3,253})/app\\.bsky\\.graph\\.(list|starterpack)/(${KEY})$`)
 const PAGE = new RegExp(`^/(?:profile/([^/]+)/lists|starter-pack/([^/]+)|start/([^/]+))/(${KEY})/?$`)
 
 type ListRead = { at: number, members: string[] }
 const lists = new Map<string, ListRead>()
+const failed = new Map<string, { at: number, error: unknown }>()
 const reading = new Map<string, Promise<string[]>>()
 
 async function readList(uri: string): Promise<string[]> {
   const members: string[] = []
   let cursor: string | undefined
+  let pages = 0
   do {
     const page = await appView.getList(uri, cursor)
     // A moderation list says whom to keep away from.
     if (!page || page.list.purpose === 'moderation') throw new SourceNotFound()
     members.push(...page.members)
     cursor = page.cursor ?? undefined
-  } while (cursor && members.length < MOST_FROM_ONE)
+  } while (cursor && members.length < MOST_FROM_ONE && ++pages < MOST_PAGES)
   return members.slice(0, MOST_FROM_ONE)
 }
 
@@ -63,13 +73,24 @@ async function readList(uri: string): Promise<string[]> {
 async function listMembers(uri: string): Promise<string[]> {
   const kept = lists.get(uri)
   if (kept && Date.now() - kept.at < KEPT_MS) return kept.members
+  const failure = failed.get(uri)
+  if (failure && Date.now() - failure.at < FAILED_MS) {
+    if (kept && !(failure.error instanceof SourceNotFound) && Date.now() - kept.at < STALE_MS) return kept.members
+    throw failure.error
+  }
   let read = reading.get(uri)
   if (!read) {
     read = readList(uri).then((members) => {
+      failed.delete(uri)
       lists.delete(uri)
       lists.set(uri, { at: Date.now(), members })
       if (lists.size > MOST_KEPT) lists.delete(lists.keys().next().value as string)
       return members
+    }).catch((error) => {
+      failed.delete(uri)
+      failed.set(uri, { at: Date.now(), error })
+      if (failed.size > MOST_KEPT) failed.delete(failed.keys().next().value as string)
+      throw error
     }).finally(() => reading.delete(uri))
     reading.set(uri, read)
   }
@@ -103,7 +124,14 @@ const fromList = (list: BlueskyListView): FeedSource | null => list.purpose === 
 
 /** What an account made: its lists, or its starter packs on both networks. */
 async function madeBy(id: string, type: SourceType, by: string | null): Promise<FeedSource[]> {
-  const { items } = await profileCollections(id, type === 'list' ? 'lists' : 'starter-packs', undefined)
+  const items: Awaited<ReturnType<typeof profileCollections>>['items'] = []
+  let cursor: string | undefined
+  for (let pages = 0; pages < PAGES_OF_ONE_ACCOUNT; pages++) {
+    const page = await profileCollections(id, type === 'list' ? 'lists' : 'starter-packs', cursor)
+    items.push(...page.items)
+    if (!page.cursor || page.cursor === cursor) break
+    cursor = page.cursor
+  }
   return items.flatMap(({ uri, name, avatarUrl, members, purpose }) =>
     type === 'list' && purpose !== 'curation' ? [] : { type, value: uri, name, by, avatar: avatarUrl, members })
 }
@@ -126,6 +154,12 @@ async function ownSources(user: User, type: SourceType): Promise<FeedSource[]> {
 export async function sourceAt(text: string, didOf: (actor: string) => Promise<string | null>): Promise<SourceEntry | null> {
   const record = RECORD.exec(text)
   if (record) return { type: record[1] === 'list' ? 'list' : 'pack', value: text }
+  const byName = NAMED_RECORD.exec(text)
+  if (byName) {
+    const value = `at://${await didOf(byName[1]!)}/app.bsky.graph.${byName[2]}/${byName[3]}`
+    if (!RECORD.test(value)) throw new SourceNotFound()
+    return { type: byName[2] === 'list' ? 'list' : 'pack', value }
+  }
   if (!/^https:\/\//i.test(text)) return null
   let url: URL
   try {
@@ -137,7 +171,12 @@ export async function sourceAt(text: string, didOf: (actor: string) => Promise<s
   const page = PAGE.exec(url.pathname)
   if (!page) throw new SourceNotFound()
   const [, ofList, ofPack, ofStart, key] = page
-  const actor = decodeURIComponent(ofList ?? ofPack ?? ofStart!)
+  let actor: string
+  try {
+    actor = decodeURIComponent(ofList ?? ofPack ?? ofStart!)
+  } catch {
+    throw new SourceNotFound()
+  }
   const did = actor.startsWith('did:') ? actor : await didOf(actor)
   const value = `at://${did}/app.bsky.graph.${ofList ? 'list' : 'starterpack'}/${key}`
   if (!RECORD.test(value)) throw new SourceNotFound()
@@ -195,4 +234,5 @@ export const isSourceMissing = (error: unknown) => error instanceof SourceNotFou
 
 export function forgetFeedSources() {
   lists.clear()
+  failed.clear()
 }

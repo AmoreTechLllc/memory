@@ -221,9 +221,9 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
     }
     try {
       const rules: FeedRules = { include: body.include, exclude: body.exclude ?? [], together: body.together === true }
-      const sources = rules.include.flatMap(entry => entry.type === 'list' || entry.type === 'pack' ? entry : []).slice(0, SOURCES_MAX)
-      const members = await sourceMembers(user, sources)
-      const unread = sources.filter(({ value }) => members.get(value) === null).map(({ value }) => value)
+      const sources = rules.include.flatMap(entry => entry.type === 'list' || entry.type === 'pack' ? entry : [])
+      const members = await sourceMembers(user, sources.slice(0, SOURCES_MAX))
+      const unread = sources.filter(({ value }) => !members.get(value)).map(({ value }) => value)
       const match = await feedMatch(rules.include, members)
       const limit = body.limit ?? 20
       const read = () => pageOf(user, rules, members, match, body.cursor, limit)
@@ -258,7 +258,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
       description: `A page of what a feed with these rules has, newest first, whether it is saved or still being made: { items, nextCursor, hasMore, leftOut, arriving, unread }. ${RULES} `
         + 'Items are public posts of both networks as in GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied; fediverse posts are found by a word only when their author asks to be searchable. '
         + 'because: the entry an item is there for. leftOut: how many posts of the stretch this page covers stay out by the rules, their quotes and what they answer included. '
-        + 'unread: the addresses of lists and packs that could not be read, whose people are missing from this page. '
+        + 'unread: the addresses of lists and packs that could not be read, or are more than a feed can have, whose people are missing from this page. '
         + 'arriving, on the first page: more posts are being taken in, so asking again a few seconds later shows more. A page can be empty and have more after it. '
         + 'Errors: 400 INVALID_CURSOR, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },

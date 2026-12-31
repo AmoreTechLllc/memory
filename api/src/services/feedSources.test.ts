@@ -30,9 +30,23 @@ test('a very long list is cut', async () => {
 
 test('a moderation list, one that is gone and one that fails are said to be unread', async () => {
   for (const answer of [async () => ({ list: view('moderation'), members: ['did:plc:ann'], cursor: null }), async () => null, async () => { throw new Error('down') }]) {
+    forgetFeedSources()
     getList.mockImplementation(answer)
     expect(await read()).toBeNull()
   }
+})
+
+test('a list whose pages never end or say anything is given up on', async () => {
+  let page = 0
+  getList.mockImplementation(async () => ({ list: view(), members: [], cursor: String(++page) }))
+  expect(await read()).toEqual([])
+  expect(getList.mock.calls.length).toBeLessThan(20)
+})
+
+test('a list that fails is not asked for again at once', async () => {
+  getList.mockImplementation(async () => { throw new Error('down') })
+  expect([await read(), await read()]).toEqual([null, null])
+  expect(getList).toHaveBeenCalledTimes(1)
 })
 
 test('links and addresses stand for what they open', async () => {
@@ -44,6 +58,7 @@ test('links and addresses stand for what they open', async () => {
   expect(await at('https://bsky.app/starter-pack/maker.example/3k')).toEqual({ type: 'pack', value: PACK })
   expect(await at('https://bsky.app/start/maker.example/3k')).toEqual({ type: 'pack', value: PACK })
   expect(await at('https://social.example/collections/7')).toEqual({ type: 'pack', value: 'https://social.example/collections/7' })
+  expect(await at('at://maker.example/app.bsky.graph.list/3k')).toEqual({ type: 'list', value: LIST })
   expect(await at('game composers')).toBeNull()
-  for (const wrong of ['https://bsky.app/profile/maker.example', 'https://bsky.app/profile/nobody.example/lists/3k']) await expect(at(wrong)).rejects.toThrow()
+  for (const wrong of ['https://bsky.app/profile/maker.example', 'https://bsky.app/profile/nobody.example/lists/3k', 'https://bsky.app/profile/%E0%A4%A/lists/3k', 'at://nobody.example/app.bsky.graph.list/3k']) await expect(at(wrong)).rejects.toThrow()
 })
