@@ -1692,6 +1692,9 @@ async function repostsOf(uris: readonly string[], viewerIds: ReadonlySet<string>
   return new Map((rows as { uri: string, count: number, viewer: boolean }[]).map(row => [row.uri, { count: Number(row.count), viewer: row.viewer === true }]))
 }
 
+/** What the viewer hides, or what is known of it when their Pod doesn't say in time, for feedPostsByUri. */
+export const readFeedModeration = (user: any) => safeResolveViewerModerationState(user, 'feed')
+
 /**
  * These posts as the viewer sees them in a feed (their blocks, mutes, filters, labels and settings applied), in the
  * order given. Posts Memory doesn't have are left out. Throws when the Pod can't say what the viewer hides, unless
@@ -1702,15 +1705,19 @@ export async function feedPostsByUri(
   uris: readonly string[],
   user: any,
   /** counts: what Bluesky has just said of these posts, by address. */
-  { context = 'public', lastKnown = false, counts }: { context?: FilterContext, lastKnown?: boolean, counts?: ReadonlyMap<string, StatedCounts> } = {},
+  { context = 'public', lastKnown = false, counts, moderation }: {
+    context?: FilterContext, lastKnown?: boolean, counts?: ReadonlyMap<string, StatedCounts>
+    /** From readFeedModeration, when it was asked for before the posts were known. */
+    moderation?: ReturnType<typeof readFeedModeration>
+  } = {},
 ): Promise<UnifiedFeedResponseItem[]> {
   if (!uris.length) return []
   const viewerIds = extractCurrentUserIds(user)
   const [moderationState, found, reposts] = await Promise.all([
-    lastKnown ? safeResolveViewerModerationState(user, 'feed') : resolveViewerModerationState(user).catch((error) => {
+    moderation ?? (lastKnown ? readFeedModeration(user) : resolveViewerModerationState(user).catch((error) => {
       if (error instanceof ViewerModerationLookupError && error.status === 403) return moderationWithoutPod(user)
       throw error
-    }),
+    })),
     queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }),
     repostsOf(uris, viewerIds),
   ])
@@ -1873,7 +1880,8 @@ export async function queryFeedCandidates(params: {
       FROM at_posts ap
       LEFT JOIN at_identities ai ON ap.author_did = ai.did
       WHERE ${atWhere}
-      ORDER BY LEAST(ap.created_at, NOW()) DESC
+      -- The same order as by LEAST(created_at, NOW()), which no index serves: posts dated ahead come first either way.
+      ORDER BY ap.created_at DESC
       LIMIT ${fetchLimit}
     )`)
     unionArms.push(sql`SELECT * FROM at_limited c WHERE ${reach ? notCopyOfApPost(reach) : sql`true`}`)
