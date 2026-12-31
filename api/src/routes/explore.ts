@@ -19,6 +19,7 @@ import { isPublicHttpUrl } from '../utils/urlGuards'
 import { highlightsFor, MAX_HIGHLIGHTS } from '../services/Highlights'
 import { readerTopics } from '../services/readerTopics'
 import { MarkedAccounts, withoutBlocked } from '../services/blockMarks'
+import { hiddenRepostersOrNone } from '../services/hiddenReposts'
 import { feedPostsByUri, lookupActorNames, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -144,19 +145,20 @@ const explorePlugin = new Elysia({ name: 'explore' })
   })
   .get('/explore/highlights', async ({ user, query, headers, set }: any) => {
     try {
-      const [followed, topics, hidden] = await Promise.all([
+      const [followed, topics, hiddenReposters, hidden] = await Promise.all([
         resolveFollowedAuthorIds(user).catch((error) => {
           console.warn('[explore] follows unavailable:', error)
           return new Set<string>()
         }),
         readerTopics(user),
+        hiddenRepostersOrNone(user),
         resolveHiddenSubjects(user).then(known => known ?? new Set<string>(), (error) => {
           console.warn('[explore] blocks unavailable:', error)
           return null
         }),
       ])
       const highlights = await highlightsFor({
-        followed, hidden, topics, languages: readerLanguages(headers['accept-language']), limit: query.limit ?? 10,
+        followed, hidden, hiddenReposters, topics, languages: readerLanguages(headers['accept-language']), limit: query.limit ?? 10,
         posts: uris => feedPostsByUri(uris, user, { context: 'home' }),
       })
       const reposters = [...new Set(highlights.flatMap(({ repostedBy }) => repostedBy))]

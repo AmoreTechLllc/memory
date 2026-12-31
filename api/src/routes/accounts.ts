@@ -2,12 +2,13 @@ import Elysia, { t } from 'elysia'
 import { HTTPError } from 'ky'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
-import { AccountNotFound, accountProfile, accountRelationships, follow, FollowBlocked, FollowSelf, NoAtprotoIdentity, requireOpenTo, sentFollowRequest, unfollow, verifiedLinks } from '../services/AccountProfiles'
+import { AccountNotFound, accountProfile, accountRelationships, bridgedCopyOf, follow, FollowBlocked, FollowSelf, isSelf, NoAtprotoIdentity, publicProfile, requireOpenTo, sentFollowRequest, unfollow, verifiedLinks } from '../services/AccountProfiles'
 import { AppRightMissingError, appRightMissing } from '../services/appRights'
 import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds } from './atBridge'
 import { authorArticles } from '../services/authorArticles'
 import { dropTopFriend, forgetFriends } from '../services/friends'
+import { setRepostsHidden } from '../services/hiddenReposts'
 import { readerLanguages } from '../services/Explore'
 import { knownAs } from '../services/knownAccounts'
 import { accountFeatured, FeaturedUnavailable, pinnedPosts } from '../services/profileFeatured'
@@ -68,7 +69,8 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
       description: 'Another account\'s profile by actor URI, @user@host, DID or Bluesky handle: name, handle, pictures, bio, '
         + 'links and facts (the profile\'s fields; /accounts/verified-links says which links are the person\'s), joinedAt, '
         + 'counts, protocol (activitypub, atproto or both, both sides of the link checked), locked, following, requested, the bell '
-        + '(alerts) and who may turn it on (alertsAllow). 404 ACCOUNT_NOT_FOUND, also for someone who blocks the account.',
+        + '(alerts) and who may turn it on (alertsAllow), repostsHidden (see PUT /accounts/reposts), and verifiedBy: who verified it on '
+        + 'Bluesky ([{ did, name, trusted, at }], empty for an account that is itself trusted to verify others), null when not verified. 404 ACCOUNT_NOT_FOUND, also for someone who blocks the account.',
     },
   })
   .get('/accounts/known-as', async ({ user, set, headers, query }: any) => {
@@ -171,6 +173,20 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
       description: 'Articles by an account, newest first, at most 20: [{ url, title, description, publishedAt }]. Its Standard.site documents, '
         + 'articles it published on either network that Memory has, and publicly shared pages confirmed to be by it. 404 ACCOUNT_NOT_FOUND.',
     },
+  })
+  .put('/accounts/reposts', async ({ user, set, headers, body }: any) => {
+    try {
+      const person = await publicProfile(body.id)
+      const hidden = body.hidden && !isSelf(user, person)
+      await setRepostsHidden(user, person, hidden, hidden ? await bridgedCopyOf(person, body.id) : null)
+      return { data: { hidden } }
+    } catch (error) {
+      return failWith(set, headers, error, 'reposts')
+    }
+  }, {
+    ...signedIn,
+    body: t.Object({ id: ACCOUNT_ID, hidden: t.Boolean() }),
+    detail: { description: 'Keeps what the account reposts out of your feeds and Home\'s carousel, or lets it back in: { hidden }. Their own posts stay, and so do reposts on their profile. They are not told. Your own reposts can\'t be hidden. Safe to repeat. 404 ACCOUNT_NOT_FOUND.' },
   })
   .post('/accounts/follow', async ({ user, set, headers, body }: any) => {
     try {
