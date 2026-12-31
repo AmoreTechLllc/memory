@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, expect, spyOn, test } from 'bun:test'
 import { eq, inArray } from 'drizzle-orm'
 import { db } from '../db/client'
 import { atPosts, blockMarks } from '../db/atBridgeSchema'
@@ -10,6 +10,8 @@ import type { ViewerModerationState } from './atBridgeViewerProjection'
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 const spy = spyOn(BlueskyAppViewClient.prototype, 'getBlockersAmong')
 afterEach(() => { spy.mockReset() })
+// The other test files share this class: without this, those that run later get no answer.
+afterAll(() => { spy.mockRestore() })
 
 integration('someone who blocks the viewer on Bluesky is not shown, as author, as reposter or as whom a reply answers', async () => {
   const id = crypto.randomUUID().replaceAll('-', '')
