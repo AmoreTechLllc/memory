@@ -4,14 +4,15 @@
  * names. A post that says "Cloud" is taken for the character when one of those is in it too.
  *
  * Wikidata gets the word and the others in the same feed, as single names and never who asks. What it answers is kept,
- * so that a feed goes on working while it can't be asked.
+ * so that a feed goes on working while it can't be asked. Nobody waits long for it: a feed that is read before the answer
+ * is there shows every post with the word, and the next time only those that mean it.
  */
-import { and, eq } from 'drizzle-orm'
+import { and, eq, lt } from 'drizzle-orm'
 import { db } from '../db/client'
 import { wordMeanings } from '../db/atBridgeSchema'
 import type { ApiLocale } from '../i18n'
 import { type Ask, askNow, itemOf, LANGUAGES, literal, namesQuery, NOTHING, PREFIXES } from './entities'
-import { becauseOf, type FeedEntry, type MatchedPost, type Members, saysWord, shownTexts, tagOf, UNSPACED, wordsIn } from './ownFeeds'
+import { becauseOf, type FeedEntry, type FeedRules, type MatchedPost, type Members, saysWord, shownTexts, tagOf, UNSPACED, wordsIn } from './ownFeeds'
 import { parseCsv } from './siteAccounts'
 import { mayAskWikidata } from './wikidata'
 
@@ -24,6 +25,12 @@ const MOST_ITEMS = 12
 const MOST_MEANINGS = 6
 const MOST_BESIDE = 10
 const KEEP_DAYS = 30
+/** A meaning in any feed that is still read is asked for again long before this. */
+const FORGET_DAYS = 90
+/** New meanings one account's feeds may have looked up in an hour, how many are looked up at once, and how long a reader waits. */
+const MOST_NEW = 40
+const MOST_AT_ONCE = 6
+const WAIT_MS = 2_500
 const KEEP_FOUND_MS = 60 * 60_000
 const MOST_KEPT = 500
 /** In a work with more characters than this, such as a game where those of many others meet, they don't say which is meant. */
@@ -43,7 +50,12 @@ const union = (parts: readonly string[]) => parts.map(part => `{ ${part} }`).joi
 
 /** Wikidata tells "Cloud" from "cloud", and people write either. */
 const spellings = (word: string) => [...new Set([word, word.toLowerCase(), word.toLowerCase().replace(/(^|\s)\p{L}/gu, letter => letter.toUpperCase())])]
-const keyOf = (word: string) => (tagOf(word)?.replace(/^#/, '') ?? word.toLowerCase()).slice(0, 128)
+/** A word as Wikidata has it: "#Cloud" is asked for as "Cloud". */
+const bare = (word: string) => word.normalize('NFC').replace(/\s+/g, ' ').trim().replace(/^[#＃]+ ?/, '')
+/** "Final Fantasy" and "#finalfantasy" are one entry of a feed. */
+const sameKey = (word: string) => tagOf(word)?.replace(/^#/, '') ?? word.toLowerCase()
+/** What is kept goes by how the word is written: Wikidata finds nothing called "finalfantasy". */
+const keyOf = (word: string) => bare(word).toLowerCase().slice(0, 128)
 
 /** Which of the first items go with which of the others: a character with its game or series, a product with its maker. */
 const TIES = ['P1441', 'P674', 'P179', 'P1080', 'P8345', 'P361', 'P527', 'P178', 'P176', 'P123', 'P50', 'P57', 'P175', 'P161'].map(property => `wdt:${property}`).join('|')
@@ -125,7 +137,7 @@ async function look(word: string, beside: readonly string[], ask: Ask): Promise<
 }
 
 function lookKept(word: string, beside: readonly string[], ask: Ask): Promise<Known> {
-  const key = JSON.stringify([keyOf(word), word, [...beside].sort()])
+  const key = JSON.stringify([word, [...beside].sort()])
   const before = lately.get(key)
   if (before && Date.now() - before.at < KEEP_FOUND_MS) return before.found
   const found = look(word, beside, ask)
@@ -142,7 +154,7 @@ function lookKept(word: string, beside: readonly string[], ask: Ask): Promise<Kn
  */
 export async function findMeanings(word: string, beside: readonly string[], locale: ApiLocale, ask: Ask = askNow): Promise<Meaning[]> {
   if (ask === askNow && !mayAskWikidata()) return []
-  const { meanings } = await lookKept(word, beside.filter(other => keyOf(other) !== keyOf(word)).slice(0, MOST_BESIDE), ask)
+  const { meanings } = await lookKept(bare(word), beside.filter(other => sameKey(other) !== sameKey(word)).map(bare).slice(0, MOST_BESIDE), ask)
   const said = (texts: Record<string, string>) => texts[locale] ?? texts.mul ?? texts.en ?? Object.values(texts)[0]
   return meanings.map(({ id, linked, names, descriptions }) => ({ id, name: said(names)!, description: descriptions[locale] ?? descriptions.en ?? null, linked }))
 }
@@ -164,10 +176,12 @@ function tells(name: string, word: string): boolean {
   return key !== wordsIn(word).join('').toLowerCase() && name.length <= 80 && (UNSPACED.test(key) || MIXED.test(key) ? key.length > 1 : key.length >= LEAST_LETTERS)
 }
 
-/** Asks for the names that go with an item, and with the other things called so. Exported for tests. */
-export async function askEvidence(word: string, item: string, ask: Ask): Promise<Evidence> {
+/** Asks for the names that go with an item, and with the other things called so. An item that isn't called so is refused. Exported for tests. */
+export async function askEvidence(asked: string, item: string, ask: Ask): Promise<Evidence> {
+  const word = bare(asked)
   const called = (await calledSo([word], ask)).get(word) ?? []
-  const items = [...new Set([item, ...called.map(one => one.item)])]
+  if (!called.some(one => one.item === item)) throw new Error('no such meaning of the word')
+  const items = called.map(one => one.item)
   const works = new Map<string, { item: string, of: Set<string>, in: Set<string> }>()
   for (const row of rowsOf(await ask(aroundQuery(items)), 'item,work,of,how')) {
     const [of, work, around] = [itemOf(row[0]), itemOf(row[1]), itemOf(row[2])]
@@ -216,16 +230,27 @@ export async function askEvidence(word: string, item: string, ask: Ask): Promise
 const asking = new Map<string, Promise<Evidence | null>>()
 const said = new Map<string, number>()
 
-/** What is kept, asked for again after a month; null when nothing is and Wikidata can't be asked. */
-async function evidenceFor(word: string, item: string): Promise<Evidence | null> {
-  const key = keyOf(word)
-  const [row] = await db.select().from(wordMeanings).where(and(eq(wordMeanings.word, key), eq(wordMeanings.item, item)))
-  if (row && Date.now() - row.readAt.getTime() < KEEP_DAYS * 86_400_000) return row
-  const id = `${key} ${item}`
-  if (!mayAskWikidata() || Date.now() - (said.get(id) ?? 0) < KEEP_FOUND_MS) return row ?? null
-  const now = asking.get(id) ?? askEvidence(word, item, askNow).then(async evidence => {
-    const values = { ...evidence, readAt: new Date() }
+interface Looked { evidence: Evidence | null, /** Being looked up, so there is more to know in a moment. */ pending: boolean }
+
+/** Counts what is new for each account in the hour; a map of its own, as this limit is by the hour. */
+const looked = new Map<string, { since: number, count: number }>()
+function mayLookUp(who: string): boolean {
+  const now = Date.now()
+  const before = looked.get(who)
+  const hour = before && now - before.since < 60 * 60_000 ? before : { since: now, count: 0 }
+  if (hour.count >= MOST_NEW) return false
+  hour.count++
+  looked.delete(who)
+  looked.set(who, hour)
+  if (looked.size > MOST_KEPT) looked.delete(looked.keys().next().value!)
+  return true
+}
+
+function lookUp(word: string, item: string, id: string, ask: Ask): Promise<Evidence | null> {
+  const now = askEvidence(word, item, ask).then(async evidence => {
+    const [key, values] = [keyOf(word), { ...evidence, readAt: new Date() }]
     await db.insert(wordMeanings).values({ word: key, item, ...values }).onConflictDoUpdate({ target: [wordMeanings.word, wordMeanings.item], set: values })
+    await db.delete(wordMeanings).where(lt(wordMeanings.readAt, new Date(Date.now() - FORGET_DAYS * 86_400_000)))
     return evidence
   }).catch(error => {
     said.set(id, Date.now())
@@ -234,14 +259,37 @@ async function evidenceFor(word: string, item: string): Promise<Evidence | null>
     return null
   }).finally(() => asking.delete(id))
   asking.set(id, now)
-  return await now ?? row ?? null
+  return now
 }
 
-/** For each word of a feed that means one thing, by its entry. One that isn't known yet and can't be asked for is missing. */
-export async function evidenceIn(include: readonly FeedEntry[]): Promise<Map<FeedEntry, Evidence>> {
-  const words = include.filter(entry => entry.type === 'word' && entry.about)
-  const found = await Promise.all(words.map(entry => entry.type === 'word' ? evidenceFor(entry.value, entry.about!.id) : null))
-  return new Map(words.flatMap((entry, index) => found[index] ? [[entry, found[index]!] as const] : []))
+/** What is kept, asked for again behind the reader after a month. What isn't kept yet is waited for, but not for long. */
+async function evidenceFor(word: string, item: string, who: string, ask: Ask, waitMs: number): Promise<Looked> {
+  const key = keyOf(word)
+  const [row = null] = await db.select().from(wordMeanings).where(and(eq(wordMeanings.word, key), eq(wordMeanings.item, item)))
+  if (row && Date.now() - row.readAt.getTime() < KEEP_DAYS * 86_400_000) return { evidence: row, pending: false }
+  const id = `${key} ${item}`
+  let now = asking.get(id)
+  if (!now) {
+    if ((ask === askNow && !mayAskWikidata()) || Date.now() - (said.get(id) ?? 0) < KEEP_FOUND_MS) return { evidence: row, pending: false }
+    if (asking.size >= MOST_AT_ONCE) return { evidence: row, pending: !row }
+    if (!mayLookUp(who)) return { evidence: row, pending: false }
+    now = lookUp(word, item, id, ask)
+  }
+  if (row) return { evidence: row, pending: false }
+  return Promise.race([now.then(evidence => ({ evidence, pending: false })), Bun.sleep(waitMs).then(() => ({ evidence: null, pending: true }))])
+}
+
+/**
+ * For each word of a feed that means one thing, by its entry; one that isn't known is missing. `pending`: some are being
+ * looked up. `who`: whose feed it is, as each account may only have so many new ones looked up.
+ */
+export async function evidenceIn(include: readonly FeedEntry[], who: string, ask: Ask = askNow, waitMs = WAIT_MS): Promise<{ evidence: Map<FeedEntry, Evidence>, pending: boolean }> {
+  const words = include.flatMap(entry => entry.type === 'word' && entry.about ? [{ entry, item: entry.about.id }] : [])
+  const found = await Promise.all(words.map(({ entry, item }) => evidenceFor(entry.value, item, who, ask, waitMs)))
+  return {
+    evidence: new Map(words.flatMap(({ entry }, index) => found[index]!.evidence ? [[entry, found[index]!.evidence!] as const] : [])),
+    pending: found.some(({ pending }) => pending),
+  }
 }
 
 /** Finds any of these names in a text. A short name of one word has to be written as one, "Rude" and not "rude", unless nothing in the text is. */
@@ -280,10 +328,11 @@ const writtenSmall = (word: string) => (text: string): boolean => {
  * null for a post that fits. Someone from a story needs something of that story beside them; anything else only must not
  * have what goes with another meaning, or be written as one.
  */
-export function meansOther(include: readonly FeedEntry[], evidence: ReadonlyMap<FeedEntry, Evidence>, members?: Members): (post: MatchedPost, communities?: ReadonlySet<string>) => FeedEntry | null {
+export function meansOther({ include, together }: Pick<FeedRules, 'include' | 'together'>, evidence: ReadonlyMap<FeedEntry, Evidence>, members?: Members): (post: MatchedPost, communities?: ReadonlySet<string>) => FeedEntry | null {
   if (!evidence.size) return () => null
-  // What else a post can be there for: a word that means whatever it means, or whose post it is.
-  const elsewhere = becauseOf(include.filter(entry => !evidence.has(entry)), members)
+  // What else a post can be there for: a word that means whatever it means, or whose post it is. Not the latter in a feed
+  // that asks for both at once, where every post is by one of its people.
+  const elsewhere = becauseOf(include.filter(entry => !evidence.has(entry) && (!together || entry.type === 'word')), members)
   const checks = [...evidence].flatMap(([entry, { withIt, withOthers, needed, capital }]) => entry.type !== 'word' ? [] : [{
     entry,
     needed,

@@ -264,8 +264,8 @@ export async function readFeedPosts(user: any, body: FeedRequest, maker?: any) {
   const members = await sourceMembers(maker ?? user, sources, maker !== undefined)
   const communities = rules.include.flatMap(({ type, value }) => type === 'community' ? value : [])
   const unread = [...sources.filter(({ value }) => !members.get(value)), ...tooMany].map(({ value }) => value)
-  const [match, evidence] = await Promise.all([feedMatch(rules.include, members), evidenceIn(rules.include)])
-  const [keptOut, another] = [keptOutBy(rules.exclude), meansOther(rules.include, evidence, members)]
+  const [match, { evidence, pending }] = await Promise.all([feedMatch(rules.include, members), evidenceIn(rules.include, String((maker ?? user).userId ?? 'nobody'))])
+  const [keptOut, another] = [keptOutBy(rules.exclude), meansOther(rules, evidence, members)]
   const outBy: OutBy = (post, places) => keptOut(post) ?? another(post, places)
   const picky = evidence.size > 0
   const limit = body.limit ?? 20
@@ -296,7 +296,7 @@ export async function readFeedPosts(user: any, body: FeedRequest, maker?: any) {
     }
     if (!arriving && page.items.length < limit) page = await read()
   }
-  return { ...page, hasMore: page.nextCursor !== null, arriving, unread }
+  return { ...page, hasMore: page.nextCursor !== null, arriving: arriving || (pending && !body.cursor), unread }
 }
 
 const ENTRY = t.Union([
@@ -515,7 +515,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
         + 'because: the entry an item is there for. leftOut: how many posts of the stretch this page covers stay out by the rules, their quotes and what they answer included. '
         + 'With leftOut: true the posts that stay out instead, newest first, each with out: the excluded entry that keeps it out. By reactions, a feed is put in order when its first page is asked for and has an end: its newest posts and the most popular of the last week. Its cursors last half an hour at most, then 400 INVALID_CURSOR: start again at the first page. '
         + 'unread: the addresses of lists, packs and communities that could not be read, or are more than a feed can have, whose posts are missing from this page. '
-        + 'arriving, on the first page: more posts are being taken in, so asking again a few seconds later shows more. A page can be empty and have more after it. '
+        + 'arriving, on the first page: more posts are being taken in, or what a word means there is being looked up, so asking again a few seconds later shows more. A page can be empty and have more after it. '
         + 'Errors: 400 INVALID_CURSOR, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
   })

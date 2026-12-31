@@ -11,6 +11,7 @@ import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
 import { communitiesOf } from '../services/feedSources'
 import { forgetPacks } from '../services/StarterPacks'
+import { evidenceIn } from '../services/wordMeanings'
 import feedGeneratorPlugin from './feedGenerator'
 import feedsPlugin from './feeds'
 import ownFeedsPlugin from './ownFeeds'
@@ -295,6 +296,41 @@ integration('a bridged copy gives way to its original, also when another entry l
   expect(await shown(word(lantern), account(`${host}/bridged`))).toEqual([`${host}/original`])
   expect(await shown(account(did('copy2')))).toEqual([at('copy2')])
   expect(await shown(word(kettle), account(did('copy2')))).toEqual([`${host}/original2`])
+})
+
+integration('looks a meaning up behind whoever reads, keeps it, and only so many for one account', async () => {
+  const [word, wd] = [`Cloud${run}`, (item: string) => `http://www.wikidata.org/entity/${item}`]
+  let asked = 0
+  let answer = () => {}
+  const held = new Promise<void>(resolve => { answer = resolve })
+  const wikidata = async (query: string) => {
+    asked++
+    await held
+    if (query.includes('?name ?item ?links')) return `name,item,links\r\n${word},${wd('Q1')},20\r\n`
+    return query.includes('?item ?work ?of ?how') ? `item,work,of,how\r\n${wd('Q1')},${wd('Q1')},${wd('Q1')},self\r\n` : `of,name\r\n${wd('Q1')},Cloud Strife\r\n`
+  }
+  const entry = { type: 'word' as const, value: `#${word}`, about: { id: 'Q1', name: 'Cloud Strife' } }
+  const kept = () => db.select().from(wordMeanings).where(eq(wordMeanings.word, word.toLowerCase()))
+  const stale = `old${run}`
+  try {
+    await db.insert(wordMeanings).values({ word: stale, item: 'Q9', withIt: [], withOthers: [], needed: false, capital: false, readAt: new Date(Date.now() - 100 * 86_400_000) })
+    expect(await evidenceIn([entry], run, wikidata, 5)).toEqual({ evidence: new Map(), pending: true })
+    // Two readers ask once.
+    expect((await evidenceIn([entry], run, wikidata, 5)).pending).toBe(true)
+    expect(asked).toBe(1)
+    answer()
+    const { evidence, pending } = await evidenceIn([{ ...entry, value: word }], run, wikidata, 5_000)
+    expect([[...evidence.values()][0]?.withIt, pending]).toEqual([['Cloud Strife', 'Cloud'], false])
+    expect((await kept()).length).toBe(1)
+    expect((await db.select().from(wordMeanings).where(eq(wordMeanings.word, stale))).length).toBe(0)
+    // Things the word isn't the name of are never kept, and an account runs out of tries.
+    const before = asked
+    for (let index = 0; index < 60; index++) await evidenceIn([{ ...entry, about: { id: `Q${1000 + index}`, name: 'x' } }], run, wikidata, 5_000)
+    expect(asked - before).toBe(39)
+    expect((await kept()).length).toBe(1)
+  } finally {
+    await db.delete(wordMeanings).where(inArray(wordMeanings.word, [word.toLowerCase(), stale]))
+  }
 })
 
 integration('takes in everyone on a list or in a pack, or only what they post about the words', async () => {

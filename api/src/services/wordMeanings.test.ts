@@ -31,6 +31,8 @@ test('a word\'s meanings: what goes with the rest of the feed first, and no page
     { id: 'Q2', name: 'cloud', description: null, linked: false },
   ])
   expect((await findMeanings('Cloud', ['Final Fantasy VII'], 'ja', wikidata))[0]!.name).toBe('クラウド')
+  // A hashtag is asked for as the word.
+  expect((await findMeanings('#Cloud', ['#Final Fantasy VII'], 'en', wikidata))[0]).toMatchObject({ id: 'Q1', linked: true })
   expect(await findMeanings('qwertz', [], 'en', wikidata)).toEqual([])
   await expect(findMeanings('Tifa', [], 'en', async () => '<html>')).rejects.toThrow()
 })
@@ -43,11 +45,13 @@ test('what goes with a meaning: the story\'s others and its names, not those of 
   expect(evidence).toMatchObject({ needed: true, capital: true })
   expect(evidence.withIt.sort()).toEqual(['Cloud Strife', 'FF7', 'Final Fantasy VII', 'Red XIII', 'Rude', 'Tifa', 'Tifa Lockhart'])
   expect(evidence.withOthers.sort()).toEqual(['clouds', 'nuage'])
+  expect((await askEvidence('#Cloud', 'Q1', wikidata)).withIt.sort()).toEqual(evidence.withIt)
+  await expect(askEvidence('Cloud', 'Q7', wikidata)).rejects.toThrow('no such meaning')
   expect(await askEvidence('Cloud', 'Q2', wikidata)).toMatchObject({ needed: false, capital: false })
 })
 
 test('someone from a story is meant when something of the story is there too', async () => {
-  const other = meansOther([cloud], new Map([[cloud, await askEvidence('Cloud', 'Q1', wikidata)]]))
+  const other = meansOther({ include: [cloud] }, new Map([[cloud, await askEvidence('Cloud', 'Q1', wikidata)]]))
   for (const fits of [
     post('Cloud and Tifa on the train'), post('playing ff7, love cloud'), post('Cloud!', { hashtags: ['FinalFantasyVII'] }), post('Cloud #CloudStrife'),
     post('My Cloud wig', { media: [{ alt: 'Red XIII beside me' }] }), post('Cloud again', { quoted: { post: post('Final Fantasy VII is out') } }),
@@ -62,18 +66,23 @@ test('someone from a story is meant when something of the story is there too', a
 test('a post that is there for something else stays, whatever the word means', async () => {
   const evidence = await askEvidence('Cloud', 'Q1', wikidata)
   const [games, friend, club]: FeedEntry[] = [{ type: 'word', value: 'chocobo' }, { type: 'account', value: 'did:plc:friend' }, { type: 'community', value: 'https://a.example/c/x' }]
-  const other = meansOther([cloud, games!, friend!, club!], new Map([[cloud, evidence]]))
+  const other = meansOther({ include: [cloud, games!, friend!, club!] }, new Map([[cloud, evidence]]))
   expect(other(post('A chocobo and a cloud'))).toBeNull()
   expect(other(post('A cloud', { authorWebId: 'did:plc:friend' }))).toBeNull()
   expect(other(post('A cloud'), new Set(['https://a.example/c/x']))).toBeNull()
   expect(other(post('A cloud'))).toBe(cloud)
+  // Where both are asked for at once, whose post it is says nothing about the word.
+  const both = meansOther({ include: [cloud, games!, friend!, club!], together: true }, new Map([[cloud, evidence]]))
+  expect(both(post('A cloud', { authorWebId: 'did:plc:friend' }))).toBe(cloud)
+  expect(both(post('Tifa and Cloud', { authorWebId: 'did:plc:friend' }))).toBeNull()
+  expect(both(post('A chocobo and a cloud', { authorWebId: 'did:plc:friend' }))).toBeNull()
 })
 
 test('anything else is meant unless the post has what goes with another meaning, or writes it as one', () => {
   const apple: FeedEntry = { type: 'word', value: 'Apple', about: { id: 'Q312', name: 'Apple Inc.' } }
   const evidence: Evidence = { withIt: ['iPhone'], withOthers: ['Apple Records', 'pommier'], needed: false, capital: true }
-  const other = meansOther([apple], new Map([[apple, evidence]]))
+  const other = meansOther({ include: [apple] }, new Map([[apple, evidence]]))
   expect([post('Apple shares are up'), post('My apple watch and iPhone'), post('apple shares are up')].map(one => other(one))).toEqual([null, null, null])
   expect([post('The Beatles and Apple Records'), post('An apple a day')].map(one => other(one))).toEqual([apple, apple])
-  expect(meansOther([apple], new Map())(post('An apple a day'))).toBeNull()
+  expect(meansOther({ include: [apple] }, new Map())(post('An apple a day'))).toBeNull()
 })

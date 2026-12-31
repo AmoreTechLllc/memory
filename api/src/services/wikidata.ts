@@ -1,6 +1,7 @@
 /**
  * Questions to Wikidata's query service, naming who asks, as Wikimedia wants it; after a refusal it is left alone for a
- * while. Only names from public headlines and of verified accounts are ever sent, never who reads.
+ * while. It is only sent names from public headlines and of verified accounts, and the
+ * words people put in the feeds they make, those of private feeds included; never who asks or whose feed it is.
  */
 import { readTextCapped } from '../utils/readJsonBodyCapped'
 import { secureFetch } from '../utils/secureFetch'
