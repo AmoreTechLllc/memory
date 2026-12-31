@@ -14,18 +14,20 @@ import setupPlugin from './setup'
  *    (GET /feeds/posts); another app can only show those on ATProto, bridged ones included.
  *  - *:memory-unified (balanced), *:memory-following and *:memory-latest (newest first): everything Memory has.
  *
- * Nobody signs in here, so a page is the same for everyone and is kept for a minute.
+ * Nobody signs in here, so a page is the same for everyone and is kept for a minute, unless the feed is changed or withdrawn meanwhile.
  */
 const GENERAL = new Set(['memory-unified', 'memory-following', 'memory-latest'])
 const KEPT_MS = 60_000
 const MAX_KEPT = 500
-/** Pages worked out a minute, for everyone together; those kept don't count. */
-const mayWorkOut = perMinute(300)
+/** Pages worked out a minute for one feed, so that a busy one doesn't close the others; those kept don't count. */
+const mayWorkOut = perMinute(60)
+/** While there are too many, a page is given as it last was, up to this old. */
+const STALE_MS = 10 * 60_000
 /** How often a page without enough ATProto posts is filled up further. */
 const MOST_PAGES = 3
 
 type Skeleton = { feed: { post: string }[], cursor?: string }
-const kept = new Map<string, { until: number, page: Promise<Skeleton | null> }>()
+const kept = new Map<string, { at: number, page: Promise<Skeleton | null> }>()
 /** A reader without an account: no blocks, filters or settings of their own. */
 const NOBODY = { userId: 0, token: '', endpoint: '' }
 
@@ -71,22 +73,23 @@ const feedGeneratorPlugin = new Elysia({ name: 'feedGenerator' })
       return { error, message }
     }
     const rkey = feed.split('/').pop() ?? ''
-    const key = JSON.stringify([feed, limit, cursor])
     const now = Date.now()
     try {
+      const published = GENERAL.has(rkey) ? null : await publishedFeed(feed)
+      if (!published && !GENERAL.has(rkey)) return fail(400, 'UnknownFeed', 'This server has no such feed')
+      const key = JSON.stringify([feed, published?.updatedAt, limit, cursor])
       let known = kept.get(key)
-      if (!known || known.until <= now) {
-        const published = GENERAL.has(rkey) ? null : await publishedFeed(feed)
-        if (!published && !GENERAL.has(rkey)) return fail(400, 'UnknownFeed', 'This server has no such feed')
-        if (!mayWorkOut(0)) {
-          set.headers['retry-after'] = '60'
-          return fail(429, 'RateLimitExceeded', 'Too many requests')
-        }
+      if ((!known || now - known.at >= KEPT_MS) && mayWorkOut(feed)) {
         const page = published ? publishedSkeleton(published, limit, cursor) : generalSkeleton(rkey, limit, cursor)
-        known = { until: now + KEPT_MS, page }
-        for (const [other, { until }] of kept) if (until <= now || kept.size >= MAX_KEPT) kept.delete(other)
+        for (const [other, { at }] of kept) if (now - at >= STALE_MS || kept.size >= MAX_KEPT) kept.delete(other)
+        known = { at: now, page }
+        kept.delete(key)
         kept.set(key, known)
         page.catch(() => kept.delete(key))
+      }
+      if (!known || now - known.at >= STALE_MS) {
+        set.headers['retry-after'] = '60'
+        return fail(429, 'RateLimitExceeded', 'Too many requests')
       }
       return await known.page ?? fail(400, 'InvalidRequest', 'This cursor no longer works; start again without one')
     } catch (error) {

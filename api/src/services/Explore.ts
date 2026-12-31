@@ -313,8 +313,8 @@ async function suggestedByInterest(tags: string[], limit: number, viewer: Viewer
 }
 
 /** Lets each account do something this many times a minute. */
-export function perMinute(most: number): (userId: number, now?: number) => boolean {
-  const uses = new Map<number, { since: number, count: number }>()
+export function perMinute(most: number): (who: number | string, now?: number) => boolean {
+  const uses = new Map<number | string, { since: number, count: number }>()
   return (userId, now = Date.now()) => {
     if (uses.size > 10_000) {
       for (const [id, entry] of uses) if (now - entry.since >= 60_000) uses.delete(id)

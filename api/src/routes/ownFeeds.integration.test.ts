@@ -3,13 +3,14 @@ import { and, eq, inArray, like, or, sql } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 import { db } from '../db/client'
 import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
-import { users } from '../db/schema'
+import { publishedFeeds, users } from '../db/schema'
 import User from '../decorater/User'
 import { recordCommunityPosts } from '../services/ApRemoteIngestionService'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
 import { communitiesOf } from '../services/feedSources'
+import { forgetPacks } from '../services/StarterPacks'
 import feedGeneratorPlugin from './feedGenerator'
 import feedsPlugin from './feeds'
 import ownFeedsPlugin from './ownFeeds'
@@ -36,12 +37,13 @@ let refuse: { status: number, type: string } | null = null
 /** The account's ATProto repo, by record key, and what makes a write to it fail. */
 const records = new Map<string, Record<string, any>>()
 let repoDown = false
+let packOpen = true
 const myDid = `did:plc:${run}me`
 const pod = Bun.serve({
   port: 0,
   async fetch(request): Promise<Response> {
     const { pathname } = new URL(request.url)
-    if (pathname === '/api/dashboard/starter-packs/view') return Response.json({ data: { uri: packUri, curator: `${host}/open`, name: 'Pack', members: [{ id: `${host}/open` }] } })
+    if (pathname === '/api/dashboard/starter-packs/view') return Response.json({ data: { source: 'local', discoverable: packOpen, uri: packUri, curator: `${host}/open`, name: 'Pack', members: [{ id: `${host}/open` }] } })
     if (request.method === 'POST' && pathname.endsWith('/data/semapps/file')) return new Response(null, { status: 201, headers: { location: `${pod.url.origin}/${run}/data/semapps/file/1.png` } })
     if (pathname === '/api/atproto/records/media') {
       const { avatar } = await request.json() as { avatar?: boolean }
@@ -418,11 +420,55 @@ integration('a published feed is there for everyone, in Paper and in other ATPro
 
   expect((await ask('DELETE', `/feeds/mine/${id}/publish`)).body.data.feed.publishedAs).toBeNull()
   expect(records.has(id)).toBe(false)
-  expect((await skeleton({ limit: '7' })).body.error).toBe('UnknownFeed')
+  // At once, also a page that was just given.
+  expect((await skeleton({ limit: '2' })).body.error).toBe('UnknownFeed')
   // Deleting a published feed takes its public side with it.
   await ask('POST', `/feeds/mine/${id}/publish`)
   await ask('DELETE', `/feeds/mine/${id}`)
   expect([records.size, feeds.length, (await skeleton({ limit: '8' })).body.error]).toEqual([0, 0, 'UnknownFeed'])
+
+  // A starter pack that only its maker can open isn't shown to anyone else, and says why it can't go out.
+  await identity(myDid)
+  const pack = { type: 'pack', value: packUri, name: 'Pack' }
+  const packed = async (openTo = true) => { packOpen = openTo; forgetPacks(); return (await ask('GET', `/feeds/published?uri=${encodeURIComponent(address)}`)).body.data.include }
+  feeds = [{ id, name: 'Games', ...rules, include: [pack, word(nier)] }]
+  packOpen = false
+  forgetPacks()
+  const closed = await ask('POST', `/feeds/mine/${id}/publish`)
+  expect([closed.status, closed.body.error.code, records.size]).toEqual([409, 'PRIVATE_PACK', 0])
+  expect(closed.body.error.message).toContain('Pack')
+  packOpen = true
+  forgetPacks()
+  await ask('POST', `/feeds/mine/${id}/publish`)
+  expect(await packed()).toHaveLength(2)
+  expect((await skeleton({ limit: '9' })).body.feed).not.toEqual([])
+  expect(await packed(false)).toEqual([word(nier)])
+  expect((await ask('PATCH', `/feeds/mine/${id}`, { include: [pack] })).body.error.code).toBe('PRIVATE_PACK')
+  packOpen = true
+  forgetPacks()
+
+  // The Pod can't make it stand for another feed, whoever wrote that there.
+  const other = `at://did:plc:${run}other/app.bsky.feed.generator/whats-hot`
+  feeds[0]!.publishedAs = other
+  expect((await ask('GET', '/feeds/mine')).body.data.feeds[0].publishedAs).toBeNull()
+  await ask('PATCH', `/feeds/mine/${id}`, { name: 'Taken' })
+  expect((await ask('GET', `/feeds/published?uri=${encodeURIComponent(other)}`)).status).toBe(404)
+
+  // A page is worked out so often a minute for one feed; the others stay open.
+  for (let i = 0; i < 60; i++) await skeleton({ cursor: `none${i}` })
+  expect((await skeleton({ cursor: 'one-more' })).status).toBe(429)
+  expect((await ask('GET', '/xrpc/app.bsky.feed.getFeedSkeleton?feed=memory-latest&limit=1', undefined, false)).status).toBe(200)
+
+  // Deleting takes back a record that the Pod knows nothing of, and one cut off half-way is taken back by itself.
+  await ask('DELETE', `/feeds/mine/${id}`)
+  expect(records.size).toBe(0)
+  feeds = [{ id, name: 'Games', ...rules }]
+  records.set(id, {})
+  await db.insert(publishedFeeds).values({ atUri: address, userId: (await db.select({ id: users.id }).from(users).where(like(users.webId, `%/${run}`)))[0]!.id, feedId: id, rules: rules as never, pending: true, updatedAt: ago(5) })
+  expect((await skeleton()).body.error).toBe('UnknownFeed')
+  await ask('GET', '/feeds/mine')
+  for (let i = 0; i < 50 && records.size; i++) await Bun.sleep(20)
+  expect(records.size).toBe(0)
 
   await identity(null)
   feeds = [{ id, name: 'Games', ...rules }]

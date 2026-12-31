@@ -36,6 +36,8 @@ export function inOrder<T extends RankedPost>(posts: readonly T[], order: ByReac
 type ByReactions = Exclude<FeedOrder, 'newest'>
 const KEPT_MS = 30 * 60_000
 const MAX_KEPT = 1000
+/** Of those, for readers without an account (0), so that however many there are, they take no one else's place. */
+const MAX_UNNAMED = 200
 /** Lists that are being read, by an id only their reader is told. */
 const kept = new Map<string, { userId: number, order: ByReactions, until: number, uris: string[] }>()
 
@@ -43,6 +45,10 @@ const kept = new Map<string, { userId: number, order: ByReactions, until: number
 export function keepOrder(userId: number, order: ByReactions, uris: string[], id: string = crypto.randomUUID(), now = Date.now()): string {
   kept.delete(id)
   for (const [other, { until }] of kept) if (until <= now || kept.size >= MAX_KEPT) kept.delete(other)
+  if (userId === 0) {
+    const unnamed = [...kept].filter(([, list]) => list.userId === 0)
+    for (const [other] of unnamed.slice(0, unnamed.length - MAX_UNNAMED + 1)) kept.delete(other)
+  }
   kept.set(id, { userId, order, until: now + KEPT_MS, uris })
   return id
 }

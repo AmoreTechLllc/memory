@@ -313,6 +313,8 @@ export const publishedFeeds = table('published_feeds', {
   rules: jsonb('rules').$type<FeedRules>().notNull(),
   /** On the maker's Pod, where anyone may read it while the feed is published. ATProto's record has no place for it. */
   banner: text('banner'),
+  /** Being published: nobody else sees it yet. One that stays so was cut off half-way, and is taken back. */
+  pending: boolean('pending').notNull().default(false),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [
   uniqueIndex('published_feeds_user_feed_idx').on(t.userId, t.feedId),

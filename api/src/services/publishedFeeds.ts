@@ -7,14 +7,15 @@
  *
  * What is in the feed can be read by others (GET /feeds/published); what stays out can't, as it can name people.
  */
-import { and, eq } from 'drizzle-orm'
+import { and, eq, lt, not } from 'drizzle-orm'
 import { HTTPError } from 'ky'
 import { db } from '../db/client'
 import { publishedFeeds } from '../db/schema'
 import type User from '../decorater/User'
 import { namingMissingRight } from './appRights'
 import { type AtRecordUri, createAtRecord, deleteAtRecord, updateAtRecord } from './atprotoRecords'
-import type { FeedRules } from './ownFeeds'
+import { isPrivatePack, openToOthers } from './feedSources'
+import type { FeedEntry, FeedRules } from './ownFeeds'
 import { podKy } from './podRequest'
 import { getOwnFeeds, type OwnFeed, ProviderAccountError, updateOwnFeed } from './ProviderAccount'
 
@@ -23,6 +24,8 @@ const MEDIA_TIMEOUT_MS = 60_000
 
 /** The account has no ATProto identity to publish a feed with. */
 export class NoAtIdentity extends Error {}
+/** A starter pack in the feed is one that only its maker can open; the message is its name. */
+export class PrivatePack extends Error {}
 
 export const feedServerUrl = () => (process.env.API_URL || `http://localhost:${process.env.API_PORT || 8796}`).replace(/\/$/, '')
 /** Who answers for the feeds published here: Memory itself. */
@@ -31,12 +34,12 @@ export const feedServerDid = () => `did:web:${encodeURIComponent(new URL(feedSer
 const addressOf = ({ did, collection, rkey }: AtRecordUri) => `at://${did}/${collection}/${rkey}`
 
 export async function publishedFeed(atUri: string) {
-  const [row] = await db.select().from(publishedFeeds).where(eq(publishedFeeds.atUri, atUri)).limit(1)
+  const [row] = await db.select().from(publishedFeeds).where(and(eq(publishedFeeds.atUri, atUri), not(publishedFeeds.pending))).limit(1)
   return row ?? null
 }
 
 export const publishedFeedUris = async (): Promise<string[]> =>
-  (await db.select({ atUri: publishedFeeds.atUri }).from(publishedFeeds).orderBy(publishedFeeds.atUri).limit(1000)).map(row => row.atUri)
+  (await db.select({ atUri: publishedFeeds.atUri }).from(publishedFeeds).where(not(publishedFeeds.pending)).orderBy(publishedFeeds.atUri).limit(1000)).map(row => row.atUri)
 
 /** The feed's avatar as a blob for its record. One that ATProto can't take is left out: the feed still works there. */
 async function avatarBlob(user: User, url: string): Promise<object | null> {
@@ -71,14 +74,23 @@ async function writeRecord(user: User, target: AtRecordUri, feed: OwnFeed): Prom
   }
 }
 
-async function keep(user: User, atUri: string, { id, banner, include, exclude, together, order }: OwnFeed): Promise<void> {
+/** Where this feed's record is, or would be. The Pod's own note of it is only believed when it says the same. */
+const recordOf = (user: User, id: string): AtRecordUri | null =>
+  user.atprotoDid ? { did: user.atprotoDid, collection: FEED_COLLECTION, rkey: id } : null
+const isPublished = (user: User, { id, publishedAs }: OwnFeed) => {
+  const target = recordOf(user, id)
+  return target !== null && publishedAs === addressOf(target)
+}
+
+const rowOf = (user: User, id: string) => and(eq(publishedFeeds.userId, user.userId), eq(publishedFeeds.feedId, id))
+
+async function keep(user: User, atUri: string, { id, banner, include, exclude, together, order }: OwnFeed, pending = false): Promise<void> {
   const rules: FeedRules = { include, exclude, together, order }
-  const row = { atUri, userId: user.userId, feedId: id, rules, banner, updatedAt: new Date() }
+  const row = { atUri, userId: user.userId, feedId: id, rules, banner, pending, updatedAt: new Date() }
   await db.insert(publishedFeeds).values(row).onConflictDoUpdate({ target: [publishedFeeds.userId, publishedFeeds.feedId], set: row })
 }
 
-const forget = (user: User, id: string) =>
-  db.delete(publishedFeeds).where(and(eq(publishedFeeds.userId, user.userId), eq(publishedFeeds.feedId, id)))
+const forget = (user: User, id: string) => db.delete(publishedFeeds).where(rowOf(user, id))
 
 const ownFeed = async (user: User, id: string): Promise<OwnFeed> => {
   const feed = (await getOwnFeeds(user)).feeds.find(known => known.id === id)
@@ -86,25 +98,62 @@ const ownFeed = async (user: User, id: string): Promise<OwnFeed> => {
   return feed
 }
 
-/** Lets everyone see a feed. Memory can answer for it before its record is there, and the Pod notes it last. */
+/** A pack that only its maker can open would show its people to everyone. One that can't be read now is no reason to refuse: others don't see it either (feedSources). */
+async function refusePrivatePacks(user: User, include: readonly FeedEntry[]): Promise<void> {
+  const packs = include.flatMap(entry => entry.type === 'pack' ? [entry] : [])
+  const closed = await Promise.all(packs.map(({ value }) => isPrivatePack(user, value).catch(() => false)))
+  const at = closed.indexOf(true)
+  if (at >= 0) throw new PrivatePack(packs[at]!.name ?? '')
+}
+
+/** Lets everyone see a feed. Until its record is there and the Pod has noted it, only Memory knows that it is on its way. */
 export async function publishFeed(user: User, id: string): Promise<OwnFeed> {
   const feed = await ownFeed(user, id)
-  if (!user.atprotoDid) throw new NoAtIdentity()
-  const target = { did: user.atprotoDid, collection: FEED_COLLECTION, rkey: id }
+  const target = recordOf(user, id)
+  if (!target) throw new NoAtIdentity()
+  await refusePrivatePacks(user, feed.include)
   const atUri = addressOf(target)
-  await keep(user, atUri, feed)
+  const before = isPublished(user, feed)
+  await keep(user, atUri, feed, !before)
   try {
     await writeRecord(user, target, feed)
-    return await updateOwnFeed(user, id, { publishedAs: atUri })
+    const published = await updateOwnFeed(user, id, { publishedAs: atUri })
+    await keep(user, atUri, published)
+    return published
   } catch (error) {
-    // Never published without its maker knowing: what was public before stays, anything else is taken back.
-    if (!feed.publishedAs) {
-      await deleteAtRecord(user, target).catch(failed => console.warn('[published-feeds] a record may be left:', failed instanceof Error ? failed.message : failed))
-      await forget(user, id)
-    }
+    // Never public without its maker knowing: what was before stays, anything else is taken back.
+    if (!before) await (error instanceof NoAtIdentity ? forget(user, id) : takeBack(user, id))
     throw error
   }
 }
+
+/** Removes what is left of publishing that didn't work. While the record can't be deleted, the row stays as a note to do so. */
+async function takeBack(user: User, id: string): Promise<void> {
+  try {
+    await deleteAtRecord(user, recordOf(user, id)!)
+    await forget(user, id)
+  } catch (error) {
+    console.warn('[published-feeds] a record may be left for now:', error instanceof Error ? error.message : error)
+  }
+}
+
+/** Publishing takes seconds: a feed that is on its way for this long was cut off. */
+const CUT_OFF_MS = 2 * 60_000
+
+/** Finishes or takes back what was cut off, such as by a restart, so that a feed is as public as its maker is told. */
+export async function settlePublishing(user: User, feeds: readonly OwnFeed[]): Promise<void> {
+  if (!user.atprotoDid) return
+  const cutOff = await db.select({ feedId: publishedFeeds.feedId, atUri: publishedFeeds.atUri }).from(publishedFeeds)
+    .where(and(eq(publishedFeeds.userId, user.userId), publishedFeeds.pending, lt(publishedFeeds.updatedAt, new Date(Date.now() - CUT_OFF_MS))))
+  for (const { feedId, atUri } of cutOff) {
+    const feed = feeds.find(({ id }) => id === feedId)
+    if (feed && isPublished(user, feed)) await keep(user, atUri, feed)
+    else await takeBack(user, feedId)
+  }
+}
+
+/** The feed as its maker sees it: published only as its own record. */
+export const asPublished = (user: User, feed: OwnFeed): OwnFeed => isPublished(user, feed) ? feed : { ...feed, publishedAs: null }
 
 /** Only its maker sees the feed again. The Pod is told last, so that a failure before it can be tried again. */
 export async function unpublishFeed(user: User, id: string): Promise<OwnFeed> {
@@ -113,10 +162,12 @@ export async function unpublishFeed(user: User, id: string): Promise<OwnFeed> {
   return feed.publishedAs ? updateOwnFeed(user, id, { publishedAs: null }) : feed
 }
 
+/** Takes the public side away, one that was cut off half-way too. When the record can't be deleted, the feed stays public and this fails. */
 async function withdraw(user: User, feed: OwnFeed): Promise<void> {
-  const [, did] = /^at:\/\/([^/]+)\//.exec(feed.publishedAs ?? '') ?? []
-  await forget(user, feed.id)
-  if (did) await deleteAtRecord(user, { did, collection: FEED_COLLECTION, rkey: feed.id })
+  const [row] = await db.select({ id: publishedFeeds.feedId }).from(publishedFeeds).where(rowOf(user, feed.id)).limit(1)
+  const target = recordOf(user, feed.id)
+  if (target && (row || isPublished(user, feed))) await deleteAtRecord(user, target)
+  if (row) await forget(user, feed.id)
 }
 
 /** Before a feed is deleted: nothing of it stays public. */
@@ -125,10 +176,15 @@ export async function withdrawFeed(user: User, id: string): Promise<void> {
   if (feed) await withdraw(user, feed)
 }
 
+/** Before a change to what goes in: a published feed takes no private starter pack. */
+export async function checkChange(user: User, id: string, include: readonly FeedEntry[] | undefined): Promise<void> {
+  if (!include?.some(({ type }) => type === 'pack')) return
+  if (isPublished(user, await ownFeed(user, id))) await refusePrivatePacks(user, include)
+}
+
 /** After a published feed was changed: its public side too. `described`: something its record says is among the changes. */
 export async function republish(user: User, feed: OwnFeed, described: boolean): Promise<void> {
-  const [, did] = /^at:\/\/([^/]+)\//.exec(feed.publishedAs ?? '') ?? []
-  if (!did) return
+  if (!isPublished(user, feed)) return
   await keep(user, feed.publishedAs!, feed)
-  if (described) await writeRecord(user, { did, collection: FEED_COLLECTION, rkey: feed.id }, feed)
+  if (described) await writeRecord(user, recordOf(user, feed.id)!, feed)
 }

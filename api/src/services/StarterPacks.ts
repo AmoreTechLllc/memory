@@ -119,7 +119,11 @@ export const setApproval = (user: User, body: Record<string, unknown>) => call<u
 export const viewPack = (user: User, uri: string) => call<unknown>(user, 'get', '/view', { searchParams: { uri } })
 
 const PACK_MEMBERS_KEPT_MS = 5 * 60_000
-const packMembersKept = new Map<string, { at: number, pack: Promise<{ curator: string | null, members: string[] }> }>()
+interface OpenedPack { curator: string | null, members: string[], /** Only its curator can open it. */ isPrivate: boolean }
+const packMembersKept = new Map<string, { at: number, pack: Promise<OpenedPack> }>()
+
+/** For tests. */
+export const forgetPacks = () => packMembersKept.clear()
 
 /**
  * The people in a pack the account may see, in its order (actor URIs and DIDs), for its posts. Kept a few minutes,
@@ -127,24 +131,31 @@ const packMembersKept = new Map<string, { at: number, pack: Promise<{ curator: s
  * account and the curator is asked each time: one made meanwhile closes the pack at once.
  */
 export async function packMembers(user: User, uri: string): Promise<string[]> {
+  return (await openPack(user, uri)).members
+}
+
+export async function openPack(user: User, uri: string): Promise<OpenedPack> {
   const now = Date.now()
   for (const [key, kept] of packMembersKept) if (now - kept.at > PACK_MEMBERS_KEPT_MS) packMembersKept.delete(key)
   const key = `${user.getWebId()} ${uri}`
   let kept = packMembersKept.get(key)
   if (!kept) {
     const pack = viewPack(user, uri).then((answer) => {
-      const read = (answer as { data?: { curator?: string, members?: { id?: unknown }[] } } | null)?.data
+      const read = (answer as { data?: { source?: unknown, discoverable?: unknown, curator?: string, members?: { id?: unknown }[] } } | null)?.data
       const listed = Array.isArray(read?.members) ? read.members : []
-      return { curator: read?.curator ?? null, members: listed.map(member => member.id).filter((id): id is string => typeof id === 'string') }
+      return { curator: read?.curator ?? null, members: listed.map(member => member.id).filter((id): id is string => typeof id === 'string'),
+        // Only a pack kept here can be private; a provider that doesn't say so yet may mean one.
+        isPrivate: read?.source === 'local' && read.discoverable !== true }
     })
     kept = { at: now, pack }
     packMembersKept.set(key, kept)
     pack.catch(() => packMembersKept.delete(key))
   }
-  const { curator, members } = await kept.pack
+  const pack = await kept.pack
+  const { curator } = pack
   // Posts of members with a block between them and the account are left out by the feed itself.
   if (curator && (await blockedAmong(user, [curator])).size) throw new StarterPacksError(404, 'NOT_FOUND')
-  return members
+  return pack
 }
 
 export interface PackPerson {

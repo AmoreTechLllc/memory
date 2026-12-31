@@ -14,6 +14,7 @@ import { withOriginalAccounts } from '../services/bridgedCopies'
 import { followedHashtags } from '../services/followedHashtags'
 import { savedInterests } from '../services/readerTopics'
 import { accountOf } from '../services/PodStories'
+import { openToOthers } from '../services/feedSources'
 import { publishedFeed } from '../services/publishedFeeds'
 import { accountsIn, readFeedPosts } from './ownFeeds'
 import { feedPostsByUri, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
@@ -199,7 +200,9 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
         set.status = 404
         return apiError('FEED_NOT_FOUND', translate(localeFromHeaders(headers), 'ownFeeds.notFound'))
       }
-      const { include, together, order } = feed.rules
+      const { together, order } = feed.rules
+      const maker = await accountOf(feed.userId).catch(() => null)
+      const include = await openToOthers(maker, feed.rules.include)
       return { data: { banner: feed.banner, include, together: together === true, order: order ?? 'newest', accounts: await accountsIn([{ include, exclude: [] }]) } }
     } catch (error) {
       return unavailable(set, headers, error, 'published')

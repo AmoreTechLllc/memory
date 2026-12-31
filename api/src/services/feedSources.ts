@@ -20,7 +20,7 @@ import { discoveryRequest, httpsUrl } from './Discovery'
 import { searchPeople } from './Explore'
 import { podFollowedActorIds } from './podFollowing'
 import { profileCollections } from './ProfileCollections'
-import { listMine, packMembers, viewPack } from './StarterPacks'
+import { listMine, openPack, viewPack } from './StarterPacks'
 
 export type SourceType = 'list' | 'pack' | 'community'
 export interface FeedSource {
@@ -114,11 +114,21 @@ async function listMembers(uri: string): Promise<string[]> {
   }
 }
 
-/** Who is in each of these lists and packs, by its address; null for one that can't be read now. */
-export async function sourceMembers(user: User, sources: readonly SourceEntry[]): Promise<Map<string, string[] | null>> {
+/** Whether only the account itself can open this starter pack. */
+export const isPrivatePack = async (user: User, uri: string) => (await openPack(user, uri)).isPrivate
+
+/** What of a feed others may be told: not a starter pack that only its maker can open, or that can't be read now to know. */
+export async function openToOthers<T extends { type: string, value: string }>(maker: User | null, include: readonly T[]): Promise<T[]> {
+  const told = await Promise.all(include.map(async ({ type, value }) => type !== 'pack' || (maker !== null && !await isPrivatePack(maker, value).catch(() => true))))
+  return include.filter((_, index) => told[index])
+}
+
+/** Who is in each of these lists and packs, by its address; null for one that can't be read now. `forOthers`: nor one that only `user` can open. */
+export async function sourceMembers(user: User, sources: readonly SourceEntry[], forOthers = false): Promise<Map<string, string[] | null>> {
   return new Map(await Promise.all(sources.map(async ({ type, value }): Promise<[string, string[] | null]> => {
     try {
-      const members = type === 'list' ? await listMembers(value) : await packMembers(user, value)
+      if (type === 'pack' && forOthers && await isPrivatePack(user, value)) return [value, null]
+      const members = type === 'list' ? await listMembers(value) : (await openPack(user, value)).members
       return [value, members.slice(0, MOST_FROM_ONE)]
     } catch (error) {
       console.warn(`[feed-sources] a ${type} can't be read:`, error instanceof Error ? error.message || error.name : error)

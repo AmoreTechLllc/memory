@@ -13,7 +13,7 @@ import { originalsOfCopies } from '../services/bridgedCopies'
 import { attachOriginCounts } from '../services/originCounts'
 import { becauseOf, type FeedEntry, feedMatch, type FeedMatch, type FeedRules, keptOutBy, type Members, staysOut } from '../services/ownFeeds'
 import { createOwnFeed, deleteOwnFeed, getOwnFeeds, type OwnFeed, ProviderAccountError, updateOwnFeed } from '../services/ProviderAccount'
-import { NoAtIdentity, publishFeed, republish, unpublishFeed, withdrawFeed } from '../services/publishedFeeds'
+import { asPublished, checkChange, NoAtIdentity, PrivatePack, publishFeed, republish, settlePublishing, unpublishFeed, withdrawFeed } from '../services/publishedFeeds'
 import {
   compareFeedRowsNewestFirst, decodeFeedCursor, dedupeFeedRows, encodeFeedCursor, extractCurrentUserIds, feedPostsByUri, lookupActorNames, queryFeedCandidates,
 } from './atBridge'
@@ -49,6 +49,10 @@ function failWith(set: any, locale: ApiLocale, error: unknown, label: string) {
     set.status = 409
     return apiError('NO_ATPROTO_IDENTITY', translate(locale, 'ownFeeds.noIdentity'))
   }
+  if (error instanceof PrivatePack) {
+    set.status = 409
+    return apiError('PRIVATE_PACK', translate(locale, 'ownFeeds.privatePack', { name: error.message }))
+  }
   const known = error instanceof ProviderAccountError ? KNOWN[error.status] : undefined
   if (!known) {
     console.error(`[own-feeds] ${label} failed:`, error instanceof ProviderAccountError ? error.type : error instanceof Error ? error.message : error)
@@ -72,7 +76,7 @@ export async function accountsIn(feeds: readonly FeedRules[]) {
   }
 }
 
-const answerWith = async (user: any, feed: OwnFeed) => ({ data: { feed: withPictures(user, feed), accounts: await accountsIn([feed]) } })
+const answerWith = async (user: any, feed: OwnFeed) => ({ data: { feed: withPictures(user, asPublished(user, feed)), accounts: await accountsIn([feed]) } })
 
 type Post = Awaited<ReturnType<typeof feedPostsByUri>>[number]
 
@@ -224,7 +228,7 @@ export interface FeedRequest extends Partial<FeedRules> { include: FeedEntry[], 
 
 /**
  * A page of what a feed with these rules has, as `user` may see it; null when the cursor is none of this feed (any more).
- * `maker`: who made the feed when someone else reads it, as a starter pack in it can be one that only they can open.
+ * `maker`: who made the feed when someone else reads it, as their Pod opens the starter packs in it. One that only they can open is left out.
  */
 export async function readFeedPosts(user: any, body: FeedRequest, maker?: any) {
   const order: FeedOrder = body.leftOut ? 'newest' : body.order ?? 'newest'
@@ -242,7 +246,7 @@ export async function readFeedPosts(user: any, body: FeedRequest, maker?: any) {
     together: body.together === true,
   }
   const sources = rules.include.flatMap(({ type, value }) => type === 'list' || type === 'pack' ? { type, value } : [])
-  const members = await sourceMembers(maker ?? user, sources)
+  const members = await sourceMembers(maker ?? user, sources, maker !== undefined)
   const communities = rules.include.flatMap(({ type, value }) => type === 'community' ? value : [])
   const unread = [...sources.filter(({ value }) => !members.get(value)), ...tooMany].map(({ value }) => value)
   const match = await feedMatch(rules.include, members)
@@ -312,7 +316,8 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
     set.headers['cache-control'] = 'private, no-store'
     try {
       const { max, feeds } = await getOwnFeeds(user)
-      return { data: { max, feeds: feeds.map(feed => withPictures(user, feed)), accounts: await accountsIn(feeds) } }
+      void settlePublishing(user, feeds).catch(error => console.warn('[own-feeds] publishing not settled:', error instanceof Error ? error.message : error))
+      return { data: { max, feeds: feeds.map(feed => withPictures(user, asPublished(user, feed))), accounts: await accountsIn(feeds) } }
     } catch (error) {
       return failWith(set, localeFromHeaders(headers), error, 'list')
     }
@@ -355,6 +360,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
   })
   .patch('/feeds/mine/:id', async ({ user, params, body, set, headers }: any) => {
     try {
+      await checkChange(user, params.id, body.include)
       const feed = await updateOwnFeed(user, params.id, body)
       await republish(user, feed, ['name', 'description', 'avatar'].some(field => body[field] !== undefined))
       return await answerWith(user, feed)
@@ -365,7 +371,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
     ...signedIn,
     params: FEED_ID,
     body: t.Object({ name: t.Optional(NAME), description: t.Optional(DESCRIPTION), onHome: t.Optional(t.Boolean()), avatar: t.Optional(PICTURE), banner: t.Optional(PICTURE), include: t.Optional(INCLUDED), together: t.Optional(t.Boolean()), order: t.Optional(ORDER), exclude: t.Optional(ENTRIES) }),
-    detail: { description: 'Changes what is given of a feed the account made; include and exclude are replaced whole. Answers and errors as POST /feeds/mine, and 404 FEED_NOT_FOUND.' },
+    detail: { description: 'Changes what is given of a feed the account made; include and exclude are replaced whole. Answers and errors as POST /feeds/mine, 404 FEED_NOT_FOUND, and 409 PRIVATE_PACK for a published feed.' },
   })
   .post('/feeds/mine/:id/publish', async ({ user, params, set, headers }: any) => {
     try {
@@ -376,7 +382,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
   }, {
     ...signedIn,
     params: FEED_ID,
-    detail: { description: 'Lets everyone find, read and follow a feed the account made, in Paper and in other ATProto apps: { data: { feed, accounts } }, with publishedAs, the at:// address of its record. Its name, description, pictures and what goes in are public from then on; what stays out is not told to others. Later changes are public at once. Can be asked again. Errors: 409 NO_ATPROTO_IDENTITY, and as PATCH /feeds/mine/:id.' },
+    detail: { description: 'Lets everyone find, read and follow a feed the account made, in Paper and in other ATProto apps: { data: { feed, accounts } }, with publishedAs, the at:// address of its record. Its name, description, pictures and what goes in are public from then on; what stays out is not told to others. Later changes are public at once. Can be asked again. Errors: 409 NO_ATPROTO_IDENTITY, 409 PRIVATE_PACK (it has a starter pack that only the account can open), and as PATCH /feeds/mine/:id.' },
   })
   .delete('/feeds/mine/:id/publish', async ({ user, params, set, headers }: any) => {
     try {
