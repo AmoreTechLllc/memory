@@ -14,10 +14,10 @@ import { ACTOR_ACCEPT, isSelf, publicProfile, SOURCES } from './AccountProfiles'
 import { BlueskyAppViewClient } from './BlueskyAppViewClient'
 import { blockedAmong } from './blockMarks'
 import { blueskyPageAccount, originalAccountId } from './bridgedCopies'
-import { readOwnCollectionItemUris } from './podCollections'
+import { readOwnCollection } from './podCollections'
 import { peopleFor, type ActivityPerson } from './PodNotifications'
 import { readAsAccount } from './podRead'
-import { repoFollows } from './repoFollowing'
+import { allRepoFollows } from './repoFollowing'
 
 export const MAX_TOP_FRIENDS = 16
 export const FRIEND_VISIBILITIES = ['everyone', 'friends', 'me'] as const
@@ -53,7 +53,7 @@ export interface Listed { ids: string[], complete: boolean }
 export interface FriendSources {
   /** The follow lists on the account's own server; null when the account isn't on the fediverse. */
   fediverse(account: Account, user: User | null): Promise<{ following: Listed, followers: Listed } | null>
-  blueskyFollows(did: string): Promise<string[]>
+  blueskyFollows(did: string): Promise<Listed>
   /** Which of these follow the account on Bluesky. */
   blueskyFollowers(did: string, others: string[]): Promise<Set<string>>
   /** Both addresses of the people among these who use Memory. */
@@ -88,8 +88,8 @@ async function ownLists(user: User): Promise<{ following: Listed, followers: Lis
   const read = async (collection: unknown): Promise<Listed> => {
     const uri = idOf(collection)
     if (!uri) return { ids: [], complete: true }
-    const ids = await readOwnCollectionItemUris({ webId: account.webId }, account.token, uri, MAX_OWN, MAX_OWN_PAGES, AbortSignal.timeout(DEADLINE_MS))
-    return { ids, complete: ids.length < MAX_OWN }
+    const { uris, complete } = await readOwnCollection({ webId: account.webId }, account.token, uri, MAX_OWN, MAX_OWN_PAGES, AbortSignal.timeout(DEADLINE_MS))
+    return { ids: uris, complete }
   }
   const [following, followers] = await Promise.all([read(actor.following), read(actor.followers)])
   return { following, followers }
@@ -131,7 +131,10 @@ const FEDIVERSE: FriendSources['fediverse'] = async ({ uri }, user) => {
 
 const FRIEND_SOURCES: FriendSources = {
   fediverse: FEDIVERSE,
-  blueskyFollows: async did => [...(await repoFollows(did, { fresh: true })).keys()],
+  blueskyFollows: async (did) => {
+    const { follows, complete } = await allRepoFollows(did)
+    return { ids: [...follows.keys()], complete }
+  },
   blueskyFollowers: async (did, others) => {
     const found = new Set<string>()
     let start = 0
@@ -169,7 +172,7 @@ export async function readFriends(account: Account, user: User | null, sources: 
   ])
   if (failed && !fediverse && !bluesky) throw new FriendsUnavailable()
 
-  const following = [...new Set([...(fediverse?.following.ids ?? []), ...(bluesky ?? [])].map(plainId))]
+  const following = [...new Set([...(fediverse?.following.ids ?? []), ...(bluesky?.ids ?? [])].map(plainId))]
   const followers = new Set((fediverse?.followers.ids ?? []).map(plainId))
   const byId = new Map<string, Account>()
   const known = await sources.known([...new Set([...following, ...followers])])
@@ -190,7 +193,7 @@ export async function readFriends(account: Account, user: User | null, sources: 
   if (failed && !fediverse && !onBluesky) throw new FriendsUnavailable()
   return {
     friends: [...people.values()].filter(person => back(person) || (!!person.did && !!onBluesky?.has(person.did))),
-    complete: !failed && fediverse?.following.complete !== false && fediverse?.followers.complete !== false && unsure.length <= MAX_BLUESKY_CHECKS,
+    complete: !failed && bluesky?.complete !== false && fediverse?.following.complete !== false && fediverse?.followers.complete !== false && unsure.length <= MAX_BLUESKY_CHECKS,
   }
 }
 
@@ -360,11 +363,12 @@ export async function friendsPage(user: User, id: string | null, options: { curs
     const found = people.get(accountId(person))
     return found ? [{ ...found, yours: isYours(person) }] : []
   }
-  const items = asked.flatMap(view)
+  const shownHere = asked.flatMap(view)
+  const found = q ? shownHere.filter(({ name, handle }) => `${name} ${handle ?? ''}`.toLocaleLowerCase().includes(q)) : null
   return {
     top: start || q ? [] : top.flatMap(view),
-    items: q ? items.filter(({ name, handle }) => `${name} ${handle ?? ''}`.toLocaleLowerCase().includes(q)).slice(0, PAGE) : items,
-    cursor: !q && start + PAGE < friends.length ? String(start + PAGE) : null,
+    items: found ? found.slice(start, start + PAGE) : shownHere,
+    cursor: start + PAGE < (found ?? friends).length ? String(start + PAGE) : null,
     total: friends.length,
     more: !list.complete,
     shared,
