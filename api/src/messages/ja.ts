@@ -138,6 +138,7 @@ export const ja: Record<string, string> = {
   'posts.pinLimit': 'ピン留めの上限に達しています。先に1件解除してください',
   'posts.pinFailed': 'ピン留めを変更できませんでした。もう一度お試しください',
   'accounts.featuredUnavailable': 'このアカウントのピン留めした投稿を現在読み込めません',
+  'accounts.friendsUnavailable': '現在、友達を読み込めません',
   'featuredHashtags.invalid': 'プロフィールに表示できるハッシュタグは10件までで、それぞれ1単語にしてください',
   'posts.idempotencyKeyInvalid': '冪等キーが無効です',
   'posts.idempotencyKeyConflict': 'この冪等キーは別の投稿ですでに使われています',

@@ -121,6 +121,12 @@ integration('a repost of a copy shows on the original, but not on a post someone
   expect(addresses(reposted)).toEqual(sorted(post('bob', 'both'), note('1'), post('liar', 'claim')))
   const following = await shown({ followedAuthorIds: [did('fan')] })
   expect(addresses(following)).toEqual(sorted(post('bob', 'both'), note('1'), post('liar', 'claim')))
+  // Whoever hides that person's reposts doesn't get them, in the feed of everyone they follow or of everything.
+  const hiddenReposters = new Set([did('fan').toLowerCase()])
+  expect(await shown({ followedAuthorIds: [did('fan')], hiddenReposters })).toEqual([])
+  const all = await shown({ hiddenReposters })
+  expect(all.filter(row => row.repostGroup?.actors.some(actor => actor.actorId === did('fan')))).toEqual([])
+  expect(addresses(all)).toContain(post('bob', 'both'))
 })
 
 integration('a post our own account has on both networks shows once, as it was first written', async () => {

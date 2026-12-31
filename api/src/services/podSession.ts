@@ -253,10 +253,21 @@ export async function renewRefusedPodSession(session: PodSession): Promise<PodSe
   if (session.issuedAt !== null && Date.now() - session.issuedAt < FRESH_MS) return null
   if ((notBefore.get(session.userId)?.refused ?? 0) > Date.now()) return null
   const renewed = await renew(session)
+  // A renewal that failed for a passing reason has a pause of its own, and the next 401 may bring another after it.
+  if (!renewed && renewalFailed(session)) return null
   // The Pod may refuse the new one too (the person changed their password, or a remote server's own 401 came through
   // the Pod's proxy): no renewal for each of those.
   keep(notBefore, session.userId, { ...notBefore.get(session.userId), refused: Date.now() + REFUSED_AGAIN_MS })
   return renewed
+}
+
+/**
+ * Whether the account's last renewal just failed for a passing reason, such as a Pod that answered 500 or not at all.
+ * The sign-in has not ended then, whatever the Pod says of the token that could not be renewed.
+ */
+export function renewalFailed(session: PodSession): boolean {
+  const latest = sessions.get(session.userId)
+  return Boolean(latest?.renewable) && (notBefore.get(session.userId)?.failed ?? 0) > Date.now()
 }
 
 /** One renewal at a time per account, on this server and, through the lease in the database, on all of them. */

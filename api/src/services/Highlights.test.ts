@@ -16,8 +16,9 @@ const video = (extra: Partial<SharedPost> = {}) => post({ video: { poster: 'http
 const page = (url: string, extra: Partial<LinkPreviewResult> = {}): LinkPreviewResult =>
   ({ url, title: `Title of ${url}`, image: 'https://a.example/picture.jpg', domain: new URL(url).hostname, ...extra })
 
-const show = (posts: SharedPost[], options: { followed?: string[], hidden?: string[], languages?: string[], item?: object, episodes?: PlatformEpisode[], unknownBlocks?: boolean, read?: (url: string) => Promise<LinkPreviewResult>, topics?: Topics, reposters?: Map<string, string[]>, fetchStill?: (url: string) => Promise<unknown> } = {}) => highlightsFor({
+const show = (posts: SharedPost[], options: { followed?: string[], hidden?: string[], hiddenReposters?: ReadonlySet<string>, languages?: string[], item?: object, episodes?: PlatformEpisode[], unknownBlocks?: boolean, read?: (url: string) => Promise<LinkPreviewResult>, topics?: Topics, reposters?: Map<string, string[]>, fetchStill?: (url: string) => Promise<unknown> } = {}) => highlightsFor({
   topics: options.topics,
+  hiddenReposters: options.hiddenReposters,
   followed: new Set(options.followed ?? []), languages: options.languages ?? [], limit: 20,
   hidden: options.unknownBlocks ? null : new Set(options.hidden ?? []),
   posts: async uris => posts.filter(({ uri }) => uris.includes(uri) && !options.hidden?.includes(uri)).map(({ uri, author }) => ({ objectUri: uri, authorWebId: author, ...options.item })),
@@ -269,6 +270,8 @@ test('who the reader follows reposted a video, unless they hide them', async () 
   }
   expect(await found({ followed: ['ada', 'bo'] })).toMatchObject({ repostedBy: ['bo', 'ada'], followed: false })
   expect(await found({ followed: ['ada', 'bo'], hidden: ['bo'] })).toMatchObject({ repostedBy: ['ada'] })
+  // Only their reposts are hidden.
+  expect(await found({ followed: ['ada', 'bo'], hiddenReposters: new Set(['bo']) })).toMatchObject({ repostedBy: ['ada'] })
   // Nobody they follow, or not known whom they hide: then it is a video that hardly anyone noticed.
   expect(await found({})).toBeUndefined()
   expect(await found({ followed: ['ada'], unknownBlocks: true })).toBeUndefined()

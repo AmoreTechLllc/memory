@@ -589,6 +589,8 @@ export interface Reader<Item> {
   posts: (uris: string[]) => Promise<Item[]>
   /** The accounts hidden for the reader; null when that can't be told now. */
   hidden: ReadonlySet<string> | null
+  /** People whose reposts the reader hides, in lower case. */
+  hiddenReposters?: ReadonlySet<string>
   /** What the reader is interested in. */
   topics?: Topics
 }
@@ -650,7 +652,7 @@ export async function highlightsFor<Item extends FeedItem>(
   const isFollowed = (post: SharedPost) => reader.followed.has(post.author)
   /** People the reader follows who reposted this post; nobody while it isn't known whom the reader hides. */
   const repostedBy = (entry: Entry, uri: string) => (reader.hidden ? entry.reposters?.get(uri) ?? [] : [])
-    .filter(id => reader.followed.has(id) && !reader.hidden!.has(id.toLowerCase()))
+    .filter(id => reader.followed.has(id) && !reader.hidden!.has(id.toLowerCase()) && !reader.hiddenReposters?.has(id.toLowerCase()))
   const ranked = entries.map((entry) => {
     const followed = entry.posts.some(isFollowed)
     if (kindNow(entry) !== 'video') return { entry, followed, reposted: false, topic: null, score: scoreOf(entry, now, followed) }

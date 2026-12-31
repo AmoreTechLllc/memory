@@ -32,25 +32,39 @@ export async function readOwnCollectionItemUris(
   maxPages = MAX_PAGES,
   signal?: AbortSignal,
 ): Promise<string[]> {
-  const uris: string[] = []
-  for await (const items of ownCollectionPages(user, token, collectionUri, maxPages, signal)) {
-    for (const item of items) {
-      const uri = typeof item === 'string' ? item : idOf(item)
-      if (uri && /^https?:\/\//i.test(uri) && uri.length <= 2048 && !uris.includes(uri)) uris.push(uri)
-      if (uris.length >= max) return uris
-    }
-  }
-  return uris
+  return (await readOwnCollection(user, token, collectionUri, max, maxPages, signal)).uris
 }
 
-/** The items of a collection, then of each of its pages (first, then next), read from the user's own Pod. */
+/** The same, saying whether that was all of it: `complete` is false when `max` or `maxPages` ended the read. */
+export async function readOwnCollection(
+  user: Pick<SelectUsers, 'webId'>,
+  token: string,
+  collectionUri: string,
+  max: number,
+  maxPages = MAX_PAGES,
+  signal?: AbortSignal,
+): Promise<{ uris: string[], complete: boolean }> {
+  const uris: string[] = []
+  const pages = ownCollectionPages(user, token, collectionUri, maxPages, signal)
+  while (true) {
+    const { done, value } = await pages.next()
+    if (done) return { uris, complete: value }
+    for (const item of value) {
+      const uri = typeof item === 'string' ? item : idOf(item)
+      if (uri && /^https?:\/\//i.test(uri) && uri.length <= 2048 && !uris.includes(uri)) uris.push(uri)
+      if (uris.length >= max) return { uris, complete: false }
+    }
+  }
+}
+
+/** The items of a collection, then of each of its pages (first, then next), read from the user's own Pod. Ends with whether there were no more pages. */
 async function* ownCollectionPages(
   user: Pick<SelectUsers, 'webId'>,
   token: string,
   collectionUri: string,
   maxPages: number,
   signal?: AbortSignal,
-): AsyncGenerator<unknown[]> {
+): AsyncGenerator<unknown[], boolean> {
   const ownPrefix = `${String(user.webId).replace(/\/$/, '')}/`
   const read = async (uri: string) => {
     // Stop between pages once the caller has given up: each page read is itself bounded by its timeout.
@@ -79,6 +93,7 @@ async function* ownCollectionPages(
     yield items ?? []
     next = page.next
   }
+  return !next
 }
 
 function itemsOf(page: Record<string, unknown>): unknown[] | null {

@@ -71,6 +71,7 @@ import {
   type RepostRecordInput,
 } from '../utils/repostGroups'
 import type User from '../decorater/User'
+import { hiddenRepostersOrNone } from '../services/hiddenReposts'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
@@ -1568,8 +1569,10 @@ async function loadRepostCandidateRows(params: {
   sinceDate?: Date | null
   viewerIds?: ReadonlySet<string>
   followedAuthorIds?: readonly string[]
+  /** People whose reposts are left out, in lower case. */
+  hiddenReposters?: ReadonlySet<string>
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, sinceDate, viewerIds = new Set<string>(), followedAuthorIds } = params
+  const { fetchLimit, source, hashtag, sinceDate, viewerIds = new Set<string>(), followedAuthorIds, hiddenReposters } = params
   const normalizedFollowed = followedAuthorIds
     ? [...new Set(followedAuthorIds.map(id => id.trim()).filter(id => id.length > 0))]
     : []
@@ -1583,6 +1586,9 @@ async function loadRepostCandidateRows(params: {
   }
   if (normalizedFollowed.length > 0) {
     recordFilters.push(sql`${atRecords.authorDid} = ANY(${sqlTextArray(normalizedFollowed)})`)
+  }
+  if (hiddenReposters?.size) {
+    recordFilters.push(sql`lower(${atRecords.authorDid}) <> ALL(${sqlTextArray([...hiddenReposters])})`)
   }
 
   const boostRecords = await db
@@ -1750,6 +1756,8 @@ export async function queryFeedCandidates(params: {
   followedAuthorIds?: readonly string[]
   /** False: only posts of their own by `followedAuthorIds`. */
   reposts?: boolean
+  /** People whose reposts are left out, in lower case. */
+  hiddenReposters?: ReadonlySet<string>
   /** All that the feed holds, when this looks up only a part of it: a copy also gives way to an original in another part. */
   partOf?: { authorIds: readonly string[], tags: readonly string[], words: readonly string[] }
   keysetCursor?: FeedCursorPayload | null
@@ -1758,7 +1766,7 @@ export async function queryFeedCandidates(params: {
   /** Only posts with a video for Clips. */
   clips?: ClipsWanted
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, sinceDate, viewerIds, followedAuthorIds, partOf, keysetCursor, uris, clips } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, hiddenReposters, sinceDate, viewerIds, followedAuthorIds, partOf, keysetCursor, uris, clips } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
@@ -2009,7 +2017,7 @@ export async function queryFeedCandidates(params: {
 
   const [result, repostRows] = await Promise.all([
     db.execute(fullQuery),
-    uris || !reposts ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds }),
+    uris || !reposts ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds, hiddenReposters }),
   ])
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows
   const postRows = rows.map(mapDbRowToFeedRow)
@@ -3610,6 +3618,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // One hashtag's posts are not a For You of their own.
         const timelineMode: TimelineMode = authorIds.length || pack ? 'chronological' : mode === 'foryou' && hashtag?.trim() ? 'balanced' : mode ?? 'balanced'
         const tagsRead = timelineMode === 'foryou' ? followedHashtags(user) : null
+        // On someone's own page their reposts are what was asked for.
+        const hiddenRepostersRead = authorIds.length ? undefined : hiddenRepostersOrNone(user)
         const normalizedApWeight = apWeight ?? 50
         const normalizedAtWeight = atWeight ?? 50
         // Keep the initial candidate window modest for local dev responsiveness.
@@ -3648,6 +3658,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             viewerIds: extractCurrentUserIds(user),
             keysetCursor,
             clips,
+            hiddenReposters: await hiddenRepostersRead,
           }
           return dedupeFeedRows(followedTags && followedIds
             ? await queryForYouCandidates(wanted, followedIds, followedTags)
