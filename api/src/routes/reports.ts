@@ -7,7 +7,7 @@ import { lookupActorNames } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
-// Reports of posts, comments and accounts. The Pod keeps them for its moderators, works out where else each one goes
+// Reports of posts, comments, accounts and whole fediverse servers. The Pod keeps them for its moderators, works out where else each one goes
 // (the other fediverse server's admins, or Bluesky's moderation service) and says what became of it; Memory passes
 // them on as the app the owner approved, with the right it already has for moderation lists.
 
@@ -75,8 +75,9 @@ async function named(reports: PodReport[]) {
       createdAt: text(report.createdAt),
       closedAt: text(report.closedAt),
       subject: {
-        kind: report.subject?.kind === 'account' ? 'account' : 'post',
+        kind: ['account', 'server'].includes(report.subject?.kind) ? report.subject.kind : 'post',
         uri: text(report.subject?.uri),
+        host: text(report.subject?.host),
         account: { uri: text(account.uri), name: found?.name ?? null, handle: found?.handle ?? text(account.handle), avatar: found?.avatar ?? null },
       },
       to: (Array.isArray(report.to) ? report.to : []).map((place: PodReport) => ({
@@ -111,7 +112,7 @@ const reportsPlugin = new Elysia({ name: 'reports' })
   .post('/reports', sendReport, {
     ...signedIn,
     body: t.Object({
-      kind: t.Union([t.Literal('post'), t.Literal('account')]),
+      kind: t.Union([t.Literal('post'), t.Literal('account'), t.Literal('server')]),
       uri: t.String({ minLength: 1, maxLength: 2048 }),
       account: t.Optional(t.String({ minLength: 1, maxLength: 2048 })),
       category: t.Union(CATEGORIES.map(category => t.Literal(category))),
@@ -120,9 +121,9 @@ const reportsPlugin = new Elysia({ name: 'reports' })
     }),
     detail: {
       description:
-        'Report a post or comment (`kind: post`, `uri` its at:// or ActivityPub address, `account` its author) or an account (`uri` its DID or actor URL). ' +
+        'Report a post or comment (`kind: post`, `uri` its at:// or ActivityPub address, `account` its author) an account (`uri` its DID or actor URL) or a whole fediverse server (`kind: server`, `uri` any address on it). ' +
         'Paper\'s moderators always get it. One about someone elsewhere also goes to their server\'s admins (without the reporter\'s name) or to the ' +
-        'reporter\'s Bluesky moderation service, unless `forward` is false. `to` says where it went: { kind: moderators | server | bluesky, host, state: ' +
+        'reporter\'s Bluesky moderation service, unless `forward` is false; one about a server stays with Paper. `to` says where it went: { kind: moderators | server | bluesky, host, state: ' +
         'sending | sent | failed | not-sent, why }. Errors: 400 INVALID_REPORT or OWN_ACCOUNT, 403 APP_RIGHT_MISSING, 409 REPORTS_UNSUPPORTED (an older Pod), 429 TOO_MANY_REPORTS, 502 POD_UNAVAILABLE.',
     },
   })

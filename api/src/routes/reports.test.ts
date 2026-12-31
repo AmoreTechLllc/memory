@@ -52,6 +52,13 @@ test('one kept here says so to the Pod', async () => {
   expect(seen[0]!.body.data).toMatchObject({ subject: { kind: 'account', uri: BOB }, forward: false })
 })
 
+test('a whole server is reported by an address on it', async () => {
+  answer.body = { data: { ...report, subject: { kind: 'server', uri: null, host: 'mastodon.example', account: {} }, to: [{ kind: 'moderators' }] } }
+  const { result } = await send({ kind: 'server', uri: 'https://mastodon.example', category: 'hate' })
+  expect(seen[0]!.body.data.subject).toEqual({ kind: 'server', uri: 'https://mastodon.example' })
+  expect(result.data.subject).toEqual({ kind: 'server', uri: null, host: 'mastodon.example', account: { uri: null, name: null, handle: null, avatar: null } })
+})
+
 test.each([
   [400, 'OWN_ACCOUNT', 400, 'OWN_ACCOUNT'],
   [400, 'VALIDATION_ERROR', 400, 'INVALID_REPORT'],
