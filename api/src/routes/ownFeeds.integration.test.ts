@@ -26,6 +26,8 @@ const word = (value: string) => ({ type: 'word' as const, value })
 
 const games = `${host}/c/games`
 const packUri = `${host}/packs/1`
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+let pictureType = 'image/png'
 /** A Pod that keeps feeds as the real one does, as far as Memory sees it. */
 let feeds: Record<string, unknown>[] = []
 let refuse: { status: number, type: string } | null = null
@@ -34,9 +36,14 @@ const pod = Bun.serve({
   async fetch(request): Promise<Response> {
     const { pathname } = new URL(request.url)
     if (pathname === '/api/dashboard/starter-packs/view') return Response.json({ data: { uri: packUri, curator: `${host}/open`, name: 'Pack', members: [{ id: `${host}/open` }] } })
+    if (request.method === 'POST' && pathname.endsWith('/data/semapps/file')) return new Response(null, { status: 201, headers: { location: `${pod.url.origin}/${run}/data/semapps/file/1.png` } })
     if (!pathname.startsWith('/api/dashboard/feeds/mine')) return Response.json({ data: [] })
     if (refuse) return Response.json({ type: refuse.type }, { status: refuse.status })
-    const id = pathname.split('/')[5]
+    const [id, , kind] = pathname.split('/').slice(5)
+    if (kind) {
+      const has = request.headers.get('authorization') === 'Bearer pod-token' && feeds.find(feed => feed.id === id)?.[kind]
+      return has ? new Response(PNG, { headers: { 'content-type': pictureType } }) : Response.json({}, { status: 404 })
+    }
     if (request.method === 'GET') return Response.json({ data: { max: 20, feeds } })
     if (request.method === 'DELETE') { feeds = feeds.filter(feed => feed.id !== id); return Response.json({ data: { deleted: true } }) }
     const body = await request.json() as object
@@ -309,6 +316,36 @@ integration('makes, lists, changes and deletes feeds in the account\'s Pod', asy
   expect(data).toMatchObject({ max: 20, feeds: [{ name: 'Games', onHome: true, include: rules.include }] })
   expect((await ask('DELETE', '/feeds/mine/f1')).body).toEqual({ data: { deleted: true } })
   expect(feeds).toEqual([])
+})
+
+integration('a feed has a picture of its own, which a link shows without a sign-in', async () => {
+  const form = new FormData()
+  form.set('file', new File([PNG], 'me.png', { type: 'image/png' }))
+  const upload = (signedIn: boolean) => app.handle(new Request('http://localhost/feeds/mine/pictures', { method: 'POST', body: form, headers: signedIn ? { authorization: `Bearer ${token}` } : {} }))
+  expect((await upload(false)).status).toBe(401)
+  const { url } = await (await upload(true)).json() as { url: string }
+  expect(url).toBe(`${pod.url.origin}/${run}/data/semapps/file/1.png`)
+
+  const id = crypto.randomUUID()
+  feeds = [{ id, name: 'Games', description: null, onHome: false, ...rules }]
+  const { feed } = (await ask('PATCH', `/feeds/mine/${id}`, { avatar: url })).body.data
+  expect(feeds[0]!.avatar).toBe(url)
+  expect(feed.banner).toBeNull()
+  // Never the address on the Pod, which nobody else can open.
+  expect(feed.avatar).toStartWith('/feeds/pictures/')
+  const show = (path: string) => app.handle(new Request(`http://localhost${path}`))
+  const shown = await show(feed.avatar)
+  expect([shown.status, shown.headers.get('content-type'), shown.headers.get('x-content-type-options')]).toEqual([200, 'image/png', 'nosniff'])
+  expect(new Uint8Array(await shown.arrayBuffer())).toEqual(PNG)
+  // The banner isn't there, and a link for one thing opens no other.
+  expect((await show(feed.avatar.replace('.avatar.', '.banner.'))).status).toBe(404)
+  pictureType = 'image/svg+xml'
+  expect((await show(feed.avatar)).status).toBe(404)
+  pictureType = 'image/png'
+  await ask('PATCH', `/feeds/mine/${id}`, { avatar: null })
+  expect((await ask('GET', '/feeds/mine')).body.data.feeds[0].avatar).toBeNull()
+  expect((await show(feed.avatar)).status).toBe(404)
+  feeds = []
 })
 
 integration('says what went wrong, in words of its own', async () => {

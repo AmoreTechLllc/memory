@@ -82,7 +82,8 @@ export function storyMediaTarget(token: string, now = Date.now()): { userId: num
   return Number(day) >= Math.floor(now / DAY_MS) ? { userId: Number(userId), id: id! } : null
 }
 
-async function accountOf(userId: number): Promise<User | null> {
+/** The account with its Pod token, for a link that stands for it. */
+export async function accountOf(userId: number): Promise<User | null> {
   const [row] = await db.select().from(users).where(eq(users.id, userId)).limit(1)
   const token = row ? await decryptPodTokenForUser(row) : null
   return row && token ? new User(row, token) : null

@@ -6,6 +6,8 @@ import { FIRST_SCREEN, perMinute } from '../services/Explore'
 import { MAX_TAGS_TAKEN_IN, takeIn } from '../services/followedHashtags'
 import { communitiesOf, findSources, isSourceMissing, sourceMembers, takeInCommunities } from '../services/feedSources'
 import { refreshCounts, type ShownPost } from '../services/countsRefresh'
+import { feedPicture, withPictures } from '../services/feedPictures'
+import { type PodImageRefusal, uploadPodImage } from '../services/podImages'
 import { FEED_ORDERS, inOrder, keepOrder, orderCursor, readOrderCursor, type FeedOrder } from '../services/feedOrder'
 import { originalsOfCopies } from '../services/bridgedCopies'
 import { attachOriginCounts } from '../services/originCounts'
@@ -65,7 +67,7 @@ async function accountsIn(feeds: readonly FeedRules[]) {
   }
 }
 
-const withAccounts = async (feed: OwnFeed) => ({ data: { feed, accounts: await accountsIn([feed]) } })
+const answerWith = async (user: any, feed: OwnFeed) => ({ data: { feed: withPictures(user, feed), accounts: await accountsIn([feed]) } })
 
 type Post = Awaited<ReturnType<typeof feedPostsByUri>>[number]
 
@@ -158,9 +160,8 @@ async function mostReacted(rules: FeedRules, match: FeedMatch, viewerIds: Readon
 }
 
 /** One page of a feed by reactions. The first puts the feed in order, and those after it read on in that. */
-async function orderedPage(user: any, rules: FeedRules, order: Exclude<FeedOrder, 'newest'>, members: Members, match: FeedMatch, cursor: string | undefined, limit: number, /** The list made for this answer a moment ago, which this one takes the place of. */ before?: string): Promise<Page & { id: string }> {
+async function orderedPage(user: any, rules: FeedRules, order: Exclude<FeedOrder, 'newest'>, members: Members, match: FeedMatch, place: ReturnType<typeof readOrderCursor>, limit: number, /** The list made for this answer a moment ago, which this one takes the place of. */ before?: string): Promise<Page & { id: string }> {
   const show = shownTo(user, rules, members, match)
-  const place = cursor ? readOrderCursor(cursor, user.userId, order) : null
   const page: Page = { items: [], leftOut: 0, nextCursor: null }
   let { id, uris } = place ?? { id: undefined, uris: undefined }
   if (!id || !uris) {
@@ -229,13 +230,17 @@ const SOURCES_MAX = 10
 // The Pod checks the rest, and says what is wrong.
 const NAME = t.String({ minLength: 1, maxLength: 200 })
 const DESCRIPTION = t.Union([t.String({ maxLength: 2000 }), t.Null()])
+/** On the account's own Pod, from POST /feeds/mine/pictures; the Pod checks it. */
+const PICTURE = t.Union([t.String({ minLength: 8, maxLength: 2048, pattern: '^https?://' }), t.Null()])
+const PICTURE_TYPES = /^image\/(png|jpeg|webp)$/
 const ORDER = t.Union(FEED_ORDERS.map(order => t.Literal(order)))
 const FEED_ID = t.Object({ id: t.String({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$' }) })
 
-const FEED_SHAPE = '{ id, name, description, onHome, include, exclude, together, order, createdAt, updatedAt }'
+const FEED_SHAPE = '{ id, name, description, onHome, avatar, banner, include, exclude, together, order, createdAt, updatedAt }'
 const RULES = 'include and exclude are lists of up to 50 entries: { type: "word", value } (a name, word, phrase or hashtag; one entry finds both the word and the #) or '
   + '{ type: "account", value, handle? } (value: a fediverse actor URI or a DID). include can also have up to 10 { type: "list", value, name? } (a public ATProto list, by its at:// address) and { type: "pack", value, name? } (a starter pack of either network): everyone in it, as it is by then, or { type: "community", value, name? } (a fediverse group, by its actor URI): what people post to it. '
   + 'together: only posts that have one of the words and are by one of the people or in one of the communities; otherwise either is enough. order: "newest", "popular" (most likes, reposts and answers on both networks together) or "mixed" (new and popular). What is excluded always wins.'
+const PICTURES = 'avatar and banner are given as the url that POST /feeds/mine/pictures answers, or null for none, and come back as a path on this API that shows the picture until tomorrow.'
 const ACCOUNTS = 'accounts: { [address]: { name, handle, avatar } } for the accounts in the rules, as far as they are known.'
 
 /** The feeds an account makes. Their rules are private and kept in its Pod; which posts they have is found here. */
@@ -245,7 +250,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
     set.headers['cache-control'] = 'private, no-store'
     try {
       const { max, feeds } = await getOwnFeeds(user)
-      return { data: { max, feeds, accounts: await accountsIn(feeds) } }
+      return { data: { max, feeds: feeds.map(feed => withPictures(user, feed)), accounts: await accountsIn(feeds) } }
     } catch (error) {
       return failWith(set, localeFromHeaders(headers), error, 'list')
     }
@@ -255,25 +260,47 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
   })
   .post('/feeds/mine', async ({ user, body, set, headers }: any) => {
     try {
-      return await withAccounts(await createOwnFeed(user, body))
+      return await answerWith(user, await createOwnFeed(user, body))
     } catch (error) {
       return failWith(set, localeFromHeaders(headers), error, 'create')
     }
   }, {
     ...signedIn,
-    body: t.Object({ name: NAME, description: t.Optional(DESCRIPTION), onHome: t.Optional(t.Boolean()), include: INCLUDED, together: t.Optional(t.Boolean()), order: t.Optional(ORDER), exclude: t.Optional(ENTRIES) }),
-    detail: { description: `Makes a private feed: { data: { feed: ${FEED_SHAPE}, accounts } }. ${RULES} The name has up to 24 characters, the description up to 300. Errors: 400 INVALID_FEED, 403 FEEDS_ACCESS_REQUIRED, 422 TOO_MANY_FEEDS, 429 RATE_LIMITED, 503 TRY_AGAIN.` },
+    body: t.Object({ name: NAME, description: t.Optional(DESCRIPTION), onHome: t.Optional(t.Boolean()), avatar: t.Optional(PICTURE), banner: t.Optional(PICTURE), include: INCLUDED, together: t.Optional(t.Boolean()), order: t.Optional(ORDER), exclude: t.Optional(ENTRIES) }),
+    detail: { description: `Makes a private feed: { data: { feed: ${FEED_SHAPE}, accounts } }. ${RULES} ${PICTURES} The name has up to 24 characters, the description up to 300. Errors: 400 INVALID_FEED, 403 FEEDS_ACCESS_REQUIRED, 422 TOO_MANY_FEEDS, 429 RATE_LIMITED, 503 TRY_AGAIN.` },
+  })
+  .post('/feeds/mine/pictures', async ({ user, request, body, set, headers }: any) => {
+    const refuse = ({ status, code, key }: PodImageRefusal) => {
+      set.status = status
+      return apiError(code, translate(localeFromHeaders(headers), key))
+    }
+    if (!user?.token || !user?.endpoint || !user?.userName) return refuse({ status: 401, code: 'POD_SESSION_EXPIRED', key: 'onboarding.podSessionExpired' })
+    const uploaded = await uploadPodImage({ request, body, user, name: 'feed', types: PICTURE_TYPES })
+    return 'code' in uploaded ? refuse(uploaded) : { url: uploaded.url }
+  }, {
+    ...signedIn,
+    detail: { description: 'Puts a picture for a feed into the account\'s Pod: { url }, to send as the feed\'s avatar or banner. Multipart field file; JPEG, PNG or WebP, up to MEMORY_PROFILE_IMAGE_MAX_BYTES (10 MB). Errors: 400 FILE_REQUIRED, 413 TOO_LARGE, 415 UNSUPPORTED_TYPE, 502 POD_UPLOAD_FAILED.' },
+  })
+  .get('/feeds/pictures/:token', async ({ params, set, headers }: any) => {
+    const picture = await feedPicture(params.token)
+    if (picture) return picture
+    set.status = 404
+    return apiError('FEED_NOT_FOUND', translate(localeFromHeaders(headers), 'ownFeeds.notFound'))
+  }, {
+    params: t.Object({ token: t.String({ minLength: 90, maxLength: 120 }) }),
+    // No sign-in: the link itself, which only Memory can make, stands for the account it was given to.
+    detail: { description: 'The picture or banner of a feed the account made, by the link that came with the feed.' },
   })
   .patch('/feeds/mine/:id', async ({ user, params, body, set, headers }: any) => {
     try {
-      return await withAccounts(await updateOwnFeed(user, params.id, body))
+      return await answerWith(user, await updateOwnFeed(user, params.id, body))
     } catch (error) {
       return failWith(set, localeFromHeaders(headers), error, 'change')
     }
   }, {
     ...signedIn,
     params: FEED_ID,
-    body: t.Object({ name: t.Optional(NAME), description: t.Optional(DESCRIPTION), onHome: t.Optional(t.Boolean()), include: t.Optional(INCLUDED), together: t.Optional(t.Boolean()), order: t.Optional(ORDER), exclude: t.Optional(ENTRIES) }),
+    body: t.Object({ name: t.Optional(NAME), description: t.Optional(DESCRIPTION), onHome: t.Optional(t.Boolean()), avatar: t.Optional(PICTURE), banner: t.Optional(PICTURE), include: t.Optional(INCLUDED), together: t.Optional(t.Boolean()), order: t.Optional(ORDER), exclude: t.Optional(ENTRIES) }),
     detail: { description: 'Changes what is given of a feed the account made; include and exclude are replaced whole. Answers and errors as POST /feeds/mine, and 404 FEED_NOT_FOUND.' },
   })
   .delete('/feeds/mine/:id', async ({ user, params, set, headers }: any) => {
@@ -324,7 +351,9 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
       return apiError('RATE_LIMITED', translate(localeFromHeaders(headers), 'feeds.rateLimited'))
     }
     const order: FeedOrder = body.leftOut ? 'newest' : body.order ?? 'newest'
-    if (body.cursor && !(order === 'newest' ? decodeFeedCursor(body.cursor) : readOrderCursor(body.cursor, user.userId, order))) {
+    // Read once: the order it is in could run out while the rest is looked up.
+    const place = body.cursor && order !== 'newest' ? readOrderCursor(body.cursor, user.userId, order) : null
+    if (body.cursor && !(order === 'newest' ? decodeFeedCursor(body.cursor) : place)) {
       set.status = 400
       return apiError('INVALID_CURSOR', translate(localeFromHeaders(headers), 'feeds.badCursor'))
     }
@@ -349,7 +378,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
       const refreshing = body.cursor ? [] : takeInCommunities(communities)
       let madeOrder: string | undefined
       const inThatOrder = async (by: Exclude<FeedOrder, 'newest'>): Promise<Page> => {
-        const { id, ...page } = await orderedPage(user, rules, by, members, match, body.cursor, limit, madeOrder)
+        const { id, ...page } = await orderedPage(user, rules, by, members, match, place, limit, madeOrder)
         madeOrder = id
         return page
       }

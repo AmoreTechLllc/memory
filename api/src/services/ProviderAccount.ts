@@ -1,6 +1,6 @@
 import { blockedAmong } from './blockMarks'
 import { HTTPError } from 'ky'
-import { podKy as ky } from './podRequest'
+import { podKy as ky, podRequest } from './podRequest'
 import { missingRightIn } from './appRights'
 import type User from '../decorater/User'
 import { newKeywordFilters, PROVIDER_SENSITIVE_MEDIA, providerFilterFor, type SafetyChoices } from '../onboarding'
@@ -316,10 +316,13 @@ export interface OwnFeed extends FeedRules {
   name: string
   description: string | null
   onHome: boolean
+  /** Its own pictures: files on the account's Pod that only the account can read. */
+  avatar: string | null
+  banner: string | null
   createdAt: string
   updatedAt: string
 }
-export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'include' | 'exclude' | 'together' | 'order'>>
+export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'avatar' | 'banner' | 'include' | 'exclude' | 'together' | 'order'>>
 
 const OWN_FEEDS = '/api/dashboard/feeds/mine'
 const FEED_ENTRIES: ReadonlySet<unknown> = new Set(['word', 'account', 'list', 'pack', 'community'])
@@ -334,6 +337,8 @@ function ownFeedOf(raw: unknown): OwnFeed | null {
     name: feed.name,
     description: typeof feed.description === 'string' ? feed.description : null,
     onHome: feed.onHome === true,
+    avatar: typeof feed.avatar === 'string' ? feed.avatar : null,
+    banner: typeof feed.banner === 'string' ? feed.banner : null,
     include: known(feed.include),
     exclude: known(feed.exclude),
     together: feed.together === true,
@@ -360,6 +365,14 @@ export const createOwnFeed = async (user: User, fields: OwnFeedFields) => oneFee
 export const updateOwnFeed = async (user: User, id: string, fields: OwnFeedFields) =>
   oneFeed(await call(user, 'patch', `${OWN_FEEDS}/${encodeURIComponent(id)}`, fields))
 export const deleteOwnFeed = async (user: User, id: string): Promise<void> => { await call(user, 'delete', `${OWN_FEEDS}/${encodeURIComponent(id)}`) }
+
+/** A picture of a feed the account made, as it is on the Pod. */
+export const podFeedPicture = (user: User, id: string, kind: 'avatar' | 'banner') =>
+  podRequest(`${providerOrigin(user.endpoint)}${OWN_FEEDS}/${encodeURIComponent(id)}/pictures/${kind}`, {
+    headers: { Authorization: `Bearer ${user.token}` },
+    redirect: 'error',
+    signal: AbortSignal.timeout(30_000),
+  })
 
 const TRANSLATION = '/api/translation'
 /** The Pod gives its translation service 30 seconds. */
