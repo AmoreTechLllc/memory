@@ -57,13 +57,16 @@ test('a page waits for posts on their way, and says how many are still missing',
   let asked = 0
   expect(await waitForPosts(['a', 'b'], async () => (++asked < 3 ? ['b'] : []))).toBe(0)
   expect(asked).toBe(3)
-  const started = Date.now()
-  expect(await waitForPosts(['a', 'b'], async () => ['b'])).toBe(1)
-  expect(Date.now() - started).toBeLessThan(3300)
-  // With the first screen there, the rest isn't waited for.
-  const top = Date.now()
-  expect(await waitForPosts(['a', 'b', 'c', 'd', 'e', 'f'], async () => ['f'])).toBe(1)
-  expect(Date.now() - top).toBeLessThan(200)
+  const time = async (uris: string[], absent: string[]) => {
+    const started = Date.now()
+    expect(await waitForPosts(uris, async () => absent)).toBe(absent.length)
+    return Date.now() - started
+  }
+  // A few posts are shown after a moment; with none there is nothing to show yet.
+  expect(await time(['a', 'b'], ['b'])).toBeLessThan(1500)
+  expect(await time(['a', 'b'], ['a', 'b'])).toBeGreaterThan(2700)
+  // With a screenful there, the rest isn't waited for, also when the first post is missing.
+  expect(await time(['a', 'b', 'c', 'd', 'e', 'f'], ['a'])).toBeLessThan(200)
   expect(await waitForPosts([], async () => { throw new Error('not asked') })).toBe(0)
 })
 
