@@ -462,7 +462,7 @@ integration('a published feed is there for everyone, in Paper and in other ATPro
   // Deleting takes back a record that the Pod knows nothing of, and one cut off half-way is taken back by itself.
   await ask('DELETE', `/feeds/mine/${id}`)
   expect(records.size).toBe(0)
-  feeds = [{ id, name: 'Games', ...rules }]
+  feeds = [{ id, name: 'Games', publishedAs: null, ...rules }]
   records.set(id, {})
   await db.insert(publishedFeeds).values({ atUri: address, userId: (await db.select({ id: users.id }).from(users).where(like(users.webId, `%/${run}`)))[0]!.id, feedId: id, rules: rules as never, pending: true, updatedAt: ago(5) })
   expect((await skeleton()).body.error).toBe('UnknownFeed')
@@ -472,7 +472,20 @@ integration('a published feed is there for everyone, in Paper and in other ATPro
     return records.size
   }
   expect(await settled()).toBe(0)
-  // So is one that another app deleted on the Pod, or took back there.
+  // An answer that isn't clear about the feed takes nothing back.
+  await ask('POST', `/feeds/mine/${id}/publish`)
+  await db.update(publishedFeeds).set({ updatedAt: ago(5) }).where(eq(publishedFeeds.feedId, id))
+  const asItWas = feeds
+  const { exclude: _, ...unreadable } = asItWas[0]!
+  const { publishedAs: __, ...older } = asItWas[0]!
+  for (const odd of [[unreadable], [older], [{ name: 'Games' }], undefined as unknown as typeof feeds]) {
+    feeds = odd
+    await ask('GET', '/feeds/mine')
+    await Bun.sleep(100)
+    expect([records.size, (await ask('GET', `/feeds/published?uri=${encodeURIComponent(address)}`)).status]).toEqual([1, 200])
+  }
+  feeds = asItWas
+  // One that another app deleted on the Pod, or took back there, does go.
   for (const change of [() => { feeds[0]!.publishedAs = null }, () => { feeds = [] }]) {
     await ask('POST', `/feeds/mine/${id}/publish`)
     change()

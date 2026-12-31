@@ -315,8 +315,9 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
   .get('/feeds/mine', async ({ user, set, headers }: any) => {
     set.headers['cache-control'] = 'private, no-store'
     try {
-      const { max, feeds } = await getOwnFeeds(user)
-      void settlePublishing(user, feeds).catch(error => console.warn('[own-feeds] publishing not settled:', error instanceof Error ? error.message : error))
+      const own = await getOwnFeeds(user)
+      const { max, feeds } = own
+      void settlePublishing(user, own).catch(error => console.warn('[own-feeds] publishing not settled:', error instanceof Error ? error.message : error))
       return { data: { max, feeds: feeds.map(feed => withPictures(user, asPublished(user, feed))), accounts: await accountsIn(feeds) } }
     } catch (error) {
       return failWith(set, localeFromHeaders(headers), error, 'list')

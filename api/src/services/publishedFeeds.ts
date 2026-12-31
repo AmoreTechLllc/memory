@@ -17,7 +17,7 @@ import { type AtRecordUri, createAtRecord, deleteAtRecord, updateAtRecord } from
 import { isPrivatePack, openToOthers } from './feedSources'
 import type { FeedEntry, FeedRules } from './ownFeeds'
 import { podKy } from './podRequest'
-import { getOwnFeeds, type OwnFeed, ProviderAccountError, updateOwnFeed } from './ProviderAccount'
+import { getOwnFeeds, type OwnFeed, ProviderAccountError, type PublishedOnPod, updateOwnFeed } from './ProviderAccount'
 
 export const FEED_COLLECTION = 'app.bsky.feed.generator'
 const MEDIA_TIMEOUT_MS = 60_000
@@ -142,17 +142,20 @@ const SETTLED_MS = 2 * 60_000
 
 /**
  * Makes each feed as public as its maker is told: finishes or takes back what was cut off, such as by a restart, and
- * takes back a feed that the Pod no longer has or no longer says is published, as after a change by another app.
+ * takes back a feed that the Pod no longer has or no longer says is published, as after a change by another app. That
+ * deletes its record, so an answer that isn't clear about the feed changes nothing.
  * Runs when the account's feeds are read, which Paper does whenever it opens: until then such a feed stays up.
  */
-export async function settlePublishing(user: User, feeds: readonly OwnFeed[]): Promise<void> {
+export async function settlePublishing(user: User, { feeds, publishedAs }: { feeds: readonly OwnFeed[], publishedAs: PublishedOnPod }): Promise<void> {
   if (!user.atprotoDid) return
   const rows = await db.select({ feedId: publishedFeeds.feedId, atUri: publishedFeeds.atUri, pending: publishedFeeds.pending }).from(publishedFeeds)
     .where(and(eq(publishedFeeds.userId, user.userId), lt(publishedFeeds.updatedAt, new Date(Date.now() - SETTLED_MS))))
   for (const { feedId, atUri, pending } of rows) {
+    const said = publishedAs(feedId)
+    if (said === undefined) continue
     const feed = feeds.find(({ id }) => id === feedId)
-    if (!feed || !isPublished(user, feed)) await takeBack(user, feedId)
-    else if (pending) await keep(user, atUri, feed)
+    if (said !== atUri) await takeBack(user, feedId)
+    else if (pending && feed) await keep(user, atUri, feed)
   }
 }
 
