@@ -1,0 +1,50 @@
+name: Disposable Durable Streams duty-cycle phase attribution
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/durable-streams-duty-phase-proof.yml'
+      - 'streams/latency-proofs/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  counterbalanced-real-duty:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PAPEL_GC_PHASE_PROOF: confirmed
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Exact pinned shared source with scratch-only aggregate instrumentation
+        run: |
+          set -euo pipefail
+          mkdir -p measurements/durable-streams-duty-phases
+          module_dir="$(go mod download -json github.com/durable-streams/durable-streams/packages/caddy-plugin@461b40267aabd644558f9b19dbb9507dd5f691cf | python3 -c 'import sys,json; print(json.load(sys.stdin)["Dir"])')"
+          target="$RUNNER_TEMP/pinned-streams-recovery-candidate"
+          mkdir "$target"
+          cp -a "$module_dir/." "$target/"
+          chmod u+w "$target" "$target/module.go" "$target/store" "$target/store/file_store.go" "$target/store/bbolt.go"
+          python3 streams/patches/patch-pinned-store.py "$target"
+          python3 streams/patches/patch-absolute-expiry.py "$target" streams/patches/absolute-expiry-gc.go
+          cp streams/reclamation-proofs/expiry_reclamation_test.go "$target/store/papel_expiry_reclamation_test.go"
+          cp streams/reclamation-proofs/expiry_duty_cycle_test.go "$target/store/papel_expiry_duty_cycle_test.go"
+          cp streams/latency-proofs/phase-recorder.go "$target/store/papel_latency_phase.go"
+          cp streams/latency-proofs/phase-crossover_test.go "$target/store/papel_latency_phase_test.go"
+          python3 streams/latency-proofs/patch-phase-instrumentation.py "$target"
+          cd "$target"
+          gofmt -w module.go store/file_store.go store/bbolt.go store/papel_absolute_expiry_gc.go store/papel_expiry_reclamation_test.go store/papel_expiry_duty_cycle_test.go store/papel_latency_phase.go store/papel_latency_phase_test.go
+          go test ./store -run '^TestPapelGCDiagnosticCrossover$' -timeout 20m -count 1 -v | tee "$GITHUB_WORKSPACE/measurements/durable-streams-duty-phases/crossover.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: disposable-counterbalanced-duty-phase-proof
+          path: measurements/durable-streams-duty-phases/

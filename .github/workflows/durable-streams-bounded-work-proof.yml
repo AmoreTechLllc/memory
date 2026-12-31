@@ -1,0 +1,54 @@
+name: Disposable Durable Streams bounded midnight-burst work sensitivity
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/durable-streams-bounded-work-proof.yml'
+      - 'streams/tuning-proofs/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  bounded-work-midnight-burst:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PAPEL_STREAM_SCALE_PROOF: confirmed
+      PAPEL_GC_TUNING_PROOF: confirmed
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Actual pinned store, matched real duty and bounded synthetic midnight burst
+        run: |
+          set -euo pipefail
+          mkdir -p measurements/durable-streams-bounded-work
+          test "$(git hash-object streams/scale-proofs/patch-scale-duty-fixture.py)" = 955c842405f07aabcd838f9dff832aca84026a61
+          test "$(git hash-object streams/scale-proofs/scale-workload_test.go)" = 8810ec942428f9eb58ac376a1379900476ff60e2
+          module_dir="$(go mod download -json github.com/durable-streams/durable-streams/packages/caddy-plugin@461b40267aabd644558f9b19dbb9507dd5f691cf | python3 -c 'import sys,json; print(json.load(sys.stdin)["Dir"])')"
+          target="$RUNNER_TEMP/pinned-streams-recovery-candidate"
+          mkdir "$target"
+          cp -a "$module_dir/." "$target/"
+          chmod u+w "$target" "$target/module.go" "$target/store" "$target/store/file_store.go" "$target/store/bbolt.go"
+          python3 streams/patches/patch-pinned-store.py "$target"
+          python3 streams/patches/patch-absolute-expiry.py "$target" streams/patches/absolute-expiry-gc.go
+          cp streams/reclamation-proofs/expiry_reclamation_test.go "$target/store/papel_expiry_reclamation_test.go"
+          cp streams/reclamation-proofs/expiry_duty_cycle_test.go "$target/store/papel_expiry_duty_cycle_test.go"
+          cp streams/scale-proofs/scale-workload_test.go "$target/store/papel_scale_workload_test.go"
+          cp streams/tuning-proofs/bounded-work_test.go "$target/store/papel_bounded_work_test.go"
+          python3 streams/scale-proofs/patch-scale-duty-fixture.py "$target"
+          python3 streams/tuning-proofs/patch-bounded-work-fixture.py "$target"
+          cd "$target"
+          gofmt -w module.go store/file_store.go store/bbolt.go store/papel_absolute_expiry_gc.go store/papel_expiry_reclamation_test.go store/papel_expiry_duty_cycle_test.go store/papel_scale_workload_test.go store/papel_bounded_work_test.go
+          go test ./store -run '^TestPapelGCBoundedWork$' -timeout 30m -count 1 -v | tee "$GITHUB_WORKSPACE/measurements/durable-streams-bounded-work/burst-proof.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: disposable-bounded-midnight-burst
+          path: measurements/durable-streams-bounded-work/
