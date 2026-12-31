@@ -253,6 +253,27 @@ integration('a Pod in an outage (503) keeps the sign-in, and is not asked for a 
   expect(refreshes).toHaveLength(1)
 })
 
+integration('a token that ended while the Pod could not renew it reads as a passing fault, not as signed out', async () => {
+  await signIn({ iat: now() - 3700, exp: now() - 100 })
+  accepted = new Set()
+  let token = (await decryptPodTokenForUser(await load()))!
+  // As the Pod answered when its Redis was full.
+  refresh = () => Response.json({ error: 'server_error' }, { status: 500 })
+  expect((await ask(token)).status).toBe(503)
+  expect((await ask(token)).status).toBe(503)
+  expect((await ask(token, { body: new Blob(['a picture']).stream() })).status).toBe(503)
+  expect(refreshes).toHaveLength(1)
+  expect(decryptToken((await stored()).refreshToken)).toBe('refresh-0')
+
+  // A Pod that says the sign-in ended is believed.
+  forgetPodSessions()
+  token = (await decryptPodTokenForUser(await load()))!
+  refresh = () => Response.json({ error: 'invalid_grant' }, { status: 400 })
+  expect((await ask(token)).status).toBe(401)
+  expect((await ask(token)).status).toBe(401)
+  expect(refreshes).toHaveLength(2)
+})
+
 integration('a renewal that could not be stored at first is stored on the next try', async () => {
   await signIn({ iat: now() - 3595, exp: now() + 5 })
   const token = (await decryptPodTokenForUser(await load()))!
