@@ -6,8 +6,12 @@
  * Most communities there are copies of fediverse ones, made by a bridge. Those stand for the community they copy, at its
  * own address, so that each is there once and answers go where its people are.
  *
+ * Coves is believed about what is in a community, not about who wrote what: each post is read from its author's own server
+ * before it is kept (asWritten).
+ *
  * Bluesky has announced communities of its own; they are not out and their records are not published (December 2026).
  */
+import { didDocumentUrl, pdsFromDidDocument, publicJson } from './AtprotoRepoReader'
 import { httpsUrl } from './Discovery'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 
@@ -106,13 +110,16 @@ export interface AtCommunityPost {
   handle: string | null
 }
 
-/** The newest posts a community took; null when it can't be read. */
-export async function atCommunityPosts(uri: string): Promise<AtCommunityPost[] | null> {
+/** As many posts as are asked for. */
+const NEWEST = 50
+
+/** The newest posts a community took, and whether those are all it has; null when it can't be read. */
+export async function atCommunityPosts(uri: string): Promise<{ posts: AtCommunityPost[], all: boolean } | null> {
   const did = COMMUNITY.exec(uri)?.[1]
   if (!did || off()) return null
-  const answer = await ask('social.coves.communityFeed.getCommunity', { community: did, sort: 'new', limit: '50' })
+  const answer = await ask('social.coves.communityFeed.getCommunity', { community: did, sort: 'new', limit: String(NEWEST) })
   if (!Array.isArray(answer?.feed)) return null
-  return answer.feed.flatMap(({ post }: Json): AtCommunityPost[] => {
+  const posts = answer.feed.flatMap(({ post }: Json): AtCommunityPost[] => {
     const [, author, rkey] = POST.exec(text(post?.uri) ?? '') ?? []
     const { record } = post ?? {}
     // In its author's own repository, and in this community.
@@ -120,6 +127,45 @@ export async function atCommunityPosts(uri: string): Promise<AtCommunityPost[] |
     if (!Number.isFinite(Date.parse(record.createdAt)) || (post.status && post.status !== 'accepted')) return []
     return [{ uri: post.uri, did: author, rkey, cid: post.cid, at: record.createdAt, record, handle: text(post.author.handle) }]
   })
+  return { posts, all: answer.feed.length < NEWEST && !text(answer.cursor) }
+}
+
+/** Where an author's records are, and the name they give themselves; null when their identity can't be read. */
+async function authorAt(did: string): Promise<{ pds: string, names: string[] } | null> {
+  const url = didDocumentUrl(did)
+  const doc = url ? await publicJson(url) as Json : null
+  const pds = pdsFromDidDocument(doc, did)
+  const names = (Array.isArray(doc?.alsoKnownAs) ? doc.alsoKnownAs : []).flatMap((name: unknown) => typeof name === 'string' && name.startsWith('at://') ? [name.slice(5).toLowerCase()] : [])
+  return pds ? { pds, names } : null
+}
+
+const AT_ONCE = 8
+
+/**
+ * Hands on each post as its author's own server has it. Left out: one that isn't there or reads differently, and one
+ * whose author can't be asked now, which is tried again the next time its community is read. `handle` is kept only where
+ * the author's identity names it too.
+ */
+export async function asWritten(posts: readonly AtCommunityPost[], take: (post: AtCommunityPost) => Promise<unknown>): Promise<void> {
+  const authors = new Map<string, ReturnType<typeof authorAt>>()
+  let next = 0
+  let missing = 0
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, posts.length) }, async () => {
+    while (next < posts.length) {
+      const post = posts[next++]!
+      try {
+        let author = authors.get(post.did)
+        if (!author) authors.set(post.did, author = authorAt(post.did))
+        const its = await author
+        const kept = its && await publicJson(`${its.pds}/xrpc/com.atproto.repo.getRecord?${new URLSearchParams({ repo: post.did, collection: COVES_POST, rkey: post.rkey })}`) as Json | null
+        if (!its || kept?.cid !== post.cid || kept.value?.community !== post.record.community) { missing++; continue }
+        await take({ ...post, record: kept.value, handle: post.handle && its.names.includes(post.handle.toLowerCase()) ? post.handle : null })
+      } catch {
+        missing++
+      }
+    }
+  }))
+  if (missing) console.warn(`[coves] ${missing} of ${posts.length} posts were not found with their author`)
 }
 
 const FACETS: Record<string, string> = {

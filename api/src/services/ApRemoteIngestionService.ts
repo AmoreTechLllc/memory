@@ -233,15 +233,16 @@ export const LISTED_BY_COMMUNITY = 'community:listed'
  * themselves. What was read from its list before and is missing now, within the time this list covers, was taken out
  * of the community since (nobody here may follow it, so no Undo comes), and is let go. That time starts at the list's
  * last post: Lemmy lists pinned posts first, however old they are. Communities on ATProto are kept the same way, by
- * their at:// address. The answer is what was let go.
+ * their at:// address. `all`: the community has no other posts, so whatever else is known of it goes. The answer is what
+ * was let go.
  */
-export async function recordCommunityPosts(community: string, posts: readonly { uri: string, at: string }[]): Promise<string[]> {
-  if (!posts.length) return []
+export async function recordCommunityPosts(community: string, posts: readonly { uri: string, at: string }[], all = false): Promise<string[]> {
+  if (!posts.length && !all) return []
   for (const { uri, at } of posts) await recordAnnounceActivity({ type: 'Announce', published: at }, uri, LISTED_BY_COMMUNITY, community)
-  const listed = sql`${atRecords.atUri} IN (${sql.join(posts.map(({ uri }) => sql`${`canonical://share/${stableRepostId(community, uri)}`}`), sql`, `)})`
-  const oldest = new Date(posts.at(-1)!.at)
+  const listed = !posts.length ? sql`false` : sql`${atRecords.atUri} IN (${sql.join(posts.map(({ uri }) => sql`${`canonical://share/${stableRepostId(community, uri)}`}`), sql`, `)})`
+  const covered = all ? undefined : gt(atRecords.createdAt, new Date(posts.at(-1)!.at))
   const own = and(eq(atRecords.authorDid, community), eq(atRecords.collection, 'canonical.share'), eq(atRecords.sourceRelay, LISTED_BY_COMMUNITY))
-  const gone = await db.update(atRecords).set({ isActive: false }).where(and(own, eq(atRecords.isActive, true), gt(atRecords.createdAt, oldest), sql`NOT ${listed}`))
+  const gone = await db.update(atRecords).set({ isActive: false }).where(and(own, eq(atRecords.isActive, true), covered, sql`NOT ${listed}`))
     .returning({ uri: sql<string>`${atRecords.record} #>> '{object,canonicalObjectId}'` })
   // Put back in the community.
   await db.update(atRecords).set({ isActive: true }).where(and(own, eq(atRecords.isActive, false), listed))

@@ -10,6 +10,7 @@ import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
 import { communitiesOf, forgetFeedSources, takeInCommunities } from '../services/feedSources'
+import * as repoReader from '../services/AtprotoRepoReader'
 import { forgetPacks } from '../services/StarterPacks'
 import { evidenceIn } from '../services/wordMeanings'
 import feedGeneratorPlugin from './feedGenerator'
@@ -188,7 +189,16 @@ integration('a community on ATProto lets in the posts it took, with their title,
     record: { $type: 'social.coves.community.postv2', community: place, title: `Title ${rkey}`, content: 'a é link', createdAt: ago(minutes).toISOString(), ...more },
   } })
   const link = [{ index: { byteStart: 5, byteEnd: 9 }, features: [{ $type: 'social.coves.richtext.facet#link', uri: 'https://example.com/' }] }]
-  let feed = [post('a', 1, { facets: link }), post('b', 2, { community: writer }), post('c', 3, {}, place), post('d', 4), post('e', 5)]
+  let feed = [post('a', 1, { facets: link }), post('b', 2, { community: writer }), post('c', 3, {}, place), post('d', 4), post('e', 5), post('f', 6), post('g', 7), post('h', 8)]
+  // What the author's own server has: nothing of f, another version of g, and h can't be asked for now.
+  const its = feed.flatMap(({ post: { uri, cid, record } }) => /[fh]$/.test(uri) ? [] : [{ uri, cid: uri.endsWith('g') ? 'other' : cid, value: record }])
+  const written = spyOn(repoReader, 'publicJson').mockImplementation(async (url) => {
+    if (url.startsWith('https://plc.directory/')) return { alsoKnownAs: [`at://${run}.example`], service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: 'https://pds.example' }] }
+    const query = new URL(url).searchParams
+    const rkey = query.get('rkey')!
+    if (rkey.endsWith('h')) throw new Error('away')
+    return its.find(({ uri }) => uri === `at://${query.get('repo')}/${query.get('collection')}/${rkey}`) ?? {}
+  })
   const real = globalThis.fetch
   const asked = spyOn(globalThis, 'fetch').mockImplementation(((input: any, init: any) => String(input).startsWith('https://coves.social/')
     ? Promise.resolve(Response.json({ feed }))
@@ -205,8 +215,16 @@ integration('a community on ATProto lets in the posts it took, with their title,
     forgetFeedSources()
     await takeInCommunities([community.value])
     expect((await ask('POST', '/feeds/mine/posts', { include: [community] })).body.items.map(uri)).toEqual(['a', 'e'].map(rkey => `at://${writer}/social.coves.community.postv2/${run}${rkey}`))
+    // The oldest, then the only one: Coves gave all there is, so what is missing was taken out.
+    for (const left of [['a'], []]) {
+      feed = left.map(rkey => post(rkey, 1))
+      forgetFeedSources()
+      await takeInCommunities([community.value])
+      expect((await ask('POST', '/feeds/mine/posts', { include: [community] })).body.items.map(uri)).toEqual(left.map(rkey => `at://${writer}/social.coves.community.postv2/${run}${rkey}`))
+    }
   } finally {
     asked.mockRestore()
+    written.mockRestore()
     await db.delete(atPosts).where(eq(atPosts.authorDid, writer))
     await db.delete(atRecords).where(inArray(atRecords.authorDid, [writer, community.value]))
   }

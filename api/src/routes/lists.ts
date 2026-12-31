@@ -2,10 +2,10 @@ import Elysia, { t } from 'elysia'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { perMinute } from '../services/Explore'
-import { foundLists, isSourceMissing } from '../services/feedSources'
+import { forgetLists, foundLists, isSourceMissing } from '../services/feedSources'
 import { asPublic, listToRead, peopleOn, viewList } from '../services/listView'
 import {
-  changeOwnListPeople, createOwnList, deleteOwnList, getOwnLists, type OwnList, ProviderAccountError, updateOwnList,
+  changeOwnListPeople, createOwnList, deleteOwnList, getOwnList, getOwnLists, type OwnList, ProviderAccountError, updateOwnList,
 } from '../services/ProviderAccount'
 import { keepOwnLists } from '../services/publicLists'
 import { lookupActorNames } from './atBridge'
@@ -65,12 +65,13 @@ async function shown(lists: readonly OwnList[]) {
 }
 
 /** After a change to one of the account's lists: what others find is brought up to date. */
-async function tell(user: any, uri: string, list: OwnList | null) {
-  await keepOwnLists(user.webId, list?.isPublic ? [asPublic(user, list)] : [], uri)
+async function tell(user: any, uri: string, list: OwnList | null, copy?: string | null) {
+  await keepOwnLists(user.webId, list?.isPublic ? [asPublic(user, list)] : [], uri, copy).then(forgetLists)
     .catch(error => console.warn('[lists] the search is brought up to date later:', error instanceof Error ? error.message : error))
 }
-const changed = async (user: any, list: OwnList) => {
-  await tell(user, list.uri, list)
+/** `copy`: where it was on ATProto before. */
+const changed = async (user: any, list: OwnList, copy?: string | null) => {
+  await tell(user, list.uri, list, copy)
   return { data: (await shown([list]))[0]! }
 }
 
@@ -90,7 +91,7 @@ const listsPlugin = new Elysia({ name: 'lists' })
     set.headers['cache-control'] = 'private, no-store'
     try {
       const { max, lists } = await getOwnLists(user, query.member)
-      void keepOwnLists(user.webId, lists.filter(({ isPublic }) => isPublic).map(list => asPublic(user, list)))
+      void keepOwnLists(user.webId, lists.filter(({ isPublic }) => isPublic).map(list => asPublic(user, list))).then(forgetLists)
         .catch(error => console.warn('[lists] the search is brought up to date later:', error instanceof Error ? error.message : error))
       return { data: { max, lists: await shown(lists) } }
     } catch (error) {
@@ -114,7 +115,9 @@ const listsPlugin = new Elysia({ name: 'lists' })
   })
   .patch('/lists/mine/:id', async ({ user, params, body, set, headers }: any) => {
     try {
-      return await changed(user, await updateOwnList(user, params.id, body))
+      // Once private it no longer says where its copy was.
+      const before = body.isPublic === false ? await getOwnList(user, params.id) : null
+      return await changed(user, await updateOwnList(user, params.id, body), before?.atprotoUri)
     } catch (error) {
       return failWith(set, headers, error, 'change')
     }
@@ -140,8 +143,8 @@ const listsPlugin = new Elysia({ name: 'lists' })
     try {
       const { lists } = await getOwnLists(user)
       await deleteOwnList(user, params.id)
-      const uri = lists.find(({ id }) => id === params.id)?.uri
-      if (uri) await tell(user, uri, null)
+      const list = lists.find(({ id }) => id === params.id)
+      if (list) await tell(user, list.uri, null, list.atprotoUri)
       return { data: { deleted: true } }
     } catch (error) {
       return failWith(set, headers, error, 'delete')
@@ -162,7 +165,7 @@ const listsPlugin = new Elysia({ name: 'lists' })
   }, {
     ...signedIn,
     query: t.Object({ q: t.String({ minLength: 1, maxLength: 200 }) }),
-    detail: { description: 'Public lists with all these words in their name or description, of ATProto and Paper: { data: [{ uri, name, description, by, avatar, members }] }, up to 25. Left out: moderation lists and those that say they are for keeping people away, those with fewer than 5 people, and those of accounts that are hidden or that the account blocked.' },
+    detail: { description: 'Public lists with all these words in their name or description, of ATProto and Paper: { data: [{ uri, name, description, by, avatar, members }] }, up to 25. Left out: moderation lists and those that say they are for keeping people away, those with fewer than 5 people, and those of accounts that are hidden or that the account blocked. An ATProto list that was renamed or deleted can keep its old name here for up to two weeks.' },
   })
   .get('/lists/view', async ({ user, query, set, headers }: any) => {
     set.headers['cache-control'] = 'private, no-store'

@@ -68,6 +68,6 @@ export async function peopleOn(user: User, uri: string): Promise<string[]> {
   return members.filter(id => !blocked.has(id))
 }
 
-/** A public list of the account's own as others find it. */
+/** A public list of the account's own as others find it. Its copy is one in the account's own repository. */
 export const asPublic = (user: User, { uri, name, description, atprotoUri, memberCount }: OwnList): PublicList =>
-  ({ uri, creator: user.webId, name, description, avatar: null, members: memberCount, copy: atprotoUri })
+  ({ uri, creator: user.webId, name, description, avatar: null, members: memberCount, copy: atprotoUri && (!user.atprotoDid || atprotoUri.startsWith(`at://${user.atprotoDid}/`)) ? atprotoUri : null })

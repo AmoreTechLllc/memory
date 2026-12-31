@@ -5,6 +5,7 @@ import { db } from '../db/client'
 import { atPosts, publicLists } from '../db/atBridgeSchema'
 import { users } from '../db/schema'
 import User from '../decorater/User'
+import * as profiles from '../services/AccountProfiles'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { forgetFeedSources } from '../services/feedSources'
 import { getTokenObject } from '../services/jwt'
@@ -72,7 +73,15 @@ const view = (uri: string) => ask('GET', `/lists/view?${new URLSearchParams({ ur
 const search = async (q: string) => (await ask('GET', `/lists/search?${new URLSearchParams({ q })}`)).body.data
 const postsOf = async (value: string) => (await ask('POST', '/feeds/mine/posts', { include: [{ type: 'list', value }] })).body
 
+/** Accounts of this Pod provider that are gone. */
+let gone: string[] = []
+const realProfile = profiles.publicProfile
 const spies = [
+  spyOn(profiles, 'publicProfile').mockImplementation(async (id, ...more) => {
+    if (!id.startsWith(pod.url.origin)) return realProfile(id, ...more)
+    if (gone.includes(id)) throw new profiles.AccountNotFound()
+    return { id, uri: id, did: null, name: 'Viewer', handle: `@${run}`, avatarUrl: null } as any
+  }),
   spyOn(BlueskyAppViewClient.prototype, 'getList').mockImplementation(async uri => uri === AT_LIST
     ? { list: { uri, name: 'Theirs', description: 'Hi', purpose: 'curation', avatar: null, members: 2, creator: MAKER, creatorHandle: 'maker.example' }, members: [ANN, BO], cursor: null } : null),
   spyOn(BlueskyAppViewClient.prototype, 'getProfiles').mockImplementation(async dids => dids.map(did => ({ did, handle: 'maker.example' }) as any)),
@@ -84,7 +93,7 @@ beforeAll(async () => {
   token = await (await app.handle(new Request(`http://localhost/token?id=${user!.id}`))).text()
   await db.insert(atPosts).values([ANN, BO].map(did => ({ authorDid: did, rkey: '1', atUri: `at://${did}/app.bsky.feed.post/1`, content: 'Hello', createdAt: new Date() })))
 })
-beforeEach(() => { lists = []; refuse = null; forgetFeedSources() })
+beforeEach(() => { lists = []; refuse = null; gone = []; forgetFeedSources() })
 afterAll(async () => {
   for (const spy of spies) spy.mockRestore()
   pod.stop(true)
@@ -103,7 +112,10 @@ integration('a list is made, changed, read and deleted, and found only while it 
   expect((await postsOf(made.uri)).items.map(({ atUri }: any) => atUri)).toEqual([`at://${BO}/app.bsky.feed.post/1`])
 
   expect((await ask('PATCH', '/lists/mine/n1', { isPublic: true })).body.data.isPublic).toBe(true)
-  expect(await search(run)).toMatchObject([{ uri: made.uri, members: 1 }])
+  // One of few people would mostly point at them.
+  expect(await search(run)).toEqual([])
+  await ask('POST', '/lists/mine/n1/people', { add: ['c', 'd', 'e', 'f'].map(letter => ({ value: `did:plc:${letter.repeat(24)}` })) })
+  expect(await search(run)).toMatchObject([{ uri: made.uri, members: 5 }])
   // Its public copy could not be removed: nothing changed, and it is still found.
   refuse = { status: 503, type: 'LIST_STILL_PUBLIC' }
   expect(await ask('PATCH', '/lists/mine/n1', { isPublic: false })).toMatchObject({ status: 503, body: { error: { code: 'LIST_STILL_PUBLIC' } } })
@@ -112,6 +124,29 @@ integration('a list is made, changed, read and deleted, and found only while it 
   expect((await ask('DELETE', '/lists/mine/n1')).status).toBe(200)
   expect(await search(run)).toEqual([])
   expect(await ask('DELETE', '/lists/mine/n1')).toMatchObject({ status: 404, body: { error: { code: 'LIST_NOT_FOUND' } } })
+})
+
+integration('a list made private is not found, also when Memory was told late, nor by its copy', async () => {
+  const copy = `at://${MAKER}/app.bsky.graph.list/${run}mine`
+  const members = 'abcde'.split('').map(letter => ({ value: `did:plc:${letter.repeat(24)}` }))
+  const row = { creator: me, name: `Late ${run}`, members: 5 }
+  lists = [{ id: 'p', uri: `${me}/data/people-lists/p`, owner: me, name: row.name, description: null, isPublic: true, atprotoUri: copy, members }]
+  await db.insert(publicLists).values([{ ...row, uri: copy, creator: MAKER }, { ...row, uri: lists[0]!.uri }])
+  expect(await search(run)).toHaveLength(2)
+  // The row knows of no copy: where it was is asked before the change.
+  await ask('PATCH', '/lists/mine/p', { isPublic: false })
+  expect(await db.$count(publicLists)).toBe(0)
+  // The maker's account is gone.
+  await ask('PATCH', '/lists/mine/p', { isPublic: true })
+  expect(await search(run)).toHaveLength(1)
+  gone = [me]
+  expect(await search(run)).toEqual([])
+  gone = []
+  await ask('PATCH', '/lists/mine/p', { isPublic: false })
+  // An older answer written last.
+  await db.insert(publicLists).values({ ...row, uri: lists[0]!.uri })
+  expect(await search(run)).toEqual([])
+  expect(await db.$count(publicLists)).toBe(0)
 })
 
 integration('anyone\'s public list can be opened, and nobody else\'s private one', async () => {

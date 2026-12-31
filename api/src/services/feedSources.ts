@@ -19,13 +19,13 @@ import { recordCommunityPosts } from './ApRemoteIngestionService'
 import { atBridgeIngestionService } from './AtBridgeIngestionService'
 import { blockedAmong } from './blockMarks'
 import { BlueskyAppViewClient, type BlueskyListView } from './BlueskyAppViewClient'
-import { atCommunity, atCommunityNamed, atCommunityPosts, COVES_POST, isAtCommunity, searchAtCommunities, type AtCommunity } from './covesCommunities'
+import { asWritten, atCommunity, atCommunityNamed, atCommunityPosts, COVES_POST, isAtCommunity, searchAtCommunities, type AtCommunity } from './covesCommunities'
 import { discoveryRequest, httpsUrl, takeInAuthorPosts } from './Discovery'
 import { searchPeople } from './Explore'
 import { isPrivateList, paperListAt, readPaperList } from './paperLists'
 import { podFollowedActorIds } from './podFollowing'
 import { getOwnLists } from './ProviderAccount'
-import { labelled, searchLists } from './publicLists'
+import { dropPaperList, labelled, searchLists } from './publicLists'
 import { profileCollections } from './ProfileCollections'
 import { listMine, openPack, viewPack } from './StarterPacks'
 
@@ -336,22 +336,23 @@ export async function takeInCommunities(communities: readonly string[]): Promise
 
 /** The newest posts of a community on ATProto, taken in as if they had come over the network. */
 async function takeInAtCommunity(community: string): Promise<boolean> {
-  const posts = await atCommunityPosts(community)
-  if (!posts) return false
+  const read = await atCommunityPosts(community)
+  if (!read) return false
+  const { posts, all } = read
+  const gone = await recordCommunityPosts(community, posts, all)
+  if (gone.length) await db.update(atPosts).set({ isPublic: false }).where(inArray(atPosts.atUri, gone))
   if (!posts.length) return true
   const uris = posts.map(({ uri }) => uri)
   const known = new Map((await db.select({ uri: atPosts.atUri, cid: atPosts.cid }).from(atPosts).where(and(inArray(atPosts.atUri, uris), eq(atPosts.isPublic, true)))).map(({ uri, cid }) => [uri, cid]))
-  const names = new Map(posts.flatMap(({ did, handle }) => handle && !handle.endsWith('.invalid') ? [[did, handle] as const] : []))
-  if (names.size) await db.insert(atIdentities).values([...names].map(([did, handle]) => ({ did, handle }))).onConflictDoNothing()
-  const verifiedAt = new Date().toISOString()
   // The oldest first, so that the newest is the last to arrive.
-  for (const { uri, did, rkey, cid, record } of [...posts].reverse()) {
-    if (known.get(uri) === cid) continue
-    await atBridgeIngestionService.processIngressEvent({ seq: -1, did, eventType: '#commit', verifiedAt, source: 'coves',
+  const fresh = [...posts].reverse().filter(({ uri, cid }) => known.get(uri) !== cid)
+  const taken = asWritten(fresh, async ({ uri, did, rkey, cid, record, handle }) => {
+    if (handle && !handle.endsWith('.invalid')) await db.insert(atIdentities).values({ did, handle }).onConflictDoNothing()
+    await atBridgeIngestionService.processIngressEvent({ seq: -1, did, eventType: '#commit', verifiedAt: new Date().toISOString(), source: 'coves',
       commit: { rev: '', operation: known.has(uri) ? 'update' : 'create', collection: COVES_POST, rkey, cid, record, signatureValid: true } })
-  }
-  const gone = await recordCommunityPosts(community, posts)
-  if (gone.length) await db.update(atPosts).set({ isPublic: false }).where(inArray(atPosts.atUri, gone))
+  })
+  // The rest arrives while the feed is read already.
+  await Promise.race([taken, Bun.sleep(ARRIVE_MS)])
   return true
 }
 
@@ -381,12 +382,13 @@ async function takeInCommunity(community: string): Promise<boolean> {
 /** People of a feed whose newest posts are asked for when it is opened: those at the start of its lists. */
 const PEOPLE_ASKED = 24
 const askedPeople = new Map<string, number>()
-const due = (key: string) => {
+/** Those not asked for lately, which they are now. */
+function due(keys: readonly string[]): string[] {
   const now = Date.now()
   for (const [known, at] of askedPeople) if (now - at > KEPT_MS) askedPeople.delete(known)
-  if (askedPeople.has(key)) return false
-  askedPeople.set(key, now)
-  return true
+  const fresh = keys.filter(key => !askedPeople.has(key))
+  for (const key of fresh) askedPeople.set(key, now)
+  return fresh
 }
 
 /**
@@ -395,8 +397,8 @@ const due = (key: string) => {
  * anything was asked for.
  */
 export async function takeInPeople(lists: readonly string[], people: readonly string[]): Promise<boolean> {
-  const whole = lists.filter(uri => uri.startsWith('at://') && due(uri))
-  const single = [...new Set(people)].filter(due).slice(0, PEOPLE_ASKED)
+  const whole = due(lists.filter(uri => uri.startsWith('at://')))
+  const single = due([...new Set(people)].slice(0, PEOPLE_ASKED))
   const asks = [
     ...whole.map(uri => () => discoveryRequest('feed-posts', { uri, limit: 30 }, 12_000)),
     ...single.map(id => () => takeInAuthorPosts(id.startsWith('did:') ? { did: id } : { actorUri: id })),
@@ -431,11 +433,26 @@ export async function foundLists(user: User, text: string, limit = 25): Promise<
   const others = [...new Set(found.flatMap(({ creator }) => creator.startsWith('did:') ? [] : creator))]
   const [profiles, local, blocked] = await Promise.all([
     appView.getProfiles(dids),
-    Promise.all(others.map(async id => [id, (await publicProfile(id).catch(() => null))?.handle ?? null] as const)),
+    Promise.all(others.map(async (id): Promise<[string, string | null][]> => {
+      try {
+        return [[id, (await publicProfile(id)).handle ?? null]]
+      } catch (error) {
+        // One that can't be read now is still there, without its name.
+        return error instanceof AccountNotFound ? [] : [[id, null]]
+      }
+    })),
     blockedAmong(user, [...dids, ...others]),
   ])
-  const handles = new Map<string, string | null>([...local, ...profiles.filter(profile => !labelled((profile as { labels?: unknown }).labels)).map(({ did, handle }) => [did, handle] as const)])
-  return found.filter(({ creator }) => handles.has(creator) && !blocked.has(creator)).slice(0, limit)
+  const handles = new Map<string, string | null>([...local.flat(), ...profiles.filter(profile => !labelled((profile as { labels?: unknown }).labels)).map(({ did, handle }) => [did, handle] as const)])
+  const shown = found.filter(({ creator }) => handles.has(creator) && !blocked.has(creator)).slice(0, limit)
+  // Memory may not have heard yet that a list made in Paper is private or gone: what its Pod shows to everyone decides.
+  const open = await Promise.all(shown.map(async ({ uri, creator }) => {
+    if (uri.startsWith('at://')) return true
+    const list = await readPaperList(user, uri, true).catch(() => undefined)
+    if (list === null && paperListAt(user, uri)) await dropPaperList(creator, uri).catch(() => undefined)
+    return Boolean(list)
+  }))
+  return shown.filter((_, index) => open[index])
     .map(({ uri, creator, name, description, avatar, members, copy }): FoundList =>
       ({ type: 'list', value: uri, name, by: byHandle(handles.get(creator)), avatar, members, creator, description, copy: copy ?? null }))
 }
@@ -470,6 +487,9 @@ export async function findSources(user: User, type: SourceType, typed: string): 
 
 export const isSourceMissing = (error: unknown) => error instanceof SourceNotFound || error instanceof AccountNotFound
   || (error as { status?: unknown } | null)?.status === 404
+
+/** Has these lists read anew the next time. */
+export const forgetLists = (uris: readonly string[]) => { for (const uri of uris) lists.delete(uri) }
 
 export function forgetFeedSources() {
   lists.clear()

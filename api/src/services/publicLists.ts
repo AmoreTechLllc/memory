@@ -12,7 +12,7 @@
  *
  * PUBLIC_LISTS_MAX: how many ATProto lists are kept at most (default 600,000, some 300 MB); 0 turns the reading off.
  */
-import { and, eq, inArray, like, lt, notInArray, sql } from 'drizzle-orm'
+import { and, eq, gte, inArray, like, lt, notInArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { publicLists, publicListsRead } from '../db/atBridgeSchema'
 import { postWords } from '../db/postText'
@@ -97,14 +97,17 @@ const NEWER = {
 
 /** Puts in what these accounts have now, and takes out what they no longer have. `full`: only lists known already are brought up to date. */
 async function keep(accounts: readonly string[], lists: readonly PublicList[], full: boolean): Promise<void> {
-  if (!accounts.length) return
-  await db.transaction(async (tx) => {
-    const uris = lists.map(({ uri }) => uri)
-    await tx.delete(publicLists).where(and(inArray(publicLists.creator, [...accounts]), like(publicLists.uri, 'at://%'), ...(uris.length ? [notInArray(publicLists.uri, uris)] : [])))
-    const known = full && uris.length ? new Set((await tx.select({ uri: publicLists.uri }).from(publicLists).where(inArray(publicLists.uri, uris))).map(({ uri }) => uri)) : null
-    const rows = known ? lists.filter(({ uri }) => known.has(uri)) : [...lists]
-    if (rows.length) await tx.insert(publicLists).values(rows).onConflictDoUpdate({ target: publicLists.uri, set: NEWER })
-  })
+  // Account by account: a statement takes only so many values.
+  for (const account of accounts) {
+    const its = lists.filter(({ creator }) => creator === account)
+    const uris = its.map(({ uri }) => uri)
+    await db.transaction(async (tx) => {
+      await tx.delete(publicLists).where(and(eq(publicLists.creator, account), like(publicLists.uri, 'at://%'), ...(uris.length ? [notInArray(publicLists.uri, uris)] : [])))
+      const known = full && uris.length ? new Set((await tx.select({ uri: publicLists.uri }).from(publicLists).where(inArray(publicLists.uri, uris))).map(({ uri }) => uri)) : null
+      const rows = known ? its.filter(({ uri }) => known.has(uri)) : its
+      if (rows.length) await tx.insert(publicLists).values(rows).onConflictDoUpdate({ target: publicLists.uri, set: NEWER })
+    })
+  }
 }
 
 /**
@@ -168,16 +171,25 @@ export function startPublicLists(): void {
   later(90_000)
 }
 
-/** The public lists an account made in Paper, as they are now. With `only`, what is known of its others stays. */
-export async function keepOwnLists(creator: string, lists: readonly PublicList[], only?: string): Promise<void> {
+/**
+ * The public lists an account made in Paper, as they are now. With `only`, what is known of its others stays. One that goes
+ * takes its copy on ATProto with it, which may have been read already: `copy` is where that was, if the caller knows.
+ * Returns the copies that are gone.
+ */
+export async function keepOwnLists(creator: string, lists: readonly PublicList[], only?: string, copy?: string | null): Promise<string[]> {
   const open = lists.filter(findable)
   const uris = open.map(({ uri }) => uri)
-  await db.transaction(async (tx) => {
-    await tx.delete(publicLists).where(and(eq(publicLists.creator, creator), like(publicLists.uri, 'http%'),
-      ...(only ? [eq(publicLists.uri, only)] : []), ...(uris.length ? [notInArray(publicLists.uri, uris)] : [])))
+  return db.transaction(async (tx) => {
+    const removed = await tx.delete(publicLists).where(and(eq(publicLists.creator, creator), like(publicLists.uri, 'http%'),
+      ...(only ? [eq(publicLists.uri, only)] : []), ...(uris.length ? [notInArray(publicLists.uri, uris)] : []))).returning({ copy: publicLists.copy })
+    const copies = [...new Set([...removed.map(row => row.copy), ...(only && !uris.includes(only) ? [copy] : [])])].filter(uri => typeof uri === 'string')
+    if (copies.length) await tx.delete(publicLists).where(inArray(publicLists.uri, copies))
     if (open.length) await tx.insert(publicLists).values([...open]).onConflictDoUpdate({ target: publicLists.uri, set: NEWER })
+    return copies
   })
 }
+/** One made in Paper that turned out to be private or gone. */
+export const dropPaperList = (creator: string, uri: string) => keepOwnLists(creator, [], uri)
 
 /** Lists whose name or description has all these words (the last one may be cut short), the closest first. */
 export async function searchLists(text: string, limit: number): Promise<PublicList[]> {
@@ -187,7 +199,8 @@ export async function searchLists(text: string, limit: number): Promise<PublicLi
   const query = sql`to_tsquery('simple'::regconfig, ${words.map((word, at) => at === words.length - 1 ? `${word}:*` : word).join(' & ')})`
   const { uri, creator, name, description, avatar, members, copy } = publicLists
   return db.select({ uri, creator, name, description, avatar, members, copy }).from(publicLists)
-    .where(sql`${postWords(description, name)} @@ ${query} AND NOT EXISTS (SELECT 1 FROM ${publicLists} AS own WHERE own.copy = ${publicLists}.uri)`)
+    // Those made in Paper are known here from their first person on, as their copy on ATProto stands for them.
+    .where(and(gte(members, MIN_MEMBERS), sql`${postWords(description, name)} @@ ${query} AND NOT EXISTS (SELECT 1 FROM ${publicLists} AS own WHERE own.copy = ${publicLists}.uri)`))
     .orderBy(sql`(lower(${name}) = ${words.join(' ')}) DESC, (to_tsvector('simple'::regconfig, ${name}) @@ ${query}) DESC, least(${members}, 150) DESC, ${uri}`)
     .limit(limit)
 }

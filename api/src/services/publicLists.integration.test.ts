@@ -8,7 +8,7 @@ const list = (creator: string, key: string, name: string, more = {}) =>
   ({ uri: `at://${creator}/app.bsky.graph.list/${key}`, name, purpose: 'app.bsky.graph.defs#curatelist', listItemCount: 9, ...more })
 const PAPER = 'https://pods.example/alice'
 const paper = (key: string, name: string, copy: string | null = null) =>
-  ({ uri: `${PAPER}/data/people-lists/${key}`, creator: PAPER, name, description: null, avatar: null, members: 1, copy })
+  ({ uri: `${PAPER}/data/people-lists/${key}`, creator: PAPER, name, description: null, avatar: null, members: 5, copy })
 
 test('only lists to read that say nothing of keeping people away', () => {
   const names = readLists(did('a'), [
@@ -40,7 +40,9 @@ describe.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')('the public lists 
     const [a, b] = [did('a'), did('b')]
     has = { [a]: [list(a, '1', 'Game composers', { listItemCount: 40 }), list(a, '2', 'Painters', { description: 'and game artists' })], [b]: [list(b, '1', 'Games')] }
     pages = { '': { repos: [{ did: a }, { did: 'nonsense' }], cursor: 'next' }, next: { repos: [{ did: b }] } }
-    expect(await Promise.all([some(), some()])).toContain(null)
+    // Of two at the same time one leaves it to the other.
+    const slowly = () => readSome(get, () => Bun.sleep(100))
+    expect(await Promise.all([slowly(), slowly()])).toContain(null)
     expect(await found('game')).toEqual(['Game composers', 'Painters'])
     expect(await some()).toBe(false)
     // Closest first: the name itself, then names, then descriptions.
@@ -70,6 +72,14 @@ describe.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')('the public lists 
     expect(await some()).toBe(true)
   })
 
+  test('one made in Paper is found from its fifth person on, and its copy never instead of it', async () => {
+    const copy = `at://${did('a')}/app.bsky.graph.list/1`
+    await keepOwnLists(PAPER, [{ ...paper('1', 'Nier fans', copy), members: 4 }])
+    expect(await found('nier')).toEqual([])
+    await keepOwnLists(PAPER, [paper('1', 'Nier fans', copy)])
+    expect(await found('nier')).toEqual(['Nier fans'])
+  })
+
   test('one made in Paper is there at once, without its copy, and gone when it is private', async () => {
     const copy = `at://${did('a')}/app.bsky.graph.list/1`
     has = { [did('a')]: [list(did('a'), '1', 'Nier fans')] }
@@ -79,7 +89,14 @@ describe.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')('the public lists 
     expect((await searchLists('nier', 10)).map(({ uri }) => uri).sort()).toEqual([paper('1', '').uri, paper('2', '').uri])
     await keepOwnLists(PAPER, [], paper('2', '').uri)
     expect(await found('nier')).toEqual(['Nier fans'])
-    await keepOwnLists(PAPER, [])
-    expect((await searchLists('nier', 10)).map(({ uri }) => uri)).toEqual([copy])
+    // Its copy, read before, goes with it.
+    expect(await keepOwnLists(PAPER, [])).toEqual([copy])
+    expect(await found('nier')).toEqual([])
+    // Also when Memory had not heard of the copy, and the maker says where it was.
+    await db.update(publicListsRead).set({ endedAt: null, cursor: null })
+    await some()
+    await keepOwnLists(PAPER, [paper('1', 'Nier fans')])
+    expect(await keepOwnLists(PAPER, [], paper('1', '').uri, copy)).toEqual([copy])
+    expect(await found('nier')).toEqual([])
   })
 })
