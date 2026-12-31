@@ -7,9 +7,11 @@ import type { Topics } from './readerTopics'
 beforeEach(forgetHighlights)
 
 let made = 0
+// One time for all, or a millisecond between two posts decides which comes first.
+const HOUR_AGO = Date.now() - 3_600_000
 const post = (extra: Partial<SharedPost> = {}): SharedPost => {
   const id = ++made
-  return { uri: `https://a.example/${id}`, author: `https://a.example/users/${id}`, at: Date.now() - 3_600_000, reactions: 5, ...extra }
+  return { uri: `https://a.example/${id}`, author: `https://a.example/users/${id}`, at: HOUR_AGO, reactions: 5, ...extra }
 }
 const link = (url: string, extra: Partial<SharedPost> = {}) => post({ link: { url }, ...extra })
 const video = (extra: Partial<SharedPost> = {}) => post({ video: { poster: 'https://a.example/still.jpg' }, ...extra })
