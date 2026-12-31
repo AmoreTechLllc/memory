@@ -1218,15 +1218,17 @@ export async function attachPageLabels(rows: UnifiedFeedRow[], state: ViewerMode
       : labelerDefinitionsCache.get(labelers).catch(() => null),
   ])
   if (definitions) state.labelDefinitions = definitions.definitions
-  if (!known) {
+  // Another part of the page may have read the first labels meanwhile: its answers stay.
+  const read = state.labelIndex
+  if (!read) {
     state.labelIndex = index
     return
   }
-  for (const [uri, labels] of index.bySubject) known.bySubject.set(uri, labels)
-  for (const uri of index.unavailable) known.unavailable.add(uri)
+  for (const [uri, labels] of index.bySubject) read.bySubject.set(uri, labels)
+  for (const uri of index.unavailable) read.unavailable.add(uri)
   if (index.checked) {
-    known.checked ??= new Set()
-    for (const uri of index.checked) known.checked.add(uri)
+    read.checked ??= new Set()
+    for (const uri of index.checked) read.checked.add(uri)
   }
 }
 
@@ -3928,27 +3930,43 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
       const threadCursor = decodeFeedCursor(cursor)
 
-      try {
-        const [publicRootRow] = await db
-          .select()
-          .from(unifiedFeedCandidatesView)
-          .where(and(
-            or(
-              eq(unifiedFeedCandidatesView.atUri, normalizedRootUri),
-              eq(unifiedFeedCandidatesView.objectUri, normalizedRootUri),
-            ),
-            notEchoOfOwnPost(unifiedFeedCandidatesView),
-          ))
-          .limit(1)
-        // The person's own followers-only post isn't in the view, which holds public posts.
-        const rootRow = publicRootRow ?? (normalizedRootUri.startsWith(`${user.getWebId()}/`)
-          ? (await queryFeedCandidates({ fetchLimit: 1, source: 'activitypods', uris: [normalizedRootUri], viewerIds: new Set([user.getWebId()]) }))[0]
-          : undefined)
+      // What doesn't need each other is read at the same time; `took` says in the log when each part was done.
+      const started = Date.now()
+      const took: Record<string, number> = {}
+      const done = (part: string) => { took[part] = Date.now() - started }
 
-        const tree: ThreadTree = await readThreadTree(normalizedRootUri).catch((error) => {
-          console.warn('[AT Bridge] Thread read by its first post alone:', error)
-          return { roots: [normalizedRootUri], answers: null, shownAs: new Map() }
-        })
+      try {
+        const readRoot = async (): Promise<UnifiedFeedRow | undefined> => {
+          const [publicRootRow] = await db
+            .select()
+            .from(unifiedFeedCandidatesView)
+            .where(and(
+              or(
+                eq(unifiedFeedCandidatesView.atUri, normalizedRootUri),
+                eq(unifiedFeedCandidatesView.objectUri, normalizedRootUri),
+              ),
+              notEchoOfOwnPost(unifiedFeedCandidatesView),
+            ))
+            .limit(1)
+          // The person's own followers-only post isn't in the view, which holds public posts.
+          return (publicRootRow as UnifiedFeedRow | undefined) ?? (normalizedRootUri.startsWith(`${user.getWebId()}/`)
+            ? (await queryFeedCandidates({ fetchLimit: 1, source: 'activitypods', uris: [normalizedRootUri], viewerIds: new Set([user.getWebId()]) }))[0]
+            : undefined)
+        }
+        const [[rootRow, rootPrepared], tree, moderationState] = await Promise.all([
+          readRoot().then(async (row) => {
+            // The root's own safety and media; its labels are read with the first replies.
+            const prepared = row ? await prepareRowsForModeration([row]) : null
+            done('root')
+            return [row, prepared] as const
+          }),
+          readThreadTree(normalizedRootUri).catch((error): ThreadTree => {
+            console.warn('[AT Bridge] Thread read by its first post alone:', error)
+            return { roots: [normalizedRootUri], answers: null, shownAs: new Map() }
+          }).then((read) => { done('tree'); return read }),
+          safeResolveViewerModerationState(user, 'thread', 'thread').then((state) => { done('settings'); return state }),
+        ])
+        const continuationRead = threadCursor ? Promise.resolve(null) : readContinuation(tree).catch(() => null)
 
         // Have the sidecar read the thread again from where it lives, replies and counts included, on both networks
         // when the post is on both. They show on the next read; this read doesn't wait.
@@ -3962,9 +3980,6 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           }
         }
 
-        const moderationState = await safeResolveViewerModerationState(user, 'thread', 'thread')
-        // The root's own safety and media; its labels are read with the first replies.
-        const rootPrepared = rootRow ? await prepareRowsForModeration([rootRow as UnifiedFeedRow]) : null
         const preparedRoot: ModerationReadyRow | null = rootPrepared?.rows[0] ?? null
         // Media of Memory's own replies, read with each batch, handed on to attachPostMedia (null: read again there).
         let replyMedia: Map<number, FeedMediaItem[]> | null = new Map()
@@ -4047,7 +4062,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           ? encodeFeedCursor(visiblePage[visiblePage.length - 1])
           : null
 
-        const continuation = threadCursor ? null : await readContinuation(tree).catch(() => null)
+        done('replies')
+        const continuation = await continuationRead
         // The replies these answer that are further back, so that an answer can show under what it answers.
         const parents = await readThreadParents(visiblePage, rootRow, tree, moderationState, user, continuation ?? [])
         for (const [id, items] of parents.media ?? []) replyMedia?.set(id, items)
@@ -4058,22 +4074,32 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // media (Memory's own posts, Bluesky embeds) was read before the hide decision, so blur filters see it too.
         const markedReplies = { rows: pageWithParents, media: replyMedia }
 
+        done('parents')
         const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri, ...countedUris(pageWithParents)], moderationState, tree)
         const threadMetrics = metricsByRootUri.get(normalizedRootUri) ?? buildViewerThreadMetrics([])
 
         // Opened directly, the root is never left out for a label: it stays reachable, behind a cover.
         if (preparedRoot && !moderationState?.labelIndex) await attachPageLabels([preparedRoot], moderationState)
         if (preparedRoot) await attachPublicBlocks([preparedRoot], moderationState)
-        const visibleRoot = preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
-          ? (await withOriginCounts(await attachContext(await attachPostMedia(await withAuthorProfiles([
-              mapFeedItemForResponse({ ...flagRowsForViewer([preparedRoot], moderationState, 'view')[0], replyCount: threadMetrics.replyCount }),
-            ]), rootPrepared.media), moderationState, extractCurrentUserIds(user))))[0]
-          : null
-
-        const replies = await withOriginCounts(await attachQuotedPosts(await attachPostMedia(
-          await withAuthorProfiles(flagRowsForViewer(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse)),
-          markedReplies.media,
-        ), moderationState, extractCurrentUserIds(user)))
+        done('counts')
+        const viewerIds = extractCurrentUserIds(user)
+        const [visibleRoot, replies] = await Promise.all([
+          preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
+            ? withAuthorProfiles([
+                mapFeedItemForResponse({ ...flagRowsForViewer([preparedRoot], moderationState, 'view')[0], replyCount: threadMetrics.replyCount }),
+              ])
+                .then(items => attachPostMedia(items, rootPrepared.media))
+                .then(items => attachContext(items, moderationState, viewerIds))
+                .then(items => withOriginCounts(items))
+                .then(items => items[0])
+            : null,
+          withAuthorProfiles(flagRowsForViewer(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse))
+            .then(items => attachPostMedia(items, markedReplies.media))
+            .then(items => attachQuotedPosts(items, moderationState, viewerIds))
+            .then(items => withOriginCounts(items)),
+        ])
+        done('details')
+        console.log(`[thread] ready ${JSON.stringify({ ...took, items: visiblePage.length })}`)
 
         const response: ThreadContextResponse = {
           rootUri: normalizedRootUri,
