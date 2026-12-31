@@ -67,16 +67,43 @@ export async function joinThread(uri: string): Promise<string | null> {
 }
 
 /**
+ * Resolve only distinct parent URIs of public replies still waiting for a
+ * root. Keep the existing per-parent indexed public lookup; avoid building
+ * a union/hash table of every served post on every sweep step.
+ */
+export function waitingThreadsStepQuery(): SQL {
+  return sql`
+    WITH waiting AS MATERIALIZED (
+      SELECT id, reply_parent_uri::text AS parent FROM ap_remote_posts
+      WHERE reply_root_uri IS NULL AND reply_parent_uri IS NOT NULL AND is_public
+        AND reply_parent_uri <> object_uri
+    ),
+    waiting_parents AS MATERIALIZED (SELECT DISTINCT parent FROM waiting),
+    resolved AS MATERIALIZED (
+      SELECT p.parent, candidate.root FROM waiting_parents p
+      CROSS JOIN LATERAL (
+        SELECT min(COALESCE(s.root, s.uri)) AS root
+        FROM ${servedPosts(sql`p.parent`)} s
+        WHERE s.root IS NOT NULL OR s.parent IS NULL
+        -- A URI can occur in both public stores. Agreeing roots are safe;
+        -- conflicting roots cannot select an arbitrary winner.
+        HAVING count(DISTINCT COALESCE(s.root, s.uri)) = 1
+      ) candidate
+    )
+    UPDATE ap_remote_posts a SET reply_root_uri = r.root
+    FROM waiting w JOIN resolved r ON r.parent = w.parent
+    WHERE a.id = w.id AND a.reply_parent_uri = w.parent
+      AND a.reply_root_uri IS NULL AND a.is_public`
+}
+
+/**
  * The same for all posts at once, a step down the threads at a time. Only those whose parent is known are touched, so
  * replies to posts that never come can't hold up the others. Returns how many were joined to a thread.
  */
 export async function joinWaitingThreads(): Promise<number> {
   let joined = await moveFromAnswers()
   for (let step = 0; step < DEEPEST; step++) {
-    const { rowCount } = await db.execute(sql`
-      UPDATE ap_remote_posts a SET reply_root_uri = COALESCE(s.root, s.uri) FROM ${SERVED} s
-      WHERE a.reply_root_uri IS NULL AND a.reply_parent_uri IS NOT NULL AND a.is_public
-        AND s.uri = a.reply_parent_uri AND s.uri <> a.object_uri AND (s.root IS NOT NULL OR s.parent IS NULL)`)
+    const { rowCount } = await db.execute(waitingThreadsStepQuery())
     if (!rowCount) break
     joined += rowCount
   }
