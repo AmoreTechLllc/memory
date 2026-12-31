@@ -318,15 +318,16 @@ export interface OwnFeed extends FeedRules {
   createdAt: string
   updatedAt: string
 }
-export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'include' | 'exclude'>>
+export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'include' | 'exclude' | 'together'>>
 
 const OWN_FEEDS = '/api/dashboard/feeds/mine'
+const FEED_ENTRIES: ReadonlySet<unknown> = new Set(['word', 'account', 'list', 'pack'])
 
 /** Only the fields and entries Memory knows; an entry of a kind it doesn't know is left out of what it shows. */
 function ownFeedOf(raw: unknown): OwnFeed | null {
   const feed = raw as Partial<OwnFeed> | null
   if (!feed || typeof feed.id !== 'string' || typeof feed.name !== 'string' || !Array.isArray(feed.include) || !Array.isArray(feed.exclude)) return null
-  const known = (entries: FeedEntry[]) => entries.filter(entry => (entry?.type === 'word' || entry?.type === 'account') && typeof entry.value === 'string')
+  const known = (entries: FeedEntry[]) => entries.filter(entry => FEED_ENTRIES.has(entry?.type) && typeof entry.value === 'string')
   return {
     id: feed.id,
     name: feed.name,
@@ -334,6 +335,7 @@ function ownFeedOf(raw: unknown): OwnFeed | null {
     onHome: feed.onHome === true,
     include: known(feed.include),
     exclude: known(feed.exclude),
+    together: feed.together === true,
     createdAt: String(feed.createdAt ?? ''),
     updatedAt: String(feed.updatedAt ?? ''),
   }

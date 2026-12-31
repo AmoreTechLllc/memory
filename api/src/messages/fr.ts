@@ -198,6 +198,7 @@ export const fr: Record<string, string> = {
   'savedFeeds.accessRequired': 'Memory a besoin de l’autorisation Modifier vos fils sur votre Pod (Paramètres, Autorisations des applications) pour cela',
   'ownFeeds.invalid': 'Ce fil ne peut pas être enregistré. Vérifiez son nom et ce qu’il contient',
   'ownFeeds.notFound': 'Ce fil n’existe plus',
+  'ownFeeds.sourceNotFound': 'Rien trouvé à cet endroit. Vérifiez le lien ou le nom',
   'ownFeeds.tooMany': 'Vous avez atteint le nombre maximal de fils. Supprimez-en un pour en créer un autre',
   'ownFeeds.tryAgain': 'Vos fils ne peuvent pas être modifiés pour le moment. Réessayez dans un instant',
   'chat.invalid': 'Cela ne peut pas être envoyé comme message chiffré',

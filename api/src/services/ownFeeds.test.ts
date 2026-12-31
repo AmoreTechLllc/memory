@@ -8,6 +8,7 @@ test('what goes in is looked up as hashtags, words and accounts of both networks
   expect(tagOf("Baldur's Gate 3")).toBe('#baldursgate3')
   const match = await feedMatch(
     [word('Final Fantasy'), word('NieR'), { type: 'account', value: 'https://bsky.brid.gy/ap/did:plc:abc' }],
+    undefined,
     async (tag, words) => [words.toLowerCase(), tag.slice(1)],
   )
   expect(match).toEqual({
@@ -76,4 +77,14 @@ test('a hashtag with a dot or joiner inside stays as it is written', () => {
   expect(tagOf('paral·lel')).toBe('#paral·lel')
   expect(tagOf('Final Fantasy')).toBe('#finalfantasy')
   expect(tagOf("Baldur's Gate 3")).toBe('#baldursgate3')
+})
+
+test('lists and packs stand for everyone in them, as far as they could be read', async () => {
+  const list: FeedEntry = { type: 'list', value: 'at://did:plc:maker/app.bsky.graph.list/1' }
+  const pack: FeedEntry = { type: 'pack', value: 'https://social.example/collections/7' }
+  const members = new Map([[list.value, ['did:plc:ann', 'did:plc:bo']], [pack.value, null]])
+  expect(await feedMatch([list, pack], members)).toEqual({ tags: [], words: [], authorIds: ['did:plc:ann', 'did:plc:bo'] })
+  const because = becauseOf([pack, list], members)
+  expect(because(post('Hello', { authorWebId: 'did:plc:bo' }))).toEqual(list)
+  expect(because(post('Hello'))).toBeNull()
 })

@@ -1,10 +1,11 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test'
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
 import { inArray, like } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 import { db } from '../db/client'
 import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
 import { users } from '../db/schema'
 import User from '../decorater/User'
+import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
 import ownFeedsPlugin from './ownFeeds'
@@ -21,6 +22,7 @@ const at = (name: string) => `at://${did(name)}/app.bsky.feed.post/1`
 const names = ['tag', 'word', 'out', 'quoted', 'quoting', 'other', 'friend', 'enemy', 'late', 'copy', 'copy2'] as const
 const word = (value: string) => ({ type: 'word' as const, value })
 
+const packUri = `${host}/packs/1`
 /** A Pod that keeps feeds as the real one does, as far as Memory sees it. */
 let feeds: Record<string, unknown>[] = []
 let refuse: { status: number, type: string } | null = null
@@ -28,6 +30,7 @@ const pod = Bun.serve({
   port: 0,
   async fetch(request): Promise<Response> {
     const { pathname } = new URL(request.url)
+    if (pathname === '/api/dashboard/starter-packs/view') return Response.json({ data: { uri: packUri, curator: `${host}/open`, name: 'Pack', members: [{ id: `${host}/open` }] } })
     if (!pathname.startsWith('/api/dashboard/feeds/mine')) return Response.json({ data: [] })
     if (refuse) return Response.json({ type: refuse.type }, { status: refuse.status })
     const id = pathname.split('/')[5]
@@ -145,6 +148,30 @@ integration('a bridged copy gives way to its original, also when another entry l
   expect(await shown(word(lantern), account(`${host}/bridged`))).toEqual([`${host}/original`])
   expect(await shown(account(did('copy2')))).toEqual([at('copy2')])
   expect(await shown(word(kettle), account(did('copy2')))).toEqual([`${host}/original2`])
+})
+
+integration('takes in everyone on a list or in a pack, or only what they post about the words', async () => {
+  const maker = 'did:plc:abcdefghijklmnopqrstuvwx'
+  const list = { type: 'list', value: `at://${maker}/app.bsky.graph.list/${run}` }
+  const pack = { type: 'pack', value: packUri }
+  const getList = spyOn(BlueskyAppViewClient.prototype, 'getList').mockImplementation(async uri => uri !== list.value ? null
+    : { list: { uri, name: 'Friends', purpose: 'curation', avatar: null, members: 2, creator: maker, creatorHandle: null }, members: [did('friend'), did('word')], cursor: null })
+  try {
+    const shown = async (body: object) => (await ask('POST', '/feeds/mine/posts', body)).body
+    expect((await shown({ include: [list] })).items.map(uri)).toEqual([at('word'), at('friend')])
+    const both = await shown({ include: [list, pack] })
+    expect(both.items.map(uri)).toEqual([`${host}/word`, `${host}/closed-word`, `${host}/out`, at('word'), at('friend')].filter(id => !id.endsWith('closed-word')))
+    expect(both.items[0].because).toEqual(pack)
+    expect((await shown({ include: [list, word(nier)], together: true })).items.map(uri)).toEqual([at('word')])
+    // Words without people, or people without words, have nothing together.
+    expect((await shown({ include: [word(nier)], together: true })).items).toEqual([])
+    expect((await shown({ include: [list], together: true })).items).toEqual([])
+    const gone = { type: 'list', value: `at://${maker}/app.bsky.graph.list/gone${run}` }
+    expect(await shown({ include: [gone, word(persona)], exclude: [word(spoilers)] })).toMatchObject({ unread: [gone.value], items: [{ objectUri: `${host}/word` }] })
+    expect((await ask('POST', '/feeds/mine/posts', { include: [word(nier)], exclude: [list] })).status).toBeGreaterThanOrEqual(400)
+  } finally {
+    getList.mockRestore()
+  }
 })
 
 integration('a feed Memory has no posts for yet waits for those the sidecar takes in', async () => {

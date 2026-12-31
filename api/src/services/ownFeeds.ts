@@ -11,8 +11,19 @@ import { plainText } from '../utils/plainText'
 import { withCopiesOf, withOriginalAccounts } from './bridgedCopies'
 import { apart, hashtagSpellings } from './hashtagSpellings'
 
-export type FeedEntry = { type: 'word', value: string } | { type: 'account', value: string, handle?: string }
-export interface FeedRules { include: FeedEntry[], exclude: FeedEntry[] }
+export type FeedEntry =
+  | { type: 'word', value: string }
+  | { type: 'account', value: string, handle?: string }
+  | { type: 'list' | 'pack', value: string, name?: string }
+/** `together`: only posts that have one of the words and are by one of the people; otherwise either is enough. */
+export interface FeedRules { include: FeedEntry[], exclude: FeedEntry[], together?: boolean }
+/** Who is in each list and starter pack, by its address; null for one that can't be read now. */
+export type Members = ReadonlyMap<string, readonly string[] | null>
+const NOBODY: Members = new Map()
+
+/** The accounts an entry stands for. */
+const accountsOf = (entry: FeedEntry, members: Members): readonly string[] =>
+  entry.type === 'word' ? [] : entry.type === 'account' ? [entry.value] : members.get(entry.value) ?? []
 export interface FeedMatch { tags: string[], words: string[], authorIds: string[] }
 
 /**
@@ -25,7 +36,7 @@ export function tagOf(word: string): string | null {
 }
 
 /** What to look up for what goes into a feed. */
-export async function feedMatch(include: readonly FeedEntry[], spellings = hashtagSpellings): Promise<FeedMatch> {
+export async function feedMatch(include: readonly FeedEntry[], members: Members = NOBODY, spellings = hashtagSpellings): Promise<FeedMatch> {
   const words = include.flatMap(entry => entry.type === 'word' ? entry.value : [])
   const tags = words.map(tagOf)
   const found = await Promise.all(words.map((word, index) => {
@@ -35,7 +46,7 @@ export async function feedMatch(include: readonly FeedEntry[], spellings = hasht
   return {
     tags: [...new Set(tags.filter((tag): tag is string => !!tag))],
     words: [...new Set(found.flat())],
-    authorIds: [...withOriginalAccounts(include.flatMap(entry => entry.type === 'account' ? entry.value : []))],
+    authorIds: [...withOriginalAccounts(include.flatMap(entry => accountsOf(entry, members)))],
   }
 }
 
@@ -95,11 +106,11 @@ function has({ words, lower, tags }: Read, value: string): boolean {
 }
 
 /** Which of what goes in a post is there for: the first entry that fits, to say so with the post. */
-export function becauseOf(include: readonly FeedEntry[]): (post: MatchedPost) => FeedEntry | null {
-  const accounts = include.map(entry => entry.type === 'account' ? withOriginalAccounts([entry.value]) : null)
+export function becauseOf(include: readonly FeedEntry[], members: Members = NOBODY): (post: MatchedPost) => FeedEntry | null {
+  const accounts = include.map(entry => entry.type === 'word' ? null : withOriginalAccounts(accountsOf(entry, members)))
   return (post) => {
     const text = read(ownTexts(post), post.hashtags ?? [])
-    return include.find((entry, index) => entry.type === 'account' ? accounts[index]!.has(post.authorWebId) : has(text, entry.value)) ?? null
+    return include.find((entry, index) => entry.type === 'word' ? has(text, entry.value) : accounts[index]!.has(post.authorWebId)) ?? null
   }
 }
 

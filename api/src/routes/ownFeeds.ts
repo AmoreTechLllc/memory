@@ -3,7 +3,8 @@ import { apiError } from '../errors'
 import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
 import { FIRST_SCREEN, perMinute } from '../services/Explore'
 import { MAX_TAGS_TAKEN_IN, takeIn } from '../services/followedHashtags'
-import { becauseOf, type FeedEntry, feedMatch, type FeedMatch, type FeedRules, staysOut } from '../services/ownFeeds'
+import { findSources, isSourceMissing, sourceMembers } from '../services/feedSources'
+import { becauseOf, type FeedEntry, feedMatch, type FeedMatch, type FeedRules, type Members, staysOut } from '../services/ownFeeds'
 import { createOwnFeed, deleteOwnFeed, getOwnFeeds, type OwnFeed, ProviderAccountError, updateOwnFeed } from '../services/ProviderAccount'
 import {
   compareFeedRowsNewestFirst, decodeFeedCursor, dedupeFeedRows, encodeFeedCursor, extractCurrentUserIds, feedPostsByUri, lookupActorNames, queryFeedCandidates,
@@ -20,6 +21,8 @@ const WAIT_MS = 6_000
 
 /** A feed being made asks again with each change. */
 const mayReadOwnFeeds = perMinute(90)
+/** What is typed to find a list or pack asks other servers. */
+const mayFindSources = perMinute(40)
 
 // The provider's answers an app can act on; anything else is the provider being unavailable (502).
 const KNOWN: Record<number, { code: string, key: string }> = {
@@ -62,20 +65,26 @@ const withAccounts = async (feed: OwnFeed) => ({ data: { feed, accounts: await a
 type Post = Awaited<ReturnType<typeof feedPostsByUri>>[number]
 
 /** One page of a feed, newest first: as the reader may see it, without what stays out. */
-async function pageOf(user: any, rules: FeedRules, match: FeedMatch, from: string | undefined, limit: number) {
+async function pageOf(user: any, rules: FeedRules, members: Members, match: FeedMatch, from: string | undefined, limit: number) {
   const out = staysOut(rules.exclude)
-  const because = becauseOf(rules.include)
+  const because = becauseOf(rules.include, members)
   const viewerIds = extractCurrentUserIds(user)
   const items: (Post & { because?: FeedEntry })[] = []
   let leftOut = 0
   let nextCursor = from
   for (let round = 0; round < MOST_ROUNDS && items.length < limit; round++) {
-    const wide = { fetchLimit: LOOKED_UP, viewerIds, partOf: match, keysetCursor: decodeFeedCursor(nextCursor) }
+    const wide = { fetchLimit: LOOKED_UP, viewerIds, keysetCursor: decodeFeedCursor(nextCursor) }
+    const [byTopic, byPeople] = [match.tags.length > 0 || match.words.length > 0, match.authorIds.length > 0]
+    const topic = { anyHashtag: match.tags, anyWords: match.words }
+    const people = { followedAuthorIds: match.authorIds, reposts: false }
     // Side by side, so that each uses the indexes made for it. The newest of both together are the feed's newest.
-    const found = await Promise.all([
-      match.tags.length || match.words.length ? queryFeedCandidates({ ...wide, anyHashtag: match.tags, anyWords: match.words }) : [],
-      match.authorIds.length ? queryFeedCandidates({ ...wide, followedAuthorIds: match.authorIds, reposts: false }) : [],
-    ])
+    const found = await Promise.all(rules.together
+      // Without one of the two nothing can have both, and never everything the other has.
+      ? [byTopic && byPeople ? queryFeedCandidates({ ...wide, ...topic, ...people }) : []]
+      : [
+          byTopic ? queryFeedCandidates({ ...wide, partOf: match, ...topic }) : [],
+          byPeople ? queryFeedCandidates({ ...wide, partOf: match, ...people }) : [],
+        ])
     const rows = dedupeFeedRows(found.flat()).sort(compareFeedRowsNewestFirst).slice(0, LOOKED_UP)
     // As many as the page still has room for, and those left out on the way there.
     const wanted: string[] = []
@@ -102,15 +111,23 @@ const ENTRY = t.Union([
   t.Object({ type: t.Literal('word'), value: t.String({ minLength: 1, maxLength: 200 }) }),
   t.Object({ type: t.Literal('account'), value: t.String({ minLength: 8, maxLength: 2048, pattern: '^(https://|did:)' }), handle: t.Optional(t.String({ maxLength: 320 })) }),
 ])
+const SOURCE_TYPE = t.Union([t.Literal('list'), t.Literal('pack')])
+const SOURCE = t.Object({ type: SOURCE_TYPE, value: t.String({ minLength: 8, maxLength: 2048, pattern: '^(https|at)://' }), name: t.Optional(t.String({ maxLength: 300 })) })
+/** A list or starter pack only goes in. */
+const GOES_IN = t.Union([...ENTRY.anyOf, SOURCE])
+const INCLUDED = t.Array(GOES_IN, { maxItems: 50 })
 const ENTRIES = t.Array(ENTRY, { maxItems: 50 })
+/** As many lists and packs as the Pod keeps in one feed. */
+const SOURCES_MAX = 10
 // The Pod checks the rest, and says what is wrong.
 const NAME = t.String({ minLength: 1, maxLength: 200 })
 const DESCRIPTION = t.Union([t.String({ maxLength: 2000 }), t.Null()])
 const FEED_ID = t.Object({ id: t.String({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$' }) })
 
-const FEED_SHAPE = '{ id, name, description, onHome, include, exclude, createdAt, updatedAt }'
+const FEED_SHAPE = '{ id, name, description, onHome, include, exclude, together, createdAt, updatedAt }'
 const RULES = 'include and exclude are lists of up to 50 entries: { type: "word", value } (a name, word, phrase or hashtag; one entry finds both the word and the #) or '
-  + '{ type: "account", value, handle? } (value: a fediverse actor URI or a DID). What is excluded always wins.'
+  + '{ type: "account", value, handle? } (value: a fediverse actor URI or a DID). include can also have up to 10 { type: "list", value, name? } (a public ATProto list, by its at:// address) and { type: "pack", value, name? } (a starter pack of either network): everyone in it, as it is by then. '
+  + 'together: only posts that have one of the words and are by one of the people; otherwise either is enough. What is excluded always wins.'
 const ACCOUNTS = 'accounts: { [address]: { name, handle, avatar } } for the accounts in the rules, as far as they are known.'
 
 /** The feeds an account makes. Their rules are private and kept in its Pod; which posts they have is found here. */
@@ -136,7 +153,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
     }
   }, {
     ...signedIn,
-    body: t.Object({ name: NAME, description: t.Optional(DESCRIPTION), onHome: t.Optional(t.Boolean()), include: ENTRIES, exclude: t.Optional(ENTRIES) }),
+    body: t.Object({ name: NAME, description: t.Optional(DESCRIPTION), onHome: t.Optional(t.Boolean()), include: INCLUDED, together: t.Optional(t.Boolean()), exclude: t.Optional(ENTRIES) }),
     detail: { description: `Makes a private feed: { data: { feed: ${FEED_SHAPE}, accounts } }. ${RULES} The name has up to 24 characters, the description up to 300. Errors: 400 INVALID_FEED, 403 FEEDS_ACCESS_REQUIRED, 422 TOO_MANY_FEEDS, 429 RATE_LIMITED, 503 TRY_AGAIN.` },
   })
   .patch('/feeds/mine/:id', async ({ user, params, body, set, headers }: any) => {
@@ -148,7 +165,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
   }, {
     ...signedIn,
     params: FEED_ID,
-    body: t.Object({ name: t.Optional(NAME), description: t.Optional(DESCRIPTION), onHome: t.Optional(t.Boolean()), include: t.Optional(ENTRIES), exclude: t.Optional(ENTRIES) }),
+    body: t.Object({ name: t.Optional(NAME), description: t.Optional(DESCRIPTION), onHome: t.Optional(t.Boolean()), include: t.Optional(INCLUDED), together: t.Optional(t.Boolean()), exclude: t.Optional(ENTRIES) }),
     detail: { description: 'Changes what is given of a feed the account made; include and exclude are replaced whole. Answers and errors as POST /feeds/mine, and 404 FEED_NOT_FOUND.' },
   })
   .delete('/feeds/mine/:id', async ({ user, params, set, headers }: any) => {
@@ -163,6 +180,34 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
     params: FEED_ID,
     detail: { description: 'Deletes a feed the account made. Errors: 403 FEEDS_ACCESS_REQUIRED, 404 FEED_NOT_FOUND, 503 TRY_AGAIN.' },
   })
+  .get('/feeds/sources', async ({ user, query, set, headers }: any) => {
+    set.headers['cache-control'] = 'private, no-store'
+    const locale = localeFromHeaders(headers)
+    if (!mayFindSources(user.userId)) {
+      set.status = 429
+      set.headers['retry-after'] = '60'
+      return apiError('RATE_LIMITED', translate(locale, 'feeds.rateLimited'))
+    }
+    try {
+      return { data: await findSources(user, query.type, query.q ?? '') }
+    } catch (error) {
+      if (isSourceMissing(error)) {
+        set.status = 404
+        return apiError('NOT_FOUND', translate(locale, 'ownFeeds.sourceNotFound'))
+      }
+      console.error('[own-feeds] sources failed:', error instanceof Error ? error.message : error)
+      set.status = 503
+      return apiError('TRY_AGAIN', translate(locale, 'explore.unavailable'))
+    }
+  }, {
+    ...signedIn,
+    query: t.Object({ type: SOURCE_TYPE, q: t.Optional(t.String({ maxLength: 2048 })) }),
+    detail: {
+      description: 'Lists or starter packs that can go into a feed: { data: [{ type, value, name, by, avatar, members }] }. Without q: the account\'s own. '
+        + 'q can be a link or at:// address (that one, whichever type it is), an @account (what it made) or words (starter packs of that name on ATProto; no network can search lists, so only the account\'s own). '
+        + 'by is null for the account\'s own. Errors: 404 NOT_FOUND, 429 RATE_LIMITED, 503 TRY_AGAIN.',
+    },
+  })
   .post('/feeds/mine/posts', async ({ user, body, set, headers }: any) => {
     set.headers['cache-control'] = 'private, no-store'
     if (!mayReadOwnFeeds(user.userId)) {
@@ -175,10 +220,13 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
       return apiError('INVALID_CURSOR', translate(localeFromHeaders(headers), 'feeds.badCursor'))
     }
     try {
-      const rules: FeedRules = { include: body.include, exclude: body.exclude ?? [] }
-      const match = await feedMatch(rules.include)
+      const rules: FeedRules = { include: body.include, exclude: body.exclude ?? [], together: body.together === true }
+      const sources = rules.include.flatMap(entry => entry.type === 'list' || entry.type === 'pack' ? entry : []).slice(0, SOURCES_MAX)
+      const members = await sourceMembers(user, sources)
+      const unread = sources.filter(({ value }) => members.get(value) === null).map(({ value }) => value)
+      const match = await feedMatch(rules.include, members)
       const limit = body.limit ?? 20
-      const read = () => pageOf(user, rules, match, body.cursor, limit)
+      const read = () => pageOf(user, rules, members, match, body.cursor, limit)
       let page = await read()
       let arriving = false
       if (!body.cursor && page.items.length < limit && match.tags.length) {
@@ -191,7 +239,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
           page = await read()
         }
       }
-      return { ...page, hasMore: page.nextCursor !== null, arriving }
+      return { ...page, hasMore: page.nextCursor !== null, arriving, unread }
     } catch (error) {
       console.error('[own-feeds] posts failed:', error instanceof Error ? error.message : error)
       set.status = 503
@@ -200,15 +248,17 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
   }, {
     ...signedIn,
     body: t.Object({
-      include: t.Array(ENTRY, { minItems: 1, maxItems: 50 }),
+      include: t.Array(GOES_IN, { minItems: 1, maxItems: 50 }),
+      together: t.Optional(t.Boolean()),
       exclude: t.Optional(ENTRIES),
       cursor: t.Optional(t.String({ minLength: 1, maxLength: 512 })),
       limit: t.Optional(t.Integer({ minimum: 1, maximum: 30 })),
     }),
     detail: {
-      description: `A page of what a feed with these rules has, newest first, whether it is saved or still being made: { items, nextCursor, hasMore, leftOut, arriving }. ${RULES} `
+      description: `A page of what a feed with these rules has, newest first, whether it is saved or still being made: { items, nextCursor, hasMore, leftOut, arriving, unread }. ${RULES} `
         + 'Items are public posts of both networks as in GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied; fediverse posts are found by a word only when their author asks to be searchable. '
         + 'because: the entry an item is there for. leftOut: how many posts of the stretch this page covers stay out by the rules, their quotes and what they answer included. '
+        + 'unread: the addresses of lists and packs that could not be read, whose people are missing from this page. '
         + 'arriving, on the first page: more posts are being taken in, so asking again a few seconds later shows more. A page can be empty and have more after it. '
         + 'Errors: 400 INVALID_CURSOR, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },

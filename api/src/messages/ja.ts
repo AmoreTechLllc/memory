@@ -209,6 +209,7 @@ export const ja: Record<string, string> = {
   'savedFeeds.accessRequired': 'この操作には、Podの「フィードの変更」権限（「設定」の「アプリの権限」）がMemoryに必要です',
   'ownFeeds.invalid': 'このフィードは保存できません。名前と含める内容を確認してください',
   'ownFeeds.notFound': 'このフィードはもうありません',
+  'ownFeeds.sourceNotFound': '見つかりませんでした。リンクまたは名前を確認してください',
   'ownFeeds.tooMany': '作成できるフィードの上限に達しています。新しく作るには、どれかを削除してください',
   'ownFeeds.tryAgain': '現在、フィードを変更できません。しばらくしてからもう一度お試しください',
   'chat.invalid': '暗号化チャットとして送信できません',

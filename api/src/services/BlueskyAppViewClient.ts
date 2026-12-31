@@ -20,6 +20,23 @@ export interface BlueskyProfileView {
 /** What the whole network has for a post; null for a count the AppView didn't give. */
 export interface BlueskyPostCounts { like: number | null, repost: number | null, reply: number | null, quote: number | null }
 
+/** A list, and who made it. */
+export interface BlueskyListView {
+  uri: string
+  name: string
+  purpose: 'curation' | 'moderation' | 'reference'
+  avatar: string | null
+  members: number | null
+  creator: string
+  creatorHandle: string | null
+}
+export interface BlueskyPackView { uri: string, name: string, creator: string, creatorHandle: string | null, members: number | null }
+
+type Json = Record<string, unknown>
+const objectOf = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {}
+const lineOf = (value: unknown) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+const countOf = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
+
 export interface BlueskyAppViewClientOptions {
   publicOrigin?: string
   requestTimeoutMs?: number
@@ -236,6 +253,51 @@ export class BlueskyAppViewClient {
     const items = Array.isArray(raw) ? raw.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)) : []
     const cursor = typeof data?.cursor === 'string' && data.cursor.length <= 512 ? data.cursor : null
     return { items, cursor }
+  }
+
+  /** A list with up to 100 of its members (DIDs); null when there is no such list. Throws when the AppView fails. */
+  async getList(uri: string, cursor?: string): Promise<{ list: BlueskyListView, members: string[], cursor: string | null } | null> {
+    let data: Json
+    try {
+      data = await this.getJson<Json>(`/app.bsky.graph.getList?${new URLSearchParams({ list: uri, limit: '100', ...(cursor ? { cursor } : {}) })}`)
+    } catch (error) {
+      // What the AppView says of a list that is gone, or of an address without one.
+      if (error instanceof Error && /HTTP 40[04]$/.test(error.message)) return null
+      throw error
+    }
+    const raw = objectOf(data?.list)
+    const creator = objectOf(raw.creator)
+    const name = lineOf(raw.name)
+    if (raw.uri !== uri || typeof creator.did !== 'string' || !uri.startsWith(`at://${creator.did}/`) || !name) throw new Error('Bluesky AppView gave no list')
+    return {
+      list: {
+        uri,
+        name,
+        purpose: raw.purpose === 'app.bsky.graph.defs#modlist' ? 'moderation' : raw.purpose === 'app.bsky.graph.defs#curatelist' ? 'curation' : 'reference',
+        avatar: typeof raw.avatar === 'string' && raw.avatar.startsWith('https://') ? raw.avatar : null,
+        members: countOf(raw.listItemCount),
+        creator: creator.did,
+        creatorHandle: lineOf(creator.handle) || null,
+      },
+      members: (Array.isArray(data.items) ? data.items : []).flatMap((item) => {
+        const { did } = objectOf(objectOf(item).subject)
+        return typeof did === 'string' && did.startsWith('did:') ? [did] : []
+      }),
+      cursor: typeof data.cursor === 'string' && data.cursor && data.cursor !== cursor ? data.cursor : null,
+    }
+  }
+
+  /** Starter packs found by name. Throws when the AppView fails. */
+  async searchStarterPacks(name: string, limit = 25): Promise<BlueskyPackView[]> {
+    const data = await this.getJson<{ starterPacks?: unknown }>(`/app.bsky.graph.searchStarterPacks?${new URLSearchParams({ q: name, limit: String(limit) })}`)
+    return (Array.isArray(data?.starterPacks) ? data.starterPacks : []).flatMap((found): BlueskyPackView[] => {
+      const pack = objectOf(found)
+      const creator = objectOf(pack.creator)
+      const called = lineOf(objectOf(pack.record).name)
+      return typeof pack.uri === 'string' && typeof creator.did === 'string' && pack.uri.startsWith(`at://${creator.did}/app.bsky.graph.starterpack/`) && called
+        ? [{ uri: pack.uri, name: called, creator: creator.did, creatorHandle: lineOf(creator.handle) || null, members: countOf(pack.listItemCount) }]
+        : []
+    })
   }
 
   private async getJson<T>(pathAndQuery: string): Promise<T> {
