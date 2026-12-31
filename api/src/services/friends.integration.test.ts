@@ -12,7 +12,7 @@ import { dropTopFriend, friendsPage, FriendsUnavailable, saveFriendChoices, type
 const enabled = process.env.MEMORY_REPOST_DB_TEST === 'true'
 const integration = test.skipIf(!enabled)
 const run = crypto.randomUUID().slice(0, 8)
-const names = [`owner-${run}`, `viewer-${run}`, `keeper-${run}`, `reader-${run}`]
+const names = [`owner-${run}`, `viewer-${run}`, `keeper-${run}`, `reader-${run}`, `finder-${run}`]
 
 afterAll(async () => {
   if (enabled) await db.delete(users).where(inArray(users.name, names))
@@ -125,6 +125,21 @@ integration('the choices hold when lists can not be read, and leave out who was 
   expect(named((await seen(viewer.user)).top)).toEqual(['bo'])
   await dropTopFriend(owner.user, 'x', down)
   expect(named((await seen(owner.user)).top)).toEqual(['bo'])
+})
+
+integration('a search goes on past its first page', async () => {
+  const { user } = await account(names[4])
+  const lookups: FriendLookups = {
+    profile: async () => ({ uri: null, did: null }),
+    friends: async () => list(Array.from({ length: 150 }, (_, index) => at(`${index % 2 ? 'ada' : 'bo'}${index}`))),
+    blocked: async () => new Set(),
+    people: async people => new Map(people.map(({ uri }) => [String(uri), { id: String(uri), name: String(uri).split('/').pop()!, handle: null, avatarUrl: null, protocol: 'activitypub' }])),
+  }
+  const first = await friendsPage(user, null, { q: 'ada' }, lookups)
+  expect([first.items.length, first.cursor]).toEqual([60, '60'])
+  const rest = await friendsPage(user, null, { q: 'ada', cursor: first.cursor! }, lookups)
+  expect([rest.items.length, rest.cursor]).toEqual([15, null])
+  expect(new Set([...first.items, ...rest.items].map(({ name }) => name)).size).toBe(75)
 })
 
 integration('the routes need a sign-in and refuse more than 16 or an unknown audience', async () => {

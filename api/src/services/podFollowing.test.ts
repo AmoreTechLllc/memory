@@ -164,4 +164,13 @@ describe('readOwnCollectionItemUris with a signal', () => {
     await expect(readOwnCollectionItemUris({ webId: `${origin}/alice` }, 'pod-session', `${origin}/alice/following`, 100, 50, controller.signal)).rejects.toThrow()
     expect(followingReads).toBe(pagesBefore)
   })
+
+  test('says whether it read all of a collection', async () => {
+    const { readOwnCollection } = await import('./podCollections')
+    const read = (max: number, pages: number) => readOwnCollection({ webId: `${origin}/alice` }, 'pod-session', `${origin}/alice/following`, max, pages)
+    expect(await read(100, 50)).toMatchObject({ uris: { length: 3 }, complete: true })
+    expect(await read(100, 2)).toMatchObject({ uris: { length: 3 }, complete: true })
+    expect(await read(100, 1)).toMatchObject({ uris: { length: 2 }, complete: false })
+    expect(await read(1, 50)).toMatchObject({ uris: { length: 1 }, complete: false })
+  })
 })

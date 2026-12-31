@@ -8,7 +8,7 @@ const person = (id: string) => (id.startsWith('did:') ? { uri: null, did: id } :
 
 const sources = (over: Partial<FriendSources> = {}): FriendSources => ({
   fediverse: async () => ({ following: listed(), followers: listed() }),
-  blueskyFollows: async () => [],
+  blueskyFollows: async () => ({ ids: [], complete: true }),
   blueskyFollowers: async () => new Set(),
   known: async () => [],
   ...over,
@@ -17,7 +17,7 @@ const sources = (over: Partial<FriendSources> = {}): FriendSources => ({
 test('friends follow each other: following or being followed alone is not enough', async () => {
   const { friends, complete } = await readFriends(ME, null, sources({
     fediverse: async () => ({ following: listed(uri('ada'), uri('bo'), ME.uri), followers: listed(uri('cy'), uri('ada'), ME.uri) }),
-    blueskyFollows: async () => ['did:plc:dee', 'did:plc:eli'],
+    blueskyFollows: async () => ({ ids: ['did:plc:dee', 'did:plc:eli'], complete: true }),
     blueskyFollowers: async (_did, asked) => new Set(asked.filter(did => did === 'did:plc:dee')),
   }))
   expect(friends).toEqual([person(uri('ada')), person('did:plc:dee')])
@@ -30,7 +30,7 @@ test('someone followed on one network who follows back on the other is one frien
   const both = await readFriends(ME, null, sources({
     known,
     fediverse: async () => ({ following: listed(fay.uri), followers: listed() }),
-    blueskyFollows: async () => [fay.did],
+    blueskyFollows: async () => ({ ids: [fay.did], complete: true }),
     blueskyFollowers: async () => new Set([fay.did]),
   }))
   expect(both.friends).toEqual([fay])
@@ -53,8 +53,10 @@ test('one network failing leaves the friends of the other, marked as not complet
     blueskyFollows: down,
   }))
   expect(half).toEqual({ friends: [person(uri('ada'))], complete: false })
+  const older = await readFriends(ME, null, sources({ blueskyFollows: async () => ({ ids: ['did:plc:dee'], complete: false }), blueskyFollowers: async () => new Set(['did:plc:dee']) }))
+  expect(older).toEqual({ friends: [person('did:plc:dee')], complete: false })
   await expect(readFriends(ME, null, sources({ fediverse: down, blueskyFollows: down }))).rejects.toThrow()
-  await expect(readFriends({ uri: null, did: 'did:plc:x' }, null, sources({ blueskyFollows: async () => ['did:plc:y'], blueskyFollowers: down }))).rejects.toThrow()
+  await expect(readFriends({ uri: null, did: 'did:plc:x' }, null, sources({ blueskyFollows: async () => ({ ids: ['did:plc:y'], complete: true }), blueskyFollowers: down }))).rejects.toThrow()
 })
 
 test('top friends keep their order, and leave out who is no longer a friend only when that is certain', () => {
