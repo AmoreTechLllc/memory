@@ -148,6 +148,14 @@ integration('a post found edited or deleted while it was read for its thread or 
     assert.equal((await f.feed()).length, 1)
     await f.resolve(new Response(null, { status: 410 }))
     assert.equal((await f.feed()).length, 0)
-    assert.deepEqual(await withdrawGonePost({ type: 'Delete', object: f.uri }), {})
+    const deletedAt = (await f.read()).deletedAt?.getTime()
+    assert.ok(deletedAt)
+    // The retained same-origin author is a replay receipt, not a new job
+    // or a restoration of the post.
+    assert.deepEqual(await withdrawGonePost({ type: 'Delete', object: f.uri }), { author: f.actor })
+    assert.equal(await waiting(), 0)
+    assert.equal((await f.read()).deletedAt?.getTime(), deletedAt)
+    assert.equal((await f.read()).content, '')
+    assert.equal((await f.feed()).length, 0)
   } finally { await f.clear() }
 })
