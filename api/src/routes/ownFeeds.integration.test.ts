@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test'
 import { inArray, like } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 import { db } from '../db/client'
-import { apActorCache, apRemotePosts, atPosts } from '../db/atBridgeSchema'
+import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
 import { users } from '../db/schema'
 import User from '../decorater/User'
 import { getTokenObject } from '../services/jwt'
@@ -14,11 +14,11 @@ const enabled = process.env.MEMORY_REPOST_DB_TEST === 'true'
 const integration = test.skipIf(!enabled)
 // Letters only, so that it is one word however it is cut.
 const run = [...crypto.randomUUID().replace(/-/g, '').slice(0, 8)].map(digit => String.fromCharCode(97 + parseInt(digit, 16))).join('')
-const [nier, persona, spoilers] = ['nier', 'persona', 'spoilers'].map(name => `${name}${run}`) as [string, string, string]
+const [nier, persona, spoilers, lantern, kettle] = ['nier', 'persona', 'spoilers', 'lantern', 'kettle'].map(name => `${name}${run}`) as [string, string, string, string, string]
 const host = `https://${run}.example`
 const did = (name: string) => `did:plc:${run}${name}`
 const at = (name: string) => `at://${did(name)}/app.bsky.feed.post/1`
-const names = ['tag', 'word', 'out', 'quoted', 'quoting', 'other', 'friend', 'enemy', 'late'] as const
+const names = ['tag', 'word', 'out', 'quoted', 'quoting', 'other', 'friend', 'enemy', 'late', 'copy', 'copy2'] as const
 const word = (value: string) => ({ type: 'word' as const, value })
 
 /** A Pod that keeps feeds as the real one does, as far as Memory sees it. */
@@ -74,6 +74,8 @@ beforeAll(async () => {
     remote('word', 'open', `<p>I love ${persona.toUpperCase()}</p>`, 3),
     remote('closed-word', 'closed', `<p>${persona}</p>`, 4),
     remote('out', 'open', `<p>${persona} #${spoilers}</p>`, 5, { hashtags: [spoilers] }),
+    remote('original', 'bridged', `<p>${lantern}</p>`, 20),
+    remote('original2', 'bridged2', '<p>New</p>', 22, { hashtags: [kettle] }),
   ])
   const bluesky = (name: typeof names[number], content: string, minutes: number, more: object = {}) => ({ authorDid: did(name), rkey: '1', atUri: at(name), content, createdAt: ago(minutes), ...more })
   await db.insert(atPosts).values([
@@ -85,7 +87,14 @@ beforeAll(async () => {
     bluesky('other', 'Nothing to see', 10),
     bluesky('friend', 'Good morning', 11),
     bluesky('enemy', `${nier} by someone unwanted`, 12),
+    bluesky('copy', lantern, 21),
+    bluesky('copy2', 'New', 23),
   ])
+  // Two fediverse accounts' posts that the bridge copied to Bluesky; the first author may not be found by a word.
+  const bridged = [{ name: 'copy' as const, author: 'bridged', original: 'original' }, { name: 'copy2' as const, author: 'bridged2', original: 'original2' }]
+  await db.insert(atIdentities).values(bridged.map(({ name, author }) => ({ did: did(name), handle: `${author}.${run}.example.ap.brid.gy` })))
+  await db.insert(atRecords).values(bridged.map(({ name, original }) =>
+    ({ atUri: at(name), authorDid: did(name), collection: 'app.bsky.feed.post', rkey: '1', record: { bridgyOriginalUrl: `${host}/${original}` } })))
 })
 
 afterAll(async () => {
@@ -94,6 +103,8 @@ afterAll(async () => {
   await db.delete(users).where(like(users.webId, `%/${run}`))
   await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `${host}/%`))
   await db.delete(atPosts).where(inArray(atPosts.atUri, names.map(at)))
+  await db.delete(atRecords).where(inArray(atRecords.atUri, names.map(at)))
+  await db.delete(atIdentities).where(inArray(atIdentities.did, names.map(did)))
   await db.delete(apActorCache).where(like(apActorCache.actorUri, `${host}/%`))
 })
 beforeEach(() => { feeds = []; refuse = null })
@@ -125,6 +136,15 @@ integration('its pages follow on from each other, and the last says so', async (
   expect(cursor).toBeUndefined()
   expect(seen).toEqual([`${host}/tag`, at('tag'), `${host}/word`, at('word'), at('friend')])
   expect((await ask('POST', '/feeds/mine/posts', { ...rules, cursor: 'nonsense' })).status).toBe(400)
+})
+
+integration('a bridged copy gives way to its original, also when another entry let that one in', async () => {
+  const shown = async (...include: object[]) => (await ask('POST', '/feeds/mine/posts', { include })).body.items.map(uri)
+  const account = (value: string) => ({ type: 'account', value })
+  expect(await shown(word(lantern))).toEqual([at('copy')])
+  expect(await shown(word(lantern), account(`${host}/bridged`))).toEqual([`${host}/original`])
+  expect(await shown(account(did('copy2')))).toEqual([at('copy2')])
+  expect(await shown(word(kettle), account(did('copy2')))).toEqual([`${host}/original2`])
 })
 
 integration('a feed Memory has no posts for yet waits for those the sidecar takes in', async () => {

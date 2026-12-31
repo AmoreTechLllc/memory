@@ -70,7 +70,7 @@ async function pageOf(user: any, rules: FeedRules, match: FeedMatch, from: strin
   let leftOut = 0
   let nextCursor = from
   for (let round = 0; round < MOST_ROUNDS && items.length < limit; round++) {
-    const wide = { fetchLimit: LOOKED_UP, viewerIds, keysetCursor: decodeFeedCursor(nextCursor) }
+    const wide = { fetchLimit: LOOKED_UP, viewerIds, partOf: match, keysetCursor: decodeFeedCursor(nextCursor) }
     // Side by side, so that each uses the indexes made for it. The newest of both together are the feed's newest.
     const found = await Promise.all([
       match.tags.length || match.words.length ? queryFeedCandidates({ ...wide, anyHashtag: match.tags, anyWords: match.words }) : [],

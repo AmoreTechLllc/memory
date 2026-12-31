@@ -1749,13 +1749,15 @@ export async function queryFeedCandidates(params: {
   followedAuthorIds?: readonly string[]
   /** False: only posts of their own by `followedAuthorIds`. */
   reposts?: boolean
+  /** All that the feed holds, when this looks up only a part of it: a copy also gives way to an original in another part. */
+  partOf?: { authorIds: readonly string[], tags: readonly string[], words: readonly string[] }
   keysetCursor?: FeedCursorPayload | null
   /** Only these posts, by object URI or at:// address; reposts of them are not added. */
   uris?: readonly string[]
   /** Only posts with a video for Clips. */
   clips?: ClipsWanted
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, sinceDate, viewerIds, followedAuthorIds, keysetCursor, uris, clips } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, sinceDate, viewerIds, followedAuthorIds, partOf, keysetCursor, uris, clips } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
@@ -1832,9 +1834,12 @@ export async function queryFeedCandidates(params: {
   const cteFragments: SQL[] = []
   const unionArms: SQL[] = []
   // A Bridgy Fed copy gives way to its original, and the second of a pair to the first, except in a view of one network or when asked for by address.
-  const reach = includeAt && includeAp && !uris
-    ? { authorIds: normalizedFollowed, holds: byTopic ? (table: PostTable, alias: SQL) => matchesHashtag(table, alias, wanted) : undefined }
-    : null
+  const holding = (topic: HashtagMatch) => topic.tags.length || topic.words?.length
+    ? (table: PostTable, alias: SQL) => matchesHashtag(table, alias, topic)
+    : undefined
+  const reach = !includeAt || !includeAp || uris ? null
+    : partOf ? { authorIds: partOf.authorIds, holds: holding({ tags: partOf.tags, words: partOf.words, viewerIds }), either: true }
+    : { authorIds: normalizedFollowed, holds: holding(wanted) }
 
   if (includeAt) {
     cteFragments.push(sql`at_limited AS MATERIALIZED (
