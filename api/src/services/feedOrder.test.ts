@@ -23,9 +23,12 @@ test('an answer doesn\'t count its whole thread as its own', () => {
 })
 
 test('later pages read on in the same order, for its reader only and for a while', () => {
-  const id = keepOrder(7, ['a', 'b'], NOW)
-  expect(readOrderCursor(orderCursor(id, 1), 7, NOW)).toEqual({ id, from: 1, uris: ['a', 'b'] })
-  expect(readOrderCursor(orderCursor(id, 1), 8, NOW)!.uris).toBeNull()
-  expect(readOrderCursor(orderCursor(id, 1), 7, NOW + 3_600_000)!.uris).toBeNull()
-  for (const cursor of ['nonsense', 'o.x.1', orderCursor(id, -1)]) expect(readOrderCursor(cursor, 7, NOW)).toBeNull()
+  const id = keepOrder(7, 'popular', ['a', 'b'], undefined, NOW)
+  const read = (userId = 7, order: 'popular' | 'mixed' = 'popular', now = NOW, cursor = orderCursor(id, 1)) => readOrderCursor(cursor, userId, order, now)
+  expect(read()).toEqual({ id, from: 1, uris: ['a', 'b'] })
+  expect([read(8), read(7, 'mixed'), read(7, 'popular', NOW + 3_600_000)]).toEqual([null, null, null])
+  for (const cursor of ['nonsense', 'o.x.1', orderCursor(id, -1)]) expect(read(7, 'popular', NOW, cursor)).toBeNull()
+  // Put in order again while posts come in: still one list.
+  expect(keepOrder(7, 'popular', ['c'], id, NOW)).toBe(id)
+  expect(read()!.uris).toEqual(['c'])
 })

@@ -183,10 +183,27 @@ integration('puts a feed in order by reactions, page after page', async () => {
     expect(second).toMatchObject({ hasMore: false, nextCursor: null, leftOut: 1 })
     expect((await ask('POST', '/feeds/mine/posts', { ...rules, order: 'mixed' })).body.items).toHaveLength(5)
     // A place in one order is none in another.
+    expect((await ask('POST', '/feeds/mine/posts', { ...rules, order: 'mixed', cursor: first.nextCursor })).status).toBe(400)
     expect((await ask('POST', '/feeds/mine/posts', { ...rules, cursor: first.nextCursor })).status).toBe(400)
   } finally {
     await db.update(atPosts).set({ originLikeCount: null, originCountsAt: null }).where(eq(atPosts.atUri, at('word')))
     await db.update(apRemotePosts).set({ originLikeCount: null, originCountsAt: null }).where(eq(apRemotePosts.objectUri, `${host}/word`))
+  }
+})
+
+integration('popular shows the original of a popular copy, however few reacted to it there', async () => {
+  const group = Array.from({ length: 205 }, (_, index) => `${host}/crowd/${index}`)
+  await db.insert(apRemotePosts).values(group.map(objectUri => ({ objectUri, authorWebId: `${host}/open`, authorName: 'open', authorDomain: `${run}.example`, content: `<p>${lantern}</p>`, createdAt: ago(1), searchable: true, originLikeCount: 10, originCountsAt: new Date() })))
+  await db.update(atPosts).set({ originLikeCount: 500, originCountsAt: new Date() }).where(eq(atPosts.atUri, at('copy')))
+  try {
+    const { body } = await ask('POST', '/feeds/mine/posts', { include: [word(lantern), { type: 'account', value: `${host}/bridged` }], order: 'popular', limit: 5 })
+    expect(uri(body.items[0])).toBe(`${host}/original`)
+    expect(body.items.map(uri)).not.toContain(at('copy'))
+    // Without its author in the feed the original isn't in it: the copy stays.
+    expect(uri((await ask('POST', '/feeds/mine/posts', { include: [word(lantern)], order: 'popular' })).body.items[0])).toBe(at('copy'))
+  } finally {
+    await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `${host}/crowd/%`))
+    await db.update(atPosts).set({ originLikeCount: null, originCountsAt: null }).where(eq(atPosts.atUri, at('copy')))
   }
 })
 
@@ -196,6 +213,9 @@ integration('lists what stays out, each with what keeps it out', async () => {
     [`${host}/out`, spoilers], [at('out'), spoilers], [at('quoting'), spoilers], [at('enemy'), did('enemy')],
   ])
   expect(body).toMatchObject({ hasMore: false, arriving: false })
+  const one = (await ask('POST', '/feeds/mine/posts', { ...rules, leftOut: true, limit: 1 })).body
+  expect(one).toMatchObject({ hasMore: true, items: [{ objectUri: `${host}/out` }] })
+  expect((await ask('POST', '/feeds/mine/posts', { ...rules, leftOut: true, limit: 2, cursor: one.nextCursor })).body.items.map(uri)).toEqual([at('out'), at('quoting')])
   expect((await ask('POST', '/feeds/mine/posts', { include: rules.include, leftOut: true })).body.items).toEqual([])
 })
 

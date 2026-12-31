@@ -7,6 +7,7 @@ import { MAX_TAGS_TAKEN_IN, takeIn } from '../services/followedHashtags'
 import { communitiesOf, findSources, isSourceMissing, sourceMembers, takeInCommunities } from '../services/feedSources'
 import { refreshCounts, type ShownPost } from '../services/countsRefresh'
 import { FEED_ORDERS, inOrder, keepOrder, orderCursor, readOrderCursor, type FeedOrder } from '../services/feedOrder'
+import { originalsOfCopies } from '../services/bridgedCopies'
 import { attachOriginCounts } from '../services/originCounts'
 import { becauseOf, type FeedEntry, feedMatch, type FeedMatch, type FeedRules, keptOutBy, type Members, staysOut } from '../services/ownFeeds'
 import { createOwnFeed, deleteOwnFeed, getOwnFeeds, type OwnFeed, ProviderAccountError, updateOwnFeed } from '../services/ProviderAccount'
@@ -69,9 +70,9 @@ const withAccounts = async (feed: OwnFeed) => ({ data: { feed, accounts: await a
 type Post = Awaited<ReturnType<typeof feedPostsByUri>>[number]
 
 /** The newest posts these rules look for after `cursor`, or those with the most reactions; what stays out is still in. */
-async function candidates(rules: FeedRules, match: FeedMatch, range: { fetchLimit: number, viewerIds: ReadonlySet<string>, cursor?: string, mostReactedSince?: Date }) {
-  const { fetchLimit, viewerIds, cursor, mostReactedSince } = range
-  const wide = { fetchLimit, viewerIds, keysetCursor: decodeFeedCursor(cursor), ...(mostReactedSince ? { mostReacted: true, sinceDate: mostReactedSince } : {}) }
+async function candidates(rules: FeedRules, match: FeedMatch, range: { fetchLimit: number, viewerIds: ReadonlySet<string>, cursor?: string, mostReactedSince?: Date, uris?: string[] }) {
+  const { fetchLimit, viewerIds, cursor, mostReactedSince, uris } = range
+  const wide = { fetchLimit, viewerIds, keysetCursor: decodeFeedCursor(cursor), ...(mostReactedSince ? { mostReacted: true, sinceDate: mostReactedSince } : {}), ...(uris ? { uris } : {}) }
   const { communities } = match
   const [byTopic, byPeople] = [match.tags.length > 0 || match.words.length > 0, match.authorIds.length > 0 || communities.length > 0]
   const topic = { anyHashtag: match.tags, anyWords: match.words }
@@ -146,24 +147,31 @@ const COUNTED_AGAIN = 100
 const someCounts = (shown: readonly ShownPost[]) =>
   refreshCounts([...shown].sort((a, b) => Number(a.readAt !== null) - Number(b.readAt !== null)).slice(0, COUNTED_AGAIN))
 
+/** The posts of the last days that people reacted to most. A copy that Bridgy Fed made gives way to its original where the feed has that too, however few reacted to it there: their counts are added up later. */
+async function mostReacted(rules: FeedRules, match: FeedMatch, viewerIds: ReadonlySet<string>) {
+  const found = await candidates(rules, match, { fetchLimit: ORDERED, viewerIds, mostReactedSince: new Date(Date.now() - ORDERED_DAYS * 86_400_000) })
+  const originals = await originalsOfCopies(found.map(addressOf))
+  const uris = [...new Set(originals.values())]
+  const there = uris.length ? await candidates(rules, match, { fetchLimit: uris.length * 2, viewerIds, uris }) : []
+  const inFeed = new Set(there.map(addressOf))
+  return [...there, ...found.filter(row => !inFeed.has(originals.get(addressOf(row)) ?? ''))]
+}
+
 /** One page of a feed by reactions. The first puts the feed in order, and those after it read on in that. */
-async function orderedPage(user: any, rules: FeedRules, order: Exclude<FeedOrder, 'newest'>, members: Members, match: FeedMatch, cursor: string | undefined, limit: number): Promise<Page> {
+async function orderedPage(user: any, rules: FeedRules, order: Exclude<FeedOrder, 'newest'>, members: Members, match: FeedMatch, cursor: string | undefined, limit: number, /** The list made for this answer a moment ago, which this one takes the place of. */ before?: string): Promise<Page & { id: string }> {
   const show = shownTo(user, rules, members, match)
-  const place = cursor ? readOrderCursor(cursor, user.userId) : null
+  const place = cursor ? readOrderCursor(cursor, user.userId, order) : null
   const page: Page = { items: [], leftOut: 0, nextCursor: null }
-  let [id, uris] = [place?.id, place?.uris]
+  let { id, uris } = place ?? { id: undefined, uris: undefined }
   if (!id || !uris) {
     const out = staysOut(rules.exclude)
     const viewerIds = extractCurrentUserIds(user)
-    const mostReactedSince = new Date(Date.now() - ORDERED_DAYS * 86_400_000)
-    const [newest, liked] = await Promise.all([
-      candidates(rules, match, { fetchLimit: ORDERED, viewerIds }), candidates(rules, match, { fetchLimit: ORDERED, viewerIds, mostReactedSince }),
-    ])
+    const [newest, liked] = await Promise.all([candidates(rules, match, { fetchLimit: ORDERED, viewerIds }), mostReacted(rules, match, viewerIds)])
     const all = dedupeFeedRows([...newest.sort(compareFeedRowsNewestFirst).slice(0, ORDERED), ...liked])
     const fitting = all.filter(row => !out(row))
-    page.leftOut = place ? 0 : all.length - fitting.length
+    page.leftOut = all.length - fitting.length
     uris = inOrder(await attachOriginCounts(fitting, { refresh: someCounts }), order).map(addressOf)
-    id = keepOrder(user.userId, uris)
+    id = keepOrder(user.userId, order, uris, before)
   }
   let at = place?.from ?? 0
   for (let round = 0; round < MOST_ROUNDS && page.items.length < limit && at < uris.length; round++) {
@@ -174,7 +182,7 @@ async function orderedPage(user: any, rules: FeedRules, order: Exclude<FeedOrder
     page.leftOut += leftOut
   }
   if (at < uris.length) page.nextCursor = orderCursor(id, at)
-  return page
+  return { ...page, id }
 }
 
 /** Posts read at once to find those that stay out for what only shows with the whole post, such as its quote. */
@@ -188,16 +196,19 @@ async function leftOutPage(user: any, rules: FeedRules, match: FeedMatch, from: 
   if (!rules.exclude.length) return { ...page, nextCursor: null }
   for (let round = 0; round < MOST_ROUNDS && page.items.length < limit; round++) {
     const rows = await newestOf(rules, match, viewerIds, page.nextCursor ?? undefined)
-    let read = 0
-    while (read < rows.length && page.items.length < limit) {
-      const some = rows.slice(read, read + READ_FOR_OUT)
-      read += some.length
-      for (const post of await feedPostsByUri(some.map(addressOf), user, { context: 'feeds', lastKnown: true })) {
-        const out = by(post)
+    let last: Candidate | undefined
+    for (let from = 0; from < rows.length && page.items.length < limit; from += READ_FOR_OUT) {
+      const some = rows.slice(from, from + READ_FOR_OUT)
+      const posts = new Map((await feedPostsByUri(some.map(addressOf), user, { context: 'feeds', lastKnown: true })).map(post => [addressOf(post), post]))
+      for (const row of some) {
+        if (page.items.length === limit) break
+        last = row
+        const post = posts.get(addressOf(row))
+        const out = post && by(post)
         if (out) page.items.push({ ...post, out })
       }
     }
-    page.nextCursor = read ? encodeFeedCursor(rows[read - 1]!) : null
+    page.nextCursor = last ? encodeFeedCursor(last) : null
     if (!page.nextCursor) break
   }
   return { ...page, leftOut: page.items.length }
@@ -313,7 +324,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
       return apiError('RATE_LIMITED', translate(localeFromHeaders(headers), 'feeds.rateLimited'))
     }
     const order: FeedOrder = body.leftOut ? 'newest' : body.order ?? 'newest'
-    if (body.cursor && !(order === 'newest' ? decodeFeedCursor(body.cursor) : readOrderCursor(body.cursor, user.userId))) {
+    if (body.cursor && !(order === 'newest' ? decodeFeedCursor(body.cursor) : readOrderCursor(body.cursor, user.userId, order))) {
       set.status = 400
       return apiError('INVALID_CURSOR', translate(localeFromHeaders(headers), 'feeds.badCursor'))
     }
@@ -336,9 +347,15 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
       const limit = body.limit ?? 20
       // Its newest posts are asked for whenever the feed is opened, and only an empty page waits for them.
       const refreshing = body.cursor ? [] : takeInCommunities(communities)
+      let madeOrder: string | undefined
+      const inThatOrder = async (by: Exclude<FeedOrder, 'newest'>): Promise<Page> => {
+        const { id, ...page } = await orderedPage(user, rules, by, members, match, body.cursor, limit, madeOrder)
+        madeOrder = id
+        return page
+      }
       const read = () => body.leftOut ? leftOutPage(user, rules, match, body.cursor, limit)
         : order === 'newest' ? newestPage(user, rules, members, match, body.cursor, limit)
-        : orderedPage(user, rules, order, members, match, body.cursor, limit)
+        : inThatOrder(order)
       let page = await read()
       let arriving = false
       if (!body.cursor && !body.leftOut && page.items.length < limit && (match.tags.length || communities.length)) {
@@ -376,7 +393,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
       description: `A page of what a feed with these rules has, in its order, whether it is saved or still being made: { items, nextCursor, hasMore, leftOut, arriving, unread }. ${RULES} `
         + 'Items are public posts of both networks as in GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied; fediverse posts are found by a word only when their author asks to be searchable. '
         + 'because: the entry an item is there for. leftOut: how many posts of the stretch this page covers stay out by the rules, their quotes and what they answer included. '
-        + 'With leftOut: true the posts that stay out instead, newest first, each with out: the excluded entry that keeps it out. By reactions, a feed is put in order when its first page is asked for and has an end: its newest posts and the most popular of the last week. '
+        + 'With leftOut: true the posts that stay out instead, newest first, each with out: the excluded entry that keeps it out. By reactions, a feed is put in order when its first page is asked for and has an end: its newest posts and the most popular of the last week. Its cursors last half an hour at most, then 400 INVALID_CURSOR: start again at the first page. '
         + 'unread: the addresses of lists, packs and communities that could not be read, or are more than a feed can have, whose posts are missing from this page. '
         + 'arriving, on the first page: more posts are being taken in, so asking again a few seconds later shows more. A page can be empty and have more after it. '
         + 'Errors: 400 INVALID_CURSOR, 429 RATE_LIMITED, 503 TRY_AGAIN.',

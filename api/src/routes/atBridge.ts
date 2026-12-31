@@ -1762,7 +1762,7 @@ export async function queryFeedCandidates(params: {
   uris?: readonly string[]
   /** Only posts with a video for Clips. */
   clips?: ClipsWanted
-  /** Those with the most reactions, as last read from where they live, in place of the newest. Not for paging. */
+  /** Those with the most reactions, as last read from where they live, in place of the newest. Not for paging, and with copies whose original is there too: their counts differ. */
   mostReacted?: boolean
 }): Promise<UnifiedFeedRow[]> {
   const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, sinceDate, viewerIds, followedAuthorIds, communities = [], partOf, keysetCursor, uris, clips, mostReacted = false } = params
@@ -1853,7 +1853,7 @@ export async function queryFeedCandidates(params: {
   const holding = (topic: HashtagMatch) => topic.tags.length || topic.words?.length
     ? (table: PostTable, alias: SQL) => matchesHashtag(table, alias, topic)
     : undefined
-  const reach = !includeAt || !includeAp || uris ? null
+  const reach = !includeAt || !includeAp || uris || mostReacted ? null
     : partOf ? { authorIds: partOf.authorIds, holds: holding({ tags: partOf.tags, words: partOf.words, viewerIds }), either: true }
     : { authorIds: normalizedFollowed, holds: holding(wanted) }
 
