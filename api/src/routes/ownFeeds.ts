@@ -244,8 +244,9 @@ export interface FeedRequest extends Partial<FeedRules> { include: FeedEntry[], 
 /**
  * A page of what a feed with these rules has, as `user` may see it; null when the cursor is none of this feed (any more).
  * `maker`: who made the feed when someone else reads it, as their Pod opens the starter packs in it. One that only they can open is left out.
+ * `makerId`: whose feed it is, also when their account can't be opened now.
  */
-export async function readFeedPosts(user: any, body: FeedRequest, maker?: any) {
+export async function readFeedPosts(user: any, body: FeedRequest, maker?: any, makerId: number = (maker ?? user).userId) {
   const order: FeedOrder = body.leftOut ? 'newest' : body.order ?? 'newest'
   // Read once: the order it is in could run out while the rest is looked up.
   const place = body.cursor && order !== 'newest' ? readOrderCursor(body.cursor, user.userId, order) : null
@@ -264,7 +265,7 @@ export async function readFeedPosts(user: any, body: FeedRequest, maker?: any) {
   const members = await sourceMembers(maker ?? user, sources, maker !== undefined)
   const communities = rules.include.flatMap(({ type, value }) => type === 'community' ? value : [])
   const unread = [...sources.filter(({ value }) => !members.get(value)), ...tooMany].map(({ value }) => value)
-  const [match, { evidence, pending }] = await Promise.all([feedMatch(rules.include, members), evidenceIn(rules.include, String((maker ?? user).userId ?? 'nobody'))])
+  const [match, { evidence, pending }] = await Promise.all([feedMatch(rules.include, members), evidenceIn(rules.include, String(makerId))])
   const [keptOut, another] = [keptOutBy(rules.exclude), meansOther(rules, evidence, members)]
   const outBy: OutBy = (post, places) => keptOut(post) ?? another(post, places)
   const picky = evidence.size > 0
@@ -467,7 +468,7 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
       return apiError('RATE_LIMITED', translate(locale, 'feeds.rateLimited'))
     }
     try {
-      return { data: await findMeanings(query.word, [query.beside ?? []].flat(), locale) }
+      return { data: await findMeanings(query.word, [query.beside ?? []].flat(), locale, String(user.userId)) }
     } catch (error) {
       console.warn('[own-feeds] meanings failed:', error instanceof Error ? error.message : error)
       set.status = 503

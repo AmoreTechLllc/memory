@@ -31,6 +31,9 @@ const FORGET_DAYS = 90
 const MOST_NEW = 40
 const MOST_AT_ONCE = 6
 const WAIT_MS = 2_500
+/** The same for what a word can mean, asked for while a feed is made; each word added there is a new question. */
+const MOST_FINDS = 120
+const MOST_FINDING = 12
 const KEEP_FOUND_MS = 60 * 60_000
 const MOST_KEPT = 500
 /** In a work with more characters than this, such as a game where those of many others meet, they don't say which is meant. */
@@ -136,11 +139,32 @@ async function look(word: string, beside: readonly string[], ask: Ask): Promise<
   return { meanings: [...meanings.filter(({ linked }) => linked), ...meanings.filter(({ linked }) => !linked)].slice(0, MOST_MEANINGS) }
 }
 
-function lookKept(word: string, beside: readonly string[], ask: Ask): Promise<Known> {
+/** Lets each account do something this many times an hour. */
+function perHour(most: number): (who: string) => boolean {
+  const uses = new Map<string, { since: number, count: number }>()
+  return (who) => {
+    const now = Date.now()
+    const before = uses.get(who)
+    const hour = before && now - before.since < 60 * 60_000 ? before : { since: now, count: 0 }
+    if (hour.count >= most) return false
+    hour.count++
+    uses.delete(who)
+    uses.set(who, hour)
+    if (uses.size > 10_000) uses.delete(uses.keys().next().value!)
+    return true
+  }
+}
+const mayFind = perHour(MOST_FINDS)
+let finding = 0
+
+function lookKept(word: string, beside: readonly string[], who: string, ask: Ask): Promise<Known> {
   const key = JSON.stringify([word, [...beside].sort()])
   const before = lately.get(key)
   if (before && Date.now() - before.at < KEEP_FOUND_MS) return before.found
-  const found = look(word, beside, ask)
+  // The questions share one line with those about accounts and Explore, which has to go on moving.
+  if (finding >= MOST_FINDING || !mayFind(who)) return Promise.reject(new Error('too many meanings are being looked up'))
+  finding++
+  const found = look(word, beside, ask).finally(() => { finding-- })
   lately.delete(key)
   lately.set(key, { at: Date.now(), found })
   if (lately.size > MOST_KEPT) lately.delete(lately.keys().next().value!)
@@ -150,11 +174,11 @@ function lookKept(word: string, beside: readonly string[], ask: Ask): Promise<Kn
 
 /**
  * What a word can mean, what goes with the feed's other words first. Empty when it is nothing Wikidata knows, or can't be
- * asked: the word then means whatever it means in each post.
+ * asked: the word then means whatever it means in each post. Fails when `who`, or everybody together, looks up too many.
  */
-export async function findMeanings(word: string, beside: readonly string[], locale: ApiLocale, ask: Ask = askNow): Promise<Meaning[]> {
+export async function findMeanings(word: string, beside: readonly string[], locale: ApiLocale, who: string, ask: Ask = askNow): Promise<Meaning[]> {
   if (ask === askNow && !mayAskWikidata()) return []
-  const { meanings } = await lookKept(bare(word), beside.filter(other => sameKey(other) !== sameKey(word)).map(bare).slice(0, MOST_BESIDE), ask)
+  const { meanings } = await lookKept(bare(word), beside.filter(other => sameKey(other) !== sameKey(word)).map(bare).slice(0, MOST_BESIDE), who, ask)
   const said = (texts: Record<string, string>) => texts[locale] ?? texts.mul ?? texts.en ?? Object.values(texts)[0]
   return meanings.map(({ id, linked, names, descriptions }) => ({ id, name: said(names)!, description: descriptions[locale] ?? descriptions.en ?? null, linked }))
 }
@@ -232,19 +256,7 @@ const said = new Map<string, number>()
 
 interface Looked { evidence: Evidence | null, /** Being looked up, so there is more to know in a moment. */ pending: boolean }
 
-/** Counts what is new for each account in the hour; a map of its own, as this limit is by the hour. */
-const looked = new Map<string, { since: number, count: number }>()
-function mayLookUp(who: string): boolean {
-  const now = Date.now()
-  const before = looked.get(who)
-  const hour = before && now - before.since < 60 * 60_000 ? before : { since: now, count: 0 }
-  if (hour.count >= MOST_NEW) return false
-  hour.count++
-  looked.delete(who)
-  looked.set(who, hour)
-  if (looked.size > MOST_KEPT) looked.delete(looked.keys().next().value!)
-  return true
-}
+const mayLookUp = perHour(MOST_NEW)
 
 function lookUp(word: string, item: string, id: string, ask: Ask): Promise<Evidence | null> {
   const now = askEvidence(word, item, ask).then(async evidence => {

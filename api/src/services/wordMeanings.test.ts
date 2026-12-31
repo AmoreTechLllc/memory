@@ -26,15 +26,30 @@ const wikidata = async (query: string) => {
 }
 
 test('a word\'s meanings: what goes with the rest of the feed first, and no pages that only list meanings', async () => {
-  expect(await findMeanings('Cloud', ['Final Fantasy VII', '#cloud'], 'en', wikidata)).toEqual([
+  expect(await findMeanings('Cloud', ['Final Fantasy VII', '#cloud'], 'en', 'me', wikidata)).toEqual([
     { id: 'Q1', name: 'Cloud Strife', description: 'protagonist of Final Fantasy VII', linked: true },
     { id: 'Q2', name: 'cloud', description: null, linked: false },
   ])
-  expect((await findMeanings('Cloud', ['Final Fantasy VII'], 'ja', wikidata))[0]!.name).toBe('クラウド')
+  expect((await findMeanings('Cloud', ['Final Fantasy VII'], 'ja', 'me', wikidata))[0]!.name).toBe('クラウド')
   // A hashtag is asked for as the word.
-  expect((await findMeanings('#Cloud', ['#Final Fantasy VII'], 'en', wikidata))[0]).toMatchObject({ id: 'Q1', linked: true })
-  expect(await findMeanings('qwertz', [], 'en', wikidata)).toEqual([])
-  await expect(findMeanings('Tifa', [], 'en', async () => '<html>')).rejects.toThrow()
+  expect((await findMeanings('#Cloud', ['#Final Fantasy VII'], 'en', 'me', wikidata))[0]).toMatchObject({ id: 'Q1', linked: true })
+  expect(await findMeanings('qwertz', [], 'en', 'me', wikidata)).toEqual([])
+  await expect(findMeanings('Tifa', [], 'en', 'me', async () => '<html>')).rejects.toThrow()
+})
+
+test('only so many words are looked up at once, and in an hour for one account', async () => {
+  let answer = () => {}
+  const held = new Promise<void>(resolve => { answer = resolve })
+  const slow = async (query: string) => { await held; return wikidata(query) }
+  const waiting = Array.from({ length: 12 }, (_, index) => findMeanings(`held${index}`, [], 'en', 'eager', slow))
+  await expect(findMeanings('one more', [], 'en', 'someone', slow)).rejects.toThrow('too many')
+  answer()
+  expect(await Promise.all(waiting)).toEqual(waiting.map(() => []))
+  for (let index = 12; index < 120; index++) await findMeanings(`held${index}`, [], 'en', 'eager', slow)
+  await expect(findMeanings('one more', [], 'en', 'eager', slow)).rejects.toThrow('too many')
+  // What was found lately doesn't count, and others may go on.
+  expect(await findMeanings('held3', [], 'en', 'eager', slow)).toEqual([])
+  expect(await findMeanings('one more', [], 'en', 'someone', slow)).toEqual([])
 })
 
 const cloud: FeedEntry = { type: 'word', value: 'Cloud', about: { id: 'Q1', name: 'Cloud Strife' } }

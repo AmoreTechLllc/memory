@@ -150,7 +150,7 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
       if (own) {
         // Made here: its posts on the fediverse too, which the feed's ATProto side can't have.
         const maker = own.userId === user.userId ? null : await accountOf(own.userId).catch(() => null)
-        const page = await readFeedPosts(user, { ...own.rules, limit: Math.min(query.limit ?? 20, 30), ...(cursor ? { cursor } : {}) }, maker ?? undefined)
+        const page = await readFeedPosts(user, { ...own.rules, limit: Math.min(query.limit ?? 20, 30), ...(cursor ? { cursor } : {}) }, maker ?? undefined, own.userId)
         if (!page) {
           set.status = 400
           return apiError('INVALID_CURSOR', translate(localeFromHeaders(headers), 'feeds.badCursor'))

@@ -18,6 +18,8 @@ import setupPlugin from './setup'
  */
 const GENERAL = new Set(['memory-unified', 'memory-following', 'memory-latest'])
 const KEPT_MS = 60_000
+/** A page about which more is known in a moment is kept only this long. */
+const UNSETTLED_MS = 10_000
 const MAX_KEPT = 500
 /** Pages worked out a minute for one feed, so that a busy one doesn't close the others; those kept don't count. */
 const mayWorkOut = perMinute(60)
@@ -27,7 +29,9 @@ const STALE_MS = 10 * 60_000
 const MOST_PAGES = 3
 
 type Skeleton = { feed: { post: string }[], cursor?: string }
-const kept = new Map<string, { at: number, page: Promise<Skeleton | null> }>()
+/** `settled`: false when more is known in a moment, such as what a word means there. */
+type Worked = Skeleton & { settled?: boolean }
+const kept = new Map<string, { at: number, page: Promise<Worked | null> }>()
 /** A reader without an account: no blocks, filters or settings of their own. */
 const NOBODY = { userId: 0, token: '', endpoint: '' }
 
@@ -42,18 +46,20 @@ async function generalSkeleton(rkey: string, limit: number, cursor: string | und
 }
 
 /** Null when the cursor is none of this feed (any more). */
-async function publishedSkeleton({ rules, userId }: NonNullable<Awaited<ReturnType<typeof publishedFeed>>>, limit: number, cursor: string | undefined): Promise<Skeleton | null> {
+async function publishedSkeleton({ rules, userId }: NonNullable<Awaited<ReturnType<typeof publishedFeed>>>, limit: number, cursor: string | undefined): Promise<Worked | null> {
   const maker = await accountOf(userId).catch(() => null)
   const feed: Skeleton['feed'] = []
   let next = cursor
+  let settled = true
   for (let pages = 0; pages < MOST_PAGES && feed.length < limit; pages++) {
-    const page = await readFeedPosts(NOBODY, { ...rules, limit: limit - feed.length, ...(next ? { cursor: next } : {}) }, maker ?? undefined)
+    const page = await readFeedPosts(NOBODY, { ...rules, limit: limit - feed.length, ...(next ? { cursor: next } : {}) }, maker ?? undefined, userId)
     if (!page) return null
+    if (page.arriving) settled = false
     feed.push(...page.items.flatMap(({ atUri }) => atUri?.startsWith('at://') ? { post: atUri } : []))
     next = page.nextCursor ?? undefined
     if (!next) break
   }
-  return { feed, ...(next ? { cursor: next } : {}) }
+  return { feed, ...(next ? { cursor: next } : {}), settled }
 }
 
 const feedGeneratorPlugin = new Elysia({ name: 'feedGenerator' })
@@ -82,18 +88,21 @@ const feedGeneratorPlugin = new Elysia({ name: 'feedGenerator' })
       const key = JSON.stringify([which, published?.updatedAt, limit, cursor])
       let known = kept.get(key)
       if ((!known || now - known.at >= KEPT_MS) && mayWorkOut(which)) {
-        const page = published ? publishedSkeleton(published, limit, cursor) : generalSkeleton(rkey, limit, cursor)
+        const page: Promise<Worked | null> = published ? publishedSkeleton(published, limit, cursor) : generalSkeleton(rkey, limit, cursor)
         for (const [other, { at }] of kept) if (now - at >= STALE_MS || kept.size >= MAX_KEPT) kept.delete(other)
         known = { at: now, page }
         kept.delete(key)
         kept.set(key, known)
-        page.catch(() => kept.delete(key))
+        const its = known
+        page.then(worked => { if (worked?.settled === false) its.at = now - KEPT_MS + UNSETTLED_MS }, () => { if (kept.get(key) === its) kept.delete(key) })
       }
       if (!known || now - known.at >= STALE_MS) {
         set.headers['retry-after'] = '60'
         return fail(429, 'RateLimitExceeded', 'Too many requests')
       }
-      return await known.page ?? fail(400, 'InvalidRequest', 'This cursor no longer works; start again without one')
+      const worked = await known.page
+      if (worked) return { feed: worked.feed, ...(worked.cursor ? { cursor: worked.cursor } : {}) }
+      return fail(400, 'InvalidRequest', 'This cursor no longer works; start again without one')
     } catch (error) {
       console.error('[feed-generator] skeleton failed:', error instanceof Error ? error.message : error)
       return fail(500, 'InternalServerError', 'The feed could not be read')
