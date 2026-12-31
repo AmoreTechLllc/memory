@@ -8,6 +8,7 @@ on:
       - 'streams/patches/**'
       - 'streams/Dockerfile'
       - 'streams/reclamation-proofs/inspect-gc-buckets.go'
+      - 'streams/reclamation-proofs/patch-upstream-test-fixture.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,11 +38,12 @@ jobs:
           target="$RUNNER_TEMP/pinned-streams-recovery-candidate"
           mkdir "$target"
           cp -a "$module_dir/." "$target/"
-          chmod u+w "$target/store" "$target/store/file_store.go" "$target/store/bbolt.go"
+          chmod u+w "$target/store" "$target/store/file_store.go" "$target/store/bbolt.go" "$target/store/audit_regression_test.go"
           python3 streams/patches/patch-pinned-store.py "$target"
+          python3 streams/reclamation-proofs/patch-upstream-test-fixture.py "$target"
           cp streams/proofs/recovery/recovery_candidate_test.go "$target/store/papel_recovery_candidate_test.go"
           cd "$target"
-          gofmt -w store/file_store.go store/bbolt.go store/papel_recovery_candidate_test.go
+          gofmt -w store/file_store.go store/bbolt.go store/audit_regression_test.go store/papel_recovery_candidate_test.go
       - name: Actual Go store tests and candidate race lane
         run: |
           set -euo pipefail
@@ -49,6 +51,7 @@ jobs:
           cd "$RUNNER_TEMP/pinned-streams-recovery-candidate"
           go test ./store -timeout 90s -count 1 | tee "$GITHUB_WORKSPACE/measurements/durable-streams-recovery/store-tests.log"
           go test -race ./store -run '^TestPapelRecovery' -timeout 60s -count 1 -v | tee "$GITHUB_WORKSPACE/measurements/durable-streams-recovery/race-proof.log"
+          go test -race ./store -run '^TestExpiringParentKeepsForkAndCascades$' -timeout 60s -count 20 -v | tee "$GITHUB_WORKSPACE/measurements/durable-streams-recovery/upstream-expiry-fixture-repeat.log"
       - name: Build exact real image twice and compare binary
         run: |
           set -euo pipefail
