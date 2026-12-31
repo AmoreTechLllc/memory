@@ -3,7 +3,7 @@ import { eq, inArray, like, sql } from 'drizzle-orm'
 import { apRemotePosts, atPosts, postPairs } from '../db/atBridgeSchema'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
-import { asShown, conversationRootQuery, joinThread, joinWaitingThreads, readContinuation, readThreadTree } from './threadTree'
+import { asShown, conversationRootQuery, joinThread, joinWaitingThreads, waitingThreadsStepQuery, readContinuation, readThreadTree } from './threadTree'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 const run = crypto.randomUUID().replaceAll('-', '').slice(0, 12)
@@ -177,6 +177,21 @@ integration('a public local and federated copy of an ancestor resolve once witho
   expect(await joinThread(ap('cached'))).toBe(ap('shared'))
 })
 
+integration('the waiting sweep joins agreeing duplicate public parents, but never picks a conflicting root', async () => {
+  await own('shared-sweep', null)
+  await came('shared-sweep', null)
+  await came('agreeing-child', ap('shared-sweep'))
+  await own('conflicting-sweep', null)
+  await came('other-root', null)
+  await came('conflicting-sweep', ap('other-root'), { replyRootUri: ap('other-root') })
+  await came('conflicting-child', ap('conflicting-sweep'))
+  await came('self-sweep', ap('self-sweep'))
+  await joinWaitingThreads()
+  expect(await rootOf('agreeing-child')).toBe(ap('shared-sweep'))
+  expect(await rootOf('conflicting-child')).toBeNull()
+  expect(await rootOf('self-sweep')).toBeNull()
+})
+
 integration('root lookup preserves the depth bound, then repairs waiting replies when an ancestor resolves', async () => {
   await db.insert(apRemotePosts).values(Array.from({ length: 102 }, (_, i) => ({
     objectUri: ap(`chain-${i}`), authorWebId: `${host}/bob`, authorName: 'bob',
@@ -200,6 +215,9 @@ type PlanNode = {
   'Index Cond'?: string
   'Shared Hit Blocks'?: number
   'Shared Read Blocks'?: number
+  'Temp Written Blocks'?: number
+  'Subplan Name'?: string
+  'Actual Loops'?: number
   Plans?: PlanNode[]
 }
 function allPlanNodes(node: PlanNode): PlanNode[] {
@@ -253,6 +271,54 @@ planIntegration('conversation-root recursion uses a bounded URI lookup at repres
         unrelatedRows: 300000, ancestorDepth: 32, executionMs: actualPlan['Execution Time'],
         sharedHitBlocks: actualPlan.Plan['Shared Hit Blocks'],
         sharedReadBlocks: actualPlan.Plan['Shared Read Blocks'],
+      }))
+      // Compare the old and new real UPDATE on the same disposable 300k+
+      // relation. Most waiting rows share a relatively small number of
+      // unresolved parents; only a known parent may change a reply.
+      await tx.execute(sql`
+        INSERT INTO ap_remote_posts (object_uri, author_web_id, author_name, content, created_at, is_public, reply_parent_uri)
+        SELECT ${host} || '/notes/plan-waiting-' || n::text,
+               ${host} || '/people/author-' || (n % 100)::text, 'Synthetic author', 'waiting',
+               ${createdAt.toISOString()}::timestamptz, true,
+               ${host} || '/notes/never-' || (n % 64)::text
+        FROM generate_series(1, 4096) n`)
+      await tx.execute(sql`ANALYZE ap_remote_posts`)
+      const oldStep = sql`
+        UPDATE ap_remote_posts a SET reply_root_uri = COALESCE(s.root, s.uri)
+        FROM (
+          SELECT object_uri::text AS uri, reply_parent_uri::text AS parent, reply_root_uri::text AS root FROM ap_remote_posts WHERE is_public
+          UNION ALL
+          SELECT object_uri::text, reply_parent_uri::text, reply_root_uri::text FROM posts WHERE is_public
+        ) s
+        WHERE a.reply_root_uri IS NULL AND a.reply_parent_uri IS NOT NULL AND a.is_public
+          AND s.uri = a.reply_parent_uri AND s.uri <> a.object_uri AND (s.root IS NOT NULL OR s.parent IS NULL)`
+      const rootsNow = async () => (await tx.execute(sql`
+        SELECT object_uri, reply_root_uri FROM ap_remote_posts
+        WHERE object_uri LIKE ${host + '/notes/plan-chain-%'} OR object_uri LIKE ${host + '/notes/plan-waiting-%'}
+        ORDER BY object_uri`)).rows
+      await tx.execute(sql`SAVEPOINT waiting_baseline`)
+      const oldPlan = planDocument((await tx.execute(sql`EXPLAIN (ANALYZE, BUFFERS, WAL, TIMING OFF, FORMAT JSON) ${oldStep}`)).rows)
+      const oldRoots = await rootsNow()
+      await tx.execute(sql`ROLLBACK TO SAVEPOINT waiting_baseline`)
+      await tx.execute(sql`RELEASE SAVEPOINT waiting_baseline`)
+      const freshPlan = planDocument((await tx.execute(sql`EXPLAIN (FORMAT JSON) ${waitingThreadsStepQuery()}`)).rows)
+      const resolved = allPlanNodes(freshPlan.Plan).find(n => n['Subplan Name'] === 'CTE resolved')
+      expect(resolved).toBeDefined()
+      const parentScans = allPlanNodes(resolved!).filter(n => n['Relation Name'] === 'ap_remote_posts')
+      expect(parentScans.length).toBeGreaterThan(0)
+      expect(parentScans.some(n => n['Node Type'] === 'Seq Scan')).toBe(false)
+      expect(parentScans.some(n => n['Index Cond']?.includes('parent'))).toBe(true)
+      const newPlan = planDocument((await tx.execute(sql`EXPLAIN (ANALYZE, BUFFERS, WAL, TIMING OFF, FORMAT JSON) ${waitingThreadsStepQuery()}`)).rows)
+      const newRoots = await rootsNow()
+      expect(newRoots).toEqual(oldRoots)
+      expect(newRoots.filter(row => row['reply_root_uri'] !== null)).toEqual([{ object_uri: ap('plan-chain-1'), reply_root_uri: ap('plan-chain-0') }])
+      const metrics = (plan: ReturnType<typeof planDocument>) => ({
+        executionMs: plan['Execution Time'], sharedHitBlocks: plan.Plan['Shared Hit Blocks'],
+        sharedReadBlocks: plan.Plan['Shared Read Blocks'], tempWrittenBlocks: plan.Plan['Temp Written Blocks'] ?? 0,
+      })
+      console.info('Waiting-thread sweep synthetic PostgreSQL plan', JSON.stringify({
+        unrelatedRows: 300000, waitingRows: 4128, distinctPendingParents: 96, exactRootsEqual: true,
+        old: metrics(oldPlan), new: metrics(newPlan),
       }))
       throw rollback
     })
