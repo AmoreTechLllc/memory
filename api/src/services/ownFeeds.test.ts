@@ -25,6 +25,15 @@ test('a word keeps out the word, the hashtag and the phrase, and not other words
   expect(out(post('Win it', { hashtags: ['giveaway'] }))).toBe(true)
 })
 
+test('what looks like a tag is a word in plain text, and only there', () => {
+  const out = staysOut([word('spoilers')])
+  const text = 'Game news <spoilers>'
+  expect(out(post(text, { source: 'atproto' }))).toBe(true)
+  expect(out(post(text, { source: 'activitypods', authorId: 7 }))).toBe(true)
+  expect(out(post('Look', { quoted: { post: post(text, { source: 'atproto' }) } }))).toBe(true)
+  expect(out(post('<p class="spoilers">Game news</p>', { source: 'activitypods', authorId: null }))).toBe(false)
+})
+
 test('it is looked for in everything a post shows', () => {
   const out = staysOut([word('spoilers')])
   expect(out(post('Hm', { summary: 'Spoilers inside' }))).toBe(true)

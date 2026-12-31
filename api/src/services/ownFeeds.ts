@@ -36,6 +36,9 @@ export async function feedMatch(include: readonly FeedEntry[], spellings = hasht
 /** A post as far as the rules look at it. */
 export interface MatchedPost {
   content: string
+  source?: 'activitypods' | 'atproto'
+  /** Set on a post written in Memory. */
+  authorId?: number | null
   title?: string | null
   summary?: string | null
   hashtags?: readonly string[] | null
@@ -59,7 +62,10 @@ const read = (texts: readonly (string | null | undefined)[], hashtags: readonly 
   return { words, lower: words.map(word => word.toLowerCase()), tags: new Set(hashtags.map(tag => wordsIn(tag).join('').toLowerCase())) }
 }
 
-const ownTexts = (post: MatchedPost) => [post.title, plainText(post.content, LONGEST_READ)]
+/** HTML from the fediverse; Bluesky's posts and those written here are plain text, where "<spoilers>" is a word like any other. */
+const isHtml = ({ source, authorId }: MatchedPost) => source !== 'atproto' && authorId == null
+
+const ownTexts = (post: MatchedPost) => [post.title, isHtml(post) ? plainText(post.content, LONGEST_READ) : post.content]
 
 /** Whether a text has the word: joined, apart or as a hashtag, never as part of another word. */
 function has({ words, lower, tags }: Read, value: string): boolean {
