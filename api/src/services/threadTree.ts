@@ -18,27 +18,38 @@ const DEEPEST = 100
 const rowsOf = async (query: SQL) => (await db.execute(query)).rows as Record<string, unknown>[]
 
 /** Public posts of the fediverse and of our own Pods, with what they answer. */
-const SERVED = sql.raw(`(
-  SELECT object_uri::text AS uri, reply_parent_uri::text AS parent, reply_root_uri::text AS root FROM ap_remote_posts WHERE is_public
-  UNION ALL
-  SELECT object_uri::text, reply_parent_uri::text, reply_root_uri::text FROM posts WHERE is_public
-)`)
+function servedPosts(uri?: SQL): SQL {
+  const lookup = uri === undefined ? sql`` : sql` AND object_uri = ${uri}`
+  // Keep a correlated parent lookup inside each union branch. Without the
+  // optimization fence PostgreSQL can pull up the union and hash-join a scan
+  // of the whole remote-post relation on every recursive step.
+  const fence = uri === undefined ? sql`` : sql`OFFSET 0`
+  return sql`(
+    SELECT object_uri::text AS uri, reply_parent_uri::text AS parent, reply_root_uri::text AS root FROM ap_remote_posts WHERE is_public${lookup}
+    UNION ALL
+    SELECT object_uri::text, reply_parent_uri::text, reply_root_uri::text FROM posts WHERE is_public${lookup}
+    ${fence}
+  )`
+}
+const SERVED = servedPosts()
 
-/**
- * Finds the first post of the thread that the fediverse post at `uri` is in, and notes it with the post and with every
- * answer under it that was waiting for it. Null while a post on the way up is missing.
- */
+/** Resolve the first public root with the original depth and visibility constraints. */
 export function conversationRootQuery(uri: string): SQL {
   return sql`
     WITH RECURSIVE up (uri, parent, root, depth) AS (
       SELECT s.uri, s.parent, s.root, 0 FROM ${SERVED} s WHERE s.uri = ${uri}
       UNION
-      SELECT s.uri, s.parent, s.root, up.depth + 1 FROM up JOIN ${SERVED} s ON s.uri = up.parent
+      SELECT s.uri, s.parent, s.root, up.depth + 1 FROM up
+      CROSS JOIN LATERAL ${servedPosts(sql`up.parent`)} s
       WHERE up.root IS NULL AND up.depth < ${DEEPEST}
     )
     SELECT COALESCE(root, uri) AS root FROM up WHERE root IS NOT NULL OR parent IS NULL ORDER BY depth LIMIT 1`
 }
 
+/**
+ * Finds the first post of the thread that the fediverse post at `uri` is in, and notes it with the post and with every
+ * answer under it that was waiting for it. Null while a post on the way up is missing.
+ */
 export async function joinThread(uri: string): Promise<string | null> {
   const [found] = await rowsOf(conversationRootQuery(uri))
   const root = found?.root as string | undefined
