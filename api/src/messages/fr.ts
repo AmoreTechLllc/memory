@@ -123,6 +123,7 @@ export const fr: Record<string, string> = {
   'posts.pinLimit': 'Vous avez atteint le nombre maximal de posts épinglés. Retirez-en un d’abord',
   'posts.pinFailed': 'L’épinglage n’a pas pu être modifié. Réessayez',
   'accounts.featuredUnavailable': 'Les posts épinglés de ce compte ne peuvent pas être lus pour le moment',
+  'accounts.friendsUnavailable': 'Les amis ne peuvent pas être lus pour le moment',
   'featuredHashtags.invalid': 'Un profil peut afficher jusqu’à 10 hashtags, chacun en un seul mot',
   'posts.idempotencyKeyInvalid': 'Cette clé d’idempotence n’est pas valide',
   'posts.idempotencyKeyConflict': 'Cette clé d’idempotence a déjà servi pour un autre post',

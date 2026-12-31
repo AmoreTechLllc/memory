@@ -7,6 +7,7 @@ import { AppRightMissingError, appRightMissing } from '../services/appRights'
 import { blockedBetween, blockOwnerOf } from '../services/blockMarks'
 import { feedPostsByUri, resolveFollowedAuthorIds } from './atBridge'
 import { authorArticles } from '../services/authorArticles'
+import { dropTopFriend, forgetFriends } from '../services/friends'
 import { readerLanguages } from '../services/Explore'
 import { knownAs } from '../services/knownAccounts'
 import { accountFeatured, FeaturedUnavailable, pinnedPosts } from '../services/profileFeatured'
@@ -173,7 +174,9 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
   })
   .post('/accounts/follow', async ({ user, set, headers, body }: any) => {
     try {
-      return { data: await follow(user, body.id, ids => blockedBetween(blockOwnerOf(user), ids)) }
+      const data = await follow(user, body.id, ids => blockedBetween(blockOwnerOf(user), ids))
+      forgetFriends(user)
+      return { data }
     } catch (error) {
       return failWith(set, headers, error, 'follow')
     }
@@ -184,7 +187,10 @@ const accountsPlugin = new Elysia({ name: 'accounts' })
   })
   .post('/accounts/unfollow', async ({ user, set, headers, body }: any) => {
     try {
-      return { data: await unfollow(user, body.id) }
+      const data = await unfollow(user, body.id)
+      forgetFriends(user)
+      await dropTopFriend(user, body.id)
+      return { data }
     } catch (error) {
       return failWith(set, headers, error, 'unfollow')
     }
