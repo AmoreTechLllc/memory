@@ -640,10 +640,10 @@ integration('a published feed is there for everyone, in Paper and in other ATPro
   records.set(id, {})
   await db.insert(publishedFeeds).values({ atUri: address, userId: (await db.select({ id: users.id }).from(users).where(like(users.webId, `%/${run}`)))[0]!.id, feedId: id, rules: rules as never, pending: true, updatedAt: ago(5) })
   expect((await skeleton()).body.error).toBe('UnknownFeed')
-  const settled = async () => {
+  const settled = async (tries = 50) => {
     await ask('GET', '/feeds/mine')
     // Its record goes first, then what this server knows of it.
-    for (let i = 0; i < 50 && (records.size || await db.$count(publishedFeeds, eq(publishedFeeds.feedId, id))); i++) await Bun.sleep(20)
+    for (let i = 0; i < tries && (records.size || await db.$count(publishedFeeds, eq(publishedFeeds.feedId, id))); i++) await Bun.sleep(20)
     return records.size
   }
   expect(await settled()).toBe(0)
@@ -664,7 +664,8 @@ integration('a published feed is there for everyone, in Paper and in other ATPro
   for (const change of [() => { feeds[0]!.publishedAs = null }, () => { feeds = [] }]) {
     await ask('POST', `/feeds/mine/${id}/publish`)
     change()
-    expect(await settled()).toBe(1)
+    // Nothing goes yet: a short wait shows that.
+    expect(await settled(10)).toBe(1)
     await db.update(publishedFeeds).set({ updatedAt: ago(5) }).where(eq(publishedFeeds.feedId, id))
     expect(await settled()).toBe(0)
     expect((await skeleton()).body.error).toBe('UnknownFeed')
