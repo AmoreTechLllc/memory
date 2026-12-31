@@ -1,4 +1,4 @@
-"""Run actual Caddy with disposable-only bounded reclamation scheduler."""
+"""Run actual image with explicit opt-in only inside disposable fixture."""
 from pathlib import Path
 import hashlib
 import os
@@ -16,7 +16,7 @@ if not marker:
     raise ValueError("baseline helper boundary missing")
 exec(compile(helpers, "<exact-baseline-helpers>", "exec"), globals())
 
-def wait_dirs(n, timeout=25):
+def wait_dirs(n, timeout=75):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -32,7 +32,8 @@ def wait_dirs(n, timeout=25):
 started = False
 try:
     cmd("docker", "run", "-d", "--name", container, "-p", "127.0.0.1:24437:4437",
-        "-v", f"{volume}:/data", "-e", f"DURABLE_STREAMS_TOKEN={token}", "durable-streams-expiry-proof")
+        "-v", f"{volume}:/data", "-e", f"DURABLE_STREAMS_TOKEN={token}",
+        "-e", "PAPEL_STREAM_ABSOLUTE_EXPIRY_GC=true", "-e", "PAPEL_STREAM_ABSOLUTE_EXPIRY_GC_INTERVAL_SECONDS=5", "durable-streams-expiry-proof")
     started = True
     ready()
     assert request("GET", live, authorized=False)[0] == 401
@@ -62,7 +63,7 @@ try:
     cmd("docker","start",container);ready();assert status(live,200)==[{"live":True}]
     # First expire parent while child remains valid, including a restart.
     parent_deadline=time.time()+8
-    child_deadline=time.time()+30
+    child_deadline=time.time()+45
     assert request("PUT",parent,[{"parent":"retained via fork"}],{"Stream-Expires-At":instant(parent_deadline)})[0]==201
     assert request("PUT",fork,headers={"Stream-Forked-From":parent,"Stream-Expires-At":instant(child_deadline)})[0]==201
     assert status(fork,200)==[{"parent":"retained via fork"}]
@@ -86,6 +87,19 @@ try:
     print(json.dumps({"stage":"actual-reclamation-fork","retainedParentMeta":fork_meta,
       "forkReadableAcrossRestart":True,"final":final,"finalMetadata":final_meta,"unaffectedLiveReadable":True}),flush=True)
     cmd("docker","start",container);ready();assert status(live,200)==[{"live":True}]
+    captured = subprocess.run(["docker","logs",container],check=True,timeout=30,text=True,capture_output=True)
+    logs = captured.stdout + captured.stderr
+    structured=[]
+    for line in logs.splitlines():
+        try: row=json.loads(line)
+        except (ValueError,TypeError): continue
+        if row.get("msg")=="absolute expiry reclamation":
+            structured.append(row)
+    assert structured, "actual opt-in worker telemetry missing"
+    assert any(row.get("durable_counters",{}).get("drained",0)>=16 for row in structured)
+    assert all(not any(k in row for k in ("stream","path","segment","generation","id")) for row in structured)
+    print(json.dumps({"stage":"actual-opt-in-telemetry","reports":len(structured),
+      "lastDurableCounters":structured[-1].get("durable_counters"),"pathFieldsAbsent":True}),flush=True)
 finally:
     if started:
         # Isolated container only; never remove fixture directories via shell.
