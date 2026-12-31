@@ -14,8 +14,8 @@ const FAILURE_TTL_MS = 15_000
 const MAX_CACHED_ACCOUNTS = 2_000
 /** A feed waits this long at most for a first read; the read goes on and fills the cache. */
 const FIRST_READ_WAIT_MS = 2_500
-/** Tags followed at once (from interests) whose recent posts are taken in right away. */
-const MAX_TAGS_TAKEN_IN = 10
+/** Tags followed at once (from interests), or put in a feed, whose recent posts are taken in right away. */
+export const MAX_TAGS_TAKEN_IN = 10
 
 type Entry = {
   /** When the tags below are due for a fresh read. */
@@ -94,7 +94,7 @@ export async function readFollowedHashtags(user: User): Promise<string[]> {
 /** Follows or unfollows one tag on the Pod; the whole list after it. Throws ProviderAccountError. */
 export async function setHashtagFollowed(user: User, tag: string, follow: boolean): Promise<string[]> {
   const tags = remember(user, await changeFollowedHashtag(user, tag, follow))
-  if (follow) takeIn([tag])
+  if (follow) void takeIn([tag])
   return tags
 }
 
@@ -104,16 +104,14 @@ export async function followHashtags(user: User, tags: string[]): Promise<void> 
   await importFollowedHashtags(user, tags)
   const webId = webIdOf(user)
   if (webId) cache.delete(webId)
-  takeIn(tags.slice(0, MAX_TAGS_TAKEN_IN))
+  void takeIn(tags.slice(0, MAX_TAGS_TAKEN_IN))
 }
 
-/** Recent posts with newly followed tags, from both networks, so For You has some at once. In the background, one tag at a time. */
-function takeIn(tags: string[]) {
-  void (async () => {
-    // takeInTagPosts never throws, and the sidecar skips a tag it read lately.
-    for (const tag of tags) {
-      const name = normalizeHashtag(tag)?.slice(1)
-      if (name) await takeInTagPosts(name)
-    }
-  })()
+/** Recent posts with these tags, from both networks, so that a feed of them has some at once. One tag at a time. */
+export async function takeIn(tags: readonly string[]): Promise<void> {
+  // takeInTagPosts never throws, and the sidecar skips a tag it read lately.
+  for (const tag of tags) {
+    const name = normalizeHashtag(tag)?.slice(1)
+    if (name) await takeInTagPosts(name)
+  }
 }

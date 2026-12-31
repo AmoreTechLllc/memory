@@ -1,0 +1,202 @@
+import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test'
+import { inArray, like } from 'drizzle-orm'
+import { Elysia } from 'elysia'
+import { db } from '../db/client'
+import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
+import { users } from '../db/schema'
+import User from '../decorater/User'
+import { getTokenObject } from '../services/jwt'
+import { encryptToken } from '../services/TokenVault'
+import ownFeedsPlugin from './ownFeeds'
+import setupPlugin from './setup'
+
+const enabled = process.env.MEMORY_REPOST_DB_TEST === 'true'
+const integration = test.skipIf(!enabled)
+// Letters only, so that it is one word however it is cut.
+const run = [...crypto.randomUUID().replace(/-/g, '').slice(0, 8)].map(digit => String.fromCharCode(97 + parseInt(digit, 16))).join('')
+const [nier, persona, spoilers, lantern, kettle] = ['nier', 'persona', 'spoilers', 'lantern', 'kettle'].map(name => `${name}${run}`) as [string, string, string, string, string]
+const host = `https://${run}.example`
+const did = (name: string) => `did:plc:${run}${name}`
+const at = (name: string) => `at://${did(name)}/app.bsky.feed.post/1`
+const names = ['tag', 'word', 'out', 'quoted', 'quoting', 'other', 'friend', 'enemy', 'late', 'copy', 'copy2'] as const
+const word = (value: string) => ({ type: 'word' as const, value })
+
+/** A Pod that keeps feeds as the real one does, as far as Memory sees it. */
+let feeds: Record<string, unknown>[] = []
+let refuse: { status: number, type: string } | null = null
+const pod = Bun.serve({
+  port: 0,
+  async fetch(request): Promise<Response> {
+    const { pathname } = new URL(request.url)
+    if (!pathname.startsWith('/api/dashboard/feeds/mine')) return Response.json({ data: [] })
+    if (refuse) return Response.json({ type: refuse.type }, { status: refuse.status })
+    const id = pathname.split('/')[5]
+    if (request.method === 'GET') return Response.json({ data: { max: 20, feeds } })
+    if (request.method === 'DELETE') { feeds = feeds.filter(feed => feed.id !== id); return Response.json({ data: { deleted: true } }) }
+    const body = await request.json() as object
+    const feed = { description: null, onHome: false, exclude: [], ...feeds.find(known => known.id === id), ...body, id: id ?? 'f1' }
+    feeds = [...feeds.filter(known => known.id !== feed.id), feed]
+    return Response.json({ data: feed })
+  },
+})
+
+const app = new Elysia({ aot: false })
+  .use(setupPlugin)
+  .get('/token', ({ jwt, query }: any) => {
+    const user = new User(undefined, 'pod-token')
+    user.userId = Number(query.id)
+    user.userName = run
+    user.endpoint = pod.url.origin
+    return jwt.sign(getTokenObject(user))
+  })
+  .use(ownFeedsPlugin)
+
+let token = ''
+const ask = async (method: string, path: string, body?: object, signedIn = true) => {
+  const response = await app.handle(new Request(`http://localhost${path}`, {
+    method,
+    headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(signedIn ? { authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  }))
+  return { status: response.status, body: await response.json() as any }
+}
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000)
+
+beforeAll(async () => {
+  if (!enabled) return
+  const [me] = await db.insert(users).values({ name: 'viewer', webId: `${pod.url.origin}/${run}`, email: `v@${run}.example`, providerEndpoint: pod.url.origin, podToken: encryptToken('pod-token') }).returning({ id: users.id })
+  token = await (await app.handle(new Request(`http://localhost/token?id=${me!.id}`))).text()
+  await db.insert(apActorCache).values([{ actorUri: `${host}/open`, searchable: true }, { actorUri: `${host}/closed`, searchable: false }])
+  const remote = (id: string, author: string, content: string, minutes: number, more: object = {}) =>
+    ({ objectUri: `${host}/${id}`, authorWebId: `${host}/${author}`, authorName: author, authorDomain: `${run}.example`, content, createdAt: ago(minutes), searchable: true, ...more })
+  await db.insert(apRemotePosts).values([
+    remote('tag', 'closed', '<p>New</p>', 1, { hashtags: [nier] }),
+    remote('word', 'open', `<p>I love ${persona.toUpperCase()}</p>`, 3),
+    remote('closed-word', 'closed', `<p>${persona}</p>`, 4),
+    remote('out', 'open', `<p>${persona} #${spoilers}</p>`, 5, { hashtags: [spoilers] }),
+    remote('original', 'bridged', `<p>${lantern}</p>`, 20),
+    remote('original2', 'bridged2', '<p>New</p>', 22, { hashtags: [kettle] }),
+  ])
+  const bluesky = (name: typeof names[number], content: string, minutes: number, more: object = {}) => ({ authorDid: did(name), rkey: '1', atUri: at(name), content, createdAt: ago(minutes), ...more })
+  await db.insert(atPosts).values([
+    bluesky('tag', `#${nier}`, 2, { hashtags: [`#${nier}`] }),
+    bluesky('word', `Playing ${nier} again`, 6),
+    bluesky('out', `${nier} ${spoilers}`, 7),
+    bluesky('quoted', `All the ${spoilers}`, 8),
+    bluesky('quoting', `${nier} news`, 9, { embeds: { $type: 'app.bsky.embed.record', record: { uri: at('quoted'), cid: 'bafy' } } }),
+    bluesky('other', 'Nothing to see', 10),
+    bluesky('friend', 'Good morning', 11),
+    bluesky('enemy', `${nier} by someone unwanted`, 12),
+    bluesky('copy', lantern, 21),
+    bluesky('copy2', 'New', 23),
+  ])
+  // Two fediverse accounts' posts that the bridge copied to Bluesky; the first author may not be found by a word.
+  const bridged = [{ name: 'copy' as const, author: 'bridged', original: 'original' }, { name: 'copy2' as const, author: 'bridged2', original: 'original2' }]
+  await db.insert(atIdentities).values(bridged.map(({ name, author }) => ({ did: did(name), handle: `${author}.${run}.example.ap.brid.gy` })))
+  await db.insert(atRecords).values(bridged.map(({ name, original }) =>
+    ({ atUri: at(name), authorDid: did(name), collection: 'app.bsky.feed.post', rkey: '1', record: { bridgyOriginalUrl: `${host}/${original}` } })))
+})
+
+afterAll(async () => {
+  pod.stop(true)
+  if (!enabled) return
+  await db.delete(users).where(like(users.webId, `%/${run}`))
+  await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `${host}/%`))
+  await db.delete(atPosts).where(inArray(atPosts.atUri, names.map(at)))
+  await db.delete(atRecords).where(inArray(atRecords.atUri, names.map(at)))
+  await db.delete(atIdentities).where(inArray(atIdentities.did, names.map(did)))
+  await db.delete(apActorCache).where(like(apActorCache.actorUri, `${host}/%`))
+})
+beforeEach(() => { feeds = []; refuse = null })
+
+const rules = {
+  include: [word(nier), word(persona), { type: 'account' as const, value: did('friend') }],
+  exclude: [word(spoilers), { type: 'account' as const, value: did('enemy') }],
+}
+const uri = (item: any) => item.objectUri ?? item.atUri
+
+integration('a feed has the posts of both networks that its rules let in, and never one with what stays out', async () => {
+  const { status, body } = await ask('POST', '/feeds/mine/posts', rules)
+  expect(status).toBe(200)
+  expect(body.items.map(uri)).toEqual([`${host}/tag`, at('tag'), `${host}/word`, at('word'), at('friend')])
+  expect(body.items.map((item: any) => item.because.value)).toEqual([nier, nier, persona, nier, did('friend')])
+  // A fediverse post, two Bluesky ones (one for its quote) and an account's.
+  expect(body).toMatchObject({ leftOut: 4, hasMore: false, nextCursor: null })
+})
+
+integration('its pages follow on from each other, and the last says so', async () => {
+  const seen: string[] = []
+  let cursor: string | undefined
+  for (let page = 0; page < 6; page++) {
+    const { body } = await ask('POST', '/feeds/mine/posts', { ...rules, limit: 2, ...(cursor ? { cursor } : {}) })
+    seen.push(...body.items.map(uri))
+    cursor = body.nextCursor ?? undefined
+    if (!body.hasMore) break
+  }
+  expect(cursor).toBeUndefined()
+  expect(seen).toEqual([`${host}/tag`, at('tag'), `${host}/word`, at('word'), at('friend')])
+  expect((await ask('POST', '/feeds/mine/posts', { ...rules, cursor: 'nonsense' })).status).toBe(400)
+})
+
+integration('a bridged copy gives way to its original, also when another entry let that one in', async () => {
+  const shown = async (...include: object[]) => (await ask('POST', '/feeds/mine/posts', { include })).body.items.map(uri)
+  const account = (value: string) => ({ type: 'account', value })
+  expect(await shown(word(lantern))).toEqual([at('copy')])
+  expect(await shown(word(lantern), account(`${host}/bridged`))).toEqual([`${host}/original`])
+  expect(await shown(account(did('copy2')))).toEqual([at('copy2')])
+  expect(await shown(word(kettle), account(did('copy2')))).toEqual([`${host}/original2`])
+})
+
+integration('a feed Memory has no posts for yet waits for those the sidecar takes in', async () => {
+  const fresh = `fresh${run}`
+  const asked: string[] = []
+  const sidecar = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      if (new URL(request.url).pathname !== '/internal/discovery/tag-posts') return new Response(null, { status: 404 })
+      asked.push(((await request.json()) as { tag: string }).tag)
+      await db.insert(atPosts).values({ authorDid: did('late'), rkey: '1', atUri: at('late'), content: `#${fresh}`, hashtags: [`#${fresh}`], createdAt: ago(1) }).onConflictDoNothing()
+      return Response.json({ taken: 1 })
+    },
+  })
+  const before = { url: process.env.FEDIFY_SIDECAR_URL, token: process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN }
+  process.env.FEDIFY_SIDECAR_URL = sidecar.url.origin
+  process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN = 'sidecar-token'
+  try {
+    const { body } = await ask('POST', '/feeds/mine/posts', { include: [word(fresh)] })
+    expect(asked).toContain(fresh)
+    expect(body.items.map(uri)).toEqual([at('late')])
+    expect(body.arriving).toBe(false)
+  } finally {
+    sidecar.stop(true)
+    for (const [key, value] of [['FEDIFY_SIDECAR_URL', before.url], ['MEMORY_DISCOVERY_SIDECAR_TOKEN', before.token]] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
+
+integration('makes, lists, changes and deletes feeds in the account\'s Pod', async () => {
+  const made = await ask('POST', '/feeds/mine', { name: 'Games', ...rules })
+  expect(made.body.data.feed).toMatchObject({ id: 'f1', name: 'Games', include: rules.include, exclude: rules.exclude })
+  await ask('PATCH', '/feeds/mine/f1', { onHome: true })
+  // An entry of a kind this version doesn't know is left out of what it shows.
+  feeds[0]!.include = [...rules.include, { type: 'meaning', value: 'calm games' }]
+  const { data } = (await ask('GET', '/feeds/mine')).body
+  expect(data).toMatchObject({ max: 20, feeds: [{ name: 'Games', onHome: true, include: rules.include }] })
+  expect((await ask('DELETE', '/feeds/mine/f1')).body).toEqual({ data: { deleted: true } })
+  expect(feeds).toEqual([])
+})
+
+integration('says what went wrong, in words of its own', async () => {
+  for (const [status, type, code] of [
+    [400, 'VALIDATION_ERROR', 'INVALID_FEED'], [403, 'APP_CONSENT_REQUIRED', 'FEEDS_ACCESS_REQUIRED'], [404, 'NOT_FOUND', 'FEED_NOT_FOUND'],
+    [422, 'FEED_LIMIT_REACHED', 'TOO_MANY_FEEDS'], [503, 'FEEDS_LOCK', 'TRY_AGAIN'],
+  ] as const) {
+    refuse = { status, type }
+    const answer = await ask('PATCH', '/feeds/mine/f1', { name: 'x' })
+    expect([answer.status, answer.body.error.code]).toEqual([status, code])
+  }
+  expect((await ask('GET', '/feeds/mine', undefined, false)).status).toBe(401)
+  expect((await ask('POST', '/feeds/mine/posts', { include: [] })).status).toBeGreaterThanOrEqual(400)
+})

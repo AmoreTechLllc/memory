@@ -90,6 +90,13 @@ it('a post on both networks counts Bluesky and other fediverse servers, and an e
   expect(combinedCounts({ fediverse: reading({ like: 60, repost: 3 }), bluesky: reading({ like: 40, repost: 2 }), outside: { like: 25, repost: null }, both: { like: 5, repost: 1 } })).toMatchObject({ like: 65, repost: 4 })
 })
 
+it('does not present an impossible legacy outside subset as additional engagement', () => {
+  const reading = (counts: object) => ({ uri: 'x', readAt: null, ...counts })
+  expect(combinedCounts({ fediverse: reading({ like: 5 }), bluesky: reading({ like: 30 }),
+    outside: { like: 95 }, both: { like: 1 } })).toMatchObject({ like: 30 })
+  expect(combinedCounts({ bluesky: reading({ like: 30 }), outside: { like: 2 } })).toMatchObject({ like: 32 })
+})
+
 describe('shown counts', () => {
   const suffix = Math.random().toString(36).slice(2)
   const did = `did:plc:counts${suffix}`

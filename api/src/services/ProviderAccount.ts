@@ -4,6 +4,7 @@ import { podKy as ky } from './podRequest'
 import { missingRightIn } from './appRights'
 import type User from '../decorater/User'
 import { newKeywordFilters, PROVIDER_SENSITIVE_MEDIA, providerFilterFor, type SafetyChoices } from '../onboarding'
+import type { FeedEntry, FeedRules } from './ownFeeds'
 import { LABELS_PATH, labelSettingsCache, parseLabelSettings, sessionKey } from './labelPreferences'
 
 /**
@@ -308,6 +309,54 @@ export async function changeSavedFeed(user: User, change: SavedFeedChange): Prom
   return savedFeedsOf(await call<{ data?: { items?: unknown } }>(user, 'post', SAVED_FEEDS, { data: change }))
 }
 
+/** A feed the account made, as its Pod keeps it. */
+export interface OwnFeed extends FeedRules {
+  id: string
+  name: string
+  description: string | null
+  onHome: boolean
+  createdAt: string
+  updatedAt: string
+}
+export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'include' | 'exclude'>>
+
+const OWN_FEEDS = '/api/dashboard/feeds/mine'
+
+/** Only the fields and entries Memory knows; an entry of a kind it doesn't know is left out of what it shows. */
+function ownFeedOf(raw: unknown): OwnFeed | null {
+  const feed = raw as Partial<OwnFeed> | null
+  if (!feed || typeof feed.id !== 'string' || typeof feed.name !== 'string' || !Array.isArray(feed.include) || !Array.isArray(feed.exclude)) return null
+  const known = (entries: FeedEntry[]) => entries.filter(entry => (entry?.type === 'word' || entry?.type === 'account') && typeof entry.value === 'string')
+  return {
+    id: feed.id,
+    name: feed.name,
+    description: typeof feed.description === 'string' ? feed.description : null,
+    onHome: feed.onHome === true,
+    include: known(feed.include),
+    exclude: known(feed.exclude),
+    createdAt: String(feed.createdAt ?? ''),
+    updatedAt: String(feed.updatedAt ?? ''),
+  }
+}
+
+const oneFeed = (result: { data?: unknown } | undefined): OwnFeed => {
+  const feed = ownFeedOf(result?.data)
+  if (!feed) throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
+  return feed
+}
+
+/** The feeds the account made, oldest first, and how many it can have. */
+export async function getOwnFeeds(user: User): Promise<{ max: number, feeds: OwnFeed[] }> {
+  const { data } = await call<{ data?: { max?: unknown, feeds?: unknown } }>(user, 'get', OWN_FEEDS)
+  const feeds = Array.isArray(data?.feeds) ? data.feeds : []
+  return { max: Number(data?.max) || 0, feeds: feeds.flatMap(feed => ownFeedOf(feed) ?? []) }
+}
+
+export const createOwnFeed = async (user: User, fields: OwnFeedFields) => oneFeed(await call(user, 'post', OWN_FEEDS, fields))
+export const updateOwnFeed = async (user: User, id: string, fields: OwnFeedFields) =>
+  oneFeed(await call(user, 'patch', `${OWN_FEEDS}/${encodeURIComponent(id)}`, fields))
+export const deleteOwnFeed = async (user: User, id: string): Promise<void> => { await call(user, 'delete', `${OWN_FEEDS}/${encodeURIComponent(id)}`) }
+
 const TRANSLATION = '/api/translation'
 /** The Pod gives its translation service 30 seconds. */
 const TRANSLATION_TIMEOUT_MS = 35_000
@@ -325,15 +374,14 @@ export interface TranslationStatus {
   ownServices: TranslationService[]
 }
 
-export interface OwnTranslationService { service: string, key?: string, url?: string }
-
 /** A Pod provider without translation, or one from before personal keys, answers less: the rest is filled in. */
 const translationStatusOf = (answer: Partial<TranslationStatus> | null): TranslationStatus => ({
   available: answer?.available === true,
   service: answer?.service ?? null,
   providerService: (answer && 'providerService' in answer ? answer.providerService : answer?.service) ?? null,
   own: answer?.own ?? null,
-  ownServices: answer?.ownServices ?? [],
+  // None can be set there any more, whatever a Pod from before says: Paper from before offers these.
+  ownServices: [],
 })
 
 export async function translationStatus(user: User): Promise<TranslationStatus> {
@@ -350,10 +398,6 @@ export const translationLanguages = (user: User) =>
 
 export const translateTexts = (user: User, request: { texts: string[], target: string, source?: string, format?: 'text' | 'html' }) =>
   call<{ service: TranslationService, target: string, translations: { text: string, source: string | null }[] }>(user, 'post', TRANSLATION, request, TRANSLATION_TIMEOUT_MS)
-
-/** The Pod tries the key with its service before it keeps it. */
-export const setOwnTranslation = async (user: User, own: OwnTranslationService) =>
-  translationStatusOf(await call(user, 'put', `${TRANSLATION}/own`, own, 2 * TRANSLATION_TIMEOUT_MS))
 
 export const removeOwnTranslation = async (user: User) =>
   translationStatusOf(await call(user, 'delete', `${TRANSLATION}/own`))
