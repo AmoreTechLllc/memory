@@ -17,6 +17,8 @@ import { forgetPodFollowing } from './podFollowing'
 import { noteFollow, noteUnfollow, repoFollows } from './repoFollowing'
 import { alertFor } from './PodAlerts'
 import { podSentFollowRequest } from './ProviderAccount'
+import { hidesRepostsOf } from './hiddenReposts'
+import { verifiedBy, type NamesOf, type Verifier } from './verification'
 import { secureFetch } from '../utils/secureFetch'
 import { signedFetch } from './signedFetch'
 import { blueskyPageAccount, originalAccountId } from './bridgedCopies'
@@ -54,6 +56,8 @@ export interface AccountProfile {
   facts: ProfileFact[]
   joinedAt: string | null
   counts: { posts: number | null, followers: number | null, following: number | null }
+  /** Who verified the account on Bluesky (see verifiedBy); null when it isn't verified. */
+  verifiedBy: Verifier[] | null
   /** Follows must be approved (ActivityPub manuallyApprovesFollowers). */
   locked: boolean
   /** A group or community, which people post to together. */
@@ -65,6 +69,8 @@ export interface AccountProfile {
   /** Who the person lets turn on the bell; 'none' hides it. */
   alertsAllow: AlertAllow
   alerts: { posts: boolean, replies: boolean }
+  /** What they repost is kept out of the account's feeds. */
+  repostsHidden: boolean
 }
 
 export class AccountNotFound extends Error {}
@@ -85,6 +91,8 @@ export interface ProfileSources {
   blueskyProfile(actor: string): Promise<Json | null>
   /** The DID Bridgy Fed keeps for an actor; null when none, or when it cannot be asked. */
   bridgedDid?(actorUri: string): Promise<string | null>
+  /** The names of those who verify accounts on Bluesky. */
+  verifierNames?: NamesOf
 }
 
 const appView = BlueskyAppViewClient.fromEnv()
@@ -195,6 +203,17 @@ async function askBridge(actorUri: string): Promise<string | null> {
   } catch {
     return null
   }
+}
+
+/**
+ * The Bluesky account the bridge keeps for someone who is only on the fediverse, where what they repost shows up too;
+ * null when there is none or the bridge doesn't answer. `asked`: what `person` was found by, which can be that account.
+ */
+export async function bridgedCopyOf({ uri, did }: Pick<PublicProfile, 'uri' | 'did'>, asked: string, ask: typeof askBridge = askBridge): Promise<string | null> {
+  if (!uri || did) return null
+  const id = blueskyPageAccount(asked.trim()) ?? asked.trim()
+  // publicProfile only takes a DID to someone without one when it has made sure that it is their copy.
+  return isDid(id) ? id : ask(uri)
 }
 
 /**
@@ -311,7 +330,7 @@ function allowOf(view: Json | null): AlertAllow {
   return allow === 'mutuals' || allow === 'none' ? allow : 'followers'
 }
 
-type PublicProfile = Omit<AccountProfile, 'isSelf' | 'following' | 'requested' | 'alerts'> & { identity: ProfileIdentity }
+type PublicProfile = Omit<AccountProfile, 'isSelf' | 'following' | 'requested' | 'alerts' | 'repostsHidden'> & { identity: ProfileIdentity }
 const cache = new Map<string, { at: number, profile: PublicProfile }>()
 
 function remember(key: string, profile: PublicProfile) {
@@ -336,7 +355,7 @@ export async function publicProfile(rawId: string, sources: ProfileSources = SOU
     if (!actor || !uri || uri !== actorUri) throw new AccountNotFound()
     const did = await linkedDid(actor, uri, sources)
     const view = did ? await sources.blueskyProfile(did) : null
-    profile = { ...withBlueskySide(await fromActor(uri, actor, did, sources), view), alertsAllow: allowOf(view) }
+    profile = { ...withBlueskySide(await fromActor(uri, actor, did, sources), view), alertsAllow: allowOf(view), verifiedBy: await verifiedBy(view, sources.verifierNames) }
   } else if (isDid(id) || HANDLE.test(id.replace(/^@/, ''))) {
     const view = await sources.blueskyProfile(id.replace(/^@/, ''))
     const did = str(view?.did)
@@ -347,9 +366,9 @@ export async function publicProfile(rawId: string, sources: ProfileSources = SOU
     // fediverse account (the copy isn't the person's own Bluesky identity), so following and Chat go to the original.
     const original = linked ? null : await bridgedOriginal(did, view, sources)
     profile = linked
-      ? { ...withBlueskySide(await fromActor(linked.uri, linked.actor, did, sources), view), alertsAllow: allowOf(view) }
+      ? { ...withBlueskySide(await fromActor(linked.uri, linked.actor, did, sources), view), alertsAllow: allowOf(view), verifiedBy: await verifiedBy(view, sources.verifierNames) }
       : original
-      ? { ...await fromActor(original.uri, original.actor, null, sources), alertsAllow: 'followers' }
+      ? { ...await fromActor(original.uri, original.actor, null, sources), alertsAllow: 'followers', verifiedBy: null }
       : {
           id: did,
           protocol: 'atproto',
@@ -368,6 +387,7 @@ export async function publicProfile(rawId: string, sources: ProfileSources = SOU
           counts: { posts: count(view.postsCount), followers: count(view.followersCount), following: count(view.followsCount) },
           locked: false,
           alertsAllow: allowOf(view),
+          verifiedBy: await verifiedBy(view, sources.verifierNames),
         }
   }
   if (!profile) throw new AccountNotFound()
@@ -409,16 +429,17 @@ export async function accountProfile(
 ): Promise<AccountProfile> {
   const { identity: _identity, ...profile } = await publicProfile(id, sources)
   const self = isSelf(user, profile)
-  const [followed, alerts] = await Promise.all([
+  const [followed, alerts, repostsHidden] = await Promise.all([
     self ? Promise.resolve(new Set<string>()) : relationships.followed(user),
     self ? Promise.resolve({ posts: false, replies: false }) : alertFor(user, { uri: profile.uri, did: profile.did }).catch(() => ({ posts: false, replies: false })),
+    self ? false : hidesRepostsOf(user, profile),
   ])
   const following = !self && ((!!profile.uri && followed.has(profile.uri)) || (!!profile.did && followed.has(profile.did)))
   // Only an ActivityPub follow can wait for approval; Bluesky follows take effect at once.
   const requested = !self && !following && !!profile.uri && profile.locked
     ? await (relationships.requested ?? sentFollowRequest)(user, profile.uri)
     : false
-  return { ...profile, isSelf: self, following, requested, alerts }
+  return { ...profile, isSelf: self, following, requested, alerts, repostsHidden }
 }
 
 /**

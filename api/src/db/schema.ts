@@ -1,5 +1,5 @@
 import { relations, eq, sql } from 'drizzle-orm'
-import { boolean, text, serial, pgTable as table, timestamp, integer, pgView, varchar, jsonb, index, uniqueIndex, uuid, check } from 'drizzle-orm/pg-core'
+import { boolean, text, serial, pgTable as table, timestamp, integer, primaryKey, pgView, varchar, jsonb, index, uniqueIndex, uuid, check } from 'drizzle-orm/pg-core'
 import type { SavedCaptions } from '../services/captions'
 import type { FeedRules } from '../services/ownFeeds'
 import { postWords } from './postText'
@@ -345,4 +345,32 @@ export const onboardingPreferences = table('onboarding_preferences', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [
   check('onboarding_preferences_content_warnings_check', sql`${t.contentWarnings} IN ('collapsed', 'expanded')`),
+])
+
+/** One-time prompts the account closed in Paper (routes/closedPrompts.ts), so they stay closed on every device. */
+export const closedPrompts = table('closed_prompts', {
+  userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  prompt: varchar('prompt', { length: 40 }).notNull(),
+}, t => [
+  primaryKey({ columns: [t.userId, t.prompt] }),
+])
+
+/** What an account chose about its friends (services/friends.ts). An account with no row never chose anything. */
+export const friendChoices = table('friend_choices', {
+  userId: integer('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  /** Its top friends in its order: actor URIs, or DIDs for people on Bluesky only. */
+  top: text('top').array().notNull().default(sql`'{}'::text[]`),
+  /** Who sees its friends: everyone, friends or me. */
+  visibility: varchar('visibility', { length: 10 }).notNull().default('everyone'),
+}, t => [
+  check('friend_choices_top_check', sql`cardinality(${t.top}) <= 16`),
+  check('friend_choices_visibility_check', sql`${t.visibility} IN ('everyone', 'friends', 'me')`),
+])
+
+/** People whose reposts an account keeps out of its feeds (services/hiddenReposts.ts), by each address of theirs, in lower case. */
+export const hiddenReposts = table('hidden_reposts', {
+  userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  accountId: text('account_id').notNull(),
+}, t => [
+  primaryKey({ columns: [t.userId, t.accountId] }),
 ])

@@ -15,6 +15,8 @@ import { missingRightIn } from './appRights'
 import { blockedAmong } from './blockMarks'
 
 const TIMEOUT_MS = 15_000
+/** Opening a pack from elsewhere: its server is read, and everyone in it is checked for blocks, the first time. Below the server's idleTimeout. */
+const VIEW_TIMEOUT_MS = 28_000
 const PROFILES_TIMEOUT_MS = 10_000
 export const MAX_PROFILE_ACCOUNTS = 50
 const BASE = '/api/dashboard/starter-packs'
@@ -63,7 +65,7 @@ async function asError(error: unknown): Promise<never> {
 type Method = 'get' | 'post' | 'put' | 'patch' | 'delete'
 
 /** A call to the signed-in account's own Pod provider (user.endpoint), with the account's own Pod session. */
-async function call<T>(user: User, method: Method, path: string, options: { json?: unknown, searchParams?: Record<string, string> } = {}): Promise<T> {
+async function call<T>(user: User, method: Method, path: string, options: { json?: unknown, searchParams?: Record<string, string>, timeout?: number } = {}): Promise<T> {
   if (!user.token) throw new StarterPacksError(401, 'POD_SESSION_MISSING')
   try {
     return await ky(`${providerOrigin(user.endpoint)}${BASE}${path}`, {
@@ -71,7 +73,7 @@ async function call<T>(user: User, method: Method, path: string, options: { json
       headers: { Authorization: `Bearer ${user.token}`, Accept: 'application/json' },
       json: options.json,
       searchParams: options.searchParams,
-      timeout: TIMEOUT_MS,
+      timeout: options.timeout ?? TIMEOUT_MS,
       // Only reads are retried: a repeated write could add, accept or remove twice.
       retry: method === 'get' ? 1 : 0,
       redirect: 'error',
@@ -116,7 +118,7 @@ export const removeMe = (user: User, packUri: string, undo = false) =>
 export const getApproval = (user: User) => call<unknown>(user, 'get', '/settings')
 export const setApproval = (user: User, body: Record<string, unknown>) => call<unknown>(user, 'put', '/settings', { json: body })
 /** Any pack the account may see, here or from its origin, with the account's own blocks applied by the provider. */
-export const viewPack = (user: User, uri: string) => call<unknown>(user, 'get', '/view', { searchParams: { uri } })
+export const viewPack = (user: User, uri: string) => call<unknown>(user, 'get', '/view', { searchParams: { uri }, timeout: VIEW_TIMEOUT_MS })
 
 const PACK_MEMBERS_KEPT_MS = 5 * 60_000
 interface OpenedPack { curator: string | null, members: string[], /** Only its curator can open it. */ isPrivate: boolean }

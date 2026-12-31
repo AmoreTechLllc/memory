@@ -27,12 +27,16 @@ export type RepoFollows = Map<string, string[]>
 
 type Entry = {
   expiresAt: number
+  /** The last read failed: what is kept is older, or nothing. */
+  failed: boolean
   follows: RepoFollows | null
   reading: Promise<RepoFollows | null> | null
   /** What was followed (its record key) or unfollowed (null) here lately, by DID. */
   changes: Map<string, { rkey: string | null, at: number }>
 }
 const cache = new Map<string, Entry>()
+/** Lists that ended at the cap, with more in the repository. */
+const cutOff = new WeakSet<RepoFollows>()
 
 export interface FollowSources {
   read(did: string): Promise<RepoFollows>
@@ -64,6 +68,7 @@ export async function readRepoFollows(did: string, fetchJson: JsonFetch = public
     if (!cursor) break
     seen.add(cursor)
   }
+  if (cursor) cutOff.add(follows)
   return follows
 }
 
@@ -84,7 +89,7 @@ function entryFor(did: string): Entry {
   let entry = cache.get(did)
   if (!entry) {
     if (cache.size >= MAX_CACHED_ACCOUNTS) cache.delete(cache.keys().next().value as string)
-    entry = { expiresAt: 0, follows: null, reading: null, changes: new Map() }
+    entry = { expiresAt: 0, failed: false, follows: null, reading: null, changes: new Map() }
     cache.set(did, entry)
   }
   return entry
@@ -98,12 +103,14 @@ function startRead(did: string, entry: Entry, sources: FollowSources): Promise<R
       // The repository already had what was changed before this read began.
       for (const [subject, change] of entry.changes) if (change.at < started) entry.changes.delete(subject)
       entry.follows = follows
+      entry.failed = false
       entry.expiresAt = Date.now() + CACHE_TTL_MS
       return follows
     })
     .catch((error) => {
       console.warn('[repoFollowing] Could not read the account\'s follow records:', error instanceof Error ? error.message : error)
       entry.expiresAt = Date.now() + FAILURE_TTL_MS
+      entry.failed = true
       return entry.follows
     })
     .finally(() => { entry.reading = null })
@@ -130,6 +137,13 @@ export async function repoFollows(did: string, options: { fresh?: boolean } = {}
     else answer.set(subject, [...new Set([...answer.get(subject) ?? [], change.rkey])])
   }
   return answer
+}
+
+/** Freshly read follows. `complete` is false when the repository couldn't be read now, or has more than the cap. */
+export async function allRepoFollows(did: string, sources: FollowSources = SOURCES): Promise<{ follows: RepoFollows, complete: boolean }> {
+  const follows = await repoFollows(did, { fresh: true }, sources)
+  const entry = entryFor(did)
+  return { follows, complete: !entry.failed && !!entry.follows && !cutOff.has(entry.follows) }
 }
 
 /** A follow record was written here. */
