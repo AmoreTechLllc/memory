@@ -10,7 +10,7 @@ import type { ViewerModerationState } from './atBridgeViewerProjection'
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
 const spy = spyOn(BlueskyAppViewClient.prototype, 'getBlockersAmong')
 afterEach(() => { spy.mockReset() })
-// Other test files run in the same process, and need the real one.
+// The class is shared with the test files that run after this one.
 afterAll(() => { spy.mockRestore() })
 
 integration('someone who blocks the viewer on Bluesky is not shown, as author, as reposter or as whom a reply answers', async () => {
