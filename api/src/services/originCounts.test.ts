@@ -37,6 +37,12 @@ describe('parseOriginCountsHeader', () => {
     expect(parseOriginCountsHeader('{"likeCount":2000000000}', now)).toBeNull()
   })
 
+  it('accepts only subsets of a corresponding total, including exact zero', () => {
+    expect(parseOriginCountsHeader('{"likeCount":3,"repostCount":0,"outsideLikeCount":4,"outsideRepostCount":0,"outsideReplyCount":5}', now)).toEqual({
+      likeCount: 3, repostCount: 0, outsideRepostCount: 0, readAt: now,
+    })
+  })
+
   it('takes a missing or future reading time as now, so it cannot block later readings', () => {
     expect(parseOriginCountsHeader('{"likeCount":1}', now)?.readAt).toEqual(now)
     expect(parseOriginCountsHeader('{"likeCount":1,"readAt":"2030-01-01T00:00:00Z"}', now)?.readAt).toEqual(now)
@@ -98,6 +104,30 @@ describe('origin counts in Memory', () => {
       { source: 'activitypods', authorId: 7, objectUri: POST, likeCount: 2, repostCount: 0, threadReplyCount: 0 },
     ])
     expect(own).toMatchObject({ likeCount: 2, repostCount: 0, threadReplyCount: 0 })
+  })
+
+  integration('keeps each total and its outside subset together across partial, decreasing and out-of-order readings', async () => {
+    const uri = POST + '-overlap'
+    const create = { type: 'Create', actor: AUTHOR, to: [PUBLIC], object: {
+      id: uri, type: 'Note', attributedTo: AUTHOR, to: [PUBLIC], content: 'count snapshot', published: '2026-12-20T00:00:00Z',
+    } }
+    expect((await ingestApRemoteActivities(create)).ingested).toBe(1)
+    const read = async () => (await db.select().from(apRemotePosts).where(eq(apRemotePosts.objectUri, uri)))[0]
+    const at = (hour: number) => new Date(Date.UTC(2026, 11, 21, hour))
+    await recordOriginCounts(uri, AUTHOR, { likeCount: 60, outsideLikeCount: 35, repostCount: 4, outsideRepostCount: 3, readAt: at(10) })
+    await recordOriginCounts(uri, AUTHOR, { likeCount: 5, readAt: at(11) })
+    expect(await read()).toMatchObject({ originLikeCount: 5, originOutsideLikeCount: null, originRepostCount: 4, originOutsideRepostCount: 3 })
+    await recordOriginCounts(uri, AUTHOR, { likeCount: 99, outsideLikeCount: 88, readAt: at(9) })
+    expect(await read()).toMatchObject({ originLikeCount: 5, originOutsideLikeCount: null })
+    await recordOriginCounts(uri, AUTHOR, { likeCount: 5, outsideLikeCount: 2, readAt: at(12) })
+    expect(await read()).toMatchObject({ originLikeCount: 5, originOutsideLikeCount: 2 })
+    await recordOriginCounts(uri, AUTHOR, { likeCount: 5, readAt: at(13) })
+    expect(await read()).toMatchObject({ originLikeCount: 5, originOutsideLikeCount: null })
+    await recordOriginCounts(uri, AUTHOR, { repostCount: 1, outsideRepostCount: 3, readAt: at(14) })
+    expect(await read()).toMatchObject({ originRepostCount: 1, originOutsideRepostCount: null })
+    // Subset-only input cannot update the reading time or inject overlap.
+    await recordOriginCounts(uri, AUTHOR, { outsideLikeCount: 1, readAt: at(15) })
+    expect(await read()).toMatchObject({ originOutsideLikeCount: null, originCountsAt: at(14) })
   })
 
   integration('shows the likes a Pod holds for a post written here, and adds nothing for one Memory has not', async () => {
