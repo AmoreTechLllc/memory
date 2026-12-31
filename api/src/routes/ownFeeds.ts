@@ -86,7 +86,7 @@ async function candidates(rules: FeedRules, match: FeedMatch, range: { fetchLimi
     : [
         byTopic ? queryFeedCandidates({ ...wide, partOf: match, ...topic }) : [],
         match.authorIds.length ? queryFeedCandidates({ ...wide, partOf: match, ...people }) : [],
-        communities.length ? queryFeedCandidates({ ...wide, communities, reposts: false }) : [],
+        communities.length ? queryFeedCandidates({ ...wide, partOf: match, communities, reposts: false }) : [],
       ])
   return dedupeFeedRows(found.flat())
 }

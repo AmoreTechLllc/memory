@@ -9,7 +9,7 @@ import { recordCommunityPosts } from '../services/ApRemoteIngestionService'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
-import { communitiesOf } from '../services/feedSources'
+import { communitiesOf, forgetFeedSources, takeInCommunities } from '../services/feedSources'
 import ownFeedsPlugin from './ownFeeds'
 import setupPlugin from './setup'
 
@@ -251,6 +251,46 @@ integration('a bridged copy gives way to its original, also when another entry l
   expect(await shown(word(lantern), account(`${host}/bridged`))).toEqual([`${host}/original`])
   expect(await shown(account(did('copy2')))).toEqual([at('copy2')])
   expect(await shown(word(kettle), account(did('copy2')))).toEqual([`${host}/original2`])
+})
+
+integration('a bridged copy stays in a community\'s feed, unless the feed has its original too', async () => {
+  const group = `${host}/c/copies`
+  const copy = `https://bsky.brid.gy/convert/ap/${at('friend')}`
+  const community = { type: 'community', value: group }
+  const shown = async (body: object) => (await ask('POST', '/feeds/mine/posts', body)).body.items.map(uri)
+  await db.insert(apRemotePosts).values({ objectUri: copy, authorWebId: `https://bsky.brid.gy/ap/${did('friend')}`, authorName: 'friend', authorDomain: 'bsky.brid.gy', content: `<p>Good morning</p>`, hashtags: [lantern], createdAt: ago(11) })
+  await recordCommunityPosts(group, [{ uri: copy, at: ago(11).toISOString() }])
+  try {
+    expect(await shown({ include: [community] })).toEqual([copy])
+    expect(await shown({ include: [community, word(lantern)], together: true })).toEqual([copy])
+    expect(await shown({ include: [community, { type: 'account', value: did('friend') }] })).toEqual([at('friend')])
+  } finally {
+    await db.delete(apRemotePosts).where(eq(apRemotePosts.objectUri, copy))
+    await db.delete(atRecords).where(eq(atRecords.authorDid, group))
+  }
+})
+
+integration('what a community had goes when its server says it is empty, not when only nothing in it is a post', async () => {
+  const group = `${host}/c/emptied`
+  let answer: object = { posts: [], read: true }
+  const sidecar = Bun.serve({ port: 0, fetch: request => new URL(request.url).pathname === '/internal/discovery/community-posts' ? Response.json(answer) : new Response(null, { status: 404 }) })
+  const before = { url: process.env.FEDIFY_SIDECAR_URL, token: process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN }
+  process.env.FEDIFY_SIDECAR_URL = sidecar.url.origin
+  process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN = 'sidecar-token'
+  const left = async () => { forgetFeedSources(); expect(await takeInCommunities([group])).toEqual([]); return (await communitiesOf([`${host}/word`], [group])).size }
+  try {
+    await recordCommunityPosts(group, [{ uri: `${host}/word`, at: ago(3).toISOString() }])
+    expect(await left()).toBe(1)
+    answer = { posts: [], read: true, empty: true }
+    expect(await left()).toBe(0)
+  } finally {
+    sidecar.stop(true)
+    for (const [key, value] of [['FEDIFY_SIDECAR_URL', before.url], ['MEMORY_DISCOVERY_SIDECAR_TOKEN', before.token]] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await db.delete(atRecords).where(eq(atRecords.authorDid, group))
+  }
 })
 
 integration('takes in everyone on a list or in a pack, or only what they post about the words', async () => {
