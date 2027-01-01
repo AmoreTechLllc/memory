@@ -1906,10 +1906,21 @@ export async function queryFeedCandidates(params: {
     )`)
   }
 
-  // People someone follows and posts asked for by address are chosen; anything else is a public feed.
-  const open = publicFeed ?? (!uris && normalizedFollowed.length === 0)
-  const fromLeftOut = leftOutSql(sql`lower(apr.author_domain)`, open)
-  const copyOfLeftOut = leftOutSql(bridgedHostSql(sql`ai.handle`), open)
+  // People someone follows and posts asked for by nothing but their address are chosen; anything else is a public feed.
+  // What a community passes on is by anyone, so there each author counts.
+  const chosen = new Set(publicFeed ? [] : normalizedFollowed)
+  const allChosen = publicFeed === undefined && !communities.length && (chosen.size > 0 || (!!uris && !byTopic))
+  const open = (row: { authorWebId: string }) => !allChosen && !chosen.has(row.authorWebId)
+  const leftOut = (host: SQL, author: SQL) => {
+    const always = leftOutSql(host, false)
+    if (allChosen) return always
+    const unchosen = leftOutSql(host, true)
+    if (!unchosen || !chosen.size) return unchosen
+    const ofOthers = sql`(${unchosen} AND NOT ${author} = ANY(${sqlTextArray([...chosen])}))`
+    return always ? sql`(${always} OR ${ofOthers})` : ofOthers
+  }
+  const fromLeftOut = leftOut(sql`lower(apr.author_domain)`, sql`apr.author_web_id`)
+  const copyOfLeftOut = leftOut(bridgedHostSql(sql`ai.handle`), sql`ap.author_did`)
   if (fromLeftOut) apRemoteFilters.push(sql`NOT ${fromLeftOut}`)
   if (copyOfLeftOut) atFilters.push(sql`NOT ${copyOfLeftOut}`)
 
@@ -2105,7 +2116,6 @@ export async function queryFeedCandidates(params: {
   if (uris || !reposts) return postRows
 
   // Following who reposts something isn't following who wrote it: a limited server's post needs the latter.
-  const chosen = new Set(normalizedFollowed)
   const shared = withoutBlockedServers(repostRows, row => !chosen.has(row.authorWebId))
   return mergeRepostRows(postRows, clips ? await onlyClips(shared, clips, viewerIds) : shared, fetchLimit)
 }
