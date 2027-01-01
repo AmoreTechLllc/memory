@@ -96,6 +96,18 @@ describe('blocked servers', () => {
     setServerBlocks(LISTS)
     await unfollow(user, ann, both, async (_, id) => { asked.push(id); return ['followed'] }).catch(() => undefined)
     expect(asked).toEqual([did, did])
+
+    // By the handle, which is looked up without reading the account.
+    const read: string[] = []
+    const lookup: ProfileSources = {
+      ...both,
+      fetchJson: async (url) => { read.push(url); return url.includes('webfinger') ? { links: [{ rel: 'self', type: 'application/activity+json', href: ann }] } : null },
+    }
+    await unfollow(user, '@ann@bad.social', lookup, async (_, id) => { asked.push(id); return ['followed'] }).catch(() => undefined)
+    expect(asked).toEqual([did, did, did])
+    expect(read.some(url => url.includes('bad.social/.well-known/webfinger'))).toBe(true)
+    await unfollow(user, '@ann@elsewhere.example', lookup, async (_, id) => { asked.push(id); return ['followed'] }).catch(() => undefined)
+    expect(asked).toHaveLength(4)
   })
 
   test('a profile kept from before the block goes with it', async () => {
