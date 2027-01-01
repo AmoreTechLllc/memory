@@ -149,5 +149,14 @@ describe('shown counts', () => {
     const [shown] = await attachOriginCounts([{ source: 'activitypods', authorId: userId, objectUri: own, isPublic: true, createdAt: ago(DAY), likeCount: 1 }], { refresh })
     expect(shown!.likeCount).toBe(12)
     expect((refresh.mock.calls[0] as unknown as [ShownPost[]])[0].map(post => post.uri).sort()).toEqual([uri('copy'), own].sort())
+
+    // Replies refused on Bluesky go from its part alone: those from the fediverse still count.
+    await recordOriginCounts(own, webId, parseOriginCountsHeader('{"replyCount":3,"outsideReplyCount":3}', new Date(NOW + 1))!)
+    const item = { source: 'activitypods', authorId: userId, objectUri: own, isPublic: true, createdAt: ago(DAY), replyCount: 1, threadReplyCount: 1 }
+    const replies = async (allowedOnBluesky?: Map<string, number>) =>
+      (await attachOriginCounts([item], { refresh: async () => new Map([[uri('copy'), { like: null, repost: null, reply: 9, quote: null }]]), allowedOnBluesky }))[0]
+    expect(await replies()).toMatchObject({ replyCount: 12, threadReplyCount: 12 })
+    expect(await replies(new Map([[uri('copy'), 2]]))).toMatchObject({ replyCount: 5, threadReplyCount: 5 })
+    expect(await replies(new Map([[uri('copy'), 0]]))).toMatchObject({ replyCount: 3 })
   })
 })
