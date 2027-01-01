@@ -36,6 +36,12 @@ const DID = /^did:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-]$/
 const VISIBILITIES: ReadonlySet<string> = new Set(['ignore', 'warn', 'hide'])
 const SENSITIVE: ReadonlySet<string> = new Set(['hide', 'warn', 'off'])
 
+/** A labeler's name on the Pod; null for the stand-in it writes when nobody gave one ("ATProto labeler did:plc:..."). */
+function nameOf(name: unknown, did: string): string | null {
+  const given = typeof name === 'string' ? name.trim() : ''
+  return given && !given.includes(did) ? given.slice(0, 120) : null
+}
+
 /** The Pod's answer (`{ data: {...} }`) as settings; null when it isn't one. */
 export function parseLabelSettings(payload: unknown): LabelSettings | null {
   const root = payload && typeof payload === 'object' ? payload as Record<string, unknown> : null
@@ -51,7 +57,7 @@ export function parseLabelSettings(payload: unknown): LabelSettings | null {
     const entry = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null
     const did = typeof entry?.did === 'string' ? entry.did.trim() : ''
     if (!DID.test(did) || labelers.some(labeler => labeler.did === did)) continue
-    labelers.push({ did, name: typeof entry?.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, 120) : null, enabled: entry?.enabled !== false })
+    labelers.push({ did, name: nameOf(entry?.name, did), enabled: entry?.enabled !== false })
   }
   return settingsFrom(data, labelers)
 }
