@@ -7,7 +7,7 @@ import {
   PodLabelsError,
   sessionKey,
   viewerLabelSettings,
-  wantsAdultPacks,
+  wantsAdultContent,
 } from './labelPreferences'
 
 const podAnswer = {
@@ -139,7 +139,7 @@ describe('packs for adults', () => {
   const wants = (change: object) => {
     const cache = new LabelSettingsCache()
     cache.put(sessionKey(user)!, { ...parseLabelSettings(podAnswer)!, labels: [], adultContentEnabled: true, ...change })
-    return wantsAdultPacks(user, { cache })
+    return wantsAdultContent(user, { cache })
   }
 
   it('are only for an account that turned adult content on and doesn\'t hide it everywhere', async () => {
@@ -151,8 +151,8 @@ describe('packs for adults', () => {
 
   it('stay out when the settings can\'t be read', async () => {
     const fetchImpl = async () => { throw new Error('down') }
-    expect(await wantsAdultPacks(user, { cache: new LabelSettingsCache(), fetchImpl })).toBe(false)
-    expect(await wantsAdultPacks({ endpoint: '', token: 'x' })).toBe(false)
+    expect(await wantsAdultContent(user, { cache: new LabelSettingsCache(), fetchImpl })).toBe(false)
+    expect(await wantsAdultContent({ endpoint: '', token: 'x' })).toBe(false)
   })
 })
 

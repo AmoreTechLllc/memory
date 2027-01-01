@@ -22,7 +22,7 @@ import { BlueskyAppViewClient, type BlueskyListView } from './BlueskyAppViewClie
 import { asWritten, atCommunity, atCommunityNamed, atCommunityPosts, COVES_POST, isAtCommunity, searchAtCommunities, type AtCommunity } from './covesCommunities'
 import { discoveryRequest, httpsUrl, takeInAuthorPosts } from './Discovery'
 import { searchPeople } from './Explore'
-import { wantsAdultPacks } from './labelPreferences'
+import { wantsAdultContent } from './labelPreferences'
 import { isPrivateList, paperListAt, readPaperList } from './paperLists'
 import { podFollowedActorIds } from './podFollowing'
 import { getOwnLists } from './ProviderAccount'
@@ -489,7 +489,7 @@ export async function findSources(user: User, type: SourceType, typed: string): 
       .map(({ copy: _copy, creator: _creator, description: _description, ...source }) => source)]
   }
   const packs = await appView.searchStarterPacks(text)
-  const found = packs.some(({ adult }) => adult) && !await wantsAdultPacks(user) ? packs.filter(({ adult }) => !adult) : packs
+  const found = packs.some(({ adult }) => adult) && !await wantsAdultContent(user) ? packs.filter(({ adult }) => !adult) : packs
   const blocked = await blockedAmong(user, found.map(({ creator }) => creator))
   const known = new Set(own.map(({ value }) => value))
   return [...own, ...found.filter(({ uri, creator }) => !blocked.has(creator) && !known.has(uri))
