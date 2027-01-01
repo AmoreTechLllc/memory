@@ -118,6 +118,30 @@ integration('a limit that can\'t be kept is refused before anything is sent', as
   assert.equal(outbox.length, sent)
 })
 
+integration('an answer under one\'s own limited post is public, and waits for nobody', async () => {
+  const parent = `${user.webId}/data/limited`
+  // What the Pod answers for its own author when the limit names them, and when the post lets nobody in.
+  for (const value of [{ authorityUri: user.webId, requiresApproval: true }, { authorityUri: user.webId, mayReply: false }]) {
+    policy.value = value
+    try {
+      const published = await publish({ content: 'More on this', replyTo: parent })
+      assert.ok(published.network === 'activitypods' && !published.pendingApproval && published.post.isPublic)
+      assert.deepEqual(outbox.at(-1).object.to, [`${user.webId}/followers`, PUBLIC])
+    } finally {
+      policy.value = {}
+    }
+  }
+  // Someone else's limit still holds.
+  policy.value = { requiresApproval: true }
+  try {
+    const waiting = await publish({ content: 'May I?', replyTo: PARENT })
+    assert.ok(waiting.network === 'activitypods' && waiting.pendingApproval)
+    assert.deepEqual(outbox.at(-1).object.to, [AUTHOR])
+  } finally {
+    policy.value = {}
+  }
+})
+
 integration('a post goes out under its language, and the feeds say it', async () => {
   const published = await publish({ content: 'Olá', language: 'pt-br' })
   assert.ok(published.network === 'activitypods')
