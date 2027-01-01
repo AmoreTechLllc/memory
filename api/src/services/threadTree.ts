@@ -168,6 +168,11 @@ export interface ThreadTree {
   answers: string[] | null
   /** Where a post is shown, by its other address. */
   shownAs: Map<string, string>
+  /**
+   * How many answers Bluesky shows under the first post, by its address there, where its limits leave some out
+   * (replyLimits). Bluesky's own count of such a post still holds those.
+   */
+  allowedOnBluesky?: ReadonlyMap<string, number>
 }
 
 /** The conversation under the post at `uri`, whether it is a thread's first post or an answer. */

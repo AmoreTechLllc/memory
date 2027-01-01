@@ -48,6 +48,19 @@ describe('answers a Bluesky thread does not allow', () => {
     expect(await withoutRefused(many, account, from(facts, { facts: unused }))).toBe(many)
   })
 
+  it('leave how many Bluesky shows, for the count', async () => {
+    const [friend, stranger] = [skeet('friend'), skeet('stranger')]
+    const shown = [ROOT, friend.uri, at('elsewhere')]
+    const count = async (facts: Fact[], more: Partial<Sources> = {}, roots = [ROOT]) =>
+      (await withoutRefused(treeOf(roots, facts), account, from([skeet('fan'), ...facts], { ...limited([]), shownOnBluesky: async () => new Set(shown), ...more }))).allowedOnBluesky
+    for (const facts of [[friend, stranger], [friend], []]) expect(await count(facts)).toEqual(new Map([[ROOT, 2]]))
+    // Not known: no limit, no answer from Bluesky, more than it gives, or opened at an answer.
+    expect(await count([friend], limited(null))).toBeUndefined()
+    expect(await count([], { shownOnBluesky: unused })).toBeUndefined()
+    expect(await count([friend], { shownOnBluesky: async () => new Set([...shown, ...Array.from({ length: 500 }, (_, n) => at(`n${n}`))]) })).toBeUndefined()
+    expect(await count([friend], {}, [at('fan')])).toBeUndefined()
+  })
+
   it('are judged by the first post when the conversation is opened at an answer', async () => {
     const opened = skeet('friend')
     const asked: string[] = []
