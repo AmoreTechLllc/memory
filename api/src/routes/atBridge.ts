@@ -1218,15 +1218,17 @@ export async function attachPageLabels(rows: UnifiedFeedRow[], state: ViewerMode
       : labelerDefinitionsCache.get(labelers).catch(() => null),
   ])
   if (definitions) state.labelDefinitions = definitions.definitions
-  if (!known) {
+  // Another part of the page may have read the first labels meanwhile: its answers stay.
+  const read = state.labelIndex
+  if (!read) {
     state.labelIndex = index
     return
   }
-  for (const [uri, labels] of index.bySubject) known.bySubject.set(uri, labels)
-  for (const uri of index.unavailable) known.unavailable.add(uri)
+  for (const [uri, labels] of index.bySubject) read.bySubject.set(uri, labels)
+  for (const uri of index.unavailable) read.unavailable.add(uri)
   if (index.checked) {
-    known.checked ??= new Set()
-    for (const uri of index.checked) known.checked.add(uri)
+    read.checked ??= new Set()
+    for (const uri of index.checked) read.checked.add(uri)
   }
 }
 
@@ -2121,7 +2123,8 @@ function countedUris(rows: UnifiedFeedRow[]): string[] {
 
 /** The rows of an opened thread; by its first post alone when it has too many answers to walk through. */
 const inThreadTree = ({ roots, answers }: ThreadTree): SQL => answers
-  ? answers.length ? sql`${unifiedFeedCandidatesView.candidateUri} = ANY(${sqlTextArray(answers)})` : sql`false`
+  // By the two addresses, of which a row has one: "candidate_uri" is worked out from them, so asking by it reads every post there is.
+  ? answers.length ? sql`(${unifiedFeedCandidatesView.atUri} = ANY(${sqlTextArray(answers)}) OR ${unifiedFeedCandidatesView.objectUri} = ANY(${sqlTextArray(answers)}))` : sql`false`
   : or(inArray(unifiedFeedCandidatesView.replyRootUri, roots), inArray(unifiedFeedCandidatesView.replyParentUri, roots))!
 
 async function loadViewerThreadMetricsByRootUri(
@@ -3223,6 +3226,11 @@ function noteNeverCame(uris: string[]): void {
   for (const uri of uris) neverCame.set(uri, now + NEVER_CAME_MS)
 }
 
+/** How long listed posts get to arrive: with nothing to show, and before one counts as never coming. */
+const LONG_WAIT_MS = 6000
+/** The same with a few posts to show, fewer than a screenful. */
+const FEW_WAIT_MS = 1000
+
 interface AuthorPage {
   uri?: string
   did?: string
@@ -3234,10 +3242,14 @@ interface Listed { more: boolean, through?: Date | null, /** Listed as often as 
 /** Without `listed`, the account couldn't be listed. */
 interface AuthorRows { rows: UnifiedFeedRow[], more: boolean, unread: boolean, arriving?: boolean, listed?: Listed }
 
+async function isMember(uri?: string): Promise<boolean> {
+  return uri ? (await db.select({ id: users.id }).from(users).where(eq(users.webId, uri)).limit(1)).length > 0 : false
+}
+
 /**
  * A page of one account's posts. Memory only has those somebody here had a use for, so the sidecar lists them where
  * the account lives and takes in what is missing; the page waits for those for a few seconds. The first page goes
- * ahead with a first screen of posts and says that more are `arriving`. While the account has more, nothing older than the listed stretch is shown: a post stored earlier would hide the gap above it for good.
+ * ahead with a first screen of posts, or after a moment with the few there are, and says that more are `arriving`. While the account has more, nothing older than the listed stretch is shown: a post stored earlier would hide the gap above it for good.
  * The first page goes on until it fills a screen, since an app asks for more only when its reader can scroll. After
  * three listings without enough (an outbox holds likes and other activities too), what Memory has is shown as it is.
  */
@@ -3245,7 +3257,7 @@ async function listAuthorRows(options: AuthorPage): Promise<AuthorRows> {
   const { uri, did, cursor, read } = options
   // Memory has what a member posted with it, but not what they posted with another app or before they came: that is
   // listed on their Pod like anyone's. When it can't be, what Memory has is still their own posts, nothing to warn of.
-  const [member] = uri ? await db.select({ id: users.id }).from(users).where(eq(users.webId, uri)).limit(1) : []
+  const member = await isMember(uri)
   let before = cursor?.createdAt
   // An account on both networks has the same posts on each: its fediverse side, or the other when that can't be read.
   const list = async () => (uri ? await takeInAuthorPosts({ actorUri: uri }, before) : null)
@@ -3255,6 +3267,7 @@ async function listAuthorRows(options: AuthorPage): Promise<AuthorRows> {
     ? rows.some(row => reached(row, through) && isBeforeFeedCursor(row, cursor))
     : rows.filter(row => reached(row, through)).length >= FIRST_SCREEN
   const started = Date.now()
+  let arriving = false
   for (let asked = 1; ; asked++) {
     const listing = await list()
     if (!listing) return { rows: await read(), more: false, unread: !member && asked === 1 }
@@ -3262,18 +3275,27 @@ async function listAuthorRows(options: AuthorPage): Promise<AuthorRows> {
     const listed = Date.now()
     const awaited = listing.uris.filter(post => !((neverCame.get(post) ?? 0) > listed))
     let rows = await read()
-    let arriving = false
+    const missingOf = (from: UnifiedFeedRow[]) => {
+      const here = new Set(from.flatMap(row => [row.atUri, row.objectUri]))
+      return awaited.filter(post => !here.has(post))
+    }
     for (;;) {
-      const here = new Set(rows.flatMap(row => [row.atUri, row.objectUri]))
-      const missing = awaited.filter(post => !here.has(post))
+      const missing = missingOf(rows)
       if (!missing.length) break
-      const screenful = (more && through ? rows.filter(row => reached(row, through)) : rows).length >= FIRST_SCREEN
-      if (screenful && !cursor) {
+      const showable = (more && through ? rows.filter(row => reached(row, through)) : rows).length
+      const screenful = showable >= FIRST_SCREEN
+      if (!cursor && (screenful || (showable > 0 && Date.now() - listed > FEW_WAIT_MS))) {
         arriving = true
+        // The page doesn't wait to see which of them never come, so that is seen to behind it.
+        if (!screenful) {
+          setTimeout(() => {
+            read().then(later => noteNeverCame(missingOf(later))).catch(() => undefined)
+          }, LONG_WAIT_MS - (Date.now() - listed)).unref()
+        }
         break
       }
       // Each listing's posts get a moment to arrive; with little to show yet, up to six seconds in all.
-      if (Date.now() - listed > 1500 && (screenful || Date.now() - started > 6000)) {
+      if (Date.now() - listed > 1500 && (screenful || Date.now() - started > LONG_WAIT_MS)) {
         // Only after the long wait: a post can take longer than the short one.
         if (!screenful) noteNeverCame(missing)
         break
@@ -3292,18 +3314,20 @@ const listedBefore = new Map<string, Listed & { at: number, arriving: boolean }>
 const LISTED_MS = 6 * 60 * 60_000
 const LIST_AGAIN_MS = 30_000
 const MAX_LISTED = 2_000
-const listingNow = new Set<string>()
+/** Settles, never fails, once the account's listing is done. */
+const listingNow = new Map<string, Promise<unknown>>()
 
 /**
  * listAuthorRows, which can take seconds as it asks where the account lives. A profile opened before shows what Memory
  * has of the stretch listed then, at once, and says more may be `arriving` while the account is listed again behind it.
+ * So does, after a moment, the first visit to someone who uses Memory: a Pod's outbox holds likes and follows too, so
+ * listing it can take many pages, while Memory has all they posted with it. Older posts are then listed as it is scrolled.
  */
 async function readAuthorRows(options: AuthorPage): Promise<AuthorRows> {
   if (options.cursor) return listAuthorRows(options)
   const key = `${options.uri ?? ''}|${options.did ?? ''}`
-  const list = async () => {
-    listingNow.add(key)
-    try {
+  const list = () => {
+    const listing = (async () => {
       const page = await listAuthorRows(options)
       // Not when the account couldn't be read, nor a page of nothing, which is worth the wait again.
       if (page.listed && page.rows.length) {
@@ -3312,12 +3336,31 @@ async function readAuthorRows(options: AuthorPage): Promise<AuthorRows> {
         if (listedBefore.size > MAX_LISTED) listedBefore.delete(listedBefore.keys().next().value!)
       }
       return page
-    } finally {
-      listingNow.delete(key)
+    })()
+    const settled = listing.catch((error) => { console.warn('[AT Bridge] could not list an account:', error instanceof Error ? error.message : error) })
+      .finally(() => { if (listingNow.get(key) === settled) listingNow.delete(key) })
+    listingNow.set(key, settled)
+    return listing
+  }
+  const known = () => {
+    const last = listedBefore.get(key)
+    return last && Date.now() - last.at <= LISTED_MS ? last : null
+  }
+  let before = known()
+  if (!before) {
+    if (!await isMember(options.uri)) return list()
+    // Only the wait is shared with a listing somebody else began: what it read was theirs to see.
+    const running = listingNow.get(key)
+    const listing = running ? null : list()
+    const page = await Promise.race([listing ?? running, Bun.sleep(FEW_WAIT_MS)])
+    if (listing && page) return page as AuthorRows
+    before = known()
+    if (!before) {
+      const rows = await options.read()
+      if (rows.length) return { rows, more: true, unread: false, arriving: true }
+      return listing ?? list()
     }
   }
-  const before = listedBefore.get(key)
-  if (!before || Date.now() - before.at > LISTED_MS) return list()
   const { through, gaveUp } = before
   let rows = await options.read()
   let more = false
@@ -3332,7 +3375,7 @@ async function readAuthorRows(options: AuthorPage): Promise<AuthorRows> {
   if (!rows.length) return list()
   const again = Date.now() - before.at > LIST_AGAIN_MS
   if (again && !listingNow.has(key)) {
-    void list().catch((error) => { console.warn('[AT Bridge] could not list an account again:', error instanceof Error ? error.message : error) })
+    void list().catch(() => undefined)
   }
   return { rows, more, unread: false, arriving: again || before.arriving }
 }
@@ -3899,27 +3942,43 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
       const threadCursor = decodeFeedCursor(cursor)
 
-      try {
-        const [publicRootRow] = await db
-          .select()
-          .from(unifiedFeedCandidatesView)
-          .where(and(
-            or(
-              eq(unifiedFeedCandidatesView.atUri, normalizedRootUri),
-              eq(unifiedFeedCandidatesView.objectUri, normalizedRootUri),
-            ),
-            notEchoOfOwnPost(unifiedFeedCandidatesView),
-          ))
-          .limit(1)
-        // The person's own followers-only post isn't in the view, which holds public posts.
-        const rootRow = publicRootRow ?? (normalizedRootUri.startsWith(`${user.getWebId()}/`)
-          ? (await queryFeedCandidates({ fetchLimit: 1, source: 'activitypods', uris: [normalizedRootUri], viewerIds: new Set([user.getWebId()]) }))[0]
-          : undefined)
+      // What doesn't need each other is read at the same time; `took` says in the log when each part was done.
+      const started = Date.now()
+      const took: Record<string, number> = {}
+      const done = (part: string) => { took[part] = Date.now() - started }
 
-        const tree: ThreadTree = await readThreadTree(normalizedRootUri).catch((error) => {
-          console.warn('[AT Bridge] Thread read by its first post alone:', error)
-          return { roots: [normalizedRootUri], answers: null, shownAs: new Map() }
-        })
+      try {
+        const readRoot = async (): Promise<UnifiedFeedRow | undefined> => {
+          const [publicRootRow] = await db
+            .select()
+            .from(unifiedFeedCandidatesView)
+            .where(and(
+              or(
+                eq(unifiedFeedCandidatesView.atUri, normalizedRootUri),
+                eq(unifiedFeedCandidatesView.objectUri, normalizedRootUri),
+              ),
+              notEchoOfOwnPost(unifiedFeedCandidatesView),
+            ))
+            .limit(1)
+          // The person's own followers-only post isn't in the view, which holds public posts.
+          return (publicRootRow as UnifiedFeedRow | undefined) ?? (normalizedRootUri.startsWith(`${user.getWebId()}/`)
+            ? (await queryFeedCandidates({ fetchLimit: 1, source: 'activitypods', uris: [normalizedRootUri], viewerIds: new Set([user.getWebId()]) }))[0]
+            : undefined)
+        }
+        const [[rootRow, rootPrepared], tree, moderationState] = await Promise.all([
+          readRoot().then(async (row) => {
+            // The root's own safety and media; its labels are read with the first replies.
+            const prepared = row ? await prepareRowsForModeration([row]) : null
+            done('root')
+            return [row, prepared] as const
+          }),
+          readThreadTree(normalizedRootUri).catch((error): ThreadTree => {
+            console.warn('[AT Bridge] Thread read by its first post alone:', error)
+            return { roots: [normalizedRootUri], answers: null, shownAs: new Map() }
+          }).then((read) => { done('tree'); return read }),
+          safeResolveViewerModerationState(user, 'thread', 'thread').then((state) => { done('settings'); return state }),
+        ])
+        const continuationRead = threadCursor ? Promise.resolve(null) : readContinuation(tree).catch(() => null)
 
         // Have the sidecar read the thread again from where it lives, replies and counts included, on both networks
         // when the post is on both. They show on the next read; this read doesn't wait.
@@ -3933,9 +3992,6 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           }
         }
 
-        const moderationState = await safeResolveViewerModerationState(user, 'thread', 'thread')
-        // The root's own safety and media; its labels are read with the first replies.
-        const rootPrepared = rootRow ? await prepareRowsForModeration([rootRow as UnifiedFeedRow]) : null
         const preparedRoot: ModerationReadyRow | null = rootPrepared?.rows[0] ?? null
         // Media of Memory's own replies, read with each batch, handed on to attachPostMedia (null: read again there).
         let replyMedia: Map<number, FeedMediaItem[]> | null = new Map()
@@ -4018,7 +4074,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           ? encodeFeedCursor(visiblePage[visiblePage.length - 1])
           : null
 
-        const continuation = threadCursor ? null : await readContinuation(tree).catch(() => null)
+        done('replies')
+        const continuation = await continuationRead
         // The replies these answer that are further back, so that an answer can show under what it answers.
         const parents = await readThreadParents(visiblePage, rootRow, tree, moderationState, user, continuation ?? [])
         for (const [id, items] of parents.media ?? []) replyMedia?.set(id, items)
@@ -4029,22 +4086,32 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // media (Memory's own posts, Bluesky embeds) was read before the hide decision, so blur filters see it too.
         const markedReplies = { rows: pageWithParents, media: replyMedia }
 
+        done('parents')
         const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri, ...countedUris(pageWithParents)], moderationState, tree)
         const threadMetrics = metricsByRootUri.get(normalizedRootUri) ?? buildViewerThreadMetrics([])
 
         // Opened directly, the root is never left out for a label: it stays reachable, behind a cover.
         if (preparedRoot && !moderationState?.labelIndex) await attachPageLabels([preparedRoot], moderationState)
         if (preparedRoot) await attachPublicBlocks([preparedRoot], moderationState)
-        const visibleRoot = preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
-          ? (await withOriginCounts(await attachContext(await attachPostMedia(await withAuthorProfiles([
-              mapFeedItemForResponse({ ...flagRowsForViewer([preparedRoot], moderationState, 'view')[0], replyCount: threadMetrics.replyCount }),
-            ]), rootPrepared.media), moderationState, extractCurrentUserIds(user))))[0]
-          : null
-
-        const replies = await withOriginCounts(await attachQuotedPosts(await attachPostMedia(
-          await withAuthorProfiles(flagRowsForViewer(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse)),
-          markedReplies.media,
-        ), moderationState, extractCurrentUserIds(user)))
+        done('counts')
+        const viewerIds = extractCurrentUserIds(user)
+        const [visibleRoot, replies] = await Promise.all([
+          preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
+            ? withAuthorProfiles([
+                mapFeedItemForResponse({ ...flagRowsForViewer([preparedRoot], moderationState, 'view')[0], replyCount: threadMetrics.replyCount }),
+              ])
+                .then(items => attachPostMedia(items, rootPrepared.media))
+                .then(items => attachContext(items, moderationState, viewerIds))
+                .then(items => withOriginCounts(items))
+                .then(items => items[0])
+            : null,
+          withAuthorProfiles(flagRowsForViewer(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse))
+            .then(items => attachPostMedia(items, markedReplies.media))
+            .then(items => attachQuotedPosts(items, moderationState, viewerIds))
+            .then(items => withOriginCounts(items)),
+        ])
+        done('details')
+        console.log(`[thread] ready ${JSON.stringify({ ...took, items: visiblePage.length })}`)
 
         const response: ThreadContextResponse = {
           rootUri: normalizedRootUri,

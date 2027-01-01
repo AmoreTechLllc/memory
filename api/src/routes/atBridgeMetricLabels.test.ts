@@ -68,6 +68,15 @@ describe('thread metric labels', () => {
     expect(asked.length).toBe(calls)
   })
 
+  it('keeps every answer when two parts of a page read their first labels at the same time', async () => {
+    const state = stateWith()
+    await Promise.all([attachPageLabels([reply(1)], state), attachPageLabels([reply(2)], state)])
+    const calls = asked.length
+    await attachPageLabels([reply(1), reply(2)], state)
+    expect(asked.length).toBe(calls)
+    expect(isRowHiddenForViewer(reply(2), state)).toBe(true)
+  })
+
   it('looks up at most the cap, newest first, and says the rest went without labels', async () => {
     const rows = Array.from({ length: MAX_METRIC_LABEL_ROWS + 5 }, (_, i) => reply(1000 + i))
     const seen: UnifiedFeedRow[][] = []
