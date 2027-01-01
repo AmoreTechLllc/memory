@@ -549,7 +549,7 @@ export async function unfollow(
   followKeys: (user: User, did: string) => Promise<string[]> = atFollowKeys,
 ): Promise<{ following: false }> {
   // Someone on a blocked server has no profile here any more, and can still be unfollowed.
-  const profile = id.startsWith('https://') && onBlockedServer(id) ? { uri: id, did: null } : await profileOf(id, sources)
+  const profile = id.startsWith('https://') && onBlockedServer(id) ? { uri: id, did: cache.get(id)?.profile.did ?? null } : await profileOf(id, sources)
   if (isSelf(user, profile)) throw new FollowSelf()
   // Each side is tried even when the other fails (someone followed only from a Bluesky app has no ActivityPub follow
   // to undo); the unfollow fails only when a side that had a follow could not end it.

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { like } from 'drizzle-orm'
 import { db } from '../db/client'
-import { apRemotePosts } from '../db/atBridgeSchema'
+import { apRemotePosts, atIdentities, atPosts } from '../db/atBridgeSchema'
 import { queryFeedCandidates } from '../routes/atBridge'
 import { blockedAmong } from './blockMarks'
 import { setServerBlocks } from './serverBlocks'
@@ -11,6 +11,10 @@ const integration = test.skipIf(!enabled)
 const run = `server-blocks-${crypto.randomUUID().slice(0, 8)}`
 const tag = run.replaceAll('-', '')
 const hosts = ['bad', 'loud', 'fine'].map(name => `${name}-${run}.social`)
+const sub = `m.${hosts[0]}`
+const freed = `fine.${hosts[0]}`
+const alone = `someone.shared-${run}.dev`
+const copy = `did:plc:${run}`
 const author = (host: string) => `https://${host}/users/ann`
 const post = (host: string) => `${author(host)}/posts/1`
 
@@ -19,11 +23,20 @@ beforeAll(async () => {
   await db.insert(apRemotePosts).values(hosts.map(host => ({
     objectUri: post(host), authorWebId: author(host), authorDomain: host, authorName: 'Ann', content: `#${tag}`, hashtags: [tag], isPublic: true, createdAt: new Date(Date.now() - 60_000 * (1 + hosts.indexOf(host))), ingestedAt: new Date(),
   })) as any)
-  setServerBlocks({ domains: [], servers: { rejected: [], suspended: [{ domain: hosts[0] }], limited: [{ domain: hosts[1] }], allowed: [] } })
+  // Newer than those: a subdomain of the blocked server, a bridged copy from there, and hosts that are not blocked.
+  await db.insert(apRemotePosts).values([sub, freed, alone].map(host => ({
+    objectUri: post(host), authorWebId: author(host), authorDomain: host, authorName: 'Ann', content: 'x', hashtags: [`${tag}more`], isPublic: true, createdAt: new Date(host === sub ? Date.now() : Date.now() - 300_000), ingestedAt: new Date(),
+  })) as any)
+  await db.insert(atIdentities).values([{ did: copy, handle: `ann.${hosts[0]}.ap.brid.gy` }] as any)
+  await db.insert(atPosts).values({ atUri: `at://${copy}/app.bsky.feed.post/1`, authorDid: copy, rkey: '1', cid: 'bafyfixture', content: 'x', hashtags: [`#${tag}more`], isPublic: true, createdAt: new Date() } as any)
+  setServerBlocks({ domains: [], servers: { rejected: [], suspended: [{ domain: hosts[0] }, { domain: `shared-${run}.dev`, exact: true }], limited: [{ domain: hosts[1] }], allowed: [freed] } })
 })
 afterAll(async () => {
   setServerBlocks(null)
-  if (enabled) await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `%${run}%`))
+  if (!enabled) return
+  await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `%${run}%`))
+  await db.delete(atPosts).where(like(atPosts.authorDid, `%${run}%`))
+  await db.delete(atIdentities).where(like(atIdentities.did, `%${run}%`))
 })
 
 const shown = async (params: Partial<Parameters<typeof queryFeedCandidates>[0]>) =>
@@ -34,12 +47,15 @@ integration('posts stored before a server was blocked are in no feed, and a limi
   expect(await shown({ hashtag: tag })).toEqual([post(fine)])
   expect(await shown({ followedAuthorIds: hosts.map(author) })).toEqual([post(fine), post(loud)].sort())
   expect(await shown({ uris: hosts.map(post) })).toEqual([post(fine), post(loud)].sort())
+  // Picked for everyone, as what is popular is.
+  expect(await shown({ uris: hosts.map(post), publicFeed: true })).toEqual([post(fine)])
 })
 
 integration('a page isn’t used up by posts that don’t show', async () => {
   const [, , fine] = hosts as [string, string, string]
   // The blocked and limited servers' posts are the newest.
   expect((await queryFeedCandidates({ fetchLimit: 1, hashtag: tag })).map(row => row.objectUri)).toEqual([post(fine)])
+  expect((await queryFeedCandidates({ fetchLimit: 2, hashtag: `${tag}more` })).map(row => row.objectUri).sort()).toEqual([post(freed), post(alone)].sort())
 })
 
 integration('its people are left out of every list, and can’t be followed or written to', async () => {

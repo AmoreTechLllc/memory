@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { filterViewerModeratedRows, hiddenReasonOf, type ThreadProjectionRow } from '../routes/atBridgeViewerProjection'
 import { AccountNotFound, follow, forgetProfiles, publicProfile, unfollow, type ProfileSources } from './AccountProfiles'
-import { hostsLeftOut, onBlockedServer, refreshServerBlocks, serverStanding, setServerBlocks, withoutBlockedServers } from './serverBlocks'
+import { onBlockedServer, refreshServerBlocks, serverStanding, setServerBlocks, withoutBlockedServers } from './serverBlocks'
 import { signedFetch } from './signedFetch'
 
 const KEYS = ['FEDIFY_SIDECAR_URL', 'ACTIVITYPODS_SIDECAR_URL', 'SIDECAR_TOKEN', 'MEMORY_DISCOVERY_SIDECAR_TOKEN', 'SERVER_BLOCKS'] as const
@@ -60,9 +60,6 @@ describe('blocked servers', () => {
   test('a limited server stays out of public feeds and in those of chosen people', () => {
     const rows = [row('https://bad.social/users/ann'), row('https://loud.social/users/bo'), row('https://fine.social/users/cy')]
     expect(withoutBlockedServers(rows, true).map(({ authorWebId }) => authorWebId)).toEqual(['https://fine.social/users/cy'])
-    // What a query can leave out itself, an allowed host aside.
-    expect(hostsLeftOut(true)).toEqual(['rejected.social', 'bad.social', 'repl.co', 'loud.social'])
-    expect(hostsLeftOut(false)).toEqual(['rejected.social', 'bad.social', 'repl.co'])
     expect(withoutBlockedServers(rows, false).map(({ authorWebId }) => authorWebId)).toEqual(['https://loud.social/users/bo', 'https://fine.social/users/cy'])
   })
 
@@ -86,6 +83,19 @@ describe('blocked servers', () => {
     const user = { atprotoDid: 'did:plc:me', getWebId: () => 'https://fine.social/users/me' } as never
     expect(await unfollow(user, did, sources, async (_, id) => { asked.push(id); return [] })).toEqual({ following: false })
     expect(asked).toEqual([did])
+
+    // By the address of an account on both networks, whose Bluesky side was known before the block.
+    setServerBlocks(null)
+    const ann = 'https://bad.social/users/ann'
+    const both: ProfileSources = {
+      fetchJson: async url => url === ann ? { id: ann, type: 'Person', preferredUsername: 'ann', inbox: `${ann}/inbox`, alsoKnownAs: [`at://${did}`] }
+        : url.includes(did) ? { id: did, alsoKnownAs: [ann] } : null,
+      blueskyProfile: async () => null,
+    }
+    expect((await publicProfile(ann, both)).did).toBe(did)
+    setServerBlocks(LISTS)
+    await unfollow(user, ann, both, async (_, id) => { asked.push(id); return ['followed'] }).catch(() => undefined)
+    expect(asked).toEqual([did, did])
   })
 
   test('a profile kept from before the block goes with it', async () => {

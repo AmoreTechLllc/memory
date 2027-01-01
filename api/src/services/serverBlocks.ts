@@ -10,6 +10,8 @@
  * Read every minute; the last answer is kept while the sidecar can't be reached. Without the sidecar's address and
  * token nothing is blocked here. Off switch: SERVER_BLOCKS=false.
  */
+import { sql, type SQL } from 'drizzle-orm'
+
 export type ServerStanding = 'suspended' | 'limited' | null
 
 type Listed = { domain: string, exact: boolean }
@@ -125,14 +127,30 @@ export function withoutBlockedServers<T extends PostOrigin>(rows: T[], open: boo
   }))
 }
 
+/** Labels taken off a host to look for its parent domains in SQL; anything deeper is left out after the query. */
+const PARENT_DOMAINS = 3
+
 /**
- * The listed hosts whose posts withoutBlockedServers leaves out, for a query to leave out itself, so that a page isn't
- * filled with posts that don't show. Not their subdomains: those are left out afterwards.
+ * SQL for whether a host (an SQL text, null for none) is one whose posts withoutBlockedServers leaves out, so that a
+ * page isn't filled with posts that don't show; null when there is none.
  */
-export function hostsLeftOut(open: boolean): string[] {
-  if (!blocks) return []
-  return [...blocks.rejected, ...blocks.suspended.keys(), ...(open ? blocks.limited.keys() : [])].filter((host) => {
-    const standing = serverStanding(`https://${host}`)
-    return standing === 'suspended' || (open && standing === 'limited')
-  })
+export function leftOutSql(host: SQL, open: boolean): SQL | null {
+  if (!blocks) return null
+  const names = [host, ...Array.from({ length: PARENT_DOMAINS }, (_, index) => sql`regexp_replace(${host}, ${`^([^.]+[.]){${index + 1}}`}, '')`)]
+  const isIn = (given: SQL[], domains: string[]) => domains.length
+    ? sql`(${sql.join(given.map(name => sql`${name} = ANY(ARRAY[${sql.join(domains.map(domain => sql`${domain}`), sql`, `)}]::text[])`), sql` OR `)})`
+    : null
+  const either = (...parts: (SQL | null)[]) => {
+    const said = parts.filter((part): part is SQL => part !== null)
+    return said.length ? sql`(${sql.join(said, sql` OR `)})` : null
+  }
+  const ofLists = [...blocks.suspended.values(), ...(open ? blocks.limited.values() : [])]
+  const byList = either(isIn([host], ofLists.filter(({ exact }) => exact).map(({ domain }) => domain)),
+    isIn(names, ofLists.filter(({ exact }) => !exact).map(({ domain }) => domain)))
+  const allowed = isIn(names, [...blocks.allowed])
+  const all = either(isIn(names, [...blocks.rejected]), byList && allowed ? sql`(${byList} AND NOT ${allowed})` : byList)
+  return all && sql`COALESCE(${all}, false)`
 }
+
+/** SQL for the server that the handle of a bridged copy names, null for any other handle. */
+export const bridgedHostSql = (handle: SQL) => sql`CASE WHEN ${handle} LIKE '%.ap.brid.gy' THEN lower(substring(${handle} from '^[^.]+[.](.+)[.]ap[.]brid[.]gy$')) END`

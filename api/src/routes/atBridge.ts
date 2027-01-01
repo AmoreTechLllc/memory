@@ -72,7 +72,7 @@ import {
 } from '../utils/repostGroups'
 import type User from '../decorater/User'
 import { hiddenRepostersOrNone } from '../services/hiddenReposts'
-import { hostsLeftOut, withoutBlockedServers } from '../services/serverBlocks'
+import { bridgedHostSql, leftOutSql, withoutBlockedServers } from '../services/serverBlocks'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
@@ -1751,10 +1751,12 @@ export async function feedPostsByUri(
   uris: readonly string[],
   user: any,
   /** counts: what Bluesky has just said of these posts, by address. */
-  { context = 'public', lastKnown = false, counts, moderation }: {
+  { context = 'public', lastKnown = false, counts, moderation, publicFeed }: {
     context?: FilterContext, lastKnown?: boolean, counts?: ReadonlyMap<string, StatedCounts>
     /** From readFeedModeration, when it was asked for before the posts were known. */
     moderation?: ReturnType<typeof readFeedModeration>
+    /** The posts were picked for everyone, such as what is popular. */
+    publicFeed?: boolean
   } = {},
 ): Promise<UnifiedFeedResponseItem[]> {
   if (!uris.length) return []
@@ -1764,7 +1766,7 @@ export async function feedPostsByUri(
       if (error instanceof ViewerModerationLookupError && error.status === 403) return moderationWithoutPod(user)
       throw error
     })),
-    queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }),
+    queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds, publicFeed }),
     repostsOf(uris, viewerIds),
   ])
   for (const row of found) {
@@ -1823,8 +1825,10 @@ export async function queryFeedCandidates(params: {
   uris?: readonly string[]
   /** Only posts with a video for Clips. */
   clips?: ClipsWanted
+  /** For `uris` that nobody chose, such as what is popular: posts of limited servers stay out. */
+  publicFeed?: boolean
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, hiddenReposters, sinceDate, viewerIds, followedAuthorIds, partOf, keysetCursor, uris, clips } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, hiddenReposters, sinceDate, viewerIds, followedAuthorIds, partOf, keysetCursor, uris, clips, publicFeed } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
@@ -1895,9 +1899,11 @@ export async function queryFeedCandidates(params: {
   }
 
   // People someone follows and posts asked for by address are chosen; anything else is a public feed.
-  const open = !uris && normalizedFollowed.length === 0
-  const leftOut = hostsLeftOut(open)
-  if (leftOut.length > 0) apRemoteFilters.push(sql`(apr.author_domain IS NULL OR NOT (apr.author_domain = ANY(${sqlTextArray(leftOut)})))`)
+  const open = publicFeed ?? (!uris && normalizedFollowed.length === 0)
+  const fromLeftOut = leftOutSql(sql`lower(apr.author_domain)`, open)
+  const copyOfLeftOut = leftOutSql(bridgedHostSql(sql`ai.handle`), open)
+  if (fromLeftOut) apRemoteFilters.push(sql`NOT ${fromLeftOut}`)
+  if (copyOfLeftOut) atFilters.push(sql`NOT ${copyOfLeftOut}`)
 
   const atWhere = sql.join(atFilters, sql` AND `)
   const apWhere = sql.join(apFilters, sql` AND `)
@@ -2107,7 +2113,7 @@ async function queryForYouCandidates(
     followedIds.size ? queryFeedCandidates({ ...params, followedAuthorIds: [...followedIds] }) : [],
     tags.length ? queryFeedCandidates({ ...params, anyHashtag: tags }) : [],
     // In Clips, For You has what is popular too.
-    params.clips?.popular.length ? queryFeedCandidates({ ...params, uris: params.clips.popular }) : [],
+    params.clips?.popular.length ? queryFeedCandidates({ ...params, uris: params.clips.popular, publicFeed: true }) : [],
   ])
   const fromPeople = new Set(byPeople.map(canonicalFeedDedupeKey))
   const wanted = new Set(tags)
