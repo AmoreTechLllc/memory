@@ -35,8 +35,9 @@ describe('interest catalog', () => {
     expect(itemsForInterest('unknown')).toEqual([])
   })
 
-  test('a hashtag with several meanings has no item', () => {
-    expect(interestById('sports')?.tagItems.football).toBeUndefined()
-    expect(interestById('sports')?.tagItems.soccer).toBe('Q2736')
+  test('every hashtag has an item, a shared meaning when it has several', () => {
+    for (const { tags, tagItems } of INTERESTS) expect(Object.keys(tagItems)).toEqual(tags)
+    expect(interestById('sports')?.tagItems).toMatchObject({ football: 'Q1081491', soccer: 'Q2736' })
+    expect(interestById('books')?.tagItems).toMatchObject({ books: 'Q571', booksky: 'Q571' })
   })
 })
