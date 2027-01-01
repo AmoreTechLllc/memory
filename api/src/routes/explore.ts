@@ -30,7 +30,8 @@ const LOOKED_AHEAD = 3
 /** How long someone's page waits for their account; the app asks for it again when it comes later. */
 const ACCOUNT_PATIENCE_MS = 1_000
 const RELATIONSHIPS = { followed: (user: any) => resolveFollowedAuthorIds(user), requested: sentFollowRequest }
-const idsOfPerson = ({ actorUri, did }: { actorUri: string | null, did: string | null }) => [actorUri, did]
+/** The handle too: a bridged account's names the server it is from. */
+const idsOfPerson = ({ actorUri, did, handle }: { actorUri: string | null, did: string | null, handle: string | null }) => [actorUri, did, handle]
 const categoryQuery = t.Optional(t.Union(CATEGORIES.map(category => t.Literal(category))))
 
 /** Blocks must be known before people are listed; without the follows, everyone shows as not followed. */

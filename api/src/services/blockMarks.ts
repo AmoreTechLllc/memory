@@ -1,11 +1,11 @@
 import { createHash, createHmac } from 'node:crypto'
-import { and, eq, inArray, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, like, or, sql } from 'drizzle-orm'
 import { db } from '../db/client'
-import { blockMarks, receivedBlocks } from '../db/atBridgeSchema'
+import { atIdentities, blockMarks, receivedBlocks } from '../db/atBridgeSchema'
 import { users } from '../db/schema'
 import { getJwtSecret } from './jwtSecret'
 import { publiclyBlockedBy } from './publicBlocks'
-import { onBlockedServer } from './serverBlocks'
+import { onBlockedServer, serversAreBlocked } from './serverBlocks'
 
 /**
  * A block hides two people from each other. The blocker's side comes from their Pod with every request; the blocked
@@ -163,28 +163,47 @@ export async function withoutBlocked<T>(user: unknown, items: T[], idsOf: (item:
   return blocked.size ? items.filter(item => !idsOf(item).some(id => !!id && blocked.has(id))) : items
 }
 
+/** Of these ids, those of accounts on a server this provider blocks. A DID names no server, the stored handle of a bridged copy does. */
+async function onBlockedServers(ids: readonly string[]): Promise<Set<string>> {
+  const found = new Set(ids.filter(onBlockedServer))
+  const dids = serversAreBlocked() ? ids.filter(id => id.startsWith('did:') && !found.has(id)) : []
+  for (const batch of batches(dids)) {
+    try {
+      const copies = await db.select({ did: atIdentities.did, handle: atIdentities.handle })
+        .from(atIdentities).where(and(inArray(atIdentities.did, batch), like(atIdentities.handle, '%.brid.gy')))
+      for (const { did, handle } of copies) if (onBlockedServer(handle)) found.add(did)
+    } catch (error) {
+      console.warn('[block marks] could not read the servers of bridged accounts:', error instanceof Error ? error.message : error)
+    }
+  }
+  return found
+}
+
 /** Of these accounts (WebIDs or DIDs, as given), those with a block between them and the viewer, whoever made it, here or on Bluesky, and those on a server this provider blocks. */
 export async function blockedBetween(viewer: BlockOwner, ids: readonly string[]): Promise<Set<string>> {
   const own = new Set([keyOf(viewer.webId), keyOf(viewer.did)].filter(Boolean))
   const asked = [...new Set(ids)].filter(id => keyOf(id) && !own.has(keyOf(id)))
-  if (!asked.length || !own.size) return new Set()
-  const [blockers, marked, here, onBluesky] = await Promise.all([
+  if (!asked.length) return new Set()
+  if (!own.size) return onBlockedServers(asked)
+  const [blockers, marked, here, onBluesky, barred] = await Promise.all([
     blockersOf(viewer),
     markedBy(viewer),
     memoryAccounts(asked.map(keyOf)),
     publiclyBlockedBy(viewer.did, asked),
+    onBlockedServers(asked),
   ])
-  return new Set(asked.filter(id => onBlockedServer(id) || onBluesky.has(id) || (here.get(keyOf(id)) ?? [keyOf(id)])
+  return new Set(asked.filter(id => barred.has(id) || onBluesky.has(id) || (here.get(keyOf(id)) ?? [keyOf(id)])
     .some(alias => blockers.has(alias) || marked.has(alias))))
 }
 
 /** As blockedBetween, for leaving people out of a list: when the marks can't be read, only those on blocked servers are, and it is logged. */
 export async function blockedAmong(user: unknown, ids: ReadonlyArray<string | null | undefined>): Promise<Set<string>> {
+  const given = ids.filter((id): id is string => !!id)
   try {
-    return await blockedBetween(blockOwnerOf(user), ids.filter((id): id is string => !!id))
+    return await blockedBetween(blockOwnerOf(user), given)
   } catch (error) {
     console.warn('[block marks] could not check blocks:', error instanceof Error ? error.message : error)
-    return new Set(ids.filter((id): id is string => onBlockedServer(id)))
+    return onBlockedServers(given)
   }
 }
 

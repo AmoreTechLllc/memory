@@ -84,4 +84,6 @@ integration('a list of many thousand servers fits in a query', async () => {
 integration('its people are left out of every list, and can’t be followed or written to', async () => {
   const viewer = { webId: `https://fine-${run}.social/users/me`, atprotoDid: null }
   expect([...await blockedAmong(viewer, hosts.map(author))]).toEqual([author(hosts[0]!)])
+  // By its stored handle, and by a handle alone.
+  expect([...await blockedAmong(viewer, [copy, 'did:plc:unknown', `bo.${hosts[0]}.ap.brid.gy`])]).toEqual([copy, `bo.${hosts[0]}.ap.brid.gy`])
 })

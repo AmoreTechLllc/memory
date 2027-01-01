@@ -106,6 +106,9 @@ export function serverStanding(id: string | null | undefined): ServerStanding {
   return standing
 }
 
+/** Whether any server is blocked or limited, as far as is known. */
+export const serversAreBlocked = () => blocks !== null
+
 /** Whether nothing of this account or post is shown here. */
 export const onBlockedServer = (id: string | null | undefined) => serverStanding(id) === 'suspended'
 
