@@ -9,6 +9,7 @@ import {
   filterFeeds, type Feed, exploreFeeds, feedInfo, feedPosts, MAX_FEED_CURSOR, MAX_FEED_INFO, MAX_FEED_POSTS, MAX_FEED_TOKEN, MAX_FEED_URI, mayReadFeeds, maySearchFeeds,
   maySendFeedback, openCursor, sealCursor, searchFeeds, sendFeedback, tagsForFeeds, waitForPosts,
 } from '../services/Feeds'
+import { wantsAdultContent } from '../services/labelPreferences'
 import { withoutBlocked } from '../services/blockMarks'
 import { withOriginalAccounts } from '../services/bridgedCopies'
 import { followedHashtags } from '../services/followedHashtags'
@@ -67,7 +68,7 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
     if (!mayReadFeeds(user.userId)) return tooMany(set, headers)
     try {
       // Blocks must be known before anyone's feed is listed; without the follows or interests there is less to suggest.
-      const [hidden, followed, interests, followedTags] = await Promise.all([
+      const [hidden, followed, interests, followedTags, adult] = await Promise.all([
         resolveHiddenSubjects(user),
         resolveFollowedAuthorIds(user).catch((error) => {
           console.warn('[feeds] follows unavailable:', error)
@@ -75,9 +76,10 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
         }),
         savedInterests(user.userId),
         followedHashtags(user),
+        wantsAdultContent(user),
       ])
       const tags = tagsForFeeds(followedTags, interests.map(id => tagsForInterests([id])))
-      return { data: await filterFeeds(await exploreFeeds({ hidden: hidden ?? new Set(), followed, tags }), feeds => withoutBlocked(user, feeds, idsOfCreator)) }
+      return { data: await filterFeeds(await exploreFeeds({ hidden: hidden ?? new Set(), followed, tags, adult }), feeds => withoutBlocked(user, feeds, idsOfCreator)) }
     } catch (error) {
       return unavailable(set, headers, error, 'explore')
     }
@@ -87,7 +89,7 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
       description: 'Custom feeds to try, without those by accounts the account blocks or mutes: { data: { popular, trending, forYou, '
         + 'fromFollows, paper, surf, categories: [{ category, feeds }] } }. forYou is by the account\'s followed hashtags and interests, '
         + `fromFollows is made by people it follows, paper is served by Paper's own architecture, surf is made with Surf (surf.social). A feed is ${FEED_SHAPE}. personal: it only `
-        + 'works when it knows who reads. The lists are empty where feeds are turned off. Errors: 429 RATE_LIMITED, 503 TRY_AGAIN.',
+        + 'works when it knows who reads. Feeds for adults are only in the lists, in search and in info when the account turned adult content on. The lists are empty where feeds are turned off. Errors: 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
   })
   .get('/feeds/search', async ({ user, query, headers, set }: any) => {
@@ -98,7 +100,8 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
     }
     if (!maySearchFeeds(user.userId)) return tooMany(set, headers)
     try {
-      const { feeds, nextCursor } = await searchFeeds(q, query.cursor, await resolveHiddenSubjects(user) ?? new Set())
+      const [hidden, adult] = await Promise.all([resolveHiddenSubjects(user), wantsAdultContent(user)])
+      const { feeds, nextCursor } = await searchFeeds(q, query.cursor, hidden ?? new Set(), adult)
       return { data: await withoutBlocked(user, feeds, idsOfCreator), nextCursor }
     } catch (error) {
       return unavailable(set, headers, error, 'search')
@@ -114,7 +117,7 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
   .get('/feeds/info', async ({ user, query, headers, set }: any) => {
     if (!mayReadFeeds(user.userId)) return tooMany(set, headers)
     try {
-      return { data: await feedInfo([query.uri].flat()) }
+      return { data: await feedInfo([query.uri].flat(), await wantsAdultContent(user)) }
     } catch (error) {
       return unavailable(set, headers, error, 'info')
     }
