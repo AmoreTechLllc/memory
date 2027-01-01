@@ -92,6 +92,7 @@ import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
 import { repoFollows } from '../services/repoFollowing'
 import { contentSafetyOf, type ContentSafety } from '../services/contentSafety'
+import { findLabeler, handleOf, withLabelerProfiles } from '../services/labelerProfiles'
 import { labelerDefinitionsCache, queryLabels, type LabelSubject } from '../services/labelLookup'
 import {
   ADULT_CONTENT_WEB_ONLY,
@@ -4475,7 +4476,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         set.status = 503
         return apiError('LABELERS_UNAVAILABLE', 'Labeler definitions could not be read just now. Try again shortly.')
       }
-      return answer.body
+      return await withLabelerProfiles(answer.body)
     },
     {
       query: t.Object({ dids: t.Optional(t.String({ maxLength: 20 * 2100 })) }),
@@ -4483,8 +4484,40 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         description:
           'Each labeler\'s declared label values and definitions (severity alert | inform | none, blurs content | media | none, ' +
           'defaultSetting, adultOnly, locales with names and descriptions) and Bluesky\'s global label definitions, as the ' +
-          'sidecar reads them. `dids`: comma-separated labeler DIDs; left out, the viewer\'s labelers (Bluesky and Blacksky ' +
+          'sidecar reads them, and each labeler\'s `profile` (name, handle, avatar, description) where Bluesky gives one. `dids`: comma-separated labeler DIDs; left out, the viewer\'s labelers (Bluesky and Blacksky ' +
           'by default). Kept for ten minutes. Errors: 400 INVALID_LABELERS, 503 LABELERS_UNAVAILABLE.',
+      },
+      ...signedIn,
+    },
+  )
+
+  .get(
+    '/moderation/labelers/find',
+    async ({ query, set }) => {
+      const handle = handleOf(query.handle)
+      if (!handle) {
+        set.status = 400
+        return apiError('INVALID_HANDLE', 'That is not a handle')
+      }
+      const found = await findLabeler(handle).catch(() => null)
+      if (!found) {
+        set.status = 503
+        return apiError('LABELERS_UNAVAILABLE', 'Bluesky could not be asked just now. Try again shortly.')
+      }
+      if (typeof found === 'string') {
+        set.status = 404
+        return found === 'nobody'
+          ? apiError('HANDLE_NOT_FOUND', 'Nobody on Bluesky has that handle')
+          : apiError('NOT_A_LABELER', 'That account does not run a labeler')
+      }
+      return found
+    },
+    {
+      query: t.Object({ handle: t.String({ minLength: 1, maxLength: 260 }) }),
+      detail: {
+        description:
+          'The labeler with this Bluesky handle: its `did`, to subscribe to with PATCH /at/moderation/labels, and its `profile`. ' +
+          'Errors: 400 INVALID_HANDLE, 404 HANDLE_NOT_FOUND or NOT_A_LABELER, 503 LABELERS_UNAVAILABLE.',
       },
       ...signedIn,
     },
