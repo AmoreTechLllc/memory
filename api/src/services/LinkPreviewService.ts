@@ -9,6 +9,7 @@ import { parseAtRecordUri } from './atprotoRecords'
 import { documentCover } from './AtprotoMedia'
 import { pagePicture } from './pagePicture'
 import { DOCUMENT, PUBLICATION } from './standardSite'
+import { onBlockedServer } from './serverBlocks'
 
 const PREVIEW_CACHE_TTL_MS = 15 * 60 * 1000
 const MAX_CACHED = 2_000
@@ -315,8 +316,14 @@ async function withAuthors(url: string, preview: LinkPreviewResult, claims: Page
 
 const reading = new Map<string, Promise<LinkPreviewResult>>()
 
+/** A page of a server this provider blocks isn't read, nor shown from before the block. */
+function notOnBlockedServer(url: string) {
+  if (onBlockedServer(url)) throw new Error('This URL is on a server that is blocked here')
+}
+
 export async function fetchLinkPreview(inputUrl: string, read = readPreview): Promise<LinkPreviewResult> {
   const url = sanitizeHttpUrl(inputUrl)
+  notOnBlockedServer(url)
   const cached = cache.get(url)
   if (cached && cached.expiresAt > Date.now()) {
     return cached.value
@@ -347,6 +354,7 @@ async function readPreview(url: string): Promise<LinkPreviewResult> {
   })
 
   try {
+    notOnBlockedServer(finalUrl)
     // A short address (vm.tiktok.com, redd.it) only now says whose page it is.
     const led = finalUrl === url ? null : await askedPreview(finalUrl)
     if (led) return keep(url, led)

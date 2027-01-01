@@ -669,6 +669,8 @@ export async function highlightsFor<Item extends FeedItem>(
   const showable = ranked.flatMap(({ entry, followed, reposted, topic, score }) => {
     const whole = complete(entry)
     const publisher = entry.episode?.account?.id.toLowerCase()
+    // Nor anything of a server this provider blocks or limits: an episode or a page has no post of theirs to tell by.
+    if ([entry.url, whole?.page?.url, entry.episode?.url, entry.episode?.account?.id, entry.episode?.account?.handle, ...whole?.page?.authors?.flatMap(author => [...idsOf(author), author.handle]) ?? []].some(serverStanding)) return []
     // Nor is an article by someone the reader hides, whoever shares it.
     if (whole?.page?.authors?.flatMap(idsOf).some(id => reader.hidden?.has(id.toLowerCase()))) return []
     if (!whole || (publisher && (!reader.hidden || reader.hidden.has(publisher)))) return []

@@ -3,6 +3,8 @@ import { filterViewerModeratedRows, hiddenReasonOf, type ThreadProjectionRow } f
 import { AccountNotFound, follow, forgetProfiles, publicProfile, unfollow, type ProfileSources } from './AccountProfiles'
 import { onBlockedServer, refreshServerBlocks, serverStanding, setServerBlocks, withoutBlockedServers } from './serverBlocks'
 import { signedFetch } from './signedFetch'
+import { fetchLinkPreview } from './LinkPreviewService'
+import { pageAuthorsFor } from './pageAuthors'
 
 const KEYS = ['FEDIFY_SIDECAR_URL', 'ACTIVITYPODS_SIDECAR_URL', 'SIDECAR_TOKEN', 'MEMORY_DISCOVERY_SIDECAR_TOKEN', 'SERVER_BLOCKS'] as const
 const before: Record<string, string | undefined> = {}
@@ -122,6 +124,18 @@ describe('blocked servers', () => {
   test('nothing is read from it, not even when the sidecar is away', async () => {
     globalThis.fetch = (() => { throw new Error('read') }) as never
     expect((await signedFetch('https://bad.social/users/ann')).response.status).toBe(403)
+  })
+
+  test('its pages have no preview, and its people are no page’s authors', async () => {
+    const read: string[] = []
+    const preview = (url: string) => fetchLinkPreview(url, async (asked) => { read.push(asked); return { url: asked, title: 'x', domain: 'x' } })
+    await expect(preview('https://bad.social/@ann/1')).rejects.toThrow('blocked')
+    expect((await preview('https://loud.social/@bo/1')).title).toBe('x')
+    expect(read).toEqual(['https://loud.social/@bo/1'])
+    const author = (uri: string, handle: string) => ({ uri, did: null, handle, name: 'x', avatarUrl: null, locked: false })
+    const user = { atprotoDid: null, getWebId: () => 'https://fine.social/users/me' } as never
+    const authors = await pageAuthorsFor([author('https://bad.social/users/ann', '@ann@bad.social'), author('https://fine.social/users/cy', '@cy@fine.social')], user, { followed: async () => new Set() })
+    expect(authors.map(({ id }) => id)).toEqual(['https://fine.social/users/cy'])
   })
 
   test('the lists come from the sidecar, and the last ones stay while it is away', async () => {

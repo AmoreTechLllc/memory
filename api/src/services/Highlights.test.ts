@@ -3,6 +3,7 @@ import { entriesOf, firstPageIn, forgetHighlights, highlightsFor, mixKinds, page
 import type { LinkPreviewResult } from './LinkPreviewService'
 import { toEpisode, type PlatformEpisode } from './Podcasts'
 import type { Topics } from './readerTopics'
+import { setServerBlocks } from './serverBlocks'
 
 beforeEach(forgetHighlights)
 
@@ -313,4 +314,19 @@ test('a link whose page proves to be a video is matched to the reader too', asyn
   const read = async (url: string) => page(url, url.includes('tube.example') ? { facts: { kind: 'video' } } : {})
   const found = await show([clip, ...many], { read, followed: ['ada'], reposters: new Map([[clip.uri, ['ada']]]), topics: { own: new Set(['tides']), interests: [] } })
   expect(found.find(({ kind }) => kind === 'video')).toMatchObject({ topic: 'tides', repostedBy: ['ada'] })
+})
+
+test('nothing of a blocked or limited server: no episode, page or author', async () => {
+  const shared = ['https://bad.example/a', 'https://news.example/a', 'https://news.example/by-them'].map(url => link(url))
+  const episodes = [episode('a', { url: 'https://bad.example/1' }), episode('b', { account: { id: 'https://loud.example/@b', handle: null } }), episode('c', { account: { id: 'did:plc:c', handle: 'c.bad.example.ap.brid.gy' } }), episode('d')]
+  const read = async (url: string) => page(url, url.includes('by-them') ? { authors: [{ uri: 'https://bad.example/users/x', did: null, handle: '@x@bad.example', name: 'X', avatarUrl: null, locked: false }] } : {})
+  const urls = async () => (await show(shared, { episodes, read })).map(({ url }) => url).sort()
+  expect(await urls()).toHaveLength(6)
+  setServerBlocks({ domains: [], servers: { rejected: [], suspended: [{ domain: 'bad.example' }], limited: [{ domain: 'loud.example' }], allowed: [] } })
+  try {
+    // Also from the pool made before the block.
+    expect(await urls()).toEqual(['https://news.example/a', 'https://pods.example/@d/episodes/1'])
+  } finally {
+    setServerBlocks(null)
+  }
 })
