@@ -30,7 +30,8 @@ const LOOKED_AHEAD = 3
 /** How long someone's page waits for their account; the app asks for it again when it comes later. */
 const ACCOUNT_PATIENCE_MS = 1_000
 const RELATIONSHIPS = { followed: (user: any) => resolveFollowedAuthorIds(user), requested: sentFollowRequest }
-const idsOfPerson = ({ actorUri, did }: { actorUri: string | null, did: string | null }) => [actorUri, did]
+/** The handle too: a bridged account's names the server it is from. */
+const idsOfPerson = ({ actorUri, did, handle }: { actorUri: string | null, did: string | null, handle: string | null }) => [actorUri, did, handle]
 const categoryQuery = t.Optional(t.Union(CATEGORIES.map(category => t.Literal(category))))
 
 /** Blocks must be known before people are listed; without the follows, everyone shows as not followed. */
@@ -123,7 +124,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
   .get('/explore/popular', async ({ user, query, headers, set }: any) => {
     try {
       const popular = new Map((await popularPosts(query.category, readerLanguages(headers['accept-language']))).map(post => [post.uri, post]))
-      const items = (await feedPostsByUri([...popular.keys()], user)).slice(0, query.limit ?? 20)
+      const items = (await feedPostsByUri([...popular.keys()], user, { publicFeed: true })).slice(0, query.limit ?? 20)
       return {
         data: items.map((item) => {
           const { category, networks } = popular.get(item.atUri ?? '') ?? popular.get(item.objectUri ?? '') ?? { category: null, networks: [] }
@@ -159,7 +160,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
       ])
       const highlights = await highlightsFor({
         followed, hidden, hiddenReposters, topics, languages: readerLanguages(headers['accept-language']), limit: query.limit ?? 10,
-        posts: uris => feedPostsByUri(uris, user, { context: 'home' }),
+        posts: uris => feedPostsByUri(uris, user, { context: 'home', publicFeed: true }),
       })
       const reposters = [...new Set(highlights.flatMap(({ repostedBy }) => repostedBy))]
       const names = await lookupActorNames(reposters, reposters).catch((error) => {
@@ -227,7 +228,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
     try {
       const uris = await postsAbout(query.url)
       const [items, waiting, viewer, page, found, coverage] = await Promise.all([
-        feedPostsByUri(uris, user),
+        feedPostsByUri(uris, user, { publicFeed: true }),
         someMissing(uris),
         viewerOf(user).catch(() => null),
         uris.length ? fetchLinkPreview(query.url).catch(() => null) : null,
