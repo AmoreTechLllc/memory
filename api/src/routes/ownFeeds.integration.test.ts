@@ -9,6 +9,7 @@ import { recordCommunityPosts } from '../services/ApRemoteIngestionService'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
+import { labelSettingsCache, sessionKey } from '../services/labelPreferences'
 import { communitiesOf, forgetFeedSources, takeInCommunities } from '../services/feedSources'
 import { forgetPacks } from '../services/StarterPacks'
 import { evidenceIn } from '../services/wordMeanings'
@@ -394,6 +395,29 @@ integration('takes in everyone on a list or in a pack, or only what they post ab
     expect((await ask('POST', '/feeds/mine/posts', { include: [word(nier)], exclude: [list] })).status).toBeGreaterThanOrEqual(400)
   } finally {
     getList.mockRestore()
+  }
+})
+
+integration('packs for adults are found only once adult content is turned on, and hidden ones never', async () => {
+  const maker = 'did:plc:abcdefghijklmnopqrstuvwx'
+  const pack = (key: string, labels: object[] = [], more: object = {}, creator: object = {}) =>
+    ({ uri: `at://${maker}/app.bsky.graph.starterpack/${key}`, record: { name: `Pack ${key}`, ...more }, creator: { did: maker, ...creator }, labels })
+  const getJson = spyOn(BlueskyAppViewClient.prototype as any, 'getJson').mockResolvedValue({ starterPacks: [
+    pack('plain', [{ val: 'porn', neg: true }], { description: 'No NSFW please' }), pack('labelled', [{ val: 'sexual' }]),
+    pack('maker', [], {}, { labels: [{ val: 'porn' }] }), pack('words', [], { description: 'NSFW artists' }),
+    pack('hidden', [{ val: '!hide' }]), pack('warned', [], {}, { labels: [{ val: '!warn' }] }),
+  ] })
+  const key = sessionKey({ endpoint: pod.url.origin, token: 'pod-token' })!
+  const found = async (adultContentEnabled: boolean) => {
+    labelSettingsCache.put(key, { labelers: [], labels: [], adultContentEnabled, sensitiveMedia: 'warn', expandContentWarnings: false })
+    return (await ask('GET', '/feeds/sources?type=pack&q=pack')).body.data?.map(({ name }: any) => name)
+  }
+  try {
+    expect(await found(false)).toEqual(['Pack plain'])
+    expect(await found(true)).toEqual(['Pack plain', 'Pack labelled', 'Pack maker', 'Pack words'])
+  } finally {
+    getJson.mockRestore()
+    labelSettingsCache.forget(key)
   }
 })
 
