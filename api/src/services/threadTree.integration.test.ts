@@ -1,6 +1,6 @@
 import { afterAll, afterEach, expect, test } from 'bun:test'
 import { eq, inArray, like, sql } from 'drizzle-orm'
-import { apRemotePosts, atPosts, postPairs } from '../db/atBridgeSchema'
+import { apRemotePosts, atPosts, movedPosts, postPairs } from '../db/atBridgeSchema'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
 import { asShown, conversationRootQuery, joinThread, joinWaitingThreads, waitingThreadsStepQuery, readContinuation, readThreadTree } from './threadTree'
@@ -26,6 +26,7 @@ const clear = async () => {
   await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `${host}/%`))
   await db.delete(atPosts).where(eq(atPosts.authorDid, did))
   await db.delete(postPairs).where(like(postPairs.firstUri, `%${run}%`))
+  await db.delete(movedPosts).where(like(movedPosts.copyUri, `%${run}%`))
   if (users_.length) {
     await db.delete(posts).where(inArray(posts.authorId, users_))
     await db.delete(users).where(inArray(users.id, users_.splice(0)))
@@ -88,6 +89,40 @@ integration('an opened answer has everything under it, and posts answering in a 
   await came('x', ap('y'))
   await came('y', ap('x'))
   expect((await readThreadTree(ap('x'))).answers).toEqual([ap('y')])
+})
+
+integration('a post its author brought along has the answers to the one on the old server, and their own thread once', async () => {
+  // old1 <- old2 <- a stranger, old1 <- another stranger; new1 <- new2 are the same two, brought along.
+  await came('old1', null)
+  await came('old2', ap('old1'), { replyRootUri: ap('old1') })
+  await came('old3', ap('old2'), { replyRootUri: ap('old1') })
+  await came('stranger', ap('old2'), { replyRootUri: ap('old1'), authorWebId: `${host}/eve` })
+  await came('another', ap('old1'), { replyRootUri: ap('old1'), authorWebId: `${host}/eve` })
+  await came('new1', null, { authorWebId: `${host}/bob-here` })
+  await came('new2', ap('new1'), { replyRootUri: ap('new1'), authorWebId: `${host}/bob-here` })
+  await came('since', ap('new2'), { replyRootUri: ap('new1'), authorWebId: `${host}/eve` })
+  // The third was not brought along as far as Memory has seen.
+  await db.insert(movedPosts).values(['1', '2', '3'].map(n => ({ copyUri: ap(`new${n}`), originalUri: ap(`old${n}`) })))
+  for (const opened of ['new1', 'old1']) {
+    const tree = await readThreadTree(ap(opened))
+    expect([...tree.roots].sort()).toEqual([ap('new1'), ap('old1')])
+    expect(tree.answers?.sort()).toEqual(['another', 'new2', 'old3', 'since', 'stranger'].map(ap))
+    const rows = ['old2', 'stranger', 'another'].map(id => ({ atUri: null, objectUri: ap(id), replyParentUri: ap(id === 'stranger' ? 'old2' : 'old1'), replyRootUri: ap('old1') }))
+    expect(asShown(rows, tree).map(row => [row.objectUri, row.replyParentUri, row.replyRootUri])).toEqual([
+      [ap('stranger'), ap('new2'), ap(opened)], [ap('another'), ap(opened), ap(opened)],
+    ])
+  }
+  // At the address of the first post on the other network.
+  await skeet('new1', null)
+  await db.insert(postPairs).values({ firstUri: ap('new1'), secondUri: at('new1') })
+  const crossed = await readThreadTree(at('new1'))
+  expect(crossed.roots).toEqual(expect.arrayContaining([at('new1'), ap('new1'), ap('old1')]))
+  expect(crossed.answers?.sort()).toEqual(['another', 'new2', 'old3', 'since', 'stranger'].map(ap))
+  // Opened in the middle of the thread.
+  expect((await readThreadTree(ap('new2'))).answers?.sort()).toEqual(['old3', 'since', 'stranger'].map(ap))
+  // Without the word of our Pod, two posts stay two.
+  await db.delete(movedPosts).where(like(movedPosts.copyUri, `%${run}%`))
+  expect((await readThreadTree(ap('new1'))).answers?.sort()).toEqual([ap('new2'), ap('since')])
 })
 
 integration('a post on both networks has the answers of both, each once and under what it answers', async () => {

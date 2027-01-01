@@ -4,7 +4,7 @@ installConsoleRedaction()
 import { Elysia } from 'elysia'
 import { swagger } from '@elysiajs/swagger'
 import { _createPost, _selectUsers } from './types'
-import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin, podStoriesPlugin, adminPlugin, myDataPlugin, onboardingPlugin, closedPromptsPlugin, friendsPlugin, starterPacksPlugin, savedFeedsPlugin, reportsPlugin, feedsPlugin, followedHashtagsPlugin, encryptedChatPlugin, activityPlugin, accountsPlugin, explorePlugin, streamsPlugin, translationPlugin, ownFeedsPlugin, tasteChoicesPlugin } from './routes'
+import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin, podStoriesPlugin, adminPlugin, myDataPlugin, onboardingPlugin, closedPromptsPlugin, friendsPlugin, starterPacksPlugin, savedFeedsPlugin, reportsPlugin, moderationStrikesPlugin, feedsPlugin, followedHashtagsPlugin, encryptedChatPlugin, activityPlugin, accountsPlugin, explorePlugin, streamsPlugin, translationPlugin, ownFeedsPlugin, tasteChoicesPlugin } from './routes'
 import atBridgeWebhookPlugin from './routes/atBridgeWebhook'
 import { xrpcFeedPlugin } from './routes/atBridge'
 import apBridgeWebhookPlugin from './routes/apBridgeWebhook'
@@ -13,6 +13,7 @@ import { startAtBridgeRetentionService } from './services/AtBridgeRetentionServi
 import { startApRemoteReconciliationService, startSubjectResolution } from './services/ApRemoteIngestionService'
 import { sweepDeletedPosts } from './services/ownPostCopies'
 import { startBlockSweep } from './services/blockSweep'
+import { startServerBlocks } from './services/serverBlocks'
 import { startSiteAccounts } from './services/siteAccounts'
 import { startHighlights } from './services/Highlights'
 import { startNewPostsStream } from './services/newPostsStream'
@@ -71,6 +72,7 @@ const protectedRoutes = new Elysia({ aot: false })
   .use(starterPacksPlugin)
   .use(savedFeedsPlugin)
   .use(reportsPlugin)
+  .use(moderationStrikesPlugin)
   .use(translationPlugin)
   .use(feedsPlugin)
   .use(ownFeedsPlugin)
@@ -189,6 +191,7 @@ startSubjectResolution()
 sweepDeletedPosts()
 startNewPostsStream()
 startBlockSweep()
+startServerBlocks()
 startSiteAccounts()
 startHighlights()
 
