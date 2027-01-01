@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, test } from 'bun:test'
 import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
-import { apRemotePosts } from '../db/atBridgeSchema'
+import { apRemotePosts, movedPosts } from '../db/atBridgeSchema'
 import { attachOriginCounts, raiseCounts, parseOriginCountsHeader, recordOriginCounts } from './originCounts'
 import { posts, users } from '../db/schema'
 import { ingestApRemoteActivities, ingestPodPost } from './ApRemoteIngestionService'
@@ -162,8 +162,18 @@ describe('origin counts in Memory', () => {
       expect((await ingestPodPost(create('other'), reading(6, 10), false)).ingested).toBe(1)
       await ingestPodPost(create('other'), reading(7, 11), true)
       expect((await copies('other'))[0]).toMatchObject({ originLikeCount: 7 })
+
+      // Where it was before its author moved here, which is the sidecar's word and never the post's own.
+      const was = async () => (await db.select().from(movedPosts).where(eq(movedPosts.copyUri, uri('other'))))[0]?.originalUri
+      expect(await was()).toBeUndefined()
+      for (const unusable of ['javascript:alert(1)', uri('other'), '']) await ingestPodPost(create('other'), reading(7, 12), true, unusable)
+      expect(await was()).toBeUndefined()
+      await ingestPodPost(create('other'), reading(7, 12), true, 'https://old.example/users/ana/statuses/1')
+      await ingestPodPost(create('other'), reading(7, 13), true)
+      expect(await was()).toBe('https://old.example/users/ana/statuses/1')
     } finally {
       await db.delete(apRemotePosts).where(eq(apRemotePosts.authorWebId, webId))
+      await db.delete(movedPosts).where(eq(movedPosts.copyUri, uri('other')))
       await db.delete(posts).where(eq(posts.authorId, user!.id))
       await db.delete(users).where(eq(users.id, user!.id))
     }

@@ -1,6 +1,6 @@
 {
-  "id": "d975c1da-6a35-4a62-9867-f04483fabb2a",
-  "prevId": "cfd200e2-e053-43c2-9725-c1883f2ca500",
+  "id": "c6f1ef9e-eb7a-4a54-b403-8dfd14fb3e65",
+  "prevId": "cb8823e4-efd5-4684-849f-87f091187346",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3478,6 +3478,47 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.moved_posts": {
+      "name": "moved_posts",
+      "schema": "",
+      "columns": {
+        "copy_uri": {
+          "name": "copy_uri",
+          "type": "varchar(2048)",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "original_uri": {
+          "name": "original_uri",
+          "type": "varchar(2048)",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "moved_posts_original_uri_idx": {
+          "name": "moved_posts_original_uri_idx",
+          "columns": [
+            {
+              "expression": "original_uri",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "hash",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.post_pairs": {
       "name": "post_pairs",
       "schema": "",
@@ -3512,160 +3553,6 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.public_lists": {
-      "name": "public_lists",
-      "schema": "",
-      "columns": {
-        "uri": {
-          "name": "uri",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "creator": {
-          "name": "creator",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "description": {
-          "name": "description",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "avatar": {
-          "name": "avatar",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "members": {
-          "name": "members",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "copy": {
-          "name": "copy",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "read_at": {
-          "name": "read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "public_lists_creator_idx": {
-          "name": "public_lists_creator_idx",
-          "columns": [
-            {
-              "expression": "creator",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "public_lists_copy_idx": {
-          "name": "public_lists_copy_idx",
-          "columns": [
-            {
-              "expression": "copy",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"public_lists\".\"copy\" IS NOT NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "public_lists_words_idx": {
-          "name": "public_lists_words_idx",
-          "columns": [
-            {
-              "expression": "to_tsvector('simple'::regconfig, left(COALESCE(\"description\", ''::text) || ' '::text || \"name\", 100000))",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "gin",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.public_lists_read": {
-      "name": "public_lists_read",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "cursor": {
-          "name": "cursor",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "started_at": {
-          "name": "started_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "ended_at": {
-          "name": "ended_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "leased_until": {
-          "name": "leased_until",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},

@@ -1,6 +1,6 @@
 {
-  "id": "cfd200e2-e053-43c2-9725-c1883f2ca500",
-  "prevId": "56aa0acf-d66e-46d6-974b-eccd68c33d3f",
+  "id": "cb8823e4-efd5-4684-849f-87f091187346",
+  "prevId": "d682ca3b-df5d-452c-9554-95ca6faad0a9",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3478,6 +3478,47 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.moved_posts": {
+      "name": "moved_posts",
+      "schema": "",
+      "columns": {
+        "copy_uri": {
+          "name": "copy_uri",
+          "type": "varchar(2048)",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "original_uri": {
+          "name": "original_uri",
+          "type": "varchar(2048)",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "moved_posts_original_uri_idx": {
+          "name": "moved_posts_original_uri_idx",
+          "columns": [
+            {
+              "expression": "original_uri",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "hash",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.post_pairs": {
       "name": "post_pairs",
       "schema": "",
@@ -3802,70 +3843,6 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.word_meanings": {
-      "name": "word_meanings",
-      "schema": "",
-      "columns": {
-        "word": {
-          "name": "word",
-          "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "item": {
-          "name": "item",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "with_it": {
-          "name": "with_it",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "with_others": {
-          "name": "with_others",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "needed": {
-          "name": "needed",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "capital": {
-          "name": "capital",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "read_at": {
-          "name": "read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "word_meanings_word_item_pk": {
-          "name": "word_meanings_word_item_pk",
-          "columns": [
-            "word",
-            "item"
-          ]
-        }
-      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},

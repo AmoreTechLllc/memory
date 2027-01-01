@@ -1,5 +1,5 @@
 {
-  "id": "56aa0acf-d66e-46d6-974b-eccd68c33d3f",
+  "id": "d682ca3b-df5d-452c-9554-95ca6faad0a9",
   "prevId": "b8a06dfc-4a5e-4edd-910d-6fa2cc74d80a",
   "version": "7",
   "dialect": "postgresql",
@@ -1434,99 +1434,6 @@
             "id"
           ],
           "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.published_feeds": {
-      "name": "published_feeds",
-      "schema": "",
-      "columns": {
-        "at_uri": {
-          "name": "at_uri",
-          "type": "varchar(1024)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "feed_id": {
-          "name": "feed_id",
-          "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "rules": {
-          "name": "rules",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "banner": {
-          "name": "banner",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "pending": {
-          "name": "pending",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "published_feeds_user_feed_idx": {
-          "name": "published_feeds_user_feed_idx",
-          "columns": [
-            {
-              "expression": "user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "feed_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "published_feeds_user_id_users_id_fk": {
-          "name": "published_feeds_user_id_users_id_fk",
-          "tableFrom": "published_feeds",
-          "tableTo": "users",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },
@@ -4117,6 +4024,47 @@
           "where": "\"chat_messages\".\"object_uri\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.moved_posts": {
+      "name": "moved_posts",
+      "schema": "",
+      "columns": {
+        "copy_uri": {
+          "name": "copy_uri",
+          "type": "varchar(2048)",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "original_uri": {
+          "name": "original_uri",
+          "type": "varchar(2048)",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "moved_posts_original_uri_idx": {
+          "name": "moved_posts_original_uri_idx",
+          "columns": [
+            {
+              "expression": "original_uri",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "hash",
           "with": {}
         }
       },

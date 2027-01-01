@@ -727,6 +727,17 @@ export const postPairs = table('post_pairs', {
   index('post_pairs_first_uri_idx').using('hash', row.firstUri),
 ])
 
+/**
+ * A post that someone brought along when they moved here (`copyUri`), and the one it was made from on their old server, as
+ * our Pod confirmed. Two posts of one person, each with its own answers, shown as one conversation (services/threadTree.ts).
+ */
+export const movedPosts = table('moved_posts', {
+  copyUri: varchar('copy_uri', { length: 2048 }).primaryKey(),
+  originalUri: varchar('original_uri', { length: 2048 }).notNull(),
+}, row => [
+  index('moved_posts_original_uri_idx').using('hash', row.originalUri),
+])
+
 /** Publicly shared pages and the accounts confirmed to have made them (services/authorArticles.ts), a row per account id. */
 export const creditedPages = table('credited_pages', {
   /** SHA-256 of the two addresses, which together are too long for an index. */
