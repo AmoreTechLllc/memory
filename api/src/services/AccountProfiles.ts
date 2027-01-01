@@ -336,18 +336,19 @@ function remember(key: string, profile: PublicProfile) {
   cache.set(key, { at: Date.now(), profile })
 }
 
-/** The public part of a profile, for any of: an actor URI, @user@host, a DID, a Bluesky handle or profile page. */
+/** The public part of a profile, for any of: an actor URI, @user@host, a DID, a Bluesky handle or profile page. None for accounts on blocked servers, under their own address or a bridge's. */
 export async function publicProfile(rawId: string, sources: ProfileSources = SOURCES): Promise<PublicProfile> {
+  if (onBlockedServer(rawId)) throw new AccountNotFound()
+  const profile = await profileOf(rawId, sources)
+  if ([profile.id, profile.uri, profile.handle].some(onBlockedServer)) throw new AccountNotFound()
+  return profile
+}
+
+async function profileOf(rawId: string, sources: ProfileSources): Promise<PublicProfile> {
   const given = rawId.trim()
   const id = blueskyPageAccount(given) ?? given
-  // A blocked server's accounts have no profile here, under their own address or a bridge's, kept ones included.
-  const notBlocked = (found: PublicProfile) => {
-    if ([found.id, found.uri, found.handle].some(onBlockedServer)) throw new AccountNotFound()
-    return found
-  }
-  if (onBlockedServer(id)) throw new AccountNotFound()
   const hit = cache.get(id)
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return notBlocked(hit.profile)
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.profile
 
   let profile: PublicProfile | null = null
   const fedi = FEDI_HANDLE.exec(id)
@@ -395,7 +396,6 @@ export async function publicProfile(rawId: string, sources: ProfileSources = SOU
         }
   }
   if (!profile) throw new AccountNotFound()
-  notBlocked(profile)
   remember(id, profile)
   if (profile.id !== id) remember(profile.id, profile)
   return profile
@@ -549,7 +549,7 @@ export async function unfollow(
   followKeys: (user: User, did: string) => Promise<string[]> = atFollowKeys,
 ): Promise<{ following: false }> {
   // Someone on a blocked server has no profile here any more, and can still be unfollowed.
-  const profile = id.startsWith('https://') && onBlockedServer(id) ? { uri: id, did: null } : await publicProfile(id, sources)
+  const profile = id.startsWith('https://') && onBlockedServer(id) ? { uri: id, did: null } : await profileOf(id, sources)
   if (isSelf(user, profile)) throw new FollowSelf()
   // Each side is tried even when the other fails (someone followed only from a Bluesky app has no ActivityPub follow
   // to undo); the unfollow fails only when a side that had a follow could not end it.

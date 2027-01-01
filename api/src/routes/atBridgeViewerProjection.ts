@@ -11,7 +11,7 @@ import {
   type ViewContext,
 } from '../services/moderationDecision'
 import type { LabelIndex } from '../services/labelLookup'
-import { onBlockedServer } from '../services/serverBlocks'
+import { fromBlockedServer, onBlockedServer } from '../services/serverBlocks'
 
 export type ProjectedFeedSource = 'activitypods' | 'atproto'
 
@@ -81,6 +81,7 @@ export type ModerationWarning = {
 
 export type ThreadProjectionRow = {
   authorWebId: string
+  authorName?: string | null
   source: ProjectedFeedSource
   atUri: string | null
   objectUri: string | null
@@ -357,9 +358,6 @@ function legacyWarning(row: ThreadProjectionRow, decision: ModerationDecision, s
       return { reason: 'sensitive-media', message: 'Hidden preview: marked as sensitive by its author.' }
   }
 }
-
-/** Whether the post or its author is on a server this provider blocks, which nobody here sees. */
-const fromBlockedServer = (row: ThreadProjectionRow): boolean => onBlockedServer(row.authorWebId) || onBlockedServer(row.objectUri)
 
 /**
  * Whether the row is left out: from a blocked server, a muted or blocked author, a hide filter, or (in a list) a label

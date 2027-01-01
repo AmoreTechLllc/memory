@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { filterViewerModeratedRows, hiddenReasonOf, type ThreadProjectionRow } from '../routes/atBridgeViewerProjection'
-import { AccountNotFound, follow, forgetProfiles, publicProfile, type ProfileSources } from './AccountProfiles'
-import { onBlockedServer, refreshServerBlocks, serverStanding, setServerBlocks, withoutBlockedServers } from './serverBlocks'
+import { AccountNotFound, follow, forgetProfiles, publicProfile, unfollow, type ProfileSources } from './AccountProfiles'
+import { hostsLeftOut, onBlockedServer, refreshServerBlocks, serverStanding, setServerBlocks, withoutBlockedServers } from './serverBlocks'
 import { signedFetch } from './signedFetch'
 
 const KEYS = ['FEDIFY_SIDECAR_URL', 'ACTIVITYPODS_SIDECAR_URL', 'SIDECAR_TOKEN', 'MEMORY_DISCOVERY_SIDECAR_TOKEN', 'SERVER_BLOCKS'] as const
@@ -51,11 +51,18 @@ describe('blocked servers', () => {
     const rows = [row('https://bad.social/users/ann'), row('https://fine.social/users/bo'), row('https://fine.social/users/cy', { objectUri: 'https://bad.social/p/1' })]
     expect(filterViewerModeratedRows(rows, null).visible.map(({ authorWebId }) => authorWebId)).toEqual(['https://fine.social/users/bo'])
     expect(hiddenReasonOf(rows[0]!, null)).toEqual({ reason: 'unavailable' })
+    // A bridged copy is known by its handle, and a name that only looks like one proves nothing.
+    const copy = row('did:plc:abc', { source: 'atproto', objectUri: null, authorName: 'ann.bad.social.ap.brid.gy' })
+    const named = row('https://fine.social/users/di', { authorName: '@ann@bad.social' })
+    expect(filterViewerModeratedRows([copy, named], null).visible).toEqual([named])
   })
 
   test('a limited server stays out of public feeds and in those of chosen people', () => {
     const rows = [row('https://bad.social/users/ann'), row('https://loud.social/users/bo'), row('https://fine.social/users/cy')]
     expect(withoutBlockedServers(rows, true).map(({ authorWebId }) => authorWebId)).toEqual(['https://fine.social/users/cy'])
+    // What a query can leave out itself, an allowed host aside.
+    expect(hostsLeftOut(true)).toEqual(['rejected.social', 'bad.social', 'repl.co', 'loud.social'])
+    expect(hostsLeftOut(false)).toEqual(['rejected.social', 'bad.social', 'repl.co'])
     expect(withoutBlockedServers(rows, false).map(({ authorWebId }) => authorWebId)).toEqual(['https://loud.social/users/bo', 'https://fine.social/users/cy'])
   })
 
@@ -70,6 +77,15 @@ describe('blocked servers', () => {
       await expect(follow({} as never, id, async () => new Set(), sources)).rejects.toBeInstanceOf(AccountNotFound)
     }
     expect(asked.filter(url => url.includes('bad.social/users') || url.includes('//bad.social'))).toEqual([])
+  })
+
+  test('someone there can still be unfollowed, a bridged copy too', async () => {
+    const did = 'did:plc:abcdefghijklmnopqrstuvwx'
+    const sources: ProfileSources = { fetchJson: async () => null, blueskyProfile: async () => ({ did, handle: 'ann.bad.social.ap.brid.gy' }) }
+    const asked: string[] = []
+    const user = { atprotoDid: 'did:plc:me', getWebId: () => 'https://fine.social/users/me' } as never
+    expect(await unfollow(user, did, sources, async (_, id) => { asked.push(id); return [] })).toEqual({ following: false })
+    expect(asked).toEqual([did])
   })
 
   test('a profile kept from before the block goes with it', async () => {

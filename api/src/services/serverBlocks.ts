@@ -107,11 +107,32 @@ export function serverStanding(id: string | null | undefined): ServerStanding {
 /** Whether nothing of this account or post is shown here. */
 export const onBlockedServer = (id: string | null | undefined) => serverStanding(id) === 'suspended'
 
+/** Who and where a stored post is from. */
+export interface PostOrigin { authorWebId: string, objectUri?: string | null, source: string, authorName?: string | null }
+
+/** The ids that may name a post's server: its author, its address and, for a Bluesky post, the handle (a bridged copy's names it). */
+const idsOf = ({ authorWebId, objectUri, source, authorName }: PostOrigin) => [authorWebId, objectUri, source === 'atproto' ? authorName : null]
+
+/** Whether the post is from a server whose posts nobody here sees. */
+export const fromBlockedServer = (post: PostOrigin): boolean => idsOf(post).some(onBlockedServer)
+
 /** Rows without those of blocked servers and, in a feed that isn't of chosen people or posts, of limited ones. */
-export function withoutBlockedServers<T extends { authorWebId: string, objectUri?: string | null }>(rows: T[], open: boolean): T[] {
+export function withoutBlockedServers<T extends PostOrigin>(rows: T[], open: boolean): T[] {
   if (!blocks) return rows
-  return rows.filter(({ authorWebId, objectUri }) => [authorWebId, objectUri].every((id) => {
+  return rows.filter(row => idsOf(row).every((id) => {
     const standing = serverStanding(id)
     return standing === null || (standing === 'limited' && !open)
   }))
+}
+
+/**
+ * The listed hosts whose posts withoutBlockedServers leaves out, for a query to leave out itself, so that a page isn't
+ * filled with posts that don't show. Not their subdomains: those are left out afterwards.
+ */
+export function hostsLeftOut(open: boolean): string[] {
+  if (!blocks) return []
+  return [...blocks.rejected, ...blocks.suspended.keys(), ...(open ? blocks.limited.keys() : [])].filter((host) => {
+    const standing = serverStanding(`https://${host}`)
+    return standing === 'suspended' || (open && standing === 'limited')
+  })
 }

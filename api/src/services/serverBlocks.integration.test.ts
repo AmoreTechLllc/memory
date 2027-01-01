@@ -17,7 +17,7 @@ const post = (host: string) => `${author(host)}/posts/1`
 beforeAll(async () => {
   if (!enabled) return
   await db.insert(apRemotePosts).values(hosts.map(host => ({
-    objectUri: post(host), authorWebId: author(host), authorDomain: host, authorName: 'Ann', content: `#${tag}`, hashtags: [tag], isPublic: true, createdAt: new Date(), ingestedAt: new Date(),
+    objectUri: post(host), authorWebId: author(host), authorDomain: host, authorName: 'Ann', content: `#${tag}`, hashtags: [tag], isPublic: true, createdAt: new Date(Date.now() - 60_000 * (1 + hosts.indexOf(host))), ingestedAt: new Date(),
   })) as any)
   setServerBlocks({ domains: [], servers: { rejected: [], suspended: [{ domain: hosts[0] }], limited: [{ domain: hosts[1] }], allowed: [] } })
 })
@@ -34,6 +34,12 @@ integration('posts stored before a server was blocked are in no feed, and a limi
   expect(await shown({ hashtag: tag })).toEqual([post(fine)])
   expect(await shown({ followedAuthorIds: hosts.map(author) })).toEqual([post(fine), post(loud)].sort())
   expect(await shown({ uris: hosts.map(post) })).toEqual([post(fine), post(loud)].sort())
+})
+
+integration('a page isn’t used up by posts that don’t show', async () => {
+  const [, , fine] = hosts as [string, string, string]
+  // The blocked and limited servers' posts are the newest.
+  expect((await queryFeedCandidates({ fetchLimit: 1, hashtag: tag })).map(row => row.objectUri)).toEqual([post(fine)])
 })
 
 integration('its people are left out of every list, and can’t be followed or written to', async () => {
