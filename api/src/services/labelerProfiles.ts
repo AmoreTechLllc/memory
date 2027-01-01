@@ -79,3 +79,19 @@ export async function withLabelerProfiles(body: unknown, profiles: typeof labele
     return profile ? { ...entry, profile } : entry
   }) }
 }
+
+/** A handle as people write it ("@crow.example"), in lower case; null when it can't be one. */
+export function handleOf(written: string): string | null {
+  const handle = written.trim().replace(/^@/, '').toLowerCase()
+  return handle.length <= 253 && /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/.test(handle) ? handle : null
+}
+
+/** The labeler with this handle, or why there is none: nobody has the handle, or they run no labeler. Throws when Bluesky fails. */
+export async function findLabeler(
+  handle: string,
+  read: (handle: string) => Promise<BlueskyProfileView | null> = wanted => appView.getAccountByHandle(wanted),
+): Promise<{ did: string, profile: LabelerProfile } | 'nobody' | 'no-labeler'> {
+  const account = await read(handle)
+  if (!account) return 'nobody'
+  return account.associated?.labeler === true ? { did: account.did, profile: profileOf(account) } : 'no-labeler'
+}

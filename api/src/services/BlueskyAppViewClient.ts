@@ -16,6 +16,8 @@ export interface BlueskyProfileView {
   followersCount?: number
   followsCount?: number
   postsCount?: number
+  /** labeler: whether the account runs a labeler. */
+  associated?: { labeler?: boolean }
 }
 
 /** What the whole network has for a post; null for a count the AppView didn't give. */
@@ -152,6 +154,13 @@ export class BlueskyAppViewClient {
   async searchActors(name: string, limit = 25): Promise<Record<string, unknown>[]> {
     const data = await this.getJson<{ actors?: unknown }>(`/app.bsky.actor.searchActors?${new URLSearchParams({ q: name, limit: String(limit) })}`)
     return Array.isArray(data.actors) ? data.actors.filter((actor): actor is Record<string, unknown> => !!actor && typeof actor === 'object') : []
+  }
+
+  /** The account with this handle; null when nobody has it. Throws when the AppView fails, unlike getProfile. */
+  async getAccountByHandle(handle: string): Promise<BlueskyProfileView | null> {
+    const data = await this.getJson<{ profiles?: BlueskyProfileView[] }>(`/app.bsky.actor.getProfiles?actors=${encodeURIComponent(handle)}`)
+    if (!Array.isArray(data?.profiles)) throw new Error('Bluesky AppView gave no profiles')
+    return data.profiles.find(profile => profile?.did && profile.handle?.toLowerCase() === handle.toLowerCase()) ?? null
   }
 
   /** Which of these handles (25 at most) belong to an account, in lower case. Throws when the AppView fails. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { createLabelerProfiles, withLabelerProfiles } from './labelerProfiles'
+import { createLabelerProfiles, findLabeler, handleOf, withLabelerProfiles } from './labelerProfiles'
 
 const A = 'did:plc:aaa'
 const B = 'did:plc:bbb'
@@ -32,6 +32,15 @@ describe('labeler profiles', () => {
     await Bun.sleep(1)
     expect((await profiles([A])).get(A)).toEqual(shown)
     expect((await createLabelerProfiles(() => new Promise(() => {}))([A], 5)).size).toBe(0)
+  })
+
+  it('finds a labeler by its handle, and tells an ordinary account from no account', async () => {
+    expect(handleOf(' @YardCrow.Example ')).toBe('yardcrow.example')
+    for (const wrong of ['yardcrow', 'a..b', 'x.example/evil', 'did:plc:aaa', 'a b.example', '']) expect(handleOf(wrong)).toBe(null)
+    expect(await findLabeler('yardcrow.example', async () => ({ ...view, associated: { labeler: true } }))).toEqual({ did: A, profile: shown })
+    expect(await findLabeler('yardcrow.example', async () => view)).toBe('no-labeler')
+    expect(await findLabeler('yardcrow.example', async () => null)).toBe('nobody')
+    await expect(findLabeler('yardcrow.example', async () => { throw new Error('down') })).rejects.toThrow('down')
   })
 
   it('takes only https pictures and no invalid handle, and passes an odd answer through', async () => {
