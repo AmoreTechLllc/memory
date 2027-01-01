@@ -19,6 +19,7 @@ import { secureFetch, type SecureFetchOptions, type SecureFetchResult } from '..
 import { sanitizeHttpUrl, UrlGuardError } from '../utils/urlGuards'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { outcomeOf, outcomeOfStatus, recordRead } from './signedFetchOutcomes'
+import { onBlockedServer } from './serverBlocks'
 
 const sidecarBaseUrl = () => (process.env.FEDIFY_SIDECAR_URL || process.env.ACTIVITYPODS_SIDECAR_URL || '').replace(/\/+$/, '')
 // Only the sidecar's own token: never another service's secret sent to the sidecar's address.
@@ -96,6 +97,8 @@ async function throughSidecar(url: string, accept: string | null, signal: AbortS
 
 export async function signedFetch(rawUrl: string, options: SecureFetchOptions = {}): Promise<SecureFetchResult> {
   const headers = new Headers(options.headers)
+  // As the sidecar answers; said here too for when it can't be asked.
+  if (onBlockedServer(rawUrl)) return { response: new Response(null, { status: 403 }), finalUrl: rawUrl }
   if (sidecarBaseUrl() && sidecarToken()) {
     const url = sanitizeHttpUrl(rawUrl)
     if (!options.skipSafeBrowsing && !(await passesSafeBrowsing(url))) {
