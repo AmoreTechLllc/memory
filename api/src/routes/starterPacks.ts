@@ -68,11 +68,11 @@ function failWith(set: any, locale: ApiLocale, error: unknown, label: string) {
 }
 
 /** A list of packs from discovery, without those of people the account blocks or who block it. */
-async function found(user: any, set: any, headers: any, label: string, list: () => Promise<PackSuggestion[]>) {
+async function found(user: any, set: any, headers: any, label: string, list: () => Promise<{ packs: PackSuggestion[], adultLeftOut?: boolean }>) {
   try {
-    const packs = await list()
+    const { packs, ...rest } = await list()
     const blocked = await blockedAmong(user, packs.map(pack => pack.curator))
-    return { packs: packs.filter(pack => !blocked.has(pack.curator)) }
+    return { packs: packs.filter(pack => !blocked.has(pack.curator)), ...rest }
   } catch (error) {
     if (!(error instanceof DiscoveryUnavailableError)) throw error
     console.error(`[starter-packs] ${label} unavailable:`, error.message)
@@ -199,12 +199,12 @@ const starterPacksPlugin = new Elysia({ name: 'starterPacks' })
     detail: { description: 'Sets whether the account joins packs automatically or is asked first (manual): a request then waits for their answer.' },
   })
   .get('/starter-packs/search', ({ user, query, set, headers }: any) =>
-    found(user, set, headers, 'search', () => (query.q.trim() ? wantsAdultContent(user).then(adult => searchPacks(query.q.trim(), MAX_FOUND_PACKS, adult)) : Promise.resolve([]))), {
+    found(user, set, headers, 'search', () => (query.q.trim() ? wantsAdultContent(user).then(adult => searchPacks(query.q.trim(), MAX_FOUND_PACKS, adult)) : Promise.resolve({ packs: [], adultLeftOut: false }))), {
     ...signedIn,
     query: t.Object({ q: t.String({ minLength: 1, maxLength: 200 }) }),
-    detail: { description: 'Public starter packs, starter kits and collections of every network that have all the words of q, best match first, from curators who consented to being found, without those of people the account blocks or who block it, and with packs for adults only when the account turned adult content on: { packs }, each as in GET /onboarding/pack-suggestions. Open one with GET /starter-packs/view?uri=. Errors: 503 TRY_AGAIN.' },
+    detail: { description: 'Public starter packs, starter kits and collections of every network that have all the words of q, best match first, from curators who consented to being found, without those of people the account blocks or who block it, and with packs for adults only when the account turned adult content on: { packs, adultLeftOut }, adultLeftOut saying that packs for adults matched and were left out, each as in GET /onboarding/pack-suggestions. Open one with GET /starter-packs/view?uri=. Errors: 503 TRY_AGAIN.' },
   })
-  .get('/starter-packs/popular', ({ user, set, headers }: any) => found(user, set, headers, 'popular kits', () => popularKits(MAX_POPULAR_KITS)), {
+  .get('/starter-packs/popular', ({ user, set, headers }: any) => found(user, set, headers, 'popular kits', async () => ({ packs: await popularKits(MAX_POPULAR_KITS) })), {
     ...signedIn,
     detail: { description: 'Popular starter kits on Loops, most used first, without those of people the account blocks or who block it: { packs }, each as in GET /onboarding/pack-suggestions. Open one with GET /starter-packs/view?uri=. Errors: 503 TRY_AGAIN.' },
   })

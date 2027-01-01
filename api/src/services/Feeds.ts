@@ -193,9 +193,9 @@ export async function filterFeeds(found: FeedsToExplore, keep: (feeds: Feed[]) =
   }
 }
 
-export async function searchFeeds(q: string, cursor: string | undefined, hidden: ReadonlySet<string>, adult: boolean): Promise<{ feeds: Feed[], nextCursor: string | null }> {
+export async function searchFeeds(q: string, cursor: string | undefined, hidden: ReadonlySet<string>, adult: boolean): Promise<{ feeds: Feed[], nextCursor: string | null, adultLeftOut: boolean }> {
   const body = await ask('search-feeds', { q, limit: PER_SEARCH, adult, ...(cursor ? { cursor } : {}) }, 10_000)
-  return { feeds: feedsOf(body.feeds, PER_SEARCH, hidden), nextCursor: nextOf(body.cursor, cursor) }
+  return { feeds: feedsOf(body.feeds, PER_SEARCH, hidden), nextCursor: nextOf(body.cursor, cursor), adultLeftOut: body.adultLeftOut === true }
 }
 
 /** What is known of these feeds, in the order asked. Unknown ones are left out. */

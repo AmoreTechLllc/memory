@@ -40,7 +40,7 @@ const sidecar = Bun.serve({
         { category: 'nature', feeds }, { category: 'astrology', feeds }, { category: 'music', feeds: [feed('blocked')] },
       ] })
     }
-    if (path === 'search-feeds') return Response.json({ feeds: [feed('blocked'), feed('maker')], cursor: 'more' })
+    if (path === 'search-feeds') return Response.json({ feeds: [feed('blocked'), feed('maker')], cursor: 'more', adultLeftOut: true })
     // Out of order, with one nobody asked for.
     if (path === 'feed-info') return Response.json({ feeds: [feed('maker', 'extra'), feed('maker', 'b'), feed('maker', 'a')] })
     return Response.json(page)
@@ -143,6 +143,7 @@ integration('feeds are found by words and by address', async () => {
   const found = await get('/feeds/search?q=birds&cursor=page2')
   expect(found.body.data.map((entry: any) => entry.uri)).toEqual([feedUri('maker')])
   expect(found.body.nextCursor).toBe('more')
+  expect(found.body.adultLeftOut).toBe(true)
   expect(calls[0]).toEqual({ path: 'search-feeds', body: { q: 'birds', limit: 25, adult: true, cursor: 'page2' } })
 
   const uris = [feedUri('maker', 'a'), 'at://did:plc:maker/app.bsky.graph.list/x', feedUri('maker', 'b'), feedUri('maker', 'unknown')]
@@ -296,7 +297,7 @@ integration('posts that never come are counted, and the page does not wait for t
 integration('feeds turned off on the sidecar are empty lists; a sidecar that fails is an error', async () => {
   sidecarStatus = 503
   expect((await get('/feeds/explore')).body.data).toEqual({ popular: [], trending: [], forYou: [], fromFollows: [], paper: [], surf: [], categories: [] })
-  expect((await get('/feeds/search?q=birds')).body).toEqual({ data: [], nextCursor: null })
+  expect((await get('/feeds/search?q=birds')).body).toEqual({ data: [], nextCursor: null, adultLeftOut: false })
   expect((await get(`/feeds/info?uri=${encodeURIComponent(feedUri('maker'))}`)).body).toEqual({ data: [] })
   expect((await read({})).body).toEqual({ status: 'unavailable', items: [], hasMore: false, nextCursor: null, arriving: 0 })
   sidecarStatus = 400
