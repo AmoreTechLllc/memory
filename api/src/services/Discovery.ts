@@ -227,15 +227,18 @@ export function toPackSuggestion(raw: unknown): PackSuggestion | null {
   }
 }
 
-/** Public starter packs and collections about these interest hashtags, best first, from curators who asked to be found. */
-export async function suggestPacks(tags: string[], limit: number): Promise<PackSuggestion[]> {
+/**
+ * Public starter packs and collections about these interest hashtags, best first, from curators who asked to be found.
+ * adult: whether packs for adults may be among them (wantsAdultPacks).
+ */
+export async function suggestPacks(tags: string[], limit: number, adult: boolean): Promise<PackSuggestion[]> {
   if (!tags.length) return []
-  return packsFrom(await discoveryRequest<{ packs?: unknown }>('pack-suggestions', { tags: tags.slice(0, MAX_TAGS), limit }), limit)
+  return packsFrom(await discoveryRequest<{ packs?: unknown }>('pack-suggestions', { tags: tags.slice(0, MAX_TAGS), limit, adult }), limit)
 }
 
 /** Public starter packs, starter kits and collections of every network that have all the typed words, best first. */
-export async function searchPacks(q: string, limit: number): Promise<PackSuggestion[]> {
-  return packsFrom(await discoveryRequest<{ packs?: unknown }>('pack-search', { q, limit }), limit)
+export async function searchPacks(q: string, limit: number, adult: boolean): Promise<PackSuggestion[]> {
+  return packsFrom(await discoveryRequest<{ packs?: unknown }>('pack-search', { q, limit, adult }), limit)
 }
 
 /** Popular starter kits on Loops, which doesn't announce them to other servers. */

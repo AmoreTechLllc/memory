@@ -23,6 +23,7 @@ import {
   sendEmailVerificationCode,
 } from '../services/ProviderAccount'
 import { followHashtags } from '../services/followedHashtags'
+import { wantsAdultPacks } from '../services/labelPreferences'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
 import { blockedAmong } from '../services/blockMarks'
 import setupPlugin from './setup'
@@ -293,7 +294,7 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
     }
     if (!interests.length) return { packs: [] }
     try {
-      const packs = await suggestPacks(tagsForInterests(interests), MAX_PACK_SUGGESTIONS)
+      const packs = await suggestPacks(tagsForInterests(interests), MAX_PACK_SUGGESTIONS, await wantsAdultPacks(user))
       const blocked = await blockedAmong(user, packs.map(pack => pack.curator))
       return { packs: packs.filter(pack => !blocked.has(pack.curator)) }
     } catch (error) {
@@ -305,7 +306,7 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
   }, {
     ...signedIn,
     query: t.Object({ interests: t.Optional(t.String({ maxLength: 2000 })) }),
-    detail: { description: 'Public starter packs and collections suggested for the given interest ids (comma separated; the saved interests when left out), on both protocols, matched by their topic, hashtags and words, from curators who consented to being found. Open one with GET /starter-packs/view?uri=. Errors: 400 INVALID_CHOICES, 503 SUGGESTIONS_UNAVAILABLE.' },
+    detail: { description: 'Public starter packs and collections suggested for the given interest ids (comma separated; the saved interests when left out), on both protocols, matched by their topic, hashtags and words, from curators who consented to being found; packs for adults only when the account turned adult content on. Open one with GET /starter-packs/view?uri=. Errors: 400 INVALID_CHOICES, 503 SUGGESTIONS_UNAVAILABLE.' },
   })
 
 export default onboardingPlugin
