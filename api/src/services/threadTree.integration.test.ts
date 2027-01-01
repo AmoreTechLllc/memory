@@ -112,6 +112,12 @@ integration('a post its author brought along has the answers to the one on the o
       [ap('stranger'), ap('new2'), ap(opened)], [ap('another'), ap(opened), ap(opened)],
     ])
   }
+  // At the address of the first post on the other network.
+  await skeet('new1', null)
+  await db.insert(postPairs).values({ firstUri: ap('new1'), secondUri: at('new1') })
+  const crossed = await readThreadTree(at('new1'))
+  expect([...crossed.roots].sort()).toEqual([at('new1'), ap('new1'), ap('old1')].sort())
+  expect(crossed.answers?.sort()).toEqual(['another', 'new2', 'old3', 'since', 'stranger'].map(ap))
   // Opened in the middle of the thread.
   expect((await readThreadTree(ap('new2'))).answers?.sort()).toEqual(['old3', 'since', 'stranger'].map(ap))
   // Without the word of our Pod, two posts stay two.

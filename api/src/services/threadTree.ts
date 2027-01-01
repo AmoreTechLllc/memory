@@ -133,11 +133,13 @@ async function moveFromAnswers(): Promise<number> {
 
 /** The addresses of a post, `uri` first: on both networks, and before its author moved here. */
 export async function addressesOf(uri: string): Promise<string[]> {
+  const here = await onBothNetworks(uri)
+  // By any of them: a post brought along can have been opened at its address on the other network.
   const moved = await rowsOf(sql`
-    SELECT original_uri AS uri FROM moved_posts WHERE copy_uri = ${uri}
-    UNION SELECT copy_uri FROM moved_posts WHERE original_uri = ${uri}`)
-  const each = await Promise.all([uri, ...moved.map(row => String(row.uri))].map(onBothNetworks))
-  return [...new Set(each.flat())]
+    SELECT original_uri AS uri FROM moved_posts WHERE copy_uri = ANY(${textArray(here)})
+    UNION SELECT copy_uri FROM moved_posts WHERE original_uri = ANY(${textArray(here)})`)
+  const before = await Promise.all(moved.map(row => onBothNetworks(String(row.uri))))
+  return [...new Set([...here, ...before.flat()])]
 }
 
 /** The addresses of the same post on both networks, `uri` first. */
