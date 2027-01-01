@@ -17,6 +17,7 @@ import { byStory, type Coverage } from './newsStories'
 import { askWikidata, mayAskWikidata } from './wikidata'
 import { askTitles, type AskTitles, findArticles, mainMeanings } from './wikipediaNames'
 import { ARTICLES_PER_QUESTION, askIntros, type AskIntros, titleOf } from './wikipediaIntros'
+import { serverStanding } from './serverBlocks'
 
 export type EntityKind = 'person' | 'place' | 'organization' | 'work' | 'event'
 export type Entity = typeof entities.$inferSelect & { kind: EntityKind | null }
@@ -512,16 +513,20 @@ export async function peopleWithoutAccounts(asked: (item: string) => boolean, mo
   return (rows as Entity[]).filter(({ item }) => !asked(item)).slice(0, most)
 }
 
+/** Not a page of a server that was blocked or limited after it was kept. */
+const here = ({ url }: { url: string }) => !serverStanding(url)
+
 /**
  * An entity that headlines in Paper named in the last days, with those pages, newest first, or one whose account is
  * confirmed; null for any other.
  */
 export async function entityPage(id: string, languages: readonly string[]): Promise<{ page: EntityOverview & EntityNews, entity: Entity } | null> {
-  const [[entity], pages] = await Promise.all([
+  const [[entity], named] = await Promise.all([
     db.select().from(entities).where(eq(entities.item, id)).limit(1),
     db.select(PAGE_COLUMNS).from(entityPages).where(and(sql`${entityPages.items} @> ARRAY[${id}]::text[]`, gt(entityPages.seenAt, recent(KEEP_PAGES_DAYS))))
       .orderBy(desc(entityPages.seenAt), desc(entityPages.people)).limit(MAX_STORIES),
   ])
+  const pages = named.filter(here)
   if (!entity?.kind || (!pages.length && !(await haveAccounts([id])).has(id))) return null
   return { entity: entity as Entity, page: { ...asOverview(entity as Entity, languages), ...await newsOf(pages, id, languages) } }
 }
@@ -552,8 +557,8 @@ export function says(text: string, trend: string): boolean {
  * so. Without such a page nothing says who is meant, so there is no overview; nor when two entities in them are called so.
  */
 export async function trendNews(name: string, languages: readonly string[]): Promise<{ about: EntityOverview | null } & EntityNews> {
-  const pages = await db.select(PAGE_COLUMNS).from(entityPages).where(gt(entityPages.seenAt, recent(TREND_DAYS)))
-    .orderBy(desc(entityPages.people), desc(entityPages.seenAt)).limit(TREND_PAGES)
+  const pages = (await db.select(PAGE_COLUMNS).from(entityPages).where(gt(entityPages.seenAt, recent(TREND_DAYS)))
+    .orderBy(desc(entityPages.people), desc(entityPages.seenAt)).limit(TREND_PAGES)).filter(here)
   const known = await keptEntities([...new Set(pages.flatMap(({ items }) => items))])
   const trend = wordsOf(name).join('')
   const called = [...known.values()].filter(({ kind, names }) => kind && trend && Object.values(names).some(label => wordsOf(label).join('') === trend))

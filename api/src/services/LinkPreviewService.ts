@@ -9,6 +9,7 @@ import { parseAtRecordUri } from './atprotoRecords'
 import { documentCover } from './AtprotoMedia'
 import { pagePicture } from './pagePicture'
 import { DOCUMENT, PUBLICATION } from './standardSite'
+import { onBlockedServer } from './serverBlocks'
 
 const PREVIEW_CACHE_TTL_MS = 15 * 60 * 1000
 const MAX_CACHED = 2_000
@@ -315,8 +316,21 @@ async function withAuthors(url: string, preview: LinkPreviewResult, claims: Page
 
 const reading = new Map<string, Promise<LinkPreviewResult>>()
 
+/** A page of a server this provider blocks isn't read, nor shown from before the block. */
+function notOnBlockedServer(url: string) {
+  if (onBlockedServer(url)) throw new Error('This URL is on a server that is blocked here')
+}
+
 export async function fetchLinkPreview(inputUrl: string, read = readPreview): Promise<LinkPreviewResult> {
   const url = sanitizeHttpUrl(inputUrl)
+  notOnBlockedServer(url)
+  const preview = await previewOf(url, read)
+  // A short address says only in its preview whose page it is, also in one read before the block.
+  notOnBlockedServer(preview.url)
+  return preview
+}
+
+async function previewOf(url: string, read: typeof readPreview): Promise<LinkPreviewResult> {
   const cached = cache.get(url)
   if (cached && cached.expiresAt > Date.now()) {
     return cached.value

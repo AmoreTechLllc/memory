@@ -13,6 +13,7 @@ import { startAtBridgeRetentionService } from './services/AtBridgeRetentionServi
 import { startApRemoteReconciliationService, startSubjectResolution } from './services/ApRemoteIngestionService'
 import { sweepDeletedPosts } from './services/ownPostCopies'
 import { startBlockSweep } from './services/blockSweep'
+import { startServerBlocks } from './services/serverBlocks'
 import { startSiteAccounts } from './services/siteAccounts'
 import { startPublicLists } from './services/publicLists'
 import { startHighlights } from './services/Highlights'
@@ -192,6 +193,7 @@ startSubjectResolution()
 sweepDeletedPosts()
 startNewPostsStream()
 startBlockSweep()
+startServerBlocks()
 startSiteAccounts()
 startPublicLists()
 startHighlights()
