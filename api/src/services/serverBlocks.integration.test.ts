@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { like } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
+import { recordCommunityPosts } from './ApRemoteIngestionService'
 import { queryFeedCandidates } from '../routes/atBridge'
 import { blockedAmong } from './blockMarks'
 import { repostersOf } from './Highlights'
@@ -51,6 +52,22 @@ integration('posts stored before a server was blocked are in no feed, and a limi
   expect(await shown({ uris: hosts.map(post) })).toEqual([post(fine), post(loud)].sort())
   // Picked for everyone, as what is popular is.
   expect(await shown({ uris: hosts.map(post), publicFeed: true })).toEqual([post(fine)])
+})
+
+integration('what a community passes on shows a limited server’s posts only by people who were chosen', async () => {
+  const [, loud, fine] = hosts as [string, string, string]
+  const community = `https://${fine}/c/${run}`
+  await recordCommunityPosts(community, hosts.map(host => ({ uri: post(host), at: new Date().toISOString() })))
+  const inside = { communities: [community], reposts: false }
+  expect(await shown(inside)).toEqual([post(fine)])
+  expect(await shown({ ...inside, followedAuthorIds: [author(fine)] })).toEqual([post(fine)])
+  expect(await shown({ ...inside, followedAuthorIds: [author(fine)], anyHashtag: [tag] })).toEqual([post(fine)])
+  expect(await shown({ ...inside, followedAuthorIds: [author(loud)] })).toEqual([post(fine), post(loud)].sort())
+  // Looked up again by address, as originals of copies are.
+  expect(await shown({ ...inside, uris: hosts.map(post) })).toEqual([post(fine)])
+  // They don't use up the page either.
+  expect((await queryFeedCandidates({ fetchLimit: 1, ...inside, followedAuthorIds: [author(fine)] })).map(row => row.objectUri)).toEqual([post(fine)])
+  await db.delete(atRecords).where(like(atRecords.authorDid, community))
 })
 
 integration('a page isn’t used up by posts that don’t show', async () => {
