@@ -24,6 +24,7 @@ import {
 import { AppRightMissingError, appRightMissing } from '../services/appRights'
 import { blockedAmong } from '../services/blockMarks'
 import { DiscoveryUnavailableError, type PackSuggestion, popularKits, searchPacks } from '../services/Discovery'
+import { wantsAdultContent } from '../services/labelPreferences'
 import { type PodImageRefusal, uploadPodImage } from '../services/podImages'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -198,10 +199,10 @@ const starterPacksPlugin = new Elysia({ name: 'starterPacks' })
     detail: { description: 'Sets whether the account joins packs automatically or is asked first (manual): a request then waits for their answer.' },
   })
   .get('/starter-packs/search', ({ user, query, set, headers }: any) =>
-    found(user, set, headers, 'search', () => (query.q.trim() ? searchPacks(query.q.trim(), MAX_FOUND_PACKS) : Promise.resolve([]))), {
+    found(user, set, headers, 'search', () => (query.q.trim() ? wantsAdultContent(user).then(adult => searchPacks(query.q.trim(), MAX_FOUND_PACKS, adult)) : Promise.resolve([]))), {
     ...signedIn,
     query: t.Object({ q: t.String({ minLength: 1, maxLength: 200 }) }),
-    detail: { description: 'Public starter packs, starter kits and collections of every network that have all the words of q, best match first, from curators who consented to being found, without those of people the account blocks or who block it: { packs }, each as in GET /onboarding/pack-suggestions. Open one with GET /starter-packs/view?uri=. Errors: 503 TRY_AGAIN.' },
+    detail: { description: 'Public starter packs, starter kits and collections of every network that have all the words of q, best match first, from curators who consented to being found, without those of people the account blocks or who block it, and with packs for adults only when the account turned adult content on: { packs }, each as in GET /onboarding/pack-suggestions. Open one with GET /starter-packs/view?uri=. Errors: 503 TRY_AGAIN.' },
   })
   .get('/starter-packs/popular', ({ user, set, headers }: any) => found(user, set, headers, 'popular kits', () => popularKits(MAX_POPULAR_KITS)), {
     ...signedIn,

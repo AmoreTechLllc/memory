@@ -61,6 +61,7 @@ const pod = Bun.serve({
         { pattern: 'homeonly', action: 'hide', contexts: ['home'], enabled: true },
       ] })
     }
+    if (pathname.endsWith('/labels')) return Response.json({ data: { labelers: [], labels: [], adultContentEnabled: true } })
     return Response.json({ data: [] })
   },
 })
@@ -128,8 +129,9 @@ integration('feeds to explore leave out those by accounts the account blocks or 
   expect(body.data.paper).toEqual([])
   expect(uris(body.data.surf)).toEqual([feedUri('maker')])
   expect(body.data.categories.map((entry: any) => [entry.category, uris(entry.feeds)])).toEqual([['nature', [feedUri('maker')]]])
-  // Hashtags only: nobody is followed, and nothing says who is asking.
-  expect(Object.keys(calls[0]!.body).sort()).toEqual(['limit', 'tags'])
+  // Hashtags and whether adult feeds may be found: nobody is followed, and nothing says who is asking.
+  expect(Object.keys(calls[0]!.body).sort()).toEqual(['adult', 'limit', 'tags'])
+  expect(calls[0]!.body.adult).toBe(true)
   expect(calls[0]!.body.tags.slice(0, 3)).toEqual(['tides', 'photography', 'music'])
   // A sidecar from before Surf's list.
   withSurf = false
@@ -141,12 +143,12 @@ integration('feeds are found by words and by address', async () => {
   const found = await get('/feeds/search?q=birds&cursor=page2')
   expect(found.body.data.map((entry: any) => entry.uri)).toEqual([feedUri('maker')])
   expect(found.body.nextCursor).toBe('more')
-  expect(calls[0]).toEqual({ path: 'search-feeds', body: { q: 'birds', limit: 25, cursor: 'page2' } })
+  expect(calls[0]).toEqual({ path: 'search-feeds', body: { q: 'birds', limit: 25, adult: true, cursor: 'page2' } })
 
   const uris = [feedUri('maker', 'a'), 'at://did:plc:maker/app.bsky.graph.list/x', feedUri('maker', 'b'), feedUri('maker', 'unknown')]
   const info = await get(`/feeds/info?${uris.map(uri => `uri=${encodeURIComponent(uri)}`).join('&')}`)
   expect(info.body.data.map((entry: any) => entry.uri)).toEqual([uris[0], uris[2]])
-  expect(calls.at(-1)!.body.uris).toEqual([uris[0], uris[2], uris[3]])
+  expect(calls.at(-1)!.body).toEqual({ uris: [uris[0], uris[2], uris[3]], adult: true })
   const single = await get(`/feeds/info?uri=${encodeURIComponent(uris[0]!)}`)
   expect(single.body.data.map((entry: any) => entry.uri)).toEqual([uris[0]])
 })
