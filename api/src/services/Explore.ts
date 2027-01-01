@@ -10,6 +10,7 @@ import { db } from '../db/client'
 import { normalizeHashtag } from '../utils/hashtags'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { fetchLinkPreview } from './LinkPreviewService'
+import { serverStanding } from './serverBlocks'
 import { byStory, type Coverage, coverageOf } from './newsStories'
 import { asHeadlineNames, type HeadlineName, namesOf, notePages } from './entities'
 import { withoutSiteName } from './entityNames'
@@ -247,7 +248,7 @@ async function withPage(link: TrendingLink, read: typeof fetchLinkPreview): Prom
 /** Web pages many people share now, best first, those about one event together under the first. Who made one comes with its preview (GET /link-preview). */
 export async function trendingLinks(limit: number, category?: Category, languages: string[] = [], read = fetchLinkPreview): Promise<TrendingLink[]> {
   const body = await discoveryRequest<{ links?: unknown }>('trending-links', { limit: MAX_LINKS, languages, ...(category ? { category } : {}) }, 10_000)
-  const links = (Array.isArray(body.links) ? body.links : []).slice(0, MAX_LINKS).map(toTrendingLink).filter((link): link is TrendingLink => link !== null)
+  const links = (Array.isArray(body.links) ? body.links : []).slice(0, MAX_LINKS).map(toTrendingLink).filter((link): link is TrendingLink => link !== null && !serverStanding(link.url))
   const pages = (await Promise.all(links.map(link => withPage(link, read)))).filter((link): link is TrendingLink => link !== null)
   const named = await namesOf(pages.map(({ title, url }) => withoutSiteName(title, url)))
   void notePages(pages.map((page, place) => ({ ...page, items: named[place]!.map(({ entity }) => entity.item) })))
@@ -270,7 +271,7 @@ export async function otherCoverage(url: string, load = () => trendingLinks(MAX_
   const late = new Promise<TrendingLink[]>((resolve) => { timer = setTimeout(() => resolve([]), STORIES_WAIT_MS) })
   const links = await Promise.race([stories.links.catch(() => []), late])
   clearTimeout(timer)
-  return coverageOf(url, links)
+  return coverageOf(url, links.filter(link => !serverStanding(link.url)))
 }
 
 /**

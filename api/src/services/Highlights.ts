@@ -23,6 +23,7 @@ import { platformEpisodes, type PlatformEpisode } from './Podcasts'
 import { kindOfAddress, PODCAST_HOSTS_PATTERN, type PageKind } from './pageKind'
 import { NO_TOPICS, allSignals, signalsOf, topicOf, type Signals, type Topics } from './readerTopics'
 import { languageTag } from './captions'
+import { serverStanding, withoutBlockedReposters } from './serverBlocks'
 import { plainText } from '../utils/plainText'
 import { normalizeRepostRecord, type RepostRecordInput } from '../utils/repostGroups'
 
@@ -250,7 +251,8 @@ export async function sharedPosts(): Promise<SharedPost[]> {
         link: card && url ? { ...card, url, ...(card.image ? { image: fullSize(card.image) } : {}) } : article(row),
       }
     }),
-    ...fediverse!.rows.map((row): SharedPost => {
+    // Explore is a public feed: nothing of a blocked or limited server.
+    ...fediverse!.rows.filter(row => !serverStanding(text(row.author_web_id)) && !serverStanding(text(row.object_uri))).map((row): SharedPost => {
       const url = row.post_type === 'article' ? null : firstPageIn(text(row.content))
       const video = (Array.isArray(row.attachments) ? row.attachments as RemoteAttachment[] : []).find(media => media?.type === 'video')
       return {
@@ -290,13 +292,13 @@ export async function repostersOf(uris: readonly string[]): Promise<Map<string, 
   const { rows } = await db.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL statement_timeout = '5s'`)
     return tx.execute(sql`
-      SELECT author_did, collection, record, created_at, at_uri FROM (
+      SELECT author_did, collection, record, reposts.created_at, at_uri, ai.handle FROM (
         SELECT * FROM at_records WHERE (record #>> '{subject,uri}') = ANY(${textArray(uris)}) AND collection = 'app.bsky.feed.repost' AND is_active
         UNION ALL
         SELECT * FROM at_records WHERE (record #>> '{object,canonicalObjectId}') = ANY(${textArray(uris)}) AND collection = 'canonical.share' AND is_active
-      ) reposts ORDER BY created_at DESC NULLS LAST LIMIT ${MAX_REPOSTS}`)
+      ) reposts LEFT JOIN at_identities ai ON ai.did = reposts.author_did ORDER BY reposts.created_at DESC NULLS LAST LIMIT ${MAX_REPOSTS}`)
   }) as unknown as { rows: Row[] }
-  for (const row of rows) {
+  for (const { row } of withoutBlockedReposters(rows.map(row => ({ row, authorId: text(row.author_did), authorDisplayName: text(row.handle) })), false)) {
     const repost = normalizeRepostRecord({ authorId: text(row.author_did), collection: text(row.collection), record: row.record, createdAt: row.created_at as RepostRecordInput['createdAt'], repostUri: text(row.at_uri) })
     if (!repost) continue
     found.set(repost.subjectUri, (found.get(repost.subjectUri) ?? new Set()).add(repost.actorId))
@@ -667,6 +669,8 @@ export async function highlightsFor<Item extends FeedItem>(
   const showable = ranked.flatMap(({ entry, followed, reposted, topic, score }) => {
     const whole = complete(entry)
     const publisher = entry.episode?.account?.id.toLowerCase()
+    // Nor anything of a server this provider blocks or limits: an episode or a page has no post of theirs to tell by.
+    if ([entry.url, whole?.page?.url, entry.episode?.url, entry.episode?.account?.id, entry.episode?.account?.handle, ...whole?.page?.authors?.flatMap(author => [...idsOf(author), author.handle]) ?? []].some(serverStanding)) return []
     // Nor is an article by someone the reader hides, whoever shares it.
     if (whole?.page?.authors?.flatMap(idsOf).some(id => reader.hidden?.has(id.toLowerCase()))) return []
     if (!whole || (publisher && (!reader.hidden || reader.hidden.has(publisher)))) return []
