@@ -25,7 +25,7 @@ import {
 import { followHashtags } from '../services/followedHashtags'
 import { wantsAdultContent } from '../services/labelPreferences'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
-import { blockedAmong } from '../services/blockMarks'
+import { blockedAmong, withoutBlocked } from '../services/blockMarks'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
@@ -270,8 +270,8 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
     if (!interests.length) return { accounts: [] }
     try {
       const accounts = await suggestAccounts(tagsForInterests(interests), MAX_SUGGESTIONS)
-      const blocked = await blockedAmong(user, accounts.flatMap(account => [account.actorUri, account.did]))
-      return { accounts: accounts.filter(account => ![account.actorUri, account.did].some(id => id && blocked.has(id))) }
+      // The handle of a bridged account names the server it is from.
+      return { accounts: await withoutBlocked(user, accounts, ({ actorUri, did, handle }) => [actorUri, did, handle]) }
     } catch (error) {
       if (!(error instanceof DiscoveryUnavailableError)) throw error
       console.error('[onboarding] suggestions unavailable:', error.message)
