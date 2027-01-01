@@ -137,8 +137,9 @@ const PARENT_DOMAINS = 3
 export function leftOutSql(host: SQL, open: boolean): SQL | null {
   if (!blocks) return null
   const names = [host, ...Array.from({ length: PARENT_DOMAINS }, (_, index) => sql`regexp_replace(${host}, ${`^([^.]+[.]){${index + 1}}`}, '')`)]
+  // A list is one parameter: a query has room for 65,535.
   const isIn = (given: SQL[], domains: string[]) => domains.length
-    ? sql`(${sql.join(given.map(name => sql`${name} = ANY(ARRAY[${sql.join(domains.map(domain => sql`${domain}`), sql`, `)}]::text[])`), sql` OR `)})`
+    ? sql`(${sql.join(given.map(name => sql`${name} = ANY(${sql.param(domains)}::text[])`), sql` OR `)})`
     : null
   const either = (...parts: (SQL | null)[]) => {
     const said = parts.filter((part): part is SQL => part !== null)

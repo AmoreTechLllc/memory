@@ -58,6 +58,12 @@ integration('a page isn’t used up by posts that don’t show', async () => {
   expect((await queryFeedCandidates({ fetchLimit: 2, hashtag: `${tag}more` })).map(row => row.objectUri).sort()).toEqual([post(freed), post(alone)].sort())
 })
 
+integration('a list of many thousand servers fits in a query', async () => {
+  const many = Array.from({ length: 12_000 }, (_, index) => `s${index}.${run}.net`)
+  setServerBlocks({ domains: [], servers: { rejected: many, suspended: [{ domain: hosts[0] }], limited: [{ domain: hosts[1] }], allowed: [freed] } })
+  expect(await shown({ hashtag: tag })).toEqual([post(hosts[2]!)])
+})
+
 integration('its people are left out of every list, and can’t be followed or written to', async () => {
   const viewer = { webId: `https://fine-${run}.social/users/me`, atprotoDid: null }
   expect([...await blockedAmong(viewer, hosts.map(author))]).toEqual([author(hosts[0]!)])
