@@ -104,6 +104,20 @@ integration('a post is published and kept as HTML, with its warning and hashtags
   assert.deepEqual(note.to, [`${user.webId}/followers`, PUBLIC])
 })
 
+integration('a post says who may answer it', async () => {
+  const published = await publish({ content: 'For friends', canReply: 'following' })
+  assert.ok(published.network === 'activitypods')
+  assert.deepEqual(outbox.at(-1).object.canReply, [user.webId, `${user.webId}/following`])
+  assert.ok(!('canReply' in (await publish({ content: 'For all', canReply: 'everyone' }), outbox.at(-1).object)))
+})
+
+integration('a limit that can\'t be kept is refused before anything is sent', async () => {
+  const sent = outbox.length
+  assert.equal(await refusal(publish({ content: 'x', replyTo: PARENT, canReply: 'nobody' })), '422 posts.replyLimitUnsupported')
+  assert.equal(await refusal(publish({ content: 'x', quoteOf: 'at://did:plc:abc/app.bsky.feed.post/1', canReply: 'mentioned' })), '422 posts.replyLimitUnsupported')
+  assert.equal(outbox.length, sent)
+})
+
 integration('a post goes out under its language, and the feeds say it', async () => {
   const published = await publish({ content: 'Olá', language: 'pt-br' })
   assert.ok(published.network === 'activitypods')

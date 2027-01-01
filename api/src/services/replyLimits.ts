@@ -6,7 +6,7 @@
  *
  *   Bluesky    the thread's threadgate, by who the author follows and mentions and who follows them, and only when
  *              Bluesky leaves the answer out too: it keeps the ones that were allowed when they were written
- *   our Pods   the post's interactionPolicy, and its `replies`, where the Pod puts only what the policy lets in
+ *   our Pods   the post's canReply (FEP-5624) or interactionPolicy, and its `replies`, where the Pod puts only what the policy lets in
  *
  * Whatever can't be told is shown: a limit that can't be read must not take away answers that are allowed. An answer to
  * one that is left out goes with it.
@@ -146,8 +146,11 @@ const idOf = (value: unknown): string | null => {
 const termOf = (value: unknown, name: string): unknown => (isObject(value) ? value[name] ?? value[`gts:${name}`] ?? value[`https://gotosocial.org/ns#${name}`] : undefined)
 const PUBLIC = new Set(['https://www.w3.org/ns/activitystreams#Public', 'as:Public', 'Public'])
 
-/** Whether a post's interactionPolicy limits who may answer. An empty or missing list means anyone. */
+/** Whether a post limits who may answer, by its canReply or its interactionPolicy. An empty or missing list means anyone. */
 export function limitsReplies(post: unknown): boolean {
+  // What the Pod itself holds answers to. It answers with the term's full address where its context doesn't name it.
+  const own = isObject(post) ? listOf(post.canReply ?? post['toot:canReply'] ?? post['http://joinmastodon.org/ns#canReply']).map(idOf) : []
+  if (own.length > 0) return !own.some(id => id !== null && PUBLIC.has(id))
   const canReply = listOf(termOf(listOf(termOf(post, 'interactionPolicy'))[0], 'canReply'))[0]
   const named = [...listOf(termOf(canReply, 'automaticApproval')), ...listOf(termOf(canReply, 'manualApproval'))].map(idOf)
   return named.length > 0 && !listOf(termOf(canReply, 'automaticApproval')).map(idOf).some(id => id !== null && PUBLIC.has(id))

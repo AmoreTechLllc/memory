@@ -14,6 +14,10 @@ export type MemoryPostType = 'note' | 'article'
 export type PostAudience = 'public' | 'followers' | 'mentioned'
 export const AS_PUBLIC = 'https://www.w3.org/ns/activitystreams#Public'
 
+/** Who may answer a post: everyone, the people its author follows, or only the people it mentions. */
+export const REPLY_LIMITS = ['everyone', 'following', 'mentioned', 'nobody'] as const
+export type ReplyLimit = typeof REPLY_LIMITS[number]
+
 /** An account the post mentions, as its text writes it; `uri` is what the post is addressed to. */
 export interface PostMention {
   name: string
@@ -46,6 +50,8 @@ export interface BuildOutboxPostInput {
   reply?: { uri: string, author: { uri: string, name: string } | null, needsApproval?: boolean } | null
   /** The post being quoted. */
   quote?: string | null
+  /** Who may answer it; left out, everyone. */
+  canReply?: ReplyLimit | null
 }
 
 /** Mastodon's term for `sensitive`; the ActivityStreams context does not define it. */
@@ -59,12 +65,27 @@ export const QUOTE_CONTEXT = {
   _misskey_quote: 'https://misskey-hub.net/ns/#_misskey_quote',
 } as const
 
-function contextFor(hasMfm: boolean, sensitive: boolean, quotes = false, captions = false): NoteCreateRequest['@context'] {
+/** Mastodon's term for who may answer a post (FEP-5624), which the Pod holds every answer to. */
+export const REPLY_LIMIT_CONTEXT = { toot: 'http://joinmastodon.org/ns#', canReply: 'toot:canReply' } as const
+
+/**
+ * Whom the Pod lets answer. It always lets in the people a post mentions, and adds them to what is named here.
+ *
+ * With nobody else allowed it names the author alone, never an empty list: a list with nothing in it leaves nothing
+ * behind in the Pod's store, which would then read the post as having no limit and let everyone in.
+ */
+export function replyLimitOf(webId: string, limit: ReplyLimit | null | undefined): string[] | null {
+  if (!limit || limit === 'everyone') return null
+  return limit === 'following' ? [webId, `${webId}/following`] : [webId]
+}
+
+function contextFor(hasMfm: boolean, sensitive: boolean, quotes = false, captions = false, limited = false): NoteCreateRequest['@context'] {
   const extras: Array<Record<string, unknown>> = []
   if (quotes) extras.push(QUOTE_CONTEXT)
   if (sensitive) extras.push(SENSITIVE_CONTEXT)
   if (hasMfm) extras.push(FEP_C16B_CONTEXT)
   if (captions) extras.push(CAPTIONS_CONTEXT)
+  if (limited) extras.push(REPLY_LIMIT_CONTEXT)
   return extras.length > 0 ? ['https://www.w3.org/ns/activitystreams', ...extras] : 'https://www.w3.org/ns/activitystreams'
 }
 
@@ -262,6 +283,7 @@ export function buildOutboxPost({
   reply,
   quote,
   language,
+  canReply,
 }: BuildOutboxPostInput): NoteCreateRequest {
   const { to: addressats, cc } = recipients(user, audience, mentions, reply ?? null)
 
@@ -272,11 +294,12 @@ export function buildOutboxPost({
   const activityPubTags = toActivityPubHashtagTags(normalizedHashtags, user.endpoint)
   const mediaAttachments = mergeMediaAttachments(content, attachments)
   const isSensitive = publishedSensitive({ postType, summary, sensitive })
+  const replyLimit = replyLimitOf(`${user.endpoint}/${user.userName}`, canReply)
   const hasCaptions = mediaAttachments?.some(attachment => attachment.subtitleLanguage?.length) ?? false
 
   if (postType === 'article') {
     const post: NoteCreateRequest = {
-      '@context': contextFor(hasMfm, isSensitive, false, hasCaptions),
+      '@context': contextFor(hasMfm, isSensitive, false, hasCaptions, replyLimit !== null),
       type: 'https://www.w3.org/ns/activitystreams#Article',
       attributedTo: `${user.endpoint}/${user.userName}`,
       content,
@@ -285,6 +308,7 @@ export function buildOutboxPost({
       ...(cc.length > 0 ? { cc } : {}),
       ...(activityPubTags.length > 0 ? { tag: activityPubTags } : {}),
       ...(mediaAttachments ? { attachment: mediaAttachments } : {}),
+      ...(replyLimit ? { canReply: replyLimit } : {}),
       source: {
         content,
         mediaType: hasMfm ? 'text/x.misskeymarkdown' : 'text/markdown',
@@ -301,7 +325,7 @@ export function buildOutboxPost({
   const tags = [...activityPubTags, ...mentionTags(mentions, reply?.author ?? null)]
   const html = hasMfm ? renderMfmToHtml(content) : publishedNoteHtml(user, content, { mentions, formats, links })
   const post: NoteCreateRequest = {
-    '@context': contextFor(hasMfm, isSensitive, Boolean(quote), hasCaptions),
+    '@context': contextFor(hasMfm, isSensitive, Boolean(quote), hasCaptions, replyLimit !== null),
     type: 'https://www.w3.org/ns/activitystreams#Note',
     attributedTo: `${user.endpoint}/${user.userName}`,
     content: html,
@@ -312,6 +336,7 @@ export function buildOutboxPost({
     ...(reply ? { inReplyTo: reply.uri } : {}),
     ...(quote ? { quote, quoteUrl: quote, quoteUri: quote, _misskey_quote: quote } : {}),
     ...(mediaAttachments ? { attachment: mediaAttachments } : {}),
+    ...(replyLimit ? { canReply: replyLimit } : {}),
     ...(hasMfm && {
       htmlMfm: true,
       source: { content, mediaType: 'text/x.misskeymarkdown' },

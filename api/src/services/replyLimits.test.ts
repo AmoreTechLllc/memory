@@ -117,6 +117,16 @@ describe('what the Pod says', () => {
     for (const open of [{}, null, policy([]), policy(['as:Public']), { interactionPolicy: { canQuote: { automaticApproval: ['x'] } } }]) expect(limitsReplies(open)).toBe(false)
   })
 
+  it('has the limit the Pod itself holds answers to, however it names the term', () => {
+    for (const term of ['canReply', 'toot:canReply', 'http://joinmastodon.org/ns#canReply']) {
+      expect(limitsReplies({ id: OWN, [term]: 'https://pod.example/ada' })).toBe(true)
+      expect(limitsReplies({ id: OWN, [term]: [{ id: 'https://pod.example/ada/following' }] })).toBe(true)
+      expect(limitsReplies({ id: OWN, [term]: ['as:Public', 'https://pod.example/ada'] })).toBe(false)
+    }
+    // The Pod's own default policy beside it, which is about quotes, does not undo it.
+    expect(limitsReplies({ canReply: 'https://pod.example/ada', interactionPolicy: { canQuote: { automaticApproval: 'as:Public' } } })).toBe(true)
+  })
+
   it('is read page by page, and never from elsewhere', async () => {
     const pages: Record<string, unknown> = {
       [OWN]: policy('https://pod.example/ada'),

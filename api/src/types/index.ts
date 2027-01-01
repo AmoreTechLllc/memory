@@ -67,6 +67,8 @@ export interface NoteCreateRequest {
     subtitleLanguage?: SubtitleLanguage[]
   }>
   inReplyTo?: string
+  /** Who may answer it (FEP-5624), defined by the context's { canReply: 'toot:canReply' }. */
+  canReply?: string[]
   name?: string
   summary?: string
   /** ActivityPub `sensitive` (Mastodon), defined by the context's { sensitive: 'as:sensitive' }. */

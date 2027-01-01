@@ -6,6 +6,31 @@ const mockUser = {
   userName: 'alice',
 } as any
 
+describe('who may answer', () => {
+  const webId = 'https://pods.example/alice'
+  const post = (canReply?: 'everyone' | 'following' | 'mentioned' | 'nobody', postType: 'note' | 'article' = 'note') =>
+    buildOutboxPost({ user: mockUser, content: 'Hello', isPublic: true, postType, canReply })
+
+  it('says nothing when everyone may', () => {
+    for (const limit of [undefined, 'everyone'] as const) {
+      expect(post(limit)).not.toHaveProperty('canReply')
+      expect(JSON.stringify(post(limit)['@context'])).not.toContain('canReply')
+    }
+  })
+
+  it('names whom the Pod lets in, and the term it is said with', () => {
+    for (const postType of ['note', 'article'] as const) {
+      expect(post('following', postType).canReply).toEqual([webId, `${webId}/following`])
+      expect(post('following', postType)['@context']).toContainEqual({ toot: 'http://joinmastodon.org/ns#', canReply: 'toot:canReply' })
+    }
+  })
+
+  // An empty list is lost in the Pod's store, and the post would be open to everyone.
+  it('never sends an empty list', () => {
+    for (const limit of ['mentioned', 'nobody'] as const) expect(post(limit).canReply).toEqual([webId])
+  })
+})
+
 describe('buildOutboxPost', () => {
   it('keeps note publishing compatible with existing MFM flow', () => {
     const result = buildOutboxPost({

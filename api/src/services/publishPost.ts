@@ -13,7 +13,7 @@ import { apActorCache, apRemotePosts, atPosts } from '../db/atBridgeSchema'
 import { posts, users } from '../db/schema'
 import type User from '../decorater/User'
 import { deriveArticleCanonicalUrl } from '../articleShare'
-import { buildOutboxPost, publishedContentWarning, publishedNoteHtml, publishedSensitive, type MemoryPostType, type PostAudience, type PostMention } from '../postPayload'
+import { buildOutboxPost, publishedContentWarning, publishedNoteHtml, publishedSensitive, type MemoryPostType, type PostAudience, type PostMention, type ReplyLimit } from '../postPayload'
 import type { MediaAttachmentInput } from '../types'
 import { cacheApActorIfStale } from './ApRemoteIngestionService'
 import { mergeHashtags } from '../utils/hashtags'
@@ -60,6 +60,8 @@ export interface PublishInput {
   quoteOf?: string | null
   /** The language it is written in. */
   language?: string | null
+  /** Who may answer it; left out, everyone. Only for a post that starts a conversation in the Pod. */
+  canReply?: ReplyLimit | null
   idempotencyKey?: string | null
 }
 
@@ -139,6 +141,9 @@ export async function publishPost(user: User, input: PublishInput): Promise<Publ
   const content = cleaned(input.content)
   const { replyTo = null, quoteOf = null } = input
   if (replyTo && quoteOf) throw new PublishError(400, 'posts.replyOrQuote')
+  // Refused, never dropped: someone who limited who can answer must not find out later that everyone could. Bluesky keeps
+  // a limit for a whole thread, by its first post, and the Pod's app route can't write one beside a Bluesky post.
+  if (input.canReply && input.canReply !== 'everyone' && (replyTo || isAt(quoteOf))) throw new PublishError(422, 'posts.replyLimitUnsupported')
   const hasMedia = Boolean(input.attachments?.length || input.attachmentIds?.length)
   if (content.trim().length === 0 && !hasMedia) throw new PublishError(400, 'posts.contentOrAttachmentRequired')
   const language = input.language ? languageTag(input.language) : null
@@ -268,6 +273,7 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
         ...(input.replyTo ? { replyTo: input.replyTo } : {}),
         ...(input.language ? { language: input.language } : {}),
         ...(input.quoteOf ? { quoteOf: input.quoteOf } : {}),
+        ...(input.canReply && input.canReply !== 'everyone' ? { canReply: input.canReply } : {}),
       })
     : null
   const answer = (post: PostRow, pendingApproval = false, policyLabel: string | null = null): Published =>
@@ -288,7 +294,7 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
   if (audience === 'mentioned' && mentions.length === 0 && !reply?.author) throw new PublishError(422, 'posts.mentionRequired')
 
   const note = buildOutboxPost({
-    user, content, hashtags, isPublic, audience, postType, name, summary, sensitive, mentions, formats, reply, quote, language,
+    user, content, hashtags, isPublic, audience, postType, name, summary, sensitive, mentions, formats, reply, quote, language, canReply: input.canReply,
     attachments: [...media.map(toActivityPubMediaAttachment), ...(attachments ?? [])],
   })
   let objectUri: string | null = null

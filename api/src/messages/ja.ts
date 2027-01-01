@@ -152,6 +152,7 @@ export const ja: Record<string, string> = {
   'posts.audienceRequired': '投稿の公開範囲を指定してください',
   'posts.replyOrQuote': '返信と引用を同時に行うことはできません',
   'posts.atPublicOnly': 'Blueskyの投稿への返信と引用は常に公開されます',
+  'posts.replyLimitUnsupported': '返信と、Blueskyの投稿の引用では、返信できる人を制限できません',
   'posts.atMediaUnsupported': 'Blueskyの投稿への返信や引用には、投稿と一緒にアップロードしたファイルだけを追加できます',
   'posts.atAudioUnsupported': 'Blueskyの投稿に音声は付けられません',
   'posts.atMediaRefused': 'Blueskyで使用できないファイルがあります。より小さいファイルをお試しください',

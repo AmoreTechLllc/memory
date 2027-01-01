@@ -142,6 +142,7 @@ export const fr: Record<string, string> = {
   'posts.audienceRequired': 'Indiquez à qui le post est destiné',
   'posts.replyOrQuote': 'Un post peut répondre à un autre ou le citer, pas les deux',
   'posts.atPublicOnly': 'Les réponses et citations de posts Bluesky sont toujours publiques',
+  'posts.replyLimitUnsupported': 'Une réponse, ou une citation d’un post Bluesky, ne peut pas limiter qui répond',
   'posts.atMediaUnsupported': 'Seuls les fichiers envoyés avec le post peuvent accompagner une réponse ou une citation d’un post Bluesky',
   'posts.atAudioUnsupported': 'Les posts Bluesky ne peuvent pas contenir d’audio',
   'posts.atMediaRefused': 'Bluesky ne peut pas accepter l’un de ces fichiers. Essayez-en un plus petit',

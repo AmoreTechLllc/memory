@@ -70,6 +70,7 @@ const postsRoutes = new Elysia({ name: 'posts' })
         summary: t.Optional(t.String({ minLength: 1, maxLength: 500, description: 'On a note: its content warning (shown before the post, as on Mastodon). On an article: its teaser.' })),
         sensitive: t.Optional(t.Boolean({ description: 'Marks the post (its media) sensitive: ActivityPub `sensitive`, and a self-label on Bluesky when it has media.' })),
         language: t.Optional(t.String({ minLength: 2, maxLength: MAX_LANGUAGE_TAG, description: 'The language it is written in, as a BCP 47 tag such as en or pt-BR. Goes out as `contentMap` on the fediverse and `langs` on Bluesky.' })),
+        canReply: t.Optional(t.Union([t.Literal('everyone'), t.Literal('following'), t.Literal('mentioned'), t.Literal('nobody')], { description: 'Who may answer: everyone (the default), the people you follow, or only the people the post mentions. People it mentions can always answer. Answers 422 for a reply, and for a quote of a Bluesky post, which can\'t have a limit of their own.' })),
         attachments: t.Optional(t.Array(t.Object({
           type: t.Union([t.Literal('Image'), t.Literal('Video'), t.Literal('Audio')]),
           mediaType: t.String({ minLength: 3, maxLength: 120, pattern: SUPPORTED_ATTACHMENT_MEDIA_TYPES.source }),

@@ -58,6 +58,13 @@ describe('assertEditable', () => {
 })
 
 describe('buildPostEditUpdate', () => {
+  test('keeps who may answer, however the Pod names the term', () => {
+    for (const term of ['canReply', 'http://joinmastodon.org/ns#canReply']) {
+      const update = buildPostEditUpdate(alice(), storedNote({ [term]: WEB_ID }), { content: 'New text' } as Parameters<typeof buildPostEditUpdate>[2], 'note')
+      expect((update.object as Record<string, unknown>)[term]).toBe(WEB_ID)
+    }
+  })
+
   const update = buildPostEditUpdate(alice(), storedNote(), { content: 'New text #fresh', hashtags: ['#fresh'] }, 'note')
   const object = update.object as Record<string, unknown>
 
