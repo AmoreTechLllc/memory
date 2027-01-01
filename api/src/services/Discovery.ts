@@ -229,7 +229,7 @@ export function toPackSuggestion(raw: unknown): PackSuggestion | null {
 
 /**
  * Public starter packs and collections about these interest hashtags, best first, from curators who asked to be found.
- * adult: whether packs for adults may be among them (wantsAdultPacks).
+ * adult: whether packs for adults may be among them (wantsAdultContent).
  */
 export async function suggestPacks(tags: string[], limit: number, adult: boolean): Promise<PackSuggestion[]> {
   if (!tags.length) return []

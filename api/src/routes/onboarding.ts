@@ -23,7 +23,7 @@ import {
   sendEmailVerificationCode,
 } from '../services/ProviderAccount'
 import { followHashtags } from '../services/followedHashtags'
-import { wantsAdultPacks } from '../services/labelPreferences'
+import { wantsAdultContent } from '../services/labelPreferences'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
 import { blockedAmong } from '../services/blockMarks'
 import setupPlugin from './setup'
@@ -294,7 +294,7 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
     }
     if (!interests.length) return { packs: [] }
     try {
-      const packs = await suggestPacks(tagsForInterests(interests), MAX_PACK_SUGGESTIONS, await wantsAdultPacks(user))
+      const packs = await suggestPacks(tagsForInterests(interests), MAX_PACK_SUGGESTIONS, await wantsAdultContent(user))
       const blocked = await blockedAmong(user, packs.map(pack => pack.curator))
       return { packs: packs.filter(pack => !blocked.has(pack.curator)) }
     } catch (error) {
