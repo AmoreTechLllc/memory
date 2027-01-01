@@ -148,3 +148,20 @@ integration('the Pod\'s refusals are told apart, and no log names a post', async
   expect(JSON.stringify(log.mock.calls)).not.toContain(run)
   log.mockRestore()
 })
+
+// Last: it uses up what the account may do in a minute.
+integration('one account can\'t flood the Pod, by saving, taking back or listing', async () => {
+  const until429 = async (method: string, body?: unknown) => {
+    for (let n = 0; n < 61; n += 1) {
+      const { status, body: said } = await ask(method, body)
+      if (status === 429) return said.error.code
+    }
+    return null
+  }
+  expect(await until429('DELETE', { post: gone })).toBe('RATE_LIMITED')
+  expect((await ask('POST', { post: here, event: 'more' })).status).toBe(429)
+  expect(await until429('GET')).toBe('RATE_LIMITED')
+  const before = calls.length
+  await ask('DELETE', { all: true })
+  expect(calls).toHaveLength(before)
+})

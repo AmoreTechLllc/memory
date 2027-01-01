@@ -1,7 +1,7 @@
 import Elysia, { t } from 'elysia'
 import { apiError } from '../errors'
 import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
-import { maySaveChoices } from '../services/Feeds'
+import { mayChangeChoices, mayListChoices } from '../services/Feeds'
 import { getTasteChoices, ProviderAccountError, removeTasteChoice, saveTasteChoice } from '../services/ProviderAccount'
 import { feedPostsByUri } from './atBridge'
 import setupPlugin from './setup'
@@ -28,19 +28,26 @@ function failWith(set: any, locale: ApiLocale, error: unknown, label: string) {
   return apiError(known.code, translate(locale, known.key))
 }
 
+function tooMany(set: any, locale: ApiLocale) {
+  set.status = 429
+  set.headers['retry-after'] = '60'
+  return apiError('RATE_LIMITED', translate(locale, 'feeds.rateLimited'))
+}
+
 const POST = t.String({
   minLength: 8,
   maxLength: 2048,
   pattern: '^(https?://\\S+|at://did:(plc|web):[a-zA-Z0-9._:%-]+/app\\.bsky\\.feed\\.post/[A-Za-z0-9._:~-]+)$',
 })
 const PAGE = 30
-const ERRORS = 'Errors: 403 CHOICES_ACCESS_REQUIRED, 503 TRY_AGAIN.'
+const ERRORS = 'Errors: 403 CHOICES_ACCESS_REQUIRED, 429 RATE_LIMITED, 503 TRY_AGAIN.'
 
 /** "More like this" and "Less like this". Kept privately in the account's Pod; nothing of them is stored or logged here. */
 const tasteChoicesPlugin = new Elysia({ name: 'tasteChoices' })
   .use(setupPlugin)
   .get('/feeds/choices', async ({ user, query, set, headers }: any) => {
     set.headers['cache-control'] = 'private, no-store'
+    if (!mayListChoices(user.userId)) return tooMany(set, localeFromHeaders(headers))
     try {
       const { max, days, choices } = await getTasteChoices(user)
       const from = query.offset ?? 0
@@ -65,11 +72,7 @@ const tasteChoicesPlugin = new Elysia({ name: 'tasteChoices' })
   })
   .post('/feeds/choices', async ({ user, body, set, headers }: any) => {
     const locale = localeFromHeaders(headers)
-    if (!maySaveChoices(user.userId)) {
-      set.status = 429
-      set.headers['retry-after'] = '60'
-      return apiError('RATE_LIMITED', translate(locale, 'feeds.rateLimited'))
-    }
+    if (!mayChangeChoices(user.userId)) return tooMany(set, locale)
     try {
       const { choices } = await saveTasteChoice(user, { post: body.post, event: body.event, reason: body.reason ?? null })
       return { data: { total: choices.length } }
@@ -94,6 +97,7 @@ const tasteChoicesPlugin = new Elysia({ name: 'tasteChoices' })
       set.status = 400
       return apiError('INVALID_CHOICE', translate(locale, 'tasteChoices.invalid'))
     }
+    if (!mayChangeChoices(user.userId)) return tooMany(set, locale)
     try {
       const { choices } = await removeTasteChoice(user, body.all === true ? { all: true } : { post: body.post })
       return { data: { total: choices.length } }

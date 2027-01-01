@@ -340,5 +340,7 @@ export const maySearchFeeds = perMinute(40)
 export const mayReadFeeds = perMinute(90)
 /** Each goes to a feed's operator in the account's name. */
 export const maySendFeedback = perMinute(30)
-/** Each is written to the account's Pod. */
-export const maySaveChoices = perMinute(30)
+/** Each choice kept or taken back is written to the account's Pod. */
+export const mayChangeChoices = perMinute(60)
+/** Each page is read from the account's Pod, and its posts looked up. */
+export const mayListChoices = perMinute(60)
