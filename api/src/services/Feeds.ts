@@ -1,7 +1,7 @@
 /**
  * Custom feeds (ATProto feed generators): finding them, and reading one, through the fedify-sidecar's discovery.
  *
- * The sidecar is told hashtags, words, feed addresses and, for "from people you follow", the followed DIDs, never who
+ * The sidecar is told hashtags, words, feed addresses, whether feeds for adults may be found (wantsAdultContent) and, for "from people you follow", the followed DIDs, never who
  * is asking. The exceptions are `viewer` on feedPosts, sent only when the reader asked for the feed to know them, and
  * sendFeedback, by which they tell the feed something themselves.
  */
@@ -147,12 +147,13 @@ export function tagsForFeeds(followed: Iterable<string>, interests: readonly (re
   return [...tags].slice(0, MAX_TAGS)
 }
 
-export async function exploreFeeds(viewer: { hidden: ReadonlySet<string>, followed: ReadonlySet<string>, tags: string[] }): Promise<FeedsToExplore> {
-  const { hidden, followed, tags } = viewer
+export async function exploreFeeds(viewer: { hidden: ReadonlySet<string>, followed: ReadonlySet<string>, tags: string[], adult: boolean }): Promise<FeedsToExplore> {
+  const { hidden, followed, tags, adult } = viewer
   // Sorted, so the list says nothing about when each was followed.
   const people = [...followed].filter(id => DID.test(id) && !hidden.has(id.toLowerCase())).slice(0, MAX_PEOPLE).sort()
   const body = await ask('feeds', {
     limit: FOR_EXPLORE,
+    adult,
     ...(tags.length ? { tags: tags.slice(0, MAX_TAGS) } : {}),
     ...(people.length ? { people } : {}),
   }, 10_000)
@@ -192,16 +193,16 @@ export async function filterFeeds(found: FeedsToExplore, keep: (feeds: Feed[]) =
   }
 }
 
-export async function searchFeeds(q: string, cursor: string | undefined, hidden: ReadonlySet<string>): Promise<{ feeds: Feed[], nextCursor: string | null }> {
-  const body = await ask('search-feeds', { q, limit: PER_SEARCH, ...(cursor ? { cursor } : {}) }, 10_000)
+export async function searchFeeds(q: string, cursor: string | undefined, hidden: ReadonlySet<string>, adult: boolean): Promise<{ feeds: Feed[], nextCursor: string | null }> {
+  const body = await ask('search-feeds', { q, limit: PER_SEARCH, adult, ...(cursor ? { cursor } : {}) }, 10_000)
   return { feeds: feedsOf(body.feeds, PER_SEARCH, hidden), nextCursor: nextOf(body.cursor, cursor) }
 }
 
 /** What is known of these feeds, in the order asked. Unknown ones are left out. */
-export async function feedInfo(uris: readonly string[]): Promise<Feed[]> {
+export async function feedInfo(uris: readonly string[], adult: boolean): Promise<Feed[]> {
   const asked = [...new Set(uris.filter(isFeedUri))].slice(0, MAX_FEED_INFO)
   if (!asked.length) return []
-  const body = await ask('feed-info', { uris: asked }, 10_000)
+  const body = await ask('feed-info', { uris: asked, adult }, 10_000)
   const found = new Map(feedsOf(body.feeds, MAX_FEED_INFO).map(feed => [feed.uri, feed]))
   return asked.flatMap(uri => found.get(uri) ?? [])
 }
