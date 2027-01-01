@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { INTERESTS, interestById, interestsForTags, normalizeTag, tagsForInterests } from './interests'
+import { INTERESTS, interestById, interestsForTags, itemsForInterest, normalizeTag, tagsForInterests } from './interests'
 
 describe('interest catalog', () => {
   test('AI follows both its hashtag and the spelled-out one', () => {
@@ -22,5 +22,21 @@ describe('interest catalog', () => {
     expect(normalizeTag('##AI')).toBe('ai')
     expect(normalizeTag('two words')).toBeNull()
     expect(interestsForTags(['#AI', '#Mastodon'])).toEqual(['ai', 'open-social-web'])
+  })
+
+  test('every interest has a Wikidata item, its own first, without repeats', () => {
+    for (const { id, items } of INTERESTS) {
+      const all = itemsForInterest(id)
+      expect(all.slice(0, items.length)).toEqual([...items])
+      expect(new Set(all).size).toBe(all.length)
+      for (const item of all) expect(item).toMatch(/^Q[1-9]\d*$/)
+    }
+    expect(itemsForInterest('ai')).toEqual(['Q11660', 'Q2539', 'Q115305900', 'Q117246174'])
+    expect(itemsForInterest('unknown')).toEqual([])
+  })
+
+  test('a hashtag with several meanings has no item', () => {
+    expect(interestById('sports')?.tagItems.football).toBeUndefined()
+    expect(interestById('sports')?.tagItems.soccer).toBe('Q2736')
   })
 })
