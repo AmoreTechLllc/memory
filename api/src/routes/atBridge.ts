@@ -774,6 +774,40 @@ export async function withOriginCounts(items: UnifiedFeedResponseItem[], options
   return counted.map(item => ({ ...item, type: mapFeedItemType(item as UnifiedFeedRow) }))
 }
 
+type Details = (items: UnifiedFeedResponseItem[]) => Promise<UnifiedFeedResponseItem[]>
+
+/**
+ * What posts that were let through are shown with: names and pictures, media, `context` (what they quote or answer) and
+ * their origin's counts. Each waits a moment for other servers, so they are read at the same time. Every step gets the
+ * posts as they are, keeps their order, and adds fields of its own; only a repost's group is shared (names and the count).
+ */
+export async function attachDetails(
+  items: UnifiedFeedResponseItem[],
+  { media, context, counts, names = withAuthorProfiles, files = attachPostMedia, origin = withOriginCounts }: {
+    media?: Map<number, FeedMediaItem[]> | null
+    context: Details
+    counts?: CountsOptions
+    names?: Details
+    files?: typeof attachPostMedia
+    origin?: typeof withOriginCounts
+  },
+): Promise<UnifiedFeedResponseItem[]> {
+  const steps = await Promise.all([names(items), files(items, media), context(items), origin(items, counts)])
+  const [, , , counted] = steps
+  return items.map((item, index) => {
+    const shown = { ...item }
+    for (const step of steps) {
+      for (const [field, value] of Object.entries(step[index])) {
+        if (value !== item[field as keyof typeof item]) Object.assign(shown, { [field]: value })
+      }
+    }
+    // The names come with the group's people, the counts with its total.
+    const named = steps[0][index].repostGroup
+    const total = counted[index].repostGroup?.count
+    return named && total != null ? { ...shown, repostGroup: { ...named, count: total } } : shown
+  })
+}
+
 function mapFeedItemForResponse(row: UnifiedFeedRow): UnifiedFeedResponseItem {
   const { feedSortAt: _feedSortAt, ...responseRow } = row
   return {
@@ -1749,9 +1783,11 @@ export async function feedPostsByUri(
     console.warn('[AT Bridge] Thread metrics unavailable for listed posts:', error)
     return new Map<string, ViewerThreadMetrics>()
   })
-  const shownItems = await attachPostMedia(await withAuthorProfiles(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse)), media)
-  const items = await attachContext(shownItems, moderationState && { ...moderationState, filterContext: context }, viewerIds)
-  return withOriginCounts(items, { bluesky: counts })
+  return attachDetails(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse), {
+    media,
+    context: items => attachContext(items, moderationState && { ...moderationState, filterContext: context }, viewerIds),
+    counts: { bluesky: counts },
+  })
 }
 
 /**
@@ -3852,10 +3888,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // Authors found by their words may have changed their mind about that: their profiles are kept a day.
         if (words) for (const author of new Set(output.filter(row => row.objectUri).map(row => row.authorWebId))) void cacheApActorIfStale(author)
 
-        const finalOutput = await withOriginCounts(await attachContext(await attachPostMedia(
-          await withAuthorProfiles(applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse)),
-          localMedia,
-        ), moderationState, extractCurrentUserIds(user)))
+        const finalOutput = await attachDetails(applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse), {
+          media: localMedia,
+          context: items => attachContext(items, moderationState, extractCurrentUserIds(user)),
+        })
         if (clips && !clips.anyLength) {
           const popular = new Set(clips.popular)
           for (const item of finalOutput) if (popular.has(getPostUri(item) ?? '')) item.popularVideo = true
@@ -4086,18 +4122,15 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const viewerIds = extractCurrentUserIds(user)
         const [visibleRoot, replies] = await Promise.all([
           preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
-            ? withAuthorProfiles([
+            ? attachDetails([
                 mapFeedItemForResponse({ ...flagRowsForViewer([preparedRoot], moderationState, 'view')[0], replyCount: threadMetrics.replyCount }),
-              ])
-                .then(items => attachPostMedia(items, rootPrepared.media))
-                .then(items => attachContext(items, moderationState, viewerIds))
-                .then(items => withOriginCounts(items))
+              ], { media: rootPrepared.media, context: items => attachContext(items, moderationState, viewerIds) })
                 .then(items => items[0])
             : null,
-          withAuthorProfiles(flagRowsForViewer(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse))
-            .then(items => attachPostMedia(items, markedReplies.media))
-            .then(items => attachQuotedPosts(items, moderationState, viewerIds))
-            .then(items => withOriginCounts(items)),
+          attachDetails(
+            flagRowsForViewer(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse),
+            { media: markedReplies.media, context: items => attachQuotedPosts(items, moderationState, viewerIds) },
+          ),
         ])
         done('details')
         console.log(`[thread] ready ${JSON.stringify({ ...took, items: visiblePage.length })}`)
