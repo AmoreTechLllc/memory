@@ -328,3 +328,25 @@ integration('a video goes out with the captions its author saved, on both networ
   await publish({ content: 'Here', replyTo: uri, attachmentIds: [await upload('heard.mp4')] })
   assert.deepEqual(outbox.at(-1).record.embed.captions, [{ lang: 'en', file: { $type: 'blob', ref: { $link: 'bafkcaptions' }, mimeType: 'text/vtt', size: vtt.length } }])
 })
+
+integration('a post goes out with who may reply and quote, on both networks', async () => {
+  const post = await publish({ content: 'Only my followers', canReply: 'followers', canQuote: 'nobody' })
+  assert.ok(post.network === 'activitypods')
+  assert.deepEqual(outbox.at(-1).object.interactionPolicy, {
+    canReply: { automaticApproval: [user.webId, `${user.webId}/followers`] },
+    canQuote: { automaticApproval: [user.webId] },
+  })
+  assert.equal(await refusal(publish({ content: 'No', replyTo: PARENT, canReply: 'nobody' })), '400 posts.replyLimitOnReply')
+
+  const uri = `at://${user.atprotoDid}/app.bsky.feed.post/3kquotedhere`
+  await db.insert(atPosts).values({ authorDid: user.atprotoDid!, rkey: '3kquotedhere', atUri: uri, cid: 'bafyq', content: 'Quoted' })
+  const sent = outbox.length
+  const quote = await publish({ content: 'Look', quoteOf: uri, canReply: 'nobody', canQuote: 'followers' })
+  assert.ok(quote.network === 'atproto')
+  const written = outbox.slice(sent)
+  // The limits are there before the post is, all under one key.
+  assert.deepEqual(written.map(({ collection }) => collection), ['app.bsky.feed.threadgate', 'app.bsky.feed.postgate', 'app.bsky.feed.post'])
+  assert.equal(new Set(written.map(({ rkey }) => rkey)).size, 1)
+  assert.equal(written[0].record.post, quote.atUri)
+  assert.deepEqual(written[0].record.allow, [])
+})

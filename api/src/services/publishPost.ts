@@ -16,6 +16,7 @@ import { deriveArticleCanonicalUrl } from '../articleShare'
 import { buildOutboxPost, publishedContentWarning, publishedNoteHtml, publishedSensitive, type MemoryPostType, type PostAudience, type PostMention } from '../postPayload'
 import type { MediaAttachmentInput } from '../types'
 import { cacheApActorIfStale } from './ApRemoteIngestionService'
+import { gateRecords, type PostLimits } from '../postLimits'
 import { mergeHashtags } from '../utils/hashtags'
 import { looksLikeMfm } from '../utils/mfm'
 import type { TextFormat } from '../utils/noteHtml'
@@ -43,7 +44,7 @@ export class PublishError extends Error {
   }
 }
 
-export interface PublishInput {
+export interface PublishInput extends PostLimits {
   content: string
   hashtags?: string[] | null
   audience: PostAudience
@@ -139,6 +140,8 @@ export async function publishPost(user: User, input: PublishInput): Promise<Publ
   const content = cleaned(input.content)
   const { replyTo = null, quoteOf = null } = input
   if (replyTo && quoteOf) throw new PublishError(400, 'posts.replyOrQuote')
+  // Who may answer is up to whoever started the conversation.
+  if (replyTo && input.canReply && input.canReply !== 'anyone') throw new PublishError(400, 'posts.replyLimitOnReply')
   const hasMedia = Boolean(input.attachments?.length || input.attachmentIds?.length)
   if (content.trim().length === 0 && !hasMedia) throw new PublishError(400, 'posts.contentOrAttachmentRequired')
   const language = input.language ? languageTag(input.language) : null
@@ -184,6 +187,10 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
   const place = { did, collection: 'app.bsky.feed.post', rkey: key ? tidOf(user, key) : newTid() }
   let created
   try {
+    // The limits first, so that the post is never there without them, and its fediverse version finds them.
+    for (const gate of gateRecords(`at://${did}/${place.collection}/${place.rkey}`, input, createdAt)) {
+      await createAtRecord(user, { ...place, collection: gate.collection }, gate.record)
+    }
     created = await createAtRecord(user, place, record)
   } catch (error) {
     console.error('[publish] Bluesky post not written', { userId: user.userId, error: error instanceof Error ? error.message : String(error) })
@@ -268,6 +275,8 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
         ...(input.replyTo ? { replyTo: input.replyTo } : {}),
         ...(input.language ? { language: input.language } : {}),
         ...(input.quoteOf ? { quoteOf: input.quoteOf } : {}),
+        ...(input.canReply ? { canReply: input.canReply } : {}),
+        ...(input.canQuote ? { canQuote: input.canQuote } : {}),
       })
     : null
   const answer = (post: PostRow, pendingApproval = false, policyLabel: string | null = null): Published =>
@@ -289,6 +298,7 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
 
   const note = buildOutboxPost({
     user, content, hashtags, isPublic, audience, postType, name, summary, sensitive, mentions, formats, reply, quote, language,
+    limits: { canReply: input.canReply, canQuote: input.canQuote },
     attachments: [...media.map(toActivityPubMediaAttachment), ...(attachments ?? [])],
   })
   let objectUri: string | null = null
