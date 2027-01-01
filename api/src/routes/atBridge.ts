@@ -93,6 +93,7 @@ import { podFollowedActorIds } from '../services/podFollowing'
 import { repoFollows } from '../services/repoFollowing'
 import { contentSafetyOf, type ContentSafety } from '../services/contentSafety'
 import { findLabeler, handleOf, withLabelerProfiles } from '../services/labelerProfiles'
+import { labelerDirectory } from '../services/labelerDirectory'
 import { labelerDefinitionsCache, queryLabels, type LabelSubject } from '../services/labelLookup'
 import {
   ADULT_CONTENT_WEB_ONLY,
@@ -103,6 +104,7 @@ import {
   PodLabelsError,
   sessionKey,
   viewerLabelSettings,
+  wantsAdultContent,
 } from '../services/labelPreferences'
 import { isStandardSite } from '../services/standardSite'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
@@ -4489,6 +4491,40 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'defaultSetting, adultOnly, locales with names and descriptions) and Bluesky\'s global label definitions, as the ' +
           'sidecar reads them, and each labeler\'s `profile` (name, handle, avatar, description) where Bluesky gives one. `dids`: comma-separated labeler DIDs; left out, the viewer\'s labelers (Bluesky and Blacksky ' +
           'by default). Kept for ten minutes. Errors: 400 INVALID_LABELERS, 503 LABELERS_UNAVAILABLE.',
+      },
+      ...signedIn,
+    },
+  )
+
+  .get(
+    '/moderation/labelers/directory',
+    async ({ user, query, headers, set }) => {
+      const found = await labelerDirectory({
+        search: query.q,
+        adult: await wantsAdultContent(user),
+        locale: localeFromHeaders(headers),
+        offset: Number(query.cursor ?? 0),
+        limit: query.limit,
+      })
+      if (!found) {
+        set.status = 503
+        return apiError('LABELERS_UNAVAILABLE', 'The labelers could not be read just now. Try again shortly.')
+      }
+      return found
+    },
+    {
+      query: t.Object({
+        q: t.Optional(t.String({ maxLength: 100 })),
+        cursor: t.Optional(t.String({ pattern: '^[0-9]{1,5}$' })),
+        limit: t.Optional(t.Numeric({ minimum: 1, maximum: 50 })),
+      }),
+      detail: {
+        description:
+          'Labelers to explore, most liked on Bluesky first: `items` with `did` (to subscribe to with PATCH /at/moderation/labels), ' +
+          '`profile`, `likeCount`, `labelCount` and `labels` (up to six label names in the asker\'s language), `total`, and `cursor` ' +
+          'for the next page. `q` searches names, handles, descriptions and label names; the labels that match come first. ' +
+          'Adult labels, and labelers that only have those, are left out unless the account turned adult content on. ' +
+          'Errors: 503 LABELERS_UNAVAILABLE.',
       },
       ...signedIn,
     },

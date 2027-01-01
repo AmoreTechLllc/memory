@@ -166,6 +166,15 @@ export class BlueskyAppViewClient {
     return data.profiles.find(profile => profile?.did && profile.handle?.toLowerCase() === handle.toLowerCase()) ?? null
   }
 
+  /** What these accounts' labelers (20 at most) say about themselves, labels included. Throws when the AppView fails. */
+  async getLabelers(dids: readonly string[]): Promise<unknown[]> {
+    const asked = uniqueDids([...dids]).slice(0, 20)
+    if (!asked.length) return []
+    const data = await this.getJson<{ views?: unknown }>(`/app.bsky.labeler.getServices?detailed=true&${asked.map(did => `dids=${encodeURIComponent(did)}`).join('&')}`)
+    if (!Array.isArray(data?.views)) throw new Error('Bluesky AppView gave no labelers')
+    return data.views
+  }
+
   /** Which of these handles (25 at most) belong to an account, in lower case. Throws when the AppView fails. */
   async getKnownHandles(handles: readonly string[]): Promise<Set<string>> {
     const asked = [...new Set(handles)].slice(0, 25)

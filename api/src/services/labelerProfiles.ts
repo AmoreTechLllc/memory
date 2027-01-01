@@ -12,7 +12,7 @@ const MAX_KEPT = 1_000
 
 const appView = new BlueskyAppViewClient()
 
-function profileOf(view: BlueskyProfileView): LabelerProfile {
+export function profileOf(view: BlueskyProfileView): LabelerProfile {
   const avatar = typeof view.avatar === 'string' && /^https:\/\//i.test(view.avatar) ? view.avatar : null
   return {
     name: plainText(view.displayName ?? null, 100) || null,
