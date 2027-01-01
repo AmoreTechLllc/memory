@@ -22,6 +22,7 @@ import { BlueskyAppViewClient, type BlueskyListView } from './BlueskyAppViewClie
 import { asWritten, atCommunity, atCommunityNamed, atCommunityPosts, COVES_POST, isAtCommunity, searchAtCommunities, type AtCommunity } from './covesCommunities'
 import { discoveryRequest, httpsUrl, takeInAuthorPosts } from './Discovery'
 import { searchPeople } from './Explore'
+import { wantsAdultPacks } from './labelPreferences'
 import { isPrivateList, paperListAt, readPaperList } from './paperLists'
 import { podFollowedActorIds } from './podFollowing'
 import { getOwnLists } from './ProviderAccount'
@@ -467,7 +468,8 @@ export async function foundLists(user: User, text: string, limit = 25): Promise<
 
 /**
  * Lists or packs to add to a feed. Nothing typed: the account's own. A link: that one, whichever kind it is. An
- * @account: what it made. Words: public ones about that, the account's own first.
+ * @account: what it made. Words: public ones about that, the account's own first. Packs for adults are among them only
+ * once the account turned adult content on.
  */
 export async function findSources(user: User, type: SourceType, typed: string): Promise<FeedSource[]> {
   const text = typed.trim()
@@ -486,7 +488,8 @@ export async function findSources(user: User, type: SourceType, typed: string): 
     return [...own, ...(await foundLists(user, text)).filter(({ value, copy }) => !mine.has(value) && !(copy && mine.has(copy)))
       .map(({ copy: _copy, creator: _creator, description: _description, ...source }) => source)]
   }
-  const found = await appView.searchStarterPacks(text)
+  const packs = await appView.searchStarterPacks(text)
+  const found = packs.some(({ adult }) => adult) && !await wantsAdultPacks(user) ? packs.filter(({ adult }) => !adult) : packs
   const blocked = await blockedAmong(user, found.map(({ creator }) => creator))
   const known = new Set(own.map(({ value }) => value))
   return [...own, ...found.filter(({ uri, creator }) => !blocked.has(creator) && !known.has(uri))
