@@ -246,3 +246,13 @@ export async function viewerLabelSettings(
     return settings
   }, options.waitMs)
 }
+
+/**
+ * Whether starter packs for adults may be found by the viewer: only once they turned adult content on at their Pod,
+ * and not when they chose to hide adult posts everywhere all the same. Settings that can't be read count as off.
+ */
+export async function wantsAdultPacks(user: PodSession, options?: Parameters<typeof viewerLabelSettings>[1]): Promise<boolean> {
+  const settings = await viewerLabelSettings(user, options).catch(() => null)
+  return settings?.adultContentEnabled === true
+    && !settings.labels.some(pref => pref.labeler === null && pref.visibility === 'hide' && (pref.label === 'porn' || pref.label === 'sexual'))
+}
