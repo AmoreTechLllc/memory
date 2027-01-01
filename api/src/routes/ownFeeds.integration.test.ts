@@ -10,6 +10,7 @@ import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
 import { labelSettingsCache, sessionKey } from '../services/labelPreferences'
+import { setServerBlocks } from '../services/serverBlocks'
 import { communitiesOf, forgetFeedSources, takeInCommunities } from '../services/feedSources'
 import * as repoReader from '../services/AtprotoRepoReader'
 import { forgetPacks } from '../services/StarterPacks'
@@ -592,6 +593,33 @@ integration('a published feed is there for everyone, in Paper and in other ATPro
   try {
     expect((await posts()).items.map(uri)).toEqual([`${host}/pair`, `${host}/unpaired`, copyOfOther])
     expect((await skeleton()).body).toEqual({ feed: [at('friend'), at('other'), at('copy2')].map(post => ({ post })) })
+    // The maker chose who is in it, not its readers: of a limited server they see only those they follow.
+    await ask('PATCH', `/feeds/mine/${id}`, { include: [{ type: 'account', value: `${host}/open` }] })
+    expect((await skeleton({ limit: '8' })).body.feed).toEqual([{ post: at('friend') }])
+    const [reader] = await db.insert(users).values({ name: 'reader', webId: `${pod.url.origin}/reader${run}`, email: `r@${run}.example`, providerEndpoint: pod.url.origin, podToken: encryptToken('pod-token') }).returning({ id: users.id })
+    const mine = token
+    const byReader = async () => {
+      token = await (await app.handle(new Request(`http://localhost/token?id=${reader!.id}`))).text()
+      try { return (await posts()).items.map(uri) } finally { token = mine }
+    }
+    const all = (await posts()).items.map(uri)
+    expect(all).toContain(`${host}/pair`)
+    expect(await byReader()).toEqual(all)
+    const follow = { authorDid: `${pod.url.origin}/reader${run}`, collection: 'canonical.follow', rkey: run, atUri: `at://follow${run}/canonical.follow/1`, isActive: true, createdAt: new Date(),
+      record: { subject: { activityPubActorUri: `${host}/open` } } }
+    setServerBlocks({ domains: [], servers: { rejected: [], suspended: [], limited: [{ domain: `${run}.example` }], allowed: [] } })
+    try {
+      expect((await skeleton({ limit: '9' })).body.feed).toEqual([])
+      expect((await posts()).items.map(uri)).toEqual(all)
+      expect(await byReader()).toEqual([])
+      await db.insert(atRecords).values(follow as any)
+      expect(await byReader()).toEqual(all)
+    } finally {
+      setServerBlocks(null)
+      await db.delete(atRecords).where(eq(atRecords.atUri, follow.atUri))
+      await db.delete(users).where(eq(users.id, reader!.id))
+      await ask('PATCH', `/feeds/mine/${id}`, { include: [word(fresh)] })
+    }
     // Gone from ATProto, or for fewer than everyone there.
     await db.update(atPosts).set({ isPublic: false }).where(eq(atPosts.atUri, at('friend')))
     expect((await skeleton({ limit: '7' })).body.feed).toEqual([{ post: at('other') }, { post: at('copy2') }])
