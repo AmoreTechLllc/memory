@@ -469,6 +469,8 @@ integration('Explore lists people without those the account blocks or mutes, and
 
   // A search finds them like any other pack.
   expect((await get('/starter-packs/search?q=kites')).body.packs.map((pack: any) => pack.uri)).toEqual(['https://loops.example/kits/1'])
+  // Only whether packs for adults may be among them goes along, off unless the account turned them on.
+  expect(sidecarCalls.find(call => call.path.endsWith('/pack-search'))!.body).toEqual({ q: 'kites', limit: 30, adult: false })
 
   // Pages of a feed follow on from each other, also when most of the newest posts are left out for the reader.
   const crowd = `crowd${name.slice(8)}`
