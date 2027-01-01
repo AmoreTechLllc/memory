@@ -1,0 +1,117 @@
+/**
+ * The servers this provider blocks or limits, as the sidecar holds them (its block lists and its own domain rules).
+ *
+ * The sidecar and the Pod keep a blocked server's posts from coming in. What came in before the block is still in
+ * Memory's own tables, and some reads and lists here don't pass through either, so Memory looks for itself:
+ *
+ *   suspended   its posts, people and profiles aren't shown, in any list, thread or profile, and it isn't read from
+ *   limited     as on Mastodon: shown to those who follow its people or open them, and left out of public feeds
+ *
+ * Read every minute; the last answer is kept while the sidecar can't be reached. Without the sidecar's address and
+ * token nothing is blocked here. Off switch: SERVER_BLOCKS=false.
+ */
+export type ServerStanding = 'suspended' | 'limited' | null
+
+type Listed = { domain: string, exact: boolean }
+type Blocks = { rejected: Set<string>, suspended: Map<string, Listed>, limited: Map<string, Listed>, allowed: Set<string> }
+
+const sidecarBaseUrl = () => (process.env.FEDIFY_SIDECAR_URL || process.env.ACTIVITYPODS_SIDECAR_URL || '').replace(/\/+$/, '')
+const sidecarToken = () => process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN || process.env.SIDECAR_TOKEN || ''
+const REFRESH_MS = 60_000
+const TIMEOUT_MS = 5_000
+const SAID_EVERY_MS = 10 * 60_000
+const MAX_KNOWN = 20_000
+
+let blocks: Blocks | null = null
+let saidAt = Number.NEGATIVE_INFINITY
+const known = new Map<string, ServerStanding>()
+
+const strings = (value: unknown) => (Array.isArray(value) ? value : []).filter((item): item is string => typeof item === 'string' && !!item).map(item => item.toLowerCase())
+const listed = (value: unknown) => new Map((Array.isArray(value) ? value : []).flatMap((item): [string, Listed][] => {
+  const { domain, exact } = (item ?? {}) as { domain?: unknown, exact?: unknown }
+  return typeof domain === 'string' && domain ? [[domain.toLowerCase(), { domain: domain.toLowerCase(), exact: exact === true }]] : []
+}))
+
+/** Takes the sidecar's answer (GET /internal/moderation/domain-blocks); null forgets every block. */
+export function setServerBlocks(answer: { domains?: unknown, servers?: { rejected?: unknown, suspended?: unknown, limited?: unknown, allowed?: unknown } } | null) {
+  known.clear()
+  blocks = !answer ? null : answer.servers
+    ? { rejected: new Set(strings(answer.servers.rejected)), suspended: listed(answer.servers.suspended), limited: listed(answer.servers.limited), allowed: new Set(strings(answer.servers.allowed)) }
+    // A sidecar from before it told them apart.
+    : { rejected: new Set(strings(answer.domains)), suspended: new Map(), limited: new Map(), allowed: new Set() }
+}
+
+export async function refreshServerBlocks(): Promise<void> {
+  if (process.env.SERVER_BLOCKS === 'false') return setServerBlocks(null)
+  if (!sidecarBaseUrl() || !sidecarToken()) return
+  try {
+    const answer = await fetch(`${sidecarBaseUrl()}/internal/moderation/domain-blocks`, {
+      headers: { Authorization: `Bearer ${sidecarToken()}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    })
+    if (!answer.ok) throw new Error(`the sidecar answered ${answer.status}`)
+    const body = await answer.json() as Parameters<typeof setServerBlocks>[0]
+    if (!Array.isArray(body?.domains)) throw new Error('the sidecar answered without a list')
+    setServerBlocks(body)
+  } catch (error) {
+    if (Date.now() - saidAt < SAID_EVERY_MS) return
+    saidAt = Date.now()
+    console.error(`[serverBlocks] the blocked servers could not be read, ${blocks ? 'the last answer stays' : 'none is blocked here'}:`, error instanceof Error ? error.message : error)
+  }
+}
+
+export function startServerBlocks() {
+  void refreshServerBlocks()
+  setInterval(() => void refreshServerBlocks(), REFRESH_MS).unref?.()
+}
+
+const BRIDGED = /^@?[^.]+\.(.+\..+)\.ap\.brid\.gy$/
+const BRIDGED_SITE = /^@?(.+\..+)\.web\.brid\.gy$/
+
+/** The server of an account or post: an https address, @user@host, or the handle of a bridged copy, which names it. */
+function hostOf(id: string): string | null {
+  const value = id.trim().toLowerCase()
+  if (/^https?:\/\//.test(value)) {
+    try {
+      return new URL(value).hostname.replace(/\.$/, '') || null
+    } catch {
+      return null
+    }
+  }
+  if (value.startsWith('did:web:')) return value.slice('did:web:'.length).split(':')[0]?.split('%3a')[0] || null
+  if (value.startsWith('did:') || value.startsWith('at:')) return null
+  const bridged = BRIDGED.exec(value)?.[1] ?? BRIDGED_SITE.exec(value)?.[1]
+  return bridged ?? /^@?[^@\s/]+@([^@\s/:]+)(?::\d+)?$/.exec(value)?.[1] ?? null
+}
+
+/** How this provider treats the server behind an id; null for any other, and for ids that name no server. */
+export function serverStanding(id: string | null | undefined): ServerStanding {
+  if (!blocks || !id) return null
+  const host = hostOf(id)
+  if (!host) return null
+  const hit = known.get(host)
+  if (hit !== undefined) return hit
+  const labels = host.split('.')
+  const suffixes = labels.slice(0, -1).map((_, index) => labels.slice(index).join('.'))
+  const on = (list: Map<string, Listed>) => suffixes.some(suffix => list.has(suffix) && (suffix === host || !list.get(suffix)!.exact))
+  const standing = suffixes.some(suffix => blocks!.rejected.has(suffix)) ? 'suspended'
+    // The allow list corrects the block lists, not this provider's own rules.
+    : suffixes.some(suffix => blocks!.allowed.has(suffix)) ? null
+      : on(blocks.suspended) ? 'suspended' : on(blocks.limited) ? 'limited' : null
+  if (known.size >= MAX_KNOWN) known.clear()
+  known.set(host, standing)
+  return standing
+}
+
+/** Whether nothing of this account or post is shown here. */
+export const onBlockedServer = (id: string | null | undefined) => serverStanding(id) === 'suspended'
+
+/** Rows without those of blocked servers and, in a feed that isn't of chosen people or posts, of limited ones. */
+export function withoutBlockedServers<T extends { authorWebId: string, objectUri?: string | null }>(rows: T[], open: boolean): T[] {
+  if (!blocks) return rows
+  return rows.filter(({ authorWebId, objectUri }) => [authorWebId, objectUri].every((id) => {
+    const standing = serverStanding(id)
+    return standing === null || (standing === 'limited' && !open)
+  }))
+}

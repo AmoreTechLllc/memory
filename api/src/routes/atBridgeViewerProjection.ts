@@ -11,6 +11,7 @@ import {
   type ViewContext,
 } from '../services/moderationDecision'
 import type { LabelIndex } from '../services/labelLookup'
+import { onBlockedServer } from '../services/serverBlocks'
 
 export type ProjectedFeedSource = 'activitypods' | 'atproto'
 
@@ -34,9 +35,9 @@ export type ViewerModerationFilter = {
 
 export type ModerationVisibilityAction = 'off' | 'warn' | 'hide'
 
-/** Whether the viewer sees nothing by this account (its id in lower case): muted, blocked, or blocking them. */
+/** Whether the viewer sees nothing by this account (its id in lower case): muted, blocked, blocking them, or on a server this provider blocks. */
 export const hidesAccount = (state: ViewerModerationState, key: string): boolean =>
-  state.hiddenSubjectKeys.has(key) || state.publicBlockers?.has(key) === true
+  state.hiddenSubjectKeys.has(key) || state.publicBlockers?.has(key) === true || onBlockedServer(key)
 
 export type ViewerModerationState = {
   hiddenSubjectKeys: Set<string>
@@ -357,11 +358,15 @@ function legacyWarning(row: ThreadProjectionRow, decision: ModerationDecision, s
   }
 }
 
+/** Whether the post or its author is on a server this provider blocks, which nobody here sees. */
+const fromBlockedServer = (row: ThreadProjectionRow): boolean => onBlockedServer(row.authorWebId) || onBlockedServer(row.objectUri)
+
 /**
- * Whether the row is left out: a muted or blocked author, a hide filter, or (in a list) a label or setting that
- * hides it. Opened directly (`view`) only mutes, blocks and hide filters leave a post out; labels cover it.
+ * Whether the row is left out: from a blocked server, a muted or blocked author, a hide filter, or (in a list) a label
+ * or setting that hides it. Opened directly (`view`) only mutes, blocks and hide filters leave a post out; labels cover it.
  */
 export function isRowHiddenForViewer(row: ThreadProjectionRow, state: ViewerModerationState | null, context: ViewContext = 'list'): boolean {
+  if (fromBlockedServer(row)) return true
   if (state) {
     const rowSubjectKeys = getRowSubjectKeys(row)
     for (const key of rowSubjectKeys) {
@@ -380,6 +385,7 @@ export type HiddenReason = { reason: 'muted' | 'filter' | 'settings' | 'unavaila
 
 /** What to tell the viewer of a row that isRowHiddenForViewer leaves out. Any block, whoever made it, only reads as unavailable. */
 export function hiddenReasonOf(row: ThreadProjectionRow, state: ViewerModerationState | null): HiddenReason {
+  if (fromBlockedServer(row)) return { reason: 'unavailable' }
   if (!state) return { reason: 'settings' }
   const keys = [...getRowSubjectKeys(row)]
   if (keys.some(key => state.publicBlockers?.has(key))) return { reason: 'unavailable' }
@@ -393,7 +399,7 @@ export function filterViewerModeratedRows<T extends ThreadProjectionRow>(
   rows: T[],
   state: ViewerModerationState | null,
 ): { visible: T[]; hiddenCount: number } {
-  if (rows.length === 0 || (!state && !rows.some(row => row.contentSafety))) {
+  if (rows.length === 0 || (!state && !rows.some(row => row.contentSafety || fromBlockedServer(row)))) {
     return { visible: rows, hiddenCount: 0 }
   }
 

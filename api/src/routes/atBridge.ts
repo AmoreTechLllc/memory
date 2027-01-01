@@ -72,6 +72,7 @@ import {
 } from '../utils/repostGroups'
 import type User from '../decorater/User'
 import { hiddenRepostersOrNone } from '../services/hiddenReposts'
+import { withoutBlockedServers } from '../services/serverBlocks'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
@@ -2078,10 +2079,13 @@ export async function queryFeedCandidates(params: {
     uris || !reposts ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds, hiddenReposters }),
   ])
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows
-  const postRows = rows.map(mapDbRowToFeedRow)
+  // People someone follows and posts asked for by address are chosen; anything else is a public feed.
+  const open = !uris && normalizedFollowed.length === 0
+  const postRows = withoutBlockedServers(rows.map(mapDbRowToFeedRow), open)
   if (uris || !reposts) return postRows
 
-  return mergeRepostRows(postRows, clips ? await onlyClips(repostRows, clips, viewerIds) : repostRows, fetchLimit)
+  const shared = withoutBlockedServers(repostRows, open)
+  return mergeRepostRows(postRows, clips ? await onlyClips(shared, clips, viewerIds) : shared, fetchLimit)
 }
 
 interface ClipsWanted { popular: readonly string[], anyLength: boolean }

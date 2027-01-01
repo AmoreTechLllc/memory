@@ -23,6 +23,7 @@ import { platformEpisodes, type PlatformEpisode } from './Podcasts'
 import { kindOfAddress, PODCAST_HOSTS_PATTERN, type PageKind } from './pageKind'
 import { NO_TOPICS, allSignals, signalsOf, topicOf, type Signals, type Topics } from './readerTopics'
 import { languageTag } from './captions'
+import { serverStanding } from './serverBlocks'
 import { plainText } from '../utils/plainText'
 import { normalizeRepostRecord, type RepostRecordInput } from '../utils/repostGroups'
 
@@ -250,7 +251,8 @@ export async function sharedPosts(): Promise<SharedPost[]> {
         link: card && url ? { ...card, url, ...(card.image ? { image: fullSize(card.image) } : {}) } : article(row),
       }
     }),
-    ...fediverse!.rows.map((row): SharedPost => {
+    // Explore is a public feed: nothing of a blocked or limited server.
+    ...fediverse!.rows.filter(row => !serverStanding(text(row.author_web_id)) && !serverStanding(text(row.object_uri))).map((row): SharedPost => {
       const url = row.post_type === 'article' ? null : firstPageIn(text(row.content))
       const video = (Array.isArray(row.attachments) ? row.attachments as RemoteAttachment[] : []).find(media => media?.type === 'video')
       return {

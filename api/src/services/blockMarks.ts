@@ -5,6 +5,7 @@ import { blockMarks, receivedBlocks } from '../db/atBridgeSchema'
 import { users } from '../db/schema'
 import { getJwtSecret } from './jwtSecret'
 import { publiclyBlockedBy } from './publicBlocks'
+import { onBlockedServer } from './serverBlocks'
 
 /**
  * A block hides two people from each other. The blocker's side comes from their Pod with every request; the blocked
@@ -162,7 +163,7 @@ export async function withoutBlocked<T>(user: unknown, items: T[], idsOf: (item:
   return blocked.size ? items.filter(item => !idsOf(item).some(id => !!id && blocked.has(id))) : items
 }
 
-/** Of these accounts (WebIDs or DIDs, as given), those with a block between them and the viewer, whoever made it, here or on Bluesky. */
+/** Of these accounts (WebIDs or DIDs, as given), those with a block between them and the viewer, whoever made it, here or on Bluesky, and those on a server this provider blocks. */
 export async function blockedBetween(viewer: BlockOwner, ids: readonly string[]): Promise<Set<string>> {
   const own = new Set([keyOf(viewer.webId), keyOf(viewer.did)].filter(Boolean))
   const asked = [...new Set(ids)].filter(id => keyOf(id) && !own.has(keyOf(id)))
@@ -173,17 +174,17 @@ export async function blockedBetween(viewer: BlockOwner, ids: readonly string[])
     memoryAccounts(asked.map(keyOf)),
     publiclyBlockedBy(viewer.did, asked),
   ])
-  return new Set(asked.filter(id => onBluesky.has(id) || (here.get(keyOf(id)) ?? [keyOf(id)])
+  return new Set(asked.filter(id => onBlockedServer(id) || onBluesky.has(id) || (here.get(keyOf(id)) ?? [keyOf(id)])
     .some(alias => blockers.has(alias) || marked.has(alias))))
 }
 
-/** As blockedBetween, for leaving people out of a list: when the marks can't be read, nobody is, and it is logged. */
+/** As blockedBetween, for leaving people out of a list: when the marks can't be read, only those on blocked servers are, and it is logged. */
 export async function blockedAmong(user: unknown, ids: ReadonlyArray<string | null | undefined>): Promise<Set<string>> {
   try {
     return await blockedBetween(blockOwnerOf(user), ids.filter((id): id is string => !!id))
   } catch (error) {
     console.warn('[block marks] could not check blocks:', error instanceof Error ? error.message : error)
-    return new Set()
+    return new Set(ids.filter((id): id is string => onBlockedServer(id)))
   }
 }
 
