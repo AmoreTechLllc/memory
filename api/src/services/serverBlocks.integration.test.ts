@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { like } from 'drizzle-orm'
 import { db } from '../db/client'
-import { apRemotePosts, atIdentities, atPosts } from '../db/atBridgeSchema'
+import { apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
 import { queryFeedCandidates } from '../routes/atBridge'
 import { blockedAmong } from './blockMarks'
+import { repostersOf } from './Highlights'
 import { setServerBlocks } from './serverBlocks'
 
 const enabled = process.env.MEMORY_REPOST_DB_TEST === 'true'
@@ -34,6 +35,7 @@ beforeAll(async () => {
 afterAll(async () => {
   setServerBlocks(null)
   if (!enabled) return
+  await db.delete(atRecords).where(like(atRecords.atUri, `%${run}%`))
   await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `%${run}%`))
   await db.delete(atPosts).where(like(atPosts.authorDid, `%${run}%`))
   await db.delete(atIdentities).where(like(atIdentities.did, `%${run}%`))
@@ -56,6 +58,21 @@ integration('a page isn’t used up by posts that don’t show', async () => {
   // The blocked and limited servers' posts are the newest.
   expect((await queryFeedCandidates({ fetchLimit: 1, hashtag: tag })).map(row => row.objectUri)).toEqual([post(fine)])
   expect((await queryFeedCandidates({ fetchLimit: 2, hashtag: `${tag}more` })).map(row => row.objectUri).sort()).toEqual([post(freed), post(alone)].sort())
+})
+
+integration('a repost shows neither a limited server’s post to those who only follow the reposter, nor a reposter of a blocked server', async () => {
+  const [, loud, fine] = hosts as [string, string, string]
+  const friend = `did:plc:friend${run}`
+  const repost = (by: string, subject: string) => ({
+    authorDid: by, collection: 'app.bsky.feed.repost', rkey: crypto.randomUUID(), atUri: `at://${by}/app.bsky.feed.repost/${crypto.randomUUID()}`, record: { subject: { uri: subject } }, isActive: true, createdAt: new Date(),
+  })
+  await db.insert(atRecords).values([repost(friend, post(loud)), repost(friend, post(fine)), repost(copy, post(fine)), repost(copy, post(freed))] as any)
+  const following = async (...ids: string[]) => (await queryFeedCandidates({ fetchLimit: 20, followedAuthorIds: ids }))
+  expect((await following(friend)).map(row => row.objectUri)).toEqual([post(fine)])
+  expect((await following(friend, author(loud))).map(row => row.objectUri).sort()).toEqual([post(fine), post(loud)].sort())
+  // The copy's handle names the blocked server it is a copy from.
+  expect((await following(friend, copy)).map(row => [row.objectUri, row.repostGroup?.actors.map(({ actorId }) => actorId)])).toEqual([[post(fine), [friend]]])
+  expect((await repostersOf([post(fine)])).get(post(fine))).toEqual([friend])
 })
 
 integration('a list of many thousand servers fits in a query', async () => {

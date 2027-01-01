@@ -72,7 +72,7 @@ import {
 } from '../utils/repostGroups'
 import type User from '../decorater/User'
 import { hiddenRepostersOrNone } from '../services/hiddenReposts'
-import { bridgedHostSql, leftOutSql, withoutBlockedServers } from '../services/serverBlocks'
+import { bridgedHostSql, leftOutSql, withoutBlockedReposters, withoutBlockedServers } from '../services/serverBlocks'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
@@ -1648,12 +1648,12 @@ async function loadRepostCandidateRows(params: {
     .limit(newest)
   // Everyone's reposts are read one collection at a time: the index then hands over the newest, where both at once have
   // Postgres sort every repost there is. Those of a few people are found by who made them.
-  const boostRecords = normalizedFollowed.length
+  const boostRecords = withoutBlockedReposters(normalizedFollowed.length
     ? await readRecords()
     : (await Promise.all(REPOST_RECORD_COLLECTIONS.map(readRecords))).flat()
       // Newest first, and one without a date before all others, as Postgres orders them.
       .sort((a, b) => (b.createdAt?.getTime() ?? Infinity) - (a.createdAt?.getTime() ?? Infinity) || 0)
-      .slice(0, newest)
+      .slice(0, newest), !normalizedFollowed.length)
 
   // Someone reposted a Bridgy Fed copy: the original is shown as reposted, where the feed can hold it.
   const originals = !source || source === 'all'
@@ -2093,7 +2093,9 @@ export async function queryFeedCandidates(params: {
   const postRows = withoutBlockedServers(rows.map(mapDbRowToFeedRow), open)
   if (uris || !reposts) return postRows
 
-  const shared = withoutBlockedServers(repostRows, open)
+  // Following who reposts something isn't following who wrote it: a limited server's post needs the latter.
+  const chosen = new Set(normalizedFollowed)
+  const shared = withoutBlockedServers(repostRows, row => !chosen.has(row.authorWebId))
   return mergeRepostRows(postRows, clips ? await onlyClips(shared, clips, viewerIds) : shared, fetchLimit)
 }
 
@@ -3233,7 +3235,9 @@ async function applyReplyThreadBumps(items: UnifiedFeedRow[], followed: Promise<
   const followedAuthors = await followed
   if (followedAuthors.size === 0) return items
 
-  const anchorByUri = await loadThreadAnchorRows(items, metaById)
+  // A reply stays as it is when its thread was started on a server that is blocked, or limited and its author not followed.
+  const anchorByUri = new Map([...await loadThreadAnchorRows(items, metaById)]
+    .filter(([, row]) => withoutBlockedServers([row], !followedAuthors.has(row.authorWebId)).length > 0))
   return applyFollowedReplyThreadBumps(items, followedAuthors, metaById, anchorByUri)
 }
 

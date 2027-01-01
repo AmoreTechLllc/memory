@@ -118,14 +118,24 @@ const idsOf = ({ authorWebId, objectUri, source, authorName }: PostOrigin) => [a
 /** Whether the post is from a server whose posts nobody here sees. */
 export const fromBlockedServer = (post: PostOrigin): boolean => idsOf(post).some(onBlockedServer)
 
-/** Rows without those of blocked servers and, in a feed that isn't of chosen people or posts, of limited ones. */
-export function withoutBlockedServers<T extends PostOrigin>(rows: T[], open: boolean): T[] {
+/**
+ * Rows without those of blocked servers and, in a feed that isn't of chosen people or posts (`open`, also said for
+ * each row), of limited ones.
+ */
+export function withoutBlockedServers<T extends PostOrigin>(rows: T[], open: boolean | ((row: T) => boolean)): T[] {
   if (!blocks) return rows
   return rows.filter(row => idsOf(row).every((id) => {
     const standing = serverStanding(id)
-    return standing === null || (standing === 'limited' && !open)
+    return standing === null || (standing === 'limited' && !(typeof open === 'function' ? open(row) : open))
   }))
 }
+
+/** Reposts without those by people of the servers withoutBlockedServers leaves out. The handle of a bridged copy names its server. */
+export const withoutBlockedReposters = <T extends { authorId: string, authorDisplayName?: string | null }>(reposts: T[], open: boolean): T[] =>
+  !blocks ? reposts : reposts.filter(({ authorId, authorDisplayName }) => [authorId, authorDisplayName].every((id) => {
+    const standing = serverStanding(id)
+    return standing === null || (standing === 'limited' && !open)
+  }))
 
 /** Labels taken off a host to look for its parent domains in SQL; anything deeper is left out after the query. */
 const PARENT_DOMAINS = 3

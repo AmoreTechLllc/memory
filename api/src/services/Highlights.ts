@@ -23,7 +23,7 @@ import { platformEpisodes, type PlatformEpisode } from './Podcasts'
 import { kindOfAddress, PODCAST_HOSTS_PATTERN, type PageKind } from './pageKind'
 import { NO_TOPICS, allSignals, signalsOf, topicOf, type Signals, type Topics } from './readerTopics'
 import { languageTag } from './captions'
-import { serverStanding } from './serverBlocks'
+import { serverStanding, withoutBlockedReposters } from './serverBlocks'
 import { plainText } from '../utils/plainText'
 import { normalizeRepostRecord, type RepostRecordInput } from '../utils/repostGroups'
 
@@ -292,13 +292,13 @@ export async function repostersOf(uris: readonly string[]): Promise<Map<string, 
   const { rows } = await db.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL statement_timeout = '5s'`)
     return tx.execute(sql`
-      SELECT author_did, collection, record, created_at, at_uri FROM (
+      SELECT author_did, collection, record, reposts.created_at, at_uri, ai.handle FROM (
         SELECT * FROM at_records WHERE (record #>> '{subject,uri}') = ANY(${textArray(uris)}) AND collection = 'app.bsky.feed.repost' AND is_active
         UNION ALL
         SELECT * FROM at_records WHERE (record #>> '{object,canonicalObjectId}') = ANY(${textArray(uris)}) AND collection = 'canonical.share' AND is_active
-      ) reposts ORDER BY created_at DESC NULLS LAST LIMIT ${MAX_REPOSTS}`)
+      ) reposts LEFT JOIN at_identities ai ON ai.did = reposts.author_did ORDER BY reposts.created_at DESC NULLS LAST LIMIT ${MAX_REPOSTS}`)
   }) as unknown as { rows: Row[] }
-  for (const row of rows) {
+  for (const { row } of withoutBlockedReposters(rows.map(row => ({ row, authorId: text(row.author_did), authorDisplayName: text(row.handle) })), false)) {
     const repost = normalizeRepostRecord({ authorId: text(row.author_did), collection: text(row.collection), record: row.record, createdAt: row.created_at as RepostRecordInput['createdAt'], repostUri: text(row.at_uri) })
     if (!repost) continue
     found.set(repost.subjectUri, (found.get(repost.subjectUri) ?? new Set()).add(repost.actorId))
