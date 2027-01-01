@@ -1834,6 +1834,8 @@ export async function queryFeedCandidates(params: {
   mostReacted?: boolean
   /** For `uris` that nobody chose, such as what is popular: posts of limited servers stay out. */
   publicFeed?: boolean
+  /** Whose posts show also from a limited server; the people of `followedAuthorIds` when not given. */
+  chosen?: ReadonlySet<string>
 }): Promise<UnifiedFeedRow[]> {
   const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, hiddenReposters, sinceDate, viewerIds, followedAuthorIds, communities = [], partOf, keysetCursor, uris, clips, mostReacted = false, publicFeed } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
@@ -1908,8 +1910,8 @@ export async function queryFeedCandidates(params: {
 
   // People someone follows and posts asked for by nothing but their address are chosen; anything else is a public feed.
   // What a community passes on is by anyone, so there each author counts.
-  const chosen = new Set(publicFeed ? [] : normalizedFollowed)
-  const allChosen = publicFeed === undefined && !communities.length && (chosen.size > 0 || (!!uris && !byTopic))
+  const chosen = publicFeed ? new Set<string>() : params.chosen ?? new Set(normalizedFollowed)
+  const allChosen = publicFeed === undefined && !params.chosen && !communities.length && (chosen.size > 0 || (!!uris && !byTopic))
   const open = (row: { authorWebId: string }) => !allChosen && !chosen.has(row.authorWebId)
   const leftOut = (host: SQL, author: SQL) => {
     const always = leftOutSql(host, false)

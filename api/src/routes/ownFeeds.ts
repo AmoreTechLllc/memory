@@ -83,7 +83,7 @@ type Post = Awaited<ReturnType<typeof feedPostsByUri>>[number]
 /** The newest posts these rules look for after `cursor`, or those with the most reactions; what stays out is still in. */
 async function candidates(rules: FeedRules, match: FeedMatch, range: { fetchLimit: number, viewerIds: ReadonlySet<string>, cursor?: string, mostReactedSince?: Date, uris?: string[] }) {
   const { fetchLimit, viewerIds, cursor, mostReactedSince, uris } = range
-  const wide = { fetchLimit, viewerIds, keysetCursor: decodeFeedCursor(cursor), ...(mostReactedSince ? { mostReacted: true, sinceDate: mostReactedSince } : {}), ...(uris ? { uris } : {}) }
+  const wide = { fetchLimit, viewerIds, chosen: match.chosen, keysetCursor: decodeFeedCursor(cursor), ...(mostReactedSince ? { mostReacted: true, sinceDate: mostReactedSince } : {}), ...(uris ? { uris } : {}) }
   const { communities } = match
   const [byTopic, byPeople] = [match.tags.length > 0 || match.words.length > 0, match.authorIds.length > 0 || communities.length > 0]
   const topic = { anyHashtag: match.tags, anyWords: match.words }
@@ -228,9 +228,12 @@ export interface FeedRequest extends Partial<FeedRules> { include: FeedEntry[], 
 
 /**
  * A page of what a feed with these rules has, as `user` may see it; null when the cursor is none of this feed (any more).
- * `maker`: who made the feed when someone else reads it, as their Pod opens the starter packs in it. One that only they can open is left out.
+ * `others`: for a published feed that someone else made. `maker`: who, as their Pod opens the starter packs in it; one
+ * that only they can open is left out. `follows`: whom the reader follows. Of limited servers only those people's posts
+ * show: the reader didn't choose who is in the feed.
  */
-export async function readFeedPosts(user: any, body: FeedRequest, maker?: any) {
+export async function readFeedPosts(user: any, body: FeedRequest, others?: { maker?: any, follows: ReadonlySet<string> }) {
+  const maker = others?.maker
   const order: FeedOrder = body.leftOut ? 'newest' : body.order ?? 'newest'
   // Read once: the order it is in could run out while the rest is looked up.
   const place = body.cursor && order !== 'newest' ? readOrderCursor(body.cursor, user.userId, order) : null
@@ -249,7 +252,7 @@ export async function readFeedPosts(user: any, body: FeedRequest, maker?: any) {
   const members = await sourceMembers(maker ?? user, sources, maker !== undefined)
   const communities = rules.include.flatMap(({ type, value }) => type === 'community' ? value : [])
   const unread = [...sources.filter(({ value }) => !members.get(value)), ...tooMany].map(({ value }) => value)
-  const match = await feedMatch(rules.include, members)
+  const match: FeedMatch = { ...await feedMatch(rules.include, members), ...(others ? { chosen: others.follows } : {}) }
   const limit = body.limit ?? 20
   // Its newest posts are asked for whenever the feed is opened, and only an empty page waits for them.
   const refreshing = body.cursor ? [] : takeInCommunities(communities)

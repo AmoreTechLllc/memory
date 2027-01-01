@@ -57,7 +57,7 @@ async function publishedSkeleton({ rules, userId }: NonNullable<Awaited<ReturnTy
   const feed = new Set<string>()
   let next = cursor
   for (let pages = 0; pages < MOST_PAGES && feed.size < limit; pages++) {
-    const page = await readFeedPosts(NOBODY, { ...rules, limit: limit - feed.size, ...(next ? { cursor: next } : {}) }, maker ?? undefined)
+    const page = await readFeedPosts(NOBODY, { ...rules, limit: limit - feed.size, ...(next ? { cursor: next } : {}) }, { maker: maker ?? undefined, follows: new Set() })
     if (!page) return null
     for (const post of await onAtproto(page.items)) feed.add(post)
     next = page.nextCursor ?? undefined

@@ -26,7 +26,14 @@ const NOBODY: Members = new Map()
 const accountsOf = (entry: FeedEntry, members: Members): readonly string[] =>
   entry.type === 'word' ? [] : entry.type === 'account' ? [entry.value] : members.get(entry.value) ?? []
 /** `communities`: fediverse groups; what they passed on to their members is in the feed, whoever wrote it. */
-export interface FeedMatch { tags: string[], words: string[], authorIds: string[], communities: string[] }
+export interface FeedMatch {
+  tags: string[]
+  words: string[]
+  authorIds: string[]
+  communities: string[]
+  /** Whose posts show also from a limited server, when that isn't the people in the feed: someone else chose those. */
+  chosen?: ReadonlySet<string>
+}
 
 /**
  * The hashtag of a name: "Final Fantasy" is #finalfantasy. Null when it can't be one. What already is a hashtag stays
