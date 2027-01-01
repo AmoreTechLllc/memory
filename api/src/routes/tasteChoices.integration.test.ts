@@ -165,3 +165,12 @@ integration('one account can\'t flood the Pod, by saving, taking back or listing
   await ask('DELETE', { all: true })
   expect(calls).toHaveLength(before)
 })
+
+integration('what For You is ordered by has the choices whose posts are there, without asking anyone who made them', async () => {
+  kept = [{ post: gone, event: 'less', reason: null, at: new Date().toISOString() }, { post: here, event: 'more', reason: 'topic', at: new Date().toISOString() }]
+  const { status, body } = await ask('GET', undefined, '/taste')
+  expect(status).toBe(200)
+  expect(body.data).toMatchObject({ days: 90, interests: [], choices: [{ post: here, event: 'more', reason: 'topic', author: `https://a.example/${run}/ada`, about: [] }] })
+  // No sidecar here: what it would say is missing, and the rest is answered.
+  expect(body.data).toMatchObject({ complete: false, choices: [{ numbers: null }] })
+})

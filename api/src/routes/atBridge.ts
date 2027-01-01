@@ -24,6 +24,7 @@ import { cacheApActorIfStale } from '../services/ApRemoteIngestionService'
 import { hashtagSpellings } from '../services/hashtagSpellings'
 import { blueskyVideo, CLIP_SECONDS, fediverseTooLong, fediverseVideo } from '../db/clipPosts'
 import { popularVideoUris } from '../services/popularVideos'
+import { type PostTaste, type ReadablePost, tasteOfPosts } from '../services/postMeanings'
 import { matchesHashtag, taggedWith, type HashtagMatch, type PostTable } from '../services/hashtagMatch'
 import { COPIED_POST, notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
@@ -164,6 +165,8 @@ type UnifiedFeedRow = {
   viaHashtag?: string
   /** Clips: the video is popular, so it is shown whatever its length. */
   popularVideo?: boolean
+  /** For You, when the app asks for it: what it orders the posts by on the phone. */
+  taste?: PostTaste
 }
 
 type FeedItemType = 'post' | 'thread_summary'
@@ -2129,6 +2132,23 @@ async function queryForYouCandidates(
   }), ...popular].sort(compareFeedRowsNewestFirst)
 }
 
+/** The public ones of these posts, by address, with only what their meaning is read from. Blocks and mutes don't matter: nothing of them is shown. */
+export async function readablePosts(uris: readonly string[]): Promise<Map<string, ReadablePost>> {
+  if (!uris.length) return new Map()
+  const view = unifiedFeedCandidatesView
+  // One address at a time: asked for either in one go, the database reads every post there is.
+  const of = async (address: typeof view.atUri | typeof view.objectUri, wanted: string[]) => wanted.length
+    ? db.select({
+        content: view.content, title: view.title, hashtags: view.hashtags, authorWebId: view.authorWebId, isPublic: view.isPublic, atUri: view.atUri, objectUri: view.objectUri,
+      }).from(view).where(and(eq(view.isPublic, true), sql`${address} = ANY(${sqlTextArray(wanted)})`))
+    : []
+  const rows = (await Promise.all([
+    of(view.atUri, uris.filter(uri => uri.startsWith('at://'))), of(view.objectUri, uris.filter(uri => !uri.startsWith('at://'))),
+  ])).flat()
+  return new Map(rows.flatMap(({ atUri, objectUri, ...post }) =>
+    [atUri, objectUri].filter((uri): uri is string => !!uri).map(uri => [uri, { ...post, hashtags: post.hashtags ?? [] } as ReadablePost] as const)))
+}
+
 /** Those of the posts that have a video for Clips. */
 async function onlyClips(rows: UnifiedFeedRow[], clips: ClipsWanted, viewerIds?: ReadonlySet<string>): Promise<UnifiedFeedRow[]> {
   const uris = rows.map(getPostUri).filter((uri): uri is string => !!uri)
@@ -3528,6 +3548,9 @@ const recordsQuery = t.Object({
 /** For the posts of a starter pack Memory has little of, how many of its people are looked up. */
 const PACK_PEOPLE_READ = 8
 
+/** The sidecar answers from what it has; slower than this, a page goes without. */
+const TASTE_WAIT_MS = 300
+
 const feedQuery = t.Object({
   limit: t.Integer({ default: 20, maximum: 50, minimum: 1 }),
   offset: t.Integer({ default: 0, minimum: 0 }),
@@ -3536,6 +3559,8 @@ const feedQuery = t.Object({
   hashtag: t.Optional(t.String({ minLength: 2, maxLength: 65 })),
   /** Only posts with a video, for Clips. */
   clips: t.Optional(t.BooleanString()),
+  /** With mode=foryou: what the app orders the posts by. */
+  taste: t.Optional(t.BooleanString()),
   /** With `hashtag`: also posts that have these words, one after the other, joined or taken apart. */
   words: t.Optional(t.String({ maxLength: 100 })),
   mode: t.Optional(t.Union([t.Literal('chronological'), t.Literal('balanced'), t.Literal('following'), t.Literal('foryou')])),
@@ -3710,7 +3735,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/feed',
-    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, clips: clipsOnly, pack }, user, status }) => {
+    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, clips: clipsOnly, taste: wantsTaste, pack }, user, status }) => {
       const feedStartTime = Date.now()
       // One account's posts (its profile): its fediverse address and/or its Bluesky DID, newest first.
       const authorIds = [authorUri, authorDid].filter((id): id is string => typeof id === 'string' && id.length > 0)
@@ -3911,10 +3936,15 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // Authors found by their words may have changed their mind about that: their profiles are kept a day.
         if (words) for (const author of new Set(output.filter(row => row.objectUri).map(row => row.authorWebId))) void cacheApActorIfStale(author)
 
-        const finalOutput = await attachDetails(applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse), {
-          media: localMedia,
-          context: items => attachContext(items, moderationState, extractCurrentUserIds(user)),
-        })
+        const [finalOutput, tasted] = await Promise.all([
+          attachDetails(applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse), {
+            media: localMedia,
+            context: items => attachContext(items, moderationState, extractCurrentUserIds(user)),
+          }),
+          // Read at the same time, and the page doesn't wait for it longer than for the rest.
+          wantsTaste && timelineMode === 'foryou' ? tasteOfPosts(output, TASTE_WAIT_MS) : null,
+        ])
+        tasted?.tastes.forEach((taste, index) => { finalOutput[index]!.taste = taste })
         if (clips && !clips.anyLength) {
           const popular = new Set(clips.popular)
           for (const item of finalOutput) if (popular.has(getPostUri(item) ?? '')) item.popularVideo = true
@@ -3968,6 +3998,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
           '`mode=following` is the people the account follows; `mode=foryou` adds posts with the hashtags it follows (GET /hashtags/follows), where `viaHashtag` names the hashtag a post is there for. ' +
           'With `hashtag` it is that hashtag\'s posts; `words` (such as `words=nfl` for #NFL) adds public posts that have those words, joined or taken apart (`FinalFantasy` finds "final fantasy" and the other way round), from the fediverse only by accounts that ask to be searchable. ' +
+          '`taste=true` with For You gives each post `taste`: { numbers, about }, its meaning as 256 signed bytes in base64 (null while it isn\'t known) and what it is about, which the app orders the posts by. ' +
           '`clips=true` gives only posts with a video, for Clips: up to 3 minutes where the length is known, and of any length with `hashtag`, `authorUri` or `authorDid` and for popular videos, which are marked `popularVideo`; For You then has popular videos too. ' +
           'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show. `arriving` says that newer or other posts of this page are still being taken in, so asking for it again shortly shows more. ' +
           'With `pack` it is the posts of the people in a starter pack, newest first, answered with the status GET /starter-packs/view has when the pack cannot be read.'
