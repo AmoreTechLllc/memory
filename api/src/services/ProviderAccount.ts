@@ -289,6 +289,48 @@ export type SavedFeedChange =
   | { type: SavedFeed['type'], value: string, pinned: boolean }
   | { type: SavedFeed['type'], value: string, remove: true }
 
+const TASTE_CHOICES = '/api/dashboard/feeds/choices'
+
+/** A post the account wants more or less like; `reason` is what about it, if they said. */
+export interface TasteChoice {
+  post: string
+  event: 'more' | 'less'
+  reason: 'topic' | 'person' | 'post' | null
+  at: string
+}
+export interface TasteChoices { max: number, days: number, choices: TasteChoice[] }
+
+function tasteChoicesOf(user: User, result: { data?: { canonicalAccountId?: unknown, max?: unknown, days?: unknown, choices?: unknown } } | undefined): TasteChoices {
+  requireOwnHashtags(user, result)
+  const { max, days, choices } = result?.data ?? {}
+  // Never an empty list for an answer that isn't one.
+  if (!Array.isArray(choices) || typeof max !== 'number' || typeof days !== 'number') throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
+  return {
+    max,
+    days,
+    choices: (choices as (Partial<TasteChoice> | null)[]).flatMap(item => {
+      if (typeof item?.post !== 'string' || typeof item.at !== 'string' || (item.event !== 'more' && item.event !== 'less')) return []
+      const reason = item.reason === 'topic' || item.reason === 'person' || item.reason === 'post' ? item.reason : null
+      return [{ post: item.post, event: item.event, reason, at: item.at }]
+    }),
+  }
+}
+
+/** What the account wants more and less like, newest first, kept privately on its Pod. */
+export async function getTasteChoices(user: User): Promise<TasteChoices> {
+  return tasteChoicesOf(user, await call(user, 'get', TASTE_CHOICES))
+}
+
+/** Keeps one choice, in place of an earlier one on the same post. */
+export async function saveTasteChoice(user: User, choice: Pick<TasteChoice, 'post' | 'event' | 'reason'>): Promise<TasteChoices> {
+  return tasteChoicesOf(user, await call(user, 'post', TASTE_CHOICES, { data: choice }))
+}
+
+/** Takes back the choice on one post, or all of them. */
+export async function removeTasteChoice(user: User, which: { post: string } | { all: true }): Promise<TasteChoices> {
+  return tasteChoicesOf(user, await call(user, 'delete', TASTE_CHOICES, { data: which }))
+}
+
 const SAVED_FEEDS = '/api/dashboard/feeds/saved'
 
 function savedFeedsOf(result: { data?: { items?: unknown } } | undefined): SavedFeed[] {

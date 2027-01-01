@@ -23,7 +23,8 @@ import {
 } from '../services/StarterPacks'
 import { AppRightMissingError, appRightMissing } from '../services/appRights'
 import { blockedAmong } from '../services/blockMarks'
-import { DiscoveryUnavailableError, popularKits } from '../services/Discovery'
+import { DiscoveryUnavailableError, type PackSuggestion, popularKits, searchPacks } from '../services/Discovery'
+import { wantsAdultPacks } from '../services/labelPreferences'
 import { type PodImageRefusal, uploadPodImage } from '../services/podImages'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -64,6 +65,20 @@ function failWith(set: any, locale: ApiLocale, error: unknown, label: string) {
   }
   set.status = error.status
   return apiError(known.code, translate(locale, known.key))
+}
+
+/** A list of packs from discovery, without those of people the account blocks or who block it. */
+async function found(user: any, set: any, headers: any, label: string, list: () => Promise<PackSuggestion[]>) {
+  try {
+    const packs = await list()
+    const blocked = await blockedAmong(user, packs.map(pack => pack.curator))
+    return { packs: packs.filter(pack => !blocked.has(pack.curator)) }
+  } catch (error) {
+    if (!(error instanceof DiscoveryUnavailableError)) throw error
+    console.error(`[starter-packs] ${label} unavailable:`, error.message)
+    set.status = 503
+    return apiError('TRY_AGAIN', translate(localeFromHeaders(headers), 'starterPacks.tryAgain'))
+  }
 }
 
 /** A pack without the people who block the account, which the provider can't know of everyone; not found when its curator does. */
@@ -107,6 +122,7 @@ const ACTOR = t.String({ minLength: 7, maxLength: 2048 })
 const PACK_URI = t.String({ minLength: 7, maxLength: 2048 })
 const ACTORS = t.Array(ACTOR, { minItems: 1, maxItems: 50 })
 const MAX_POPULAR_KITS = 12
+const MAX_FOUND_PACKS = 30
 // What the Pod provider takes for a pack.
 const PACK_IMAGE_TYPES = /^image\/(png|jpeg|webp)$/
 const ID = t.String({ minLength: 1, maxLength: 200 })
@@ -182,18 +198,13 @@ const starterPacksPlugin = new Elysia({ name: 'starterPacks' })
     body: t.Object({ approval: t.Union([t.Literal('automatic'), t.Literal('manual')]) }),
     detail: { description: 'Sets whether the account joins packs automatically or is asked first (manual): a request then waits for their answer.' },
   })
-  .get('/starter-packs/popular', async ({ user, set, headers }: any) => {
-    try {
-      const packs = await popularKits(MAX_POPULAR_KITS)
-      const blocked = await blockedAmong(user, packs.map(pack => pack.curator))
-      return { packs: packs.filter(pack => !blocked.has(pack.curator)) }
-    } catch (error) {
-      if (!(error instanceof DiscoveryUnavailableError)) throw error
-      console.error('[starter-packs] popular kits unavailable:', error.message)
-      set.status = 503
-      return apiError('TRY_AGAIN', translate(localeFromHeaders(headers), 'starterPacks.tryAgain'))
-    }
-  }, {
+  .get('/starter-packs/search', ({ user, query, set, headers }: any) =>
+    found(user, set, headers, 'search', () => (query.q.trim() ? wantsAdultPacks(user).then(adult => searchPacks(query.q.trim(), MAX_FOUND_PACKS, adult)) : Promise.resolve([]))), {
+    ...signedIn,
+    query: t.Object({ q: t.String({ minLength: 1, maxLength: 200 }) }),
+    detail: { description: 'Public starter packs, starter kits and collections of every network that have all the words of q, best match first, from curators who consented to being found, without those of people the account blocks or who block it, and with packs for adults only when the account turned adult content on: { packs }, each as in GET /onboarding/pack-suggestions. Open one with GET /starter-packs/view?uri=. Errors: 503 TRY_AGAIN.' },
+  })
+  .get('/starter-packs/popular', ({ user, set, headers }: any) => found(user, set, headers, 'popular kits', () => popularKits(MAX_POPULAR_KITS)), {
     ...signedIn,
     detail: { description: 'Popular starter kits on Loops, most used first, without those of people the account blocks or who block it: { packs }, each as in GET /onboarding/pack-suggestions. Open one with GET /starter-packs/view?uri=. Errors: 503 TRY_AGAIN.' },
   })

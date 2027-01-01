@@ -88,7 +88,7 @@ const sidecar = Bun.serve({
       setTimeout(async () => { await db.insert(apRemotePosts).values(remote('opened', openedTag, 'ada')) }, 300)
       return Response.json({ taken: 1 })
     }
-    if (path.endsWith('/popular-kits')) {
+    if (path.endsWith('/popular-kits') || path.endsWith('/pack-search')) {
       const kit = { uri: 'https://loops.example/kits/1', protocol: 'ap', curator: 'https://loops.example/users/1', curatorHandle: '@kit@loops.example', name: 'Kites', members: 3, tags: ['kites'], avatar: 'https://cdn.example/1.png' }
       return Response.json({ packs: [kit, { ...kit, uri: 'https://elsewhere.example/2' }] })
     }
@@ -466,6 +466,11 @@ integration('Explore lists people without those the account blocks or mutes, and
   // Loops' popular kits, only those at their curator's own server.
   const kits = await get('/starter-packs/popular')
   expect(kits.body.packs.map((kit: any) => [kit.uri, kit.avatar])).toEqual([['https://loops.example/kits/1', 'https://cdn.example/1.png']])
+
+  // A search finds them like any other pack.
+  expect((await get('/starter-packs/search?q=kites')).body.packs.map((pack: any) => pack.uri)).toEqual(['https://loops.example/kits/1'])
+  // Only whether packs for adults may be among them goes along, off unless the account turned them on.
+  expect(sidecarCalls.find(call => call.path.endsWith('/pack-search'))!.body).toEqual({ q: 'kites', limit: 30, adult: false })
 
   // Pages of a feed follow on from each other, also when most of the newest posts are left out for the reader.
   const crowd = `crowd${name.slice(8)}`

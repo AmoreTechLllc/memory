@@ -7,6 +7,7 @@ import {
   PodLabelsError,
   sessionKey,
   viewerLabelSettings,
+  wantsAdultPacks,
 } from './labelPreferences'
 
 const podAnswer = {
@@ -130,6 +131,28 @@ describe('LabelSettingsCache', () => {
     expect(reads).toBe(1)
     cache.put('k', settings)
     expect(await cache.get('k', failing)).toBe(settings)
+  })
+})
+
+describe('packs for adults', () => {
+  const user = { endpoint: 'https://pod.example', token: 'adult' }
+  const wants = (change: object) => {
+    const cache = new LabelSettingsCache()
+    cache.put(sessionKey(user)!, { ...parseLabelSettings(podAnswer)!, labels: [], adultContentEnabled: true, ...change })
+    return wantsAdultPacks(user, { cache })
+  }
+
+  it('are only for an account that turned adult content on and doesn\'t hide it everywhere', async () => {
+    expect(await wants({})).toBe(true)
+    expect(await wants({ adultContentEnabled: false })).toBe(false)
+    expect(await wants({ labels: [{ labeler: null, label: 'porn', visibility: 'hide' }] })).toBe(false)
+    expect(await wants({ labels: [{ labeler: null, label: 'porn', visibility: 'warn' }, { labeler: null, label: 'spam', visibility: 'hide' }] })).toBe(true)
+  })
+
+  it('stay out when the settings can\'t be read', async () => {
+    const fetchImpl = async () => { throw new Error('down') }
+    expect(await wantsAdultPacks(user, { cache: new LabelSettingsCache(), fetchImpl })).toBe(false)
+    expect(await wantsAdultPacks({ endpoint: '', token: 'x' })).toBe(false)
   })
 })
 
