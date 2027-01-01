@@ -26,8 +26,8 @@ import { noteSource } from '../utils/noteSource'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { noteNewPost } from './newPostsStream'
 import { db } from '../db/client'
-import { apRemotePosts, atRecords, apActorCache } from '../db/atBridgeSchema'
-import { eq, and, gt, sql, isNull, isNotNull } from 'drizzle-orm'
+import { apRemotePosts, atRecords, apActorCache, movedPosts } from '../db/atBridgeSchema'
+import { eq, and, gt, ne, sql, isNull, isNotNull } from 'drizzle-orm'
 import crypto from 'crypto'
 import { signedFetch } from './signedFetch'
 import { removePostDeletedElsewhere } from './ownPostCopies'
@@ -733,13 +733,18 @@ export async function ingestApRemoteActivities(
 /**
  * A post on a Pod here with its counts, as the sidecar read them. With `countsOnly` they are kept for a post Memory has,
  * and nothing is added. Otherwise a post made in another app is taken in like any other; one written in Memory is here
- * already, and a second copy of it would only have to be hidden.
+ * already, and a second copy of it would only have to be hidden. `original`: where the post was before its author moved here,
+ * as the Pod confirmed to the sidecar.
  */
-export async function ingestPodPost(activity: unknown, originCounts: OriginCounts | null, countsOnly: boolean): Promise<ApIngestResult> {
+export async function ingestPodPost(activity: unknown, originCounts: OriginCounts | null, countsOnly: boolean, original?: string): Promise<ApIngestResult> {
   const post = asObject(asObject(activity)?.['object'])
   const uri = post?.['id']
   const author = post && authorOf(post)
   if (!isHttpsUrl(uri) || !isHttpsUrl(author)) return { ingested: 0, skipped: 1, errors: 0 }
+  if (isHttpsUrl(original) && original !== uri && Math.max(original.length, uri.length) <= 2048) {
+    await db.insert(movedPosts).values({ copyUri: uri, originalUri: original })
+      .onConflictDoUpdate({ target: movedPosts.copyUri, set: { originalUri: original }, setWhere: ne(movedPosts.originalUri, original) })
+  }
   if (!countsOnly && !(await isOwnPost(uri))) return ingestApRemoteActivities(activity, undefined, { originCounts })
   if (originCounts) await recordOriginCounts(uri, author, originCounts)
   await noteEdit(uri, author, post?.['updated'])

@@ -116,6 +116,12 @@ describe('label settings routes for Paper', () => {
     expect(((await response.json()) as any).error.code).toBe('MODERATION_ACCESS_REQUIRED')
   })
 
+  it('GET /at/moderation/labelers/find refuses what is no handle', async () => {
+    const response = await send(appFor('', ''), 'GET', '/at/moderation/labelers/find?handle=not-a-handle')
+    expect(response.status).toBe(400)
+    expect(((await response.json()) as any).error.code).toBe('INVALID_HANDLE')
+  })
+
   it('GET /at/moderation/labelers checks the DIDs it is given', async () => {
     const response = await send(appFor('', ''), 'GET', '/at/moderation/labelers?dids=not-a-did')
     expect(response.status).toBe(400)

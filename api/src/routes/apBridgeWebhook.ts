@@ -53,7 +53,7 @@ const apBridgeWebhookPlugin = new Elysia({ name: 'ap-bridge-webhook', prefix: '/
         if (headers['x-origin-fetch'] === 'gone') return { received: true, ingested: 0, skipped: 0, errors: 0, ...await withdrawGonePost(body) }
         // A post on a Pod here, read for its counts; x-counts-only: nothing is to be added for it.
         const result = headers['x-origin-fetch'] === 'own-post'
-          ? await ingestPodPost(body, originCounts, headers['x-counts-only'] === '1')
+          ? await ingestPodPost(body, originCounts, headers['x-counts-only'] === '1', headers['x-original-post'])
           : await ingestApRemoteActivities(body, sourceRelay, { originCounts })
         return { received: true, ...result }
       } catch (err) {
