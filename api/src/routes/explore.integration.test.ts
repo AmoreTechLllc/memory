@@ -67,6 +67,10 @@ const sidecar = Bun.serve({
         await Bun.sleep(slowListing)
         return Response.json({ uris: [apPost(`${actorUri.slice(-4)}-gone`)], through: hoursAgo(90).toISOString(), more: false, read: true })
       }
+      if (actorUri === `${author}-pod`) {
+        await Bun.sleep(slowListing)
+        return Response.json({ uris: [], through: hoursAgo(90).toISOString(), more: false, read: true })
+      }
       if (actorUri === `${author}-packed-new`) {
         setTimeout(async () => { await db.insert(apRemotePosts).values({ ...authored('p1'), authorWebId: actorUri }).onConflictDoNothing() }, 200)
         return Response.json({ uris: [apPost('p1')], through: hoursAgo(1).toISOString(), more: false, read: true })
@@ -361,14 +365,54 @@ integration('Explore lists people without those the account blocks or mutes, and
     Date.now = realNow
     slowListing = 0
   }
-  // A post that never comes is waited for once, not at every visit.
+  // An account with few posts shows them after a moment, though one that is listed never comes.
   await db.insert(apRemotePosts).values({ ...authored('q1'), authorWebId: `${author}-quiet` })
-  expect(ids(await page('start', `${author}-quiet`))).toEqual([apPost('q1')])
   const quietStarted = Date.now()
   const quiet = await page('start', `${author}-quiet`)
-  expect(Date.now() - quietStarted).toBeLessThan(1000)
+  expect(Date.now() - quietStarted).toBeLessThan(2000)
   expect(ids(quiet)).toEqual([apPost('q1')])
-  expect(quiet.body.arriving).toBeUndefined()
+  expect(quiet.body.arriving).toBe(true)
+  // It is waited for once, not at every visit: when the account is listed again, nothing is on its way any more.
+  await Bun.sleep(6000)
+  try {
+    Date.now = () => realNow() + 60_000
+    expect(ids(await page('start', `${author}-quiet`))).toEqual([apPost('q1')])
+    await Bun.sleep(500)
+    const settled = await page('start', `${author}-quiet`)
+    expect(ids(settled)).toEqual([apPost('q1')])
+    expect(settled.body.arriving).toBeUndefined()
+  } finally {
+    Date.now = realNow
+  }
+
+  // Someone who uses Memory has a long outbox: their posts here don't wait until all of it is listed, and a second
+  // look while it is being listed doesn't begin another listing.
+  const podListings = () => sidecarCalls.filter(({ path, body }) => path.endsWith('/author-posts') && body.actorUri === `${author}-pod`).length
+  await db.insert(apRemotePosts).values([1, 2].map(hours => ({ ...authored(`o${hours}`), authorWebId: `${author}-pod` })))
+  await db.update(users).set({ webId: `${author}-pod` }).where(eq(users.id, userId))
+  // Their own page also has the posts this account made with Memory above.
+  const podPosts = ['o1', 'o2', 'own-new', 'own-podcast', 'own-old'].map(apPost)
+  try {
+    slowListing = 2_700
+    for (let look = 0; look < 2; look++) {
+      const podStarted = Date.now()
+      const early = await page('start', `${author}-pod`)
+      expect(Date.now() - podStarted).toBeLessThan(2000)
+      expect(ids(early)).toEqual(podPosts)
+      expect(early.body.arriving).toBe(true)
+      expect(early.body.hasMore).toBe(true)
+      expect(podListings()).toBe(1)
+    }
+    await Bun.sleep(1_200)
+    const whole = await page('start', `${author}-pod`)
+    expect(ids(whole)).toEqual(podPosts)
+    expect(whole.body.arriving).toBeUndefined()
+    expect(whole.body.hasMore).toBe(false)
+    expect(podListings()).toBe(1)
+  } finally {
+    slowListing = 0
+    await db.update(users).set({ webId: `${pod.url.origin}/${name}` }).where(eq(users.id, userId))
+  }
 
   // What a page with a filter found of an account doesn't pass for all there is: the next page of everything stops
   // where the listing did, and not at an old post below what was never listed.
@@ -463,7 +507,7 @@ integration('Explore lists people without those the account blocks or mutes, and
   expect((await get('/explore/people?q=sh')).body.error.code).toBe('TRY_AGAIN')
   expect((await get('/explore/popular')).body.error.code).toBe('TRY_AGAIN')
   // One of the pages above waits its six seconds.
-}, 20_000)
+}, 30_000)
 
 integration('a filter on the candidates view reaches the tables behind it, where their indexes can serve it', async () => {
   const { rows } = await db.execute(sql`EXPLAIN SELECT id FROM unified_feed_candidates_view
