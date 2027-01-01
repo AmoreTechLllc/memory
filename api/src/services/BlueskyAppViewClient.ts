@@ -23,6 +23,9 @@ export interface BlueskyProfileView {
 /** What the whole network has for a post; null for a count the AppView didn't give. */
 export interface BlueskyPostCounts { like: number | null, repost: number | null, reply: number | null, quote: number | null }
 
+/** Who may answer a thread: the rules its threadgate names, null for anyone, and the people its first post mentions. */
+export interface ThreadLimits { author: string, allow: string[] | null, mentions: string[] }
+
 export interface BlueskyAppViewClientOptions {
   publicOrigin?: string
   requestTimeoutMs?: number
@@ -204,6 +207,53 @@ export class BlueskyAppViewClient {
     } catch {
       return null
     }
+  }
+
+  /** A thread's limits, by its first post; null when the post isn't there. Throws when the AppView fails. */
+  async getThreadLimits(atUri: string): Promise<ThreadLimits | null> {
+    const data = await this.getJson<{ posts?: Array<{ uri?: unknown, author?: { did?: unknown }, record?: { facets?: unknown }, threadgate?: { record?: { allow?: unknown } } } | null> }>(
+      `/app.bsky.feed.getPosts?uris=${encodeURIComponent(atUri)}`)
+    if (!Array.isArray(data?.posts)) throw new Error('Bluesky AppView gave no posts')
+    const post = data.posts.find(found => found?.uri === atUri)
+    if (typeof post?.author?.did !== 'string') return null
+    const list = (value: unknown) => (Array.isArray(value) ? value : []) as Array<Record<string, unknown> | null>
+    const allow = post.threadgate?.record?.allow
+    return {
+      author: post.author.did,
+      // No list means anyone; an empty one means nobody.
+      allow: Array.isArray(allow) ? list(allow).map(rule => String(rule?.$type)) : null,
+      mentions: list(post.record?.facets).flatMap(facet => list(facet?.features)
+        .flatMap(feature => (feature?.$type === 'app.bsky.richtext.facet#mention' && typeof feature.did === 'string' ? [feature.did] : []))),
+    }
+  }
+
+  /** How an account stands to others: whether it follows each, and is followed by them. Throws when the AppView fails. */
+  async getRelations(actor: string, others: readonly string[]): Promise<Map<string, { following: boolean, followedBy: boolean }>> {
+    const asked = uniqueDids([...others])
+    const parts = Array.from({ length: Math.ceil(asked.length / 30) }, (_, i) => asked.slice(i * 30, (i + 1) * 30))
+    const answers = await Promise.all(parts.map(async part => {
+      const data = await this.getJson<{ relationships?: Array<{ $type?: unknown, did?: unknown, following?: unknown, followedBy?: unknown } | null> }>(
+        `/app.bsky.graph.getRelationships?actor=${encodeURIComponent(actor)}&${part.map(did => `others=${encodeURIComponent(did)}`).join('&')}`)
+      if (!Array.isArray(data?.relationships)) throw new Error('Bluesky AppView gave no relationships')
+      return data.relationships
+    }))
+    return new Map(answers.flat().flatMap(found => (typeof found?.did === 'string'
+      ? [[found.did, { following: Boolean(found.following), followedBy: Boolean(found.followedBy) }] as const] : [])))
+  }
+
+  /** The posts Bluesky shows in a thread; it leaves out answers the thread's limits don't allow. Throws when it fails. */
+  async getThreadUris(atUri: string): Promise<Set<string>> {
+    const data = await this.getJson<{ thread?: unknown }>(`/app.bsky.feed.getPostThread?uri=${encodeURIComponent(atUri)}&depth=1000&parentHeight=0`)
+    const uris = new Set<string>()
+    const left = [data?.thread]
+    while (left.length) {
+      const node = left.pop() as { post?: { uri?: unknown }, replies?: unknown } | null | undefined
+      if (typeof node?.post?.uri !== 'string') continue
+      uris.add(node.post.uri)
+      if (Array.isArray(node.replies)) for (const reply of node.replies) left.push(reply)
+    }
+    if (!uris.size) throw new Error('Bluesky AppView gave no thread')
+    return uris
   }
 
   /** What a post says: its record; null when it is gone or the AppView fails. */
