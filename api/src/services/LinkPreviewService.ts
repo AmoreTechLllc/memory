@@ -324,6 +324,13 @@ function notOnBlockedServer(url: string) {
 export async function fetchLinkPreview(inputUrl: string, read = readPreview): Promise<LinkPreviewResult> {
   const url = sanitizeHttpUrl(inputUrl)
   notOnBlockedServer(url)
+  const preview = await previewOf(url, read)
+  // A short address says only in its preview whose page it is, also in one read before the block.
+  notOnBlockedServer(preview.url)
+  return preview
+}
+
+async function previewOf(url: string, read: typeof readPreview): Promise<LinkPreviewResult> {
   const cached = cache.get(url)
   if (cached && cached.expiresAt > Date.now()) {
     return cached.value
@@ -354,7 +361,6 @@ async function readPreview(url: string): Promise<LinkPreviewResult> {
   })
 
   try {
-    notOnBlockedServer(finalUrl)
     // A short address (vm.tiktok.com, redd.it) only now says whose page it is.
     const led = finalUrl === url ? null : await askedPreview(finalUrl)
     if (led) return keep(url, led)

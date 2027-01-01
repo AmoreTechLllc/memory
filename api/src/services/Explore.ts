@@ -271,7 +271,7 @@ export async function otherCoverage(url: string, load = () => trendingLinks(MAX_
   const late = new Promise<TrendingLink[]>((resolve) => { timer = setTimeout(() => resolve([]), STORIES_WAIT_MS) })
   const links = await Promise.race([stories.links.catch(() => []), late])
   clearTimeout(timer)
-  return coverageOf(url, links)
+  return coverageOf(url, links.filter(link => !serverStanding(link.url)))
 }
 
 /**

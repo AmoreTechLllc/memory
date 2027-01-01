@@ -132,6 +132,8 @@ describe('blocked servers', () => {
     await expect(preview('https://bad.social/@ann/1')).rejects.toThrow('blocked')
     expect((await preview('https://loud.social/@bo/1')).title).toBe('x')
     expect(read).toEqual(['https://loud.social/@bo/1'])
+    // A short address that leads there.
+    await expect(fetchLinkPreview('https://short.example/x', async () => ({ url: 'https://bad.social/@ann/1', title: 'x', domain: 'bad.social' }))).rejects.toThrow('blocked')
     const author = (uri: string, handle: string) => ({ uri, did: null, handle, name: 'x', avatarUrl: null, locked: false })
     const user = { atprotoDid: null, getWebId: () => 'https://fine.social/users/me' } as never
     const authors = await pageAuthorsFor([author('https://bad.social/users/ann', '@ann@bad.social'), author('https://fine.social/users/cy', '@cy@fine.social')], user, { followed: async () => new Set() })
