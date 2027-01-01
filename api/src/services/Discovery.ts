@@ -233,6 +233,11 @@ export async function suggestPacks(tags: string[], limit: number): Promise<PackS
   return packsFrom(await discoveryRequest<{ packs?: unknown }>('pack-suggestions', { tags: tags.slice(0, MAX_TAGS), limit }), limit)
 }
 
+/** Public starter packs, starter kits and collections of every network that have all the typed words, best first. */
+export async function searchPacks(q: string, limit: number): Promise<PackSuggestion[]> {
+  return packsFrom(await discoveryRequest<{ packs?: unknown }>('pack-search', { q, limit }), limit)
+}
+
 /** Popular starter kits on Loops, which doesn't announce them to other servers. */
 export async function popularKits(limit: number): Promise<PackSuggestion[]> {
   return packsFrom(await discoveryRequest<{ packs?: unknown }>('popular-kits', { limit }), limit)
