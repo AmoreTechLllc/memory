@@ -30,7 +30,19 @@ export interface BlueskyListView {
   creator: string
   creatorHandle: string | null
 }
-export interface BlueskyPackView { uri: string, name: string, creator: string, creatorHandle: string | null, members: number | null }
+/** `adult`: labelled for adults, its maker too, or saying so itself. */
+export interface BlueskyPackView { uri: string, name: string, creator: string, creatorHandle: string | null, members: number | null, adult: boolean }
+
+// The same as in the sidecar's own pack search (PackSuggestions.ts, FeedDirectory.ts).
+/** Labels that keep a pack, or its maker, from everyone. */
+const HIDDEN_LABELS: ReadonlySet<unknown> = new Set(['!hide', '!takedown', '!warn', 'graphic-media', 'gore', 'spam'])
+const ADULT_LABELS: ReadonlySet<unknown> = new Set(['porn', 'sexual', 'nudity'])
+/** Packs for adults are often not labelled, but say so. */
+const ADULT_WORDS = /(?:^|[^\p{L}\p{N}])(?:nsfw|18\+|porn\p{L}*|boob\p{L}*|nudes?|nudity|hentai|onlyfans|xxx|lewds?|smut|bdsm|fetish\p{L}*|kink\p{L}*|erotic\p{L}*)(?:$|[^\p{L}\p{N}])/iu
+/** "No NSFW please" says the opposite. */
+const ADULT_DENIED = /(?:^|[^\p{L}\p{N}])(?:no|not|non|never|without|zero|free of)[\s-]+(?:nsfw|porn\p{L}*|nudes?|nudity)(?![\p{L}\p{N}])/giu
+const saysAdult = (words: string) => words.includes('🔞') || ADULT_WORDS.test(words.replace(ADULT_DENIED, ' '))
+const labelsOf = ({ labels }: Json): unknown[] => (Array.isArray(labels) ? labels : []).map(objectOf).filter(({ neg }) => neg !== true).map(({ val }) => val)
 
 type Json = Record<string, unknown>
 const objectOf = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {}
@@ -297,15 +309,19 @@ export class BlueskyAppViewClient {
     }
   }
 
-  /** Starter packs found by name. Throws when the AppView fails. */
+  /** Starter packs found by name, without those hidden from everyone. Throws when the AppView fails. */
   async searchStarterPacks(name: string, limit = 25): Promise<BlueskyPackView[]> {
     const data = await this.getJson<{ starterPacks?: unknown }>(`/app.bsky.graph.searchStarterPacks?${new URLSearchParams({ q: name, limit: String(limit) })}`)
     return (Array.isArray(data?.starterPacks) ? data.starterPacks : []).flatMap((found): BlueskyPackView[] => {
       const pack = objectOf(found)
       const creator = objectOf(pack.creator)
-      const called = lineOf(objectOf(pack.record).name)
+      const { name: given, description } = objectOf(pack.record)
+      const called = lineOf(given)
+      const labels = [...labelsOf(pack), ...labelsOf(creator)]
+      if (labels.some(label => HIDDEN_LABELS.has(label))) return []
+      const adult = labels.some(label => ADULT_LABELS.has(label)) || saysAdult(`${called}\n${typeof description === 'string' ? description : ''}`)
       return typeof pack.uri === 'string' && typeof creator.did === 'string' && pack.uri.startsWith(`at://${creator.did}/app.bsky.graph.starterpack/`) && called
-        ? [{ uri: pack.uri, name: called, creator: creator.did, creatorHandle: lineOf(creator.handle) || null, members: countOf(pack.listItemCount) }]
+        ? [{ uri: pack.uri, name: called, creator: creator.did, creatorHandle: lineOf(creator.handle) || null, members: countOf(pack.listItemCount), adult }]
         : []
     })
   }

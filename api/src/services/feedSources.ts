@@ -18,6 +18,7 @@ import { blockedAmong } from './blockMarks'
 import { BlueskyAppViewClient, type BlueskyListView } from './BlueskyAppViewClient'
 import { discoveryRequest, httpsUrl } from './Discovery'
 import { searchPeople } from './Explore'
+import { wantsAdultPacks } from './labelPreferences'
 import { podFollowedActorIds } from './podFollowing'
 import { profileCollections } from './ProfileCollections'
 import { listMine, packMembers, viewPack } from './StarterPacks'
@@ -312,7 +313,7 @@ export async function communitiesOf(uris: readonly string[], communities: readon
 /**
  * Lists or packs to add to a feed. Nothing typed: the account's own. A link: that one, whichever kind it is. An
  * @account: what it made. Words: packs of that name on ATProto, and for lists, which no network can search, the
- * account's own by name.
+ * account's own by name. Packs for adults are among them only once the account turned adult content on.
  */
 export async function findSources(user: User, type: SourceType, typed: string): Promise<FeedSource[]> {
   const text = typed.trim()
@@ -327,7 +328,8 @@ export async function findSources(user: User, type: SourceType, typed: string): 
   }
   const own = (await ownSources(user, type).catch((): FeedSource[] => [])).filter(({ name }) => name.toLowerCase().includes(text.toLowerCase()))
   if (type === 'list') return own
-  const found = await appView.searchStarterPacks(text)
+  const packs = await appView.searchStarterPacks(text)
+  const found = packs.some(({ adult }) => adult) && !await wantsAdultPacks(user) ? packs.filter(({ adult }) => !adult) : packs
   const blocked = await blockedAmong(user, found.map(({ creator }) => creator))
   const known = new Set(own.map(({ value }) => value))
   return [...own, ...found.filter(({ uri, creator }) => !blocked.has(creator) && !known.has(uri))
