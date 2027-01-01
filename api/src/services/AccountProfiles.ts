@@ -18,6 +18,7 @@ import { noteFollow, noteUnfollow, repoFollows } from './repoFollowing'
 import { alertFor } from './PodAlerts'
 import { podSentFollowRequest } from './ProviderAccount'
 import { hidesRepostsOf } from './hiddenReposts'
+import { onBlockedServer } from './serverBlocks'
 import { verifiedBy, type NamesOf, type Verifier } from './verification'
 import { secureFetch } from '../utils/secureFetch'
 import { signedFetch } from './signedFetch'
@@ -335,8 +336,15 @@ function remember(key: string, profile: PublicProfile) {
   cache.set(key, { at: Date.now(), profile })
 }
 
-/** The public part of a profile, for any of: an actor URI, @user@host, a DID, a Bluesky handle or profile page. */
+/** The public part of a profile, for any of: an actor URI, @user@host, a DID, a Bluesky handle or profile page. None for accounts on blocked servers, under their own address or a bridge's. */
 export async function publicProfile(rawId: string, sources: ProfileSources = SOURCES): Promise<PublicProfile> {
+  if (onBlockedServer(rawId)) throw new AccountNotFound()
+  const profile = await profileOf(rawId, sources)
+  if ([profile.id, profile.uri, profile.handle].some(onBlockedServer)) throw new AccountNotFound()
+  return profile
+}
+
+async function profileOf(rawId: string, sources: ProfileSources): Promise<PublicProfile> {
   const given = rawId.trim()
   const id = blueskyPageAccount(given) ?? given
   const hit = cache.get(id)
@@ -533,6 +541,26 @@ export async function follow(
   return { following: true, requested: false }
 }
 
+/**
+ * Whom to unfollow. Someone on a blocked server has no profile here any more, as it isn't read from, and can still be
+ * unfollowed: by their address, or by @user@host, which is only looked up (its host may not be that of the address).
+ */
+async function toUnfollow(rawId: string, sources: ProfileSources): Promise<Pick<PublicProfile, 'uri' | 'did'>> {
+  const id = rawId.trim()
+  const fedi = FEDI_HANDLE.exec(id)
+  const gone = (uri: string) => ({ uri, did: (cache.get(id) ?? cache.get(uri))?.profile.did ?? null })
+  if (id.startsWith('https://') && onBlockedServer(id)) return gone(id)
+  const known = cache.get(id)?.profile.uri
+  if (known && onBlockedServer(known)) return gone(known)
+  try {
+    return await profileOf(id, sources)
+  } catch (error) {
+    const uri = fedi && await webfinger(fedi[1]!, fedi[2]!, sources)
+    if (uri && onBlockedServer(uri)) return gone(uri)
+    throw error
+  }
+}
+
 /** Unfollows on both networks: an Undo of the ActivityPub follow, and any Bluesky follow records of the DID. */
 export async function unfollow(
   user: User,
@@ -540,7 +568,7 @@ export async function unfollow(
   sources: ProfileSources = SOURCES,
   followKeys: (user: User, did: string) => Promise<string[]> = atFollowKeys,
 ): Promise<{ following: false }> {
-  const profile = await publicProfile(id, sources)
+  const profile = await toUnfollow(id, sources)
   if (isSelf(user, profile)) throw new FollowSelf()
   // Each side is tried even when the other fails (someone followed only from a Bluesky app has no ActivityPub follow
   // to undo); the unfollow fails only when a side that had a follow could not end it.

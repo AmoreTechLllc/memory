@@ -23,6 +23,7 @@ import type User from '../decorater/User'
 import { actorImageUrl } from '../utils/actorImages'
 import { readJsonBodyCapped, readTextCapped } from '../utils/readJsonBodyCapped'
 import { secureFetch } from '../utils/secureFetch'
+import { onBlockedServer } from './serverBlocks'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { coversSite } from '../profileAuthorAttribution'
 import {
@@ -354,7 +355,8 @@ export async function pageAuthorsFor(authors: PageAuthor[], user: User, relation
   // The byline still shows when the reader's follows can't be read.
   const followed = await relationships.followed(user).catch(() => new Set<string>())
   const follows = (account: AuthorAccount) => idsOf(account).some(id => followed.has(id))
-  return Promise.all(authors.map(async author => {
+  const shownHere = authors.filter(author => ![author, author.other].some(account => account && [...idsOf(account), account.handle].some(onBlockedServer)))
+  return Promise.all(shownHere.map(async author => {
     const shown = author.other && !follows(author) && follows(author.other) ? author.other : author
     const isSelf = (!!shown.uri && shown.uri.replace(/\/$/, '') === webId) || (!!shown.did && shown.did === user.atprotoDid)
     const following = !isSelf && follows(shown)

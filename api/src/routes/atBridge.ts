@@ -72,6 +72,7 @@ import {
 } from '../utils/repostGroups'
 import type User from '../decorater/User'
 import { hiddenRepostersOrNone } from '../services/hiddenReposts'
+import { bridgedHostSql, leftOutSql, withoutBlockedReposters, withoutBlockedServers } from '../services/serverBlocks'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
@@ -110,6 +111,7 @@ import { isStandardSite } from '../services/standardSite'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
 import { podRequest } from '../services/podRequest'
 import { readMissingParents } from '../services/threadParents'
+import { asAllowed, expectLimits } from '../services/replyLimits'
 import { asShown, readContinuation, readThreadTree, type ThreadTree } from '../services/threadTree'
 import { apiError } from '../errors'
 import { localeFromHeaders } from '../i18n'
@@ -209,6 +211,8 @@ type ThreadContextResponse = {
   nextCursor: string | null
   hasMore: boolean
   replyCount: number
+  /** True when the replies that the author's limits refuse are left out of it: a larger count from a feed still holds them. */
+  replyCountExact: boolean
   participantCount: number
   lastActivityAt: Date | null
 }
@@ -1668,12 +1672,12 @@ async function loadRepostCandidateRows(params: {
     .limit(newest)
   // Everyone's reposts are read one collection at a time: the index then hands over the newest, where both at once have
   // Postgres sort every repost there is. Those of a few people are found by who made them.
-  const boostRecords = normalizedFollowed.length
+  const boostRecords = withoutBlockedReposters(normalizedFollowed.length
     ? await readRecords()
     : (await Promise.all(REPOST_RECORD_COLLECTIONS.map(readRecords))).flat()
       // Newest first, and one without a date before all others, as Postgres orders them.
       .sort((a, b) => (b.createdAt?.getTime() ?? Infinity) - (a.createdAt?.getTime() ?? Infinity) || 0)
-      .slice(0, newest)
+      .slice(0, newest), !normalizedFollowed.length)
 
   // Someone reposted a Bridgy Fed copy: the original is shown as reposted, where the feed can hold it.
   const originals = !source || source === 'all'
@@ -1771,10 +1775,12 @@ export async function feedPostsByUri(
   uris: readonly string[],
   user: any,
   /** counts: what Bluesky has just said of these posts, by address. */
-  { context = 'public', lastKnown = false, counts, moderation }: {
+  { context = 'public', lastKnown = false, counts, moderation, publicFeed }: {
     context?: FilterContext, lastKnown?: boolean, counts?: ReadonlyMap<string, StatedCounts>
     /** From readFeedModeration, when it was asked for before the posts were known. */
     moderation?: ReturnType<typeof readFeedModeration>
+    /** The posts were picked for everyone, such as what is popular. */
+    publicFeed?: boolean
   } = {},
 ): Promise<UnifiedFeedResponseItem[]> {
   if (!uris.length) return []
@@ -1784,7 +1790,7 @@ export async function feedPostsByUri(
       if (error instanceof ViewerModerationLookupError && error.status === 403) return moderationWithoutPod(user)
       throw error
     })),
-    queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }),
+    queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds, publicFeed }),
     repostsOf(uris, viewerIds),
   ])
   for (const row of found) {
@@ -1843,8 +1849,10 @@ export async function queryFeedCandidates(params: {
   uris?: readonly string[]
   /** Only posts with a video for Clips. */
   clips?: ClipsWanted
+  /** For `uris` that nobody chose, such as what is popular: posts of limited servers stay out. */
+  publicFeed?: boolean
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, hiddenReposters, sinceDate, viewerIds, followedAuthorIds, partOf, keysetCursor, uris, clips } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, hiddenReposters, sinceDate, viewerIds, followedAuthorIds, partOf, keysetCursor, uris, clips, publicFeed } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
@@ -1913,6 +1921,13 @@ export async function queryFeedCandidates(params: {
       OR (LEAST(apr.created_at, NOW()) = ${cursorTs}::timestamptz AND apr.id < ${cursorId})
     )`)
   }
+
+  // People someone follows and posts asked for by address are chosen; anything else is a public feed.
+  const open = publicFeed ?? (!uris && normalizedFollowed.length === 0)
+  const fromLeftOut = leftOutSql(sql`lower(apr.author_domain)`, open)
+  const copyOfLeftOut = leftOutSql(bridgedHostSql(sql`ai.handle`), open)
+  if (fromLeftOut) apRemoteFilters.push(sql`NOT ${fromLeftOut}`)
+  if (copyOfLeftOut) atFilters.push(sql`NOT ${copyOfLeftOut}`)
 
   const atWhere = sql.join(atFilters, sql` AND `)
   const apWhere = sql.join(apFilters, sql` AND `)
@@ -2099,10 +2114,13 @@ export async function queryFeedCandidates(params: {
     uris || !reposts ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds, hiddenReposters }),
   ])
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows
-  const postRows = rows.map(mapDbRowToFeedRow)
+  const postRows = withoutBlockedServers(rows.map(mapDbRowToFeedRow), open)
   if (uris || !reposts) return postRows
 
-  return mergeRepostRows(postRows, clips ? await onlyClips(repostRows, clips, viewerIds) : repostRows, fetchLimit)
+  // Following who reposts something isn't following who wrote it: a limited server's post needs the latter.
+  const chosen = new Set(normalizedFollowed)
+  const shared = withoutBlockedServers(repostRows, row => !chosen.has(row.authorWebId))
+  return mergeRepostRows(postRows, clips ? await onlyClips(shared, clips, viewerIds) : shared, fetchLimit)
 }
 
 interface ClipsWanted { popular: readonly string[], anyLength: boolean }
@@ -2121,7 +2139,7 @@ async function queryForYouCandidates(
     followedIds.size ? queryFeedCandidates({ ...params, followedAuthorIds: [...followedIds] }) : [],
     tags.length ? queryFeedCandidates({ ...params, anyHashtag: tags }) : [],
     // In Clips, For You has what is popular too.
-    params.clips?.popular.length ? queryFeedCandidates({ ...params, uris: params.clips.popular }) : [],
+    params.clips?.popular.length ? queryFeedCandidates({ ...params, uris: params.clips.popular, publicFeed: true }) : [],
   ])
   const fromPeople = new Set(byPeople.map(canonicalFeedDedupeKey))
   const wanted = new Set(tags)
@@ -3241,7 +3259,9 @@ async function applyReplyThreadBumps(items: UnifiedFeedRow[], followed: Promise<
   const followedAuthors = await followed
   if (followedAuthors.size === 0) return items
 
-  const anchorByUri = await loadThreadAnchorRows(items, metaById)
+  // A reply stays as it is when its thread was started on a server that is blocked, or limited and its author not followed.
+  const anchorByUri = new Map([...await loadThreadAnchorRows(items, metaById)]
+    .filter(([, row]) => withoutBlockedServers([row], !followedAuthors.has(row.authorWebId)).length > 0))
   return applyFollowedReplyThreadBumps(items, followedAuthors, metaById, anchorByUri)
 }
 
@@ -4014,6 +4034,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             ? (await queryFeedCandidates({ fetchLimit: 1, source: 'activitypods', uris: [normalizedRootUri], viewerIds: new Set([user.getWebId()]) }))[0]
             : undefined)
         }
+        expectLimits(normalizedRootUri)
         const [[rootRow, rootPrepared], tree, moderationState] = await Promise.all([
           readRoot().then(async (row) => {
             // The root's own safety and media; its labels are read with the first replies.
@@ -4024,7 +4045,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           readThreadTree(normalizedRootUri).catch((error): ThreadTree => {
             console.warn('[AT Bridge] Thread read by its first post alone:', error)
             return { roots: [normalizedRootUri], answers: null, shownAs: new Map() }
-          }).then((read) => { done('tree'); return read }),
+          }).then((read) => { done('tree'); return asAllowed(read, user.token ? { token: user.token, webId: user.getWebId() } : null) })
+            .then((read) => { done('limits'); return read }),
           safeResolveViewerModerationState(user, 'thread', 'thread').then((state) => { done('settings'); return state }),
         ])
         const continuationRead = threadCursor ? Promise.resolve(null) : readContinuation(tree).catch(() => null)
@@ -4150,7 +4172,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
             ? attachDetails([
                 mapFeedItemForResponse({ ...flagRowsForViewer([preparedRoot], moderationState, 'view')[0], replyCount: threadMetrics.replyCount }),
-              ], { media: rootPrepared.media, took: rootTook, context: items => attachContext(items, moderationState, viewerIds) })
+              ], { media: rootPrepared.media, took: rootTook, counts: { allowedOnBluesky: tree.allowedOnBluesky }, context: items => attachContext(items, moderationState, viewerIds) })
                 .then(items => items[0])
             : null,
           attachDetails(
@@ -4169,8 +4191,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           continuation,
           nextCursor,
           hasMore,
-          // A remote root's origin may know more replies than Memory has: the larger total stands.
+          // A remote root's origin may know more replies than Memory has: the larger total stands. Bluesky's is
+          // taken without the replies the author's limits refuse.
           replyCount: visibleRoot?.replyCount ?? threadMetrics.replyCount,
+          replyCountExact: tree.allowedOnBluesky !== undefined,
           participantCount: threadMetrics.participantCount,
           lastActivityAt: threadMetrics.lastActivityAt,
         }
@@ -4196,6 +4220,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           nextCursor: t.Union([t.String(), t.Null()]),
           hasMore: t.Boolean(),
           replyCount: t.Number(),
+          replyCountExact: t.Boolean(),
           participantCount: t.Number(),
           lastActivityAt: t.Union([t.Date(), t.Null()]),
         }),
