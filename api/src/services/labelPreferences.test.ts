@@ -32,6 +32,13 @@ const podAnswer = {
 }
 
 describe('Pod label settings', () => {
+  it("doesn't take the Pod's stand-in for a labeler's name", () => {
+    const did = 'did:plc:e4elbtctnfqocyfcml6h2lf7'
+    const names = (name: string) => parseLabelSettings({ data: { labels: [], labelers: [{ did, name }] } })?.labelers[0].name
+    expect(names(`ATProto labeler ${did}`)).toBeNull()
+    expect(names(' Skywatch Blue ')).toBe('Skywatch Blue')
+  })
+
   it('reads the Pod answer, keeping only well-formed entries; adult content only on an explicit true', () => {
     expect(parseLabelSettings(podAnswer)).toEqual({
       labelers: [
