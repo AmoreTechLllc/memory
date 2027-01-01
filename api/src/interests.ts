@@ -85,7 +85,7 @@ export const INTERESTS: readonly Interest[] = [
   { id: 'mental-health', label: 'Mental Health', tags: ['mentalhealth', 'mentalhealthawareness', 'selfcare', 'wellbeing'],
     items: ['Q317309'], tagItems: { mentalhealth: 'Q317309', selfcare: 'Q4519653' } },
   { id: 'pets-wildlife', label: 'Pets & Wildlife', tags: ['pets', 'catsofmastodon', 'dogsofmastodon', 'wildlife', 'birds', 'nature'],
-    items: ['Q39201', 'Q241741'], tagItems: { pets: 'Q39201', wildlife: 'Q241741', birds: 'Q577', nature: 'Q7860' } },
+    items: ['Q39201', 'Q241741'], tagItems: { pets: 'Q39201', wildlife: 'Q241741', birds: 'Q5113', nature: 'Q7860' } },
   { id: 'academia', label: 'Academia', tags: ['academia', 'academicchatter', 'phdlife', 'research', 'highered'],
     items: ['Q1211427'], tagItems: { academia: 'Q1211427', research: 'Q42240', highered: 'Q136822' } },
   { id: 'business-finance', label: 'Business & Finance', tags: ['business', 'finance', 'economics', 'investing', 'startups'],
