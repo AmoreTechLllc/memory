@@ -75,6 +75,26 @@ describe('answers a post of our Pods does not allow', () => {
   })
 })
 
+describe('answers to a post from before its author moved here', () => {
+  it('stay under the one on our Pods, whose Pod never saw them', async () => {
+    const old = 'https://old.example/ada/1'
+    const root: Fact = { uri: OWN, parent: null, root: null, did: null, actor: 'https://pod.example/ada', own: true, createdAt: ago(90) }
+    const then = { ...toot('then', old), root: old }
+    const facts = [root, then, toot('no')]
+    const letIn = async () => ({ answers: new Set<string>(), readAt: Date.now() })
+    for (const roots of [[OWN, old], [old, OWN]]) expect(await answers(treeOf(roots, facts.slice(1)), from(facts, { letIn }))).toEqual([then.uri])
+  })
+
+  it('stay under the one on Bluesky, whose limit was not theirs', async () => {
+    const old = at('before', 'root')
+    const then = { ...skeet('then', old), root: old }
+    const abroad = { ...toot('abroad', 'https://old.example/ada/1'), root: 'https://old.example/ada/1', did: 'did:plc:abroad' }
+    const facts = [then, abroad, skeet('stranger')]
+    const shownOnBluesky = async () => new Set([ROOT])
+    expect(await answers(treeOf([ROOT, old], facts), from(facts, { ...limited([]), shownOnBluesky }))).toEqual([then.uri, abroad.uri])
+  })
+})
+
 describe('what the Pod says', () => {
   const policy = (automaticApproval: unknown) => ({ id: OWN, interactionPolicy: { canReply: { automaticApproval } }, replies: `${OWN}/replies` })
 

@@ -14,7 +14,7 @@
 import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { BlueskyAppViewClient, type ThreadLimits } from './BlueskyAppViewClient'
-import { textArray } from './bridgedCopies'
+import { COPIED_POST, textArray } from './bridgedCopies'
 import { readAsAccount, type AccountReadContext } from './podRead'
 import type { ThreadTree } from './threadTree'
 
@@ -72,7 +72,9 @@ export async function withoutRefused(tree: ThreadTree, account: AccountReadConte
   const first = opened && (byUri.get(opened)?.root ?? opened)
   const limits = first?.startsWith('at://') ? await from.limits(first) : null
   if (limits?.allow) {
-    const people = given.filter(fact => fact.did)
+    // A post brought along from another account has the answers of its old thread too, which had limits of its own.
+    const inThread = new Set([first, `${COPIED_POST}${first}`, ...roots.filter(uri => byUri.get(uri)?.own)])
+    const people = given.filter(fact => fact.did && fact.root !== null && inThread.has(fact.root))
     const outside = await refusedBy(limits, [...new Set(people.map(fact => fact.did!))], from.relations)
     for (const fact of people) judged.add(fact.uri)
     const suspects = people.filter(fact => outside.has(fact.did!))
@@ -86,8 +88,8 @@ export async function withoutRefused(tree: ThreadTree, account: AccountReadConte
 
   const written = roots.map(uri => byUri.get(uri)).find(fact => fact?.own && !fact.uri.startsWith('at://'))
   if (written && account) {
-    const isOpened = (uri: string | null) => uri !== null && (roots.includes(uri) || roots.includes(shownAs.get(uri) ?? ''))
-    const direct = given.filter(fact => !judged.has(fact.uri) && !fact.uri.startsWith('at://') && fact.actor !== written.actor && isOpened(fact.parent))
+    // Only what was sent to this address: the Pod was never asked about answers to the post's other ones.
+    const direct = given.filter(fact => !judged.has(fact.uri) && !fact.uri.startsWith('at://') && fact.actor !== written.actor && fact.parent === written.uri)
     const letIn = direct.length ? await from.letIn(written.uri, account) : null
     if (letIn) {
       for (const { uri, createdAt } of direct) {
