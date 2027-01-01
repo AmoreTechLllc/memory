@@ -211,6 +211,8 @@ type ThreadContextResponse = {
   nextCursor: string | null
   hasMore: boolean
   replyCount: number
+  /** True when the replies that the author's limits refuse are left out of it: a larger count from a feed still holds them. */
+  replyCountExact: boolean
   participantCount: number
   lastActivityAt: Date | null
 }
@@ -4168,7 +4170,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
             ? attachDetails([
                 mapFeedItemForResponse({ ...flagRowsForViewer([preparedRoot], moderationState, 'view')[0], replyCount: threadMetrics.replyCount }),
-              ], { media: rootPrepared.media, context: items => attachContext(items, moderationState, viewerIds) })
+              ], { media: rootPrepared.media, counts: { allowedOnBluesky: tree.allowedOnBluesky }, context: items => attachContext(items, moderationState, viewerIds) })
                 .then(items => items[0])
             : null,
           attachDetails(
@@ -4187,8 +4189,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           continuation,
           nextCursor,
           hasMore,
-          // A remote root's origin may know more replies than Memory has: the larger total stands.
+          // A remote root's origin may know more replies than Memory has: the larger total stands. Bluesky's is
+          // taken without the replies the author's limits refuse.
           replyCount: visibleRoot?.replyCount ?? threadMetrics.replyCount,
+          replyCountExact: tree.allowedOnBluesky !== undefined,
           participantCount: threadMetrics.participantCount,
           lastActivityAt: threadMetrics.lastActivityAt,
         }
@@ -4214,6 +4218,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           nextCursor: t.Union([t.String(), t.Null()]),
           hasMore: t.Boolean(),
           replyCount: t.Number(),
+          replyCountExact: t.Boolean(),
           participantCount: t.Number(),
           lastActivityAt: t.Union([t.Date(), t.Null()]),
         }),
