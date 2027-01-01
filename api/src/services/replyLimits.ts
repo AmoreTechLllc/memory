@@ -23,6 +23,8 @@ const RETRY_MS = 30_000
 const WAIT_MS = 2_500
 const MAX_KEPT = 2_000
 const MOST_PAGES = 20
+/** Bluesky may not give a thread larger than this whole. */
+const MOST_SHOWN = 500
 /** More people than this are not looked up. */
 const MOST_ASKED = 300
 /** An answer this new may not be in the Pod's `replies` yet. */
@@ -60,7 +62,7 @@ async function refusedBy(limits: ThreadLimits, people: string[], relations: Sour
 /** The conversation without the answers its limits don't allow. Throws when what it needs can't be read. */
 export async function withoutRefused(tree: ThreadTree, account: AccountReadContext | null, from: Sources): Promise<ThreadTree> {
   const { roots, answers, shownAs } = tree
-  if (!answers?.length) return tree
+  if (!answers) return tree
   const facts = await from.facts([...roots, ...answers])
   const byUri = new Map(facts.map(fact => [fact.uri, fact]))
   const given = answers.flatMap(uri => byUri.get(uri) ?? [])
@@ -71,7 +73,12 @@ export async function withoutRefused(tree: ThreadTree, account: AccountReadConte
   // Opened at an answer, the limit is the first post's.
   const first = opened && (byUri.get(opened)?.root ?? opened)
   const limits = first?.startsWith('at://') ? await from.limits(first) : null
+  let allowedOnBluesky: ThreadTree['allowedOnBluesky']
   if (limits?.allow) {
+    const onBluesky = from.shownOnBluesky(first!)
+    // Needed for the count alone, it may fail.
+    const forCount = opened === first ? onBluesky.catch(() => null) : null
+    onBluesky.catch(() => undefined)
     // A post brought along from another account has the answers of its old thread too, which had limits of its own.
     const inThread = new Set([first, `${COPIED_POST}${first}`, ...roots.filter(uri => byUri.get(uri)?.own)])
     const people = given.filter(fact => fact.did && fact.root !== null && inThread.has(fact.root))
@@ -79,11 +86,13 @@ export async function withoutRefused(tree: ThreadTree, account: AccountReadConte
     for (const fact of people) judged.add(fact.uri)
     const suspects = people.filter(fact => outside.has(fact.did!))
     if (suspects.length) {
-      const shown = await from.shownOnBluesky(first!)
+      const shown = await onBluesky
       const addresses = new Map<string, string[]>()
       for (const [other, answer] of shownAs) addresses.set(answer, [...(addresses.get(answer) ?? []), other])
       for (const { uri } of suspects) if (![uri, ...(addresses.get(uri) ?? [])].some(address => shown.has(address))) refused.add(uri)
     }
+    const shown = await forCount
+    if (shown && shown.size <= MOST_SHOWN) allowedOnBluesky = new Map([[first!, shown.size - (shown.has(first!) ? 1 : 0)]])
   }
 
   const written = roots.map(uri => byUri.get(uri)).find(fact => fact?.own && !fact.uri.startsWith('at://'))
@@ -97,7 +106,8 @@ export async function withoutRefused(tree: ThreadTree, account: AccountReadConte
       }
     }
   }
-  if (!refused.size) return tree
+  const counted = allowedOnBluesky ? { ...tree, allowedOnBluesky } : tree
+  if (!refused.size) return counted
 
   const under = new Map<string, string[]>()
   for (const { uri, parent } of given) {
@@ -106,7 +116,7 @@ export async function withoutRefused(tree: ThreadTree, account: AccountReadConte
   }
   // A set takes what is added while it is walked.
   for (const uri of refused) for (const answer of under.get(uri) ?? []) refused.add(answer)
-  return { ...tree, answers: answers.filter(uri => !refused.has(uri)) }
+  return { ...counted, answers: answers.filter(uri => !refused.has(uri)) }
 }
 
 /** Keeps each answer for a while, and a failure for a shorter one. Asked for again meanwhile, it is the same read. */

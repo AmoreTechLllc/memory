@@ -160,6 +160,8 @@ export interface CountsOptions {
   bridgedAmong?: typeof withBridgedAccount
   /** What the AppView has just said of Bluesky posts, by at:// address: used in place of what is stored, and not read again. */
   bluesky?: ReadonlyMap<string, StatedCounts>
+  /** How many replies Bluesky shows under a post that limits them, by at:// address: its own count holds the refused ones too. */
+  allowedOnBluesky?: ReadonlyMap<string, number>
 }
 
 /** The reading with the newer numbers; one that they leave out stays as it was. */
@@ -173,7 +175,7 @@ const newer = (reading: Reading, counts: StatedCounts | undefined): Reading => (
  * for Bluesky ones. Memory's count holds people that those count too, so it is never added. Readings that are old are read
  * again meanwhile (countsRefresh). Never throws: without the readings, items stay as they are.
  */
-export async function attachOriginCounts<T extends CountedItem>(items: T[], { refresh = refreshCounts, bridgedAmong, bluesky: given }: CountsOptions = {}): Promise<T[]> {
+export async function attachOriginCounts<T extends CountedItem>(items: T[], { refresh = refreshCounts, bridgedAmong, bluesky: given, allowedOnBluesky }: CountsOptions = {}): Promise<T[]> {
   const kindOf = (item: T) => (item.source === 'atproto' ? 'bluesky' : item.source !== 'activitypods' ? null : item.authorId != null ? 'own' : 'remote')
   const uriOf = (item: T) => (item.source === 'atproto' ? item.atUri : item.objectUri) || null
   const addresses = (kind: ReturnType<typeof kindOf>) => [...new Set(items.filter(item => kindOf(item) === kind).flatMap(item => uriOf(item) ?? []))]
@@ -189,7 +191,9 @@ export async function attachOriginCounts<T extends CountedItem>(items: T[], { re
     const read = shown.length ? await refresh(shown) : new Map<string, StatedCounts>()
     for (const [uri, known] of readings) {
       const there = known.bluesky
-      stated.set(uri, combinedCounts(there ? { ...known, bluesky: newer(there, given?.get(there.uri) ?? read.get(there.uri)) } : known))
+      if (!there) { stated.set(uri, combinedCounts(known)); continue }
+      const said = newer(there, given?.get(there.uri) ?? read.get(there.uri))
+      stated.set(uri, combinedCounts({ ...known, bluesky: { ...said, reply: allowedOnBluesky?.get(there.uri) ?? said.reply } }))
     }
   } catch (error) {
     console.warn('[OriginCounts] Origin counts unavailable:', error)
