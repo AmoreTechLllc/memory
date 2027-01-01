@@ -111,6 +111,7 @@ import { isStandardSite } from '../services/standardSite'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
 import { podRequest } from '../services/podRequest'
 import { readMissingParents } from '../services/threadParents'
+import { asAllowed, expectLimits } from '../services/replyLimits'
 import { asShown, readContinuation, readThreadTree, type ThreadTree } from '../services/threadTree'
 import { apiError } from '../errors'
 import { localeFromHeaders } from '../i18n'
@@ -4010,6 +4011,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             ? (await queryFeedCandidates({ fetchLimit: 1, source: 'activitypods', uris: [normalizedRootUri], viewerIds: new Set([user.getWebId()]) }))[0]
             : undefined)
         }
+        expectLimits(normalizedRootUri)
         const [[rootRow, rootPrepared], tree, moderationState] = await Promise.all([
           readRoot().then(async (row) => {
             // The root's own safety and media; its labels are read with the first replies.
@@ -4020,7 +4022,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           readThreadTree(normalizedRootUri).catch((error): ThreadTree => {
             console.warn('[AT Bridge] Thread read by its first post alone:', error)
             return { roots: [normalizedRootUri], answers: null, shownAs: new Map() }
-          }).then((read) => { done('tree'); return read }),
+          }).then((read) => { done('tree'); return asAllowed(read, user.token ? { token: user.token, webId: user.getWebId() } : null) })
+            .then((read) => { done('limits'); return read }),
           safeResolveViewerModerationState(user, 'thread', 'thread').then((state) => { done('settings'); return state }),
         ])
         const continuationRead = threadCursor ? Promise.resolve(null) : readContinuation(tree).catch(() => null)
