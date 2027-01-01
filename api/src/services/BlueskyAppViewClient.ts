@@ -10,6 +10,7 @@ export interface BlueskyProfileView {
   did: string
   handle: string
   displayName?: string
+  description?: string
   avatar?: string
   banner?: string
   followersCount?: number
