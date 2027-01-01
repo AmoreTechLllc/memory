@@ -4,7 +4,7 @@ installConsoleRedaction()
 import { Elysia } from 'elysia'
 import { swagger } from '@elysiajs/swagger'
 import { _createPost, _selectUsers } from './types'
-import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin, podStoriesPlugin, adminPlugin, myDataPlugin, onboardingPlugin, closedPromptsPlugin, friendsPlugin, starterPacksPlugin, savedFeedsPlugin, reportsPlugin, feedsPlugin, followedHashtagsPlugin, encryptedChatPlugin, activityPlugin, accountsPlugin, explorePlugin, streamsPlugin, translationPlugin, ownFeedsPlugin, listsPlugin } from './routes'
+import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin, podStoriesPlugin, adminPlugin, myDataPlugin, onboardingPlugin, closedPromptsPlugin, friendsPlugin, starterPacksPlugin, savedFeedsPlugin, reportsPlugin, feedsPlugin, followedHashtagsPlugin, encryptedChatPlugin, activityPlugin, accountsPlugin, explorePlugin, streamsPlugin, translationPlugin, ownFeedsPlugin, listsPlugin, tasteChoicesPlugin } from './routes'
 import atBridgeWebhookPlugin from './routes/atBridgeWebhook'
 import feedGeneratorPlugin from './routes/feedGenerator'
 import apBridgeWebhookPlugin from './routes/apBridgeWebhook'
@@ -76,6 +76,7 @@ const protectedRoutes = new Elysia({ aot: false })
   .use(feedsPlugin)
   .use(ownFeedsPlugin)
   .use(listsPlugin)
+  .use(tasteChoicesPlugin)
   .use(followedHashtagsPlugin)
   .use(encryptedChatPlugin)
   .use(activityPlugin)
