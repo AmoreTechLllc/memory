@@ -4,6 +4,8 @@ on:
     paths:
       - 'api/src/services/threadTree.ts'
       - 'api/src/services/threadTree.integration.test.ts'
+      - 'api/src/services/atBridgeStorageStats.ts'
+      - 'api/src/services/atBridgeStorageStats.integration.test.ts'
       - 'api/src/services/bridgedCopies.ts'
       - 'api/src/services/bothNetworks.ts'
       - 'api/src/routes/bridgedCopies.integration.test.ts'
@@ -15,6 +17,8 @@ on:
     paths:
       - 'api/src/services/threadTree.ts'
       - 'api/src/services/threadTree.integration.test.ts'
+      - 'api/src/services/atBridgeStorageStats.ts'
+      - 'api/src/services/atBridgeStorageStats.integration.test.ts'
       - 'api/src/services/bridgedCopies.ts'
       - 'api/src/services/bothNetworks.ts'
       - 'api/src/routes/bridgedCopies.integration.test.ts'
@@ -51,6 +55,7 @@ jobs:
       DB_URL: postgres://postgres:localpassword@localhost:5432/memory
       MEMORY_REPOST_DB_TEST: "true"
       MEMORY_THREAD_PLAN_TEST: "true"
+      MEMORY_STORAGE_STATS_PROOF: "true"
     steps:
       - uses: actions/checkout@v6
       - uses: oven-sh/setup-bun@v2
@@ -61,3 +66,6 @@ jobs:
       - name: Run conversation correctness and representative plan checks
         working-directory: api
         run: bun test src/services/threadTree.integration.test.ts src/routes/bridgedCopies.integration.test.ts
+      - name: Run read-only Memory storage audit proof
+        working-directory: api
+        run: bun test src/services/atBridgeStorageStats.integration.test.ts
