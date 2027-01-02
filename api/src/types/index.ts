@@ -1,3 +1,4 @@
+import type { InteractionPolicy } from '../postLimits'
 import type { SubtitleLanguage } from '../services/captions'
 
 export interface PodProviderSignInResponse {
@@ -47,6 +48,8 @@ export interface PublicMediaAttachment {
 }
 
 export interface NoteCreateRequest {
+  /** Who may reply and quote, when that is limited (postLimits.ts). */
+  interactionPolicy?: InteractionPolicy
   '@context': string | Record<string, unknown> | Array<string | Record<string, unknown>>
   type: string
   attributedTo: string
