@@ -299,6 +299,9 @@ integration('posts that never come are counted, and the page does not wait for t
 })
 
 integration('feeds turned off on the sidecar are empty lists; a sidecar that fails is an error', async () => {
+  // A community only its members can read is said to be that.
+  page = { status: 'members' }
+  expect((await read({})).body).toMatchObject({ status: 'members', items: [], hasMore: false })
   sidecarStatus = 503
   expect((await get('/feeds/explore')).body.data).toEqual({ popular: [], trending: [], forYou: [], fromFollows: [], paper: [], surf: [], categories: [] })
   expect((await get('/feeds/search?q=birds')).body).toEqual({ data: [], nextCursor: null })
