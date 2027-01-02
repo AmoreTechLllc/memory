@@ -246,6 +246,13 @@
       "when": 1798863600000,
       "tag": "0034_people_reposts",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798865773542,
+      "tag": "0035_media_findings",
+      "breakpoints": true
     }
   ]
 }

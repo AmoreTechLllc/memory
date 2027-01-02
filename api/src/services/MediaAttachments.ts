@@ -5,6 +5,7 @@ import { mediaAttachments } from '../db/schema'
 import { attachmentTypeOf } from '../utils/mediaTypes'
 import type { MediaAttachmentInput } from '../types'
 import { MAX_ALT_TEXT_LENGTH } from './altText'
+import type { MediaFinding } from './contentSafety'
 import { subtitleLanguage, type SavedCaptions } from './captions'
 
 export const MAX_MEDIA_ATTACHMENTS = 10
@@ -300,6 +301,8 @@ export interface MediaAttachmentProcessedUpdate {
   blurhash?: string | null
   thumbnailUrl?: string | null
   previewUrl?: string | null
+  /** What it may show, as the media pipeline finds. */
+  found?: MediaFinding | null
 }
 
 /**
@@ -344,6 +347,7 @@ export async function updateMediaAttachmentProcessed(
       blurhash: update.blurhash ?? null,
       thumbnailUrl: update.thumbnailUrl ?? null,
       previewUrl: update.previewUrl ?? null,
+      found: update.found ?? null,
       errorCode: null,
       errorMessage: null,
       expiresAt: null,

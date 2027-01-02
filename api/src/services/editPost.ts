@@ -199,7 +199,8 @@ async function editNote(user: User, uri: string, { content, formats, ...edit }: 
   // A note's summary is its content warning: kept unless the edit changes it (null removes it).
   const summary = edit.summary === undefined ? row ? row.summary : heldSummary(stored) : edit.summary
   // A note that keeps or gains a warning is sensitive. Left out, the flag stays, also when the warning goes.
-  const asked = edit.sensitive ?? (row ? row.sensitive : contentSafetyFromApObject(stored, postType).sensitive)
+  // The Pod can have marked the post as it went out, for what is in its pictures.
+  const asked = edit.sensitive ?? (row?.sensitive || contentSafetyFromApObject(stored, postType).sensitive)
   const sensitive = publishedSensitive({ postType, summary, sensitive: asked })
   const language = edit.language === undefined ? languageOfApObject(stored) : edit.language
   const hashtags = mergeHashtags(content, edit.hashtags)
@@ -216,6 +217,8 @@ async function editNote(user: User, uri: string, { content, formats, ...edit }: 
   await db.transaction(async (tx) => {
     if (row) await tx.update(posts).set({ ...shown, name }).where(eq(posts.id, row.id))
     if (row && described) await keepAlts(tx, row.id, edit.alts!)
+    // What our media pipeline finds can be wrong: the author's word stands.
+    if (row && edit.sensitive === false) await tx.update(mediaAttachments).set({ found: null }).where(eq(mediaAttachments.postId, row.id))
     await tx.update(apRemotePosts).set({ ...shown, title: name, ...(described ? { attachments: attachmentsOf(stored) } : {}) })
       .where(and(eq(apRemotePosts.objectUri, uri), eq(apRemotePosts.authorWebId, user.getWebId()), isNull(apRemotePosts.deletedAt)))
   })
