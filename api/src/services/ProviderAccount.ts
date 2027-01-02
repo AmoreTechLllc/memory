@@ -438,6 +438,72 @@ export async function podFeedPicture(user: User, id: string, kind: 'avatar' | 'b
   }).finally(() => clearTimeout(timer))
 }
 
+/** A person on a list, by actor URI or DID. */
+export interface PersonOnList { value: string, handle?: string }
+/** A list of people the account made, as its Pod keeps it. */
+export interface OwnList {
+  id: string
+  /** Its address on the Pod: a public list is a Collection there for anyone. */
+  uri: string
+  name: string
+  description: string | null
+  isPublic: boolean
+  /** Its copy on ATProto, while it is public. */
+  atprotoUri: string | null
+  memberCount: number
+  /** The first few people, or everyone when one list is asked for. */
+  people: PersonOnList[]
+  /** Whether the account asked about is on it. */
+  hasMember?: boolean
+  createdAt: string
+  updatedAt: string
+}
+export type OwnListFields = Partial<Pick<OwnList, 'name' | 'description' | 'isPublic'>> & { members?: PersonOnList[] }
+
+const OWN_LISTS = '/api/dashboard/lists/mine'
+const listPath = (id: string) => `${OWN_LISTS}/${encodeURIComponent(id)}`
+
+function ownListOf(raw: unknown): OwnList | null {
+  const list = raw as (Partial<OwnList> & { members?: unknown, preview?: unknown }) | null
+  if (!list || typeof list.id !== 'string' || typeof list.uri !== 'string' || typeof list.name !== 'string') return null
+  const people = Array.isArray(list.members) ? list.members : Array.isArray(list.preview) ? list.preview : []
+  return {
+    id: list.id,
+    uri: list.uri,
+    name: list.name,
+    description: typeof list.description === 'string' ? list.description : null,
+    isPublic: list.isPublic === true,
+    atprotoUri: typeof list.atprotoUri === 'string' ? list.atprotoUri : null,
+    memberCount: Number(list.memberCount) || 0,
+    people: people.flatMap(person => typeof person?.value === 'string' ? [{ value: person.value, ...(typeof person.handle === 'string' ? { handle: person.handle } : {}) }] : []),
+    ...(typeof list.hasMember === 'boolean' ? { hasMember: list.hasMember } : {}),
+    createdAt: String(list.createdAt ?? ''),
+    updatedAt: String(list.updatedAt ?? ''),
+  }
+}
+
+const oneList = (result: { data?: unknown } | undefined): OwnList => {
+  const list = ownListOf(result?.data)
+  if (!list) throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
+  return list
+}
+
+/** The lists the account made, the last changed first, and how many it can have. */
+export async function getOwnLists(user: User, member?: string): Promise<{ max: number, lists: OwnList[] }> {
+  const { data } = await call<{ data?: { max?: unknown, lists?: unknown } }>(user, 'get', `${OWN_LISTS}${member ? `?${new URLSearchParams({ member })}` : ''}`)
+  if (!Array.isArray(data?.lists)) throw new ProviderAccountError(502, 'PROVIDER_UNAVAILABLE')
+  return { max: Number(data.max) || 0, lists: data.lists.flatMap(list => ownListOf(list) ?? []) }
+}
+
+/** A list that was public is first taken off ATProto, which can take a while for a long one. */
+const LIST_TIMEOUT_MS = 100_000
+export const getOwnList = async (user: User, id: string) => oneList(await call(user, 'get', listPath(id)))
+export const createOwnList = async (user: User, fields: OwnListFields) => oneList(await call(user, 'post', OWN_LISTS, fields))
+export const updateOwnList = async (user: User, id: string, fields: OwnListFields) => oneList(await call(user, 'patch', listPath(id), fields, LIST_TIMEOUT_MS))
+export const changeOwnListPeople = async (user: User, id: string, change: { add?: PersonOnList[], remove?: PersonOnList[] }) =>
+  oneList(await call(user, 'post', `${listPath(id)}/members`, change))
+export const deleteOwnList = async (user: User, id: string): Promise<void> => { await call(user, 'delete', listPath(id), undefined, LIST_TIMEOUT_MS) }
+
 const TRANSLATION = '/api/translation'
 /** The Pod gives its translation service 30 seconds. */
 const TRANSLATION_TIMEOUT_MS = 35_000

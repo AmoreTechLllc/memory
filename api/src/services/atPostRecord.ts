@@ -12,11 +12,14 @@ import type { MentionedAccount } from './mentions'
 
 export const AT_POST_MAX_GRAPHEMES = 300
 const AT_POST_MAX_BYTES = 3000
+/** What a Bluesky post holds. */
+const BLUESKY: TextLimits = { graphemes: AT_POST_MAX_GRAPHEMES, bytes: AT_POST_MAX_BYTES }
+export interface TextLimits { graphemes: number, bytes: number }
 const WARNING_MAX_GRAPHEMES = 100
 
 export class AtPostTooLongError extends Error {
   constructor(readonly over: number) {
-    super(`The post is ${over} characters over Bluesky's limit`)
+    super(`The post is ${over} characters over the limit`)
   }
 }
 
@@ -33,6 +36,8 @@ export interface AtPostInput {
   sensitive?: boolean
   /** Its language, as a BCP 47 tag. */
   language?: string | null
+  /** How much text fits, where that isn't what a Bluesky post holds. */
+  limits?: TextLimits
 }
 interface StrongRef { uri: string, cid: string }
 
@@ -61,16 +66,16 @@ function warningLine(warning: string | null | undefined): string {
   return line ? `CW: ${line}\n\n` : ''
 }
 
-/** Whether the words, with their warning, are more than a Bluesky post holds. */
-export function atTextIsTooLong(typed: string, contentWarning?: string | null): boolean {
+/** Whether the words, with their warning, are more than a Bluesky post holds, or than `limits` allow. */
+export function atTextIsTooLong(typed: string, contentWarning?: string | null, limits = BLUESKY): boolean {
   const text = `${warningLine(contentWarning)}${typed}`
-  return graphemeCount(text) > AT_POST_MAX_GRAPHEMES || bytes(text) > AT_POST_MAX_BYTES
+  return graphemeCount(text) > limits.graphemes || bytes(text) > limits.bytes
 }
 
-export function atPostRecord({ text: typed, createdAt, mentions, contentWarning, reply, quote, media, sensitive, language }: AtPostInput): Record<string, unknown> {
+export function atPostRecord({ text: typed, createdAt, mentions, contentWarning, reply, quote, media, sensitive, language, limits = BLUESKY }: AtPostInput): Record<string, unknown> {
   const text = `${warningLine(contentWarning)}${typed}`
-  const over = graphemeCount(text) - AT_POST_MAX_GRAPHEMES
-  if (over > 0 || bytes(text) > AT_POST_MAX_BYTES) throw new AtPostTooLongError(Math.max(over, 1))
+  const over = graphemeCount(text) - limits.graphemes
+  if (over > 0 || bytes(text) > limits.bytes) throw new AtPostTooLongError(Math.max(over, 1))
   const facets = atFacets(text, mentions)
   const quoted = quote ? { $type: 'app.bsky.embed.record', record: strongRef(quote) } : null
   const embed = quoted && media ? { $type: 'app.bsky.embed.recordWithMedia', record: quoted, media } : media ?? quoted
@@ -104,7 +109,7 @@ export function atPostSource(record: AtRecord): { text: string, contentWarning: 
  * stays. Links and mentions that the words alone don't give, such as a Bluesky app's shortened address, are kept on
  * the same words. `sensitive` or `language` left out keeps what is there; a null language takes it off.
  */
-export function editedAtPostRecord(record: AtRecord, { sensitive, language, ...edit }: Pick<AtPostInput, 'text' | 'mentions' | 'contentWarning' | 'language'> & { sensitive?: boolean | null }): AtRecord {
+export function editedAtPostRecord(record: AtRecord, { sensitive, language, ...edit }: Pick<AtPostInput, 'text' | 'mentions' | 'contentWarning' | 'language' | 'limits'> & { sensitive?: boolean | null }): AtRecord {
   const { text: words, facets: found = [], activitypodsContentWarning } = atPostRecord({ ...edit, createdAt: new Date(0) }) as
     { text: string, facets?: Facet[], activitypodsContentWarning?: string }
   let facets = [...found]

@@ -11,9 +11,12 @@ import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
 import { labelSettingsCache, sessionKey } from '../services/labelPreferences'
 import { setServerBlocks } from '../services/serverBlocks'
+import { atBridgeIngestionService } from '../services/AtBridgeIngestionService'
+import * as coves from '../services/covesCommunities'
 import * as explore from '../services/Explore'
 import * as labels from '../services/recommended'
 import { communitiesOf, forgetFeedSources, takeInCommunities } from '../services/feedSources'
+import * as repoReader from '../services/AtprotoRepoReader'
 import { forgetPacks } from '../services/StarterPacks'
 import { evidenceIn } from '../services/wordMeanings'
 import feedGeneratorPlugin from './feedGenerator'
@@ -183,6 +186,74 @@ integration('a community lets in what people post to it, not the comments, and s
   expect(both.body.items.map(uri)).not.toContain(`${host}/out`)
   const together = await ask('POST', '/feeds/mine/posts', { include: [word(persona), community], together: true })
   expect(together.body.items.map(uri)).toEqual([`${host}/word`, `${host}/out`])
+})
+
+integration('a community on ATProto lets in the posts it took, with their title, and lets go of those it removed', async () => {
+  forgetFeedSources()
+  const place = `did:plc:${'c'.repeat(24)}`
+  const writer = `did:plc:${'w'.repeat(24)}`
+  const community = { type: 'community' as const, value: `at://${place}/social.coves.community.profile/self`, name: 'Games' }
+  const post = (rkey: string, minutes: number, more: object = {}, author = writer) => ({ post: {
+    uri: `at://${writer}/social.coves.community.postv2/${run}${rkey}`, cid: 'bafy', author: { did: author, handle: `${run}.example` }, status: 'accepted',
+    record: { $type: 'social.coves.community.postv2', community: place, title: `Title ${rkey}`, content: 'a é link', createdAt: ago(minutes).toISOString(), ...more },
+  } })
+  const link = [{ index: { byteStart: 5, byteEnd: 9 }, features: [{ $type: 'social.coves.richtext.facet#link', uri: 'https://example.com/' }] }]
+  let feed = [post('a', 1, { facets: link }), post('b', 2, { community: writer }), post('c', 3, {}, place), post('d', 4), post('e', 5), post('f', 6), post('g', 7), post('h', 8)]
+  // What the author's own server has: nothing of f, another version of g, and h can't be asked for now.
+  const its = feed.flatMap(({ post: { uri, cid, record } }) => /[fh]$/.test(uri) ? [] : [{ uri, cid: uri.endsWith('g') ? 'other' : cid, value: record }])
+  const written = spyOn(repoReader, 'publicJson').mockImplementation(async (url) => {
+    if (url.startsWith('https://plc.directory/')) return { alsoKnownAs: [`at://${run}.example`], service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: 'https://pds.example' }] }
+    const query = new URL(url).searchParams
+    const rkey = query.get('rkey')!
+    if (rkey.endsWith('h')) throw new Error('away')
+    return its.find(({ uri }) => uri === `at://${query.get('repo')}/${query.get('collection')}/${rkey}`) ?? {}
+  })
+  const real = globalThis.fetch
+  const asked = spyOn(globalThis, 'fetch').mockImplementation(((input: any, init: any) => String(input).startsWith('https://coves.social/')
+    ? Promise.resolve(Response.json({ feed }))
+    : real(input, init)) as typeof fetch)
+  try {
+    // Not one of another community, nor one that isn't in its author's own repository.
+    const { body } = await ask('POST', '/feeds/mine/posts', { include: [community] })
+    expect(body.unread).toEqual([])
+    expect(body.items.map(uri)).toEqual(['a', 'd', 'e'].map(rkey => `at://${writer}/social.coves.community.postv2/${run}${rkey}`))
+    expect(body.items[0]).toMatchObject({ because: community, content: 'Title a\n\na é link', canonicalUrl: expect.stringContaining(`https://coves.social/c/${encodeURIComponent(place)}/post/`) })
+    const [kept] = await db.select({ facets: atPosts.facets }).from(atPosts).where(eq(atPosts.atUri, uri(body.items[0])))
+    expect(kept!.facets).toMatchObject([{ index: { byteStart: 14, byteEnd: 18 }, features: [{ $type: 'app.bsky.richtext.facet#link' }] }])
+    feed = [post('a', 1), post('e', 5)]
+    forgetFeedSources()
+    await takeInCommunities([community.value])
+    expect((await ask('POST', '/feeds/mine/posts', { include: [community] })).body.items.map(uri)).toEqual(['a', 'e'].map(rkey => `at://${writer}/social.coves.community.postv2/${run}${rkey}`))
+    // The oldest, then the only one: Coves gave all there is, so what is missing was taken out.
+    for (const left of [['a'], []]) {
+      feed = left.map(rkey => post(rkey, 1))
+      forgetFeedSources()
+      await takeInCommunities([community.value])
+      expect((await ask('POST', '/feeds/mine/posts', { include: [community] })).body.items.map(uri)).toEqual(left.map(rkey => `at://${writer}/social.coves.community.postv2/${run}${rkey}`))
+    }
+    // Nothing of what they said is kept, as their authors may have deleted them.
+    const first = `at://${writer}/social.coves.community.postv2/${run}a`
+    const held = async () => [
+      ...await db.select({ content: atPosts.content, title: atPosts.title, facets: atPosts.facets, shown: atPosts.isPublic }).from(atPosts).where(eq(atPosts.atUri, first)),
+      ...await db.select({ record: atRecords.record, active: atRecords.isActive }).from(atRecords).where(eq(atRecords.atUri, first)),
+    ]
+    const nothing = [{ content: '', title: null, facets: null, shown: false }, { record: null, active: false }]
+    expect(await held()).toEqual(nothing)
+    // Put back: read from its author anew.
+    feed = [post('a', 1)]
+    forgetFeedSources()
+    await takeInCommunities([community.value])
+    expect((await ask('POST', '/feeds/mine/posts', { include: [community] })).body.items[0]).toMatchObject({ atUri: first, content: 'Title a\n\na é link' })
+    // Its author deletes it.
+    await atBridgeIngestionService.processIngressEvent({ seq: 1, did: writer, eventType: '#commit', verifiedAt: new Date().toISOString(), source: 'relay',
+      commit: { rev: '', operation: 'delete', collection: 'social.coves.community.postv2', rkey: `${run}a`, cid: null, record: null, signatureValid: true } } as any)
+    expect(await held()).toEqual(nothing)
+  } finally {
+    asked.mockRestore()
+    written.mockRestore()
+    await db.delete(atPosts).where(eq(atPosts.authorDid, writer))
+    await db.delete(atRecords).where(inArray(atRecords.authorDid, [writer, community.value]))
+  }
 })
 
 integration('a post a community took out leaves its feed, and comes back with the community\'s list', async () => {
@@ -429,20 +500,22 @@ integration('packs for adults are found only once adult content is turned on, an
 
 integration('packs and communities by someone muted or hidden by a labeler are not found by words', async () => {
   const [ann, bo, cy] = ['a', 'b', 'c'].map(letter => `did:plc:${letter.repeat(24)}`) as [string, string, string]
-  const group = (name: string) => ({ actorUri: `${host}/c/${name}`, did: null, name, handle: `@${name}@${run}.example`, avatarUrl: null, group: true })
+  const group = (name: string) => ({ actorUri: `${host}/c/${name}`, did: name === 'labelled' ? cy : null, name, handle: `@${name}@${run}.example`, avatarUrl: null, group: true })
   const spies = [
     spyOn(BlueskyAppViewClient.prototype, 'searchStarterPacks').mockResolvedValue([ann, bo, cy].map(creator =>
       ({ uri: `at://${creator}/app.bsky.graph.starterpack/1`, name: creator, creator, creatorHandle: null, members: 3, adult: false }))),
-    spyOn(explore, 'searchPeople').mockResolvedValue({ people: ['loud', 'calm'].map(group), partial: false } as any),
+    spyOn(explore, 'searchPeople').mockResolvedValue({ people: ['loud', 'labelled', 'calm'].map(group), partial: false } as any),
+    spyOn(coves, 'searchAtCommunities').mockResolvedValue([ann, cy].map(did =>
+      ({ did, uri: `at://${did}/social.coves.community.profile/self`, name: did === ann ? 'ours' : 'hidden', handle: null, avatar: null, members: 3 })) as any),
     spyOn(labels, 'labelledAccounts').mockImplementation(async (_user, ids) => new Map(ids.includes(cy) ? [[cy, 'hide']] : [])),
   ]
   const found = async (type: string) => (await ask('GET', `/feeds/sources?type=${type}&q=games`)).body.data.map(({ name }: any) => name)
   try {
     expect(await found('pack')).toEqual([ann, bo])
-    expect(await found('community')).toEqual(['loud', 'calm'])
+    expect(await found('community')).toEqual(['loud', 'ours', 'calm'])
     mutes = [bo, `${host}/c/loud`]
     expect(await found('pack')).toEqual([ann])
-    expect(await found('community')).toEqual(['calm'])
+    expect(await found('community')).toEqual(['calm', 'ours'])
   } finally {
     mutes = []
     for (const spy of spies) spy.mockRestore()

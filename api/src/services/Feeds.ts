@@ -213,7 +213,8 @@ function nextOf(cursor: unknown, given: string | undefined): string | null {
   return Buffer.byteLength(cursor) <= MAX_SOURCE_CURSOR ? cursor : null
 }
 
-const STATUSES = ['ok', 'sign-in', 'gone', 'unavailable'] as const
+/** members: only members of its community can read it, in that community's own app. */
+const STATUSES = ['ok', 'sign-in', 'gone', 'members', 'unavailable'] as const
 export type FeedStatus = typeof STATUSES[number]
 
 export interface FeedPage {

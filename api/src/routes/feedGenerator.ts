@@ -36,12 +36,14 @@ const kept = new Map<string, { at: number, page: Promise<Worked | null> }>()
 /** A reader without an account: no blocks, filters or settings of their own. */
 const NOBODY = { userId: 0, token: '', endpoint: '' }
 
+/** What other apps can open: posts of Bluesky's kind, not an article's record or a community's. */
+const BLUESKY_POST = /^at:\/\/[^/]+\/app\.bsky\.feed\.post\//
 /** The posts by their address on ATProto: that of one shown by its fediverse address is looked up, and one that isn't there is left out. */
 async function onAtproto(posts: readonly { atUri?: string | null, objectUri?: string | null }[]): Promise<string[]> {
   const known = await atprotoAddresses(posts.flatMap(({ atUri, objectUri }) => !atUri && objectUri ? [objectUri] : []))
   return posts.flatMap(({ atUri, objectUri }) => {
-    const address = atUri ?? known.get(objectUri ?? '')
-    return address?.startsWith('at://') ? [address] : []
+    const address = atUri ?? known.get(objectUri ?? '') ?? ''
+    return BLUESKY_POST.test(address) ? [address] : []
   })
 }
 

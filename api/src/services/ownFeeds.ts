@@ -26,7 +26,7 @@ const NOBODY: Members = new Map()
 /** The accounts an entry stands for. */
 const accountsOf = (entry: FeedEntry, members: Members): readonly string[] =>
   entry.type === 'word' ? [] : entry.type === 'account' ? [entry.value] : members.get(entry.value) ?? []
-/** `communities`: fediverse groups; what they passed on to their members is in the feed, whoever wrote it. */
+/** `communities`: groups of either network; what they passed on to their members is in the feed, whoever wrote it. */
 export interface FeedMatch {
   tags: string[]
   words: string[]

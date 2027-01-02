@@ -4,7 +4,7 @@ installConsoleRedaction()
 import { Elysia } from 'elysia'
 import { swagger } from '@elysiajs/swagger'
 import { _createPost, _selectUsers } from './types'
-import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin, podStoriesPlugin, adminPlugin, myDataPlugin, onboardingPlugin, closedPromptsPlugin, friendsPlugin, starterPacksPlugin, savedFeedsPlugin, reportsPlugin, moderationStrikesPlugin, feedsPlugin, followedHashtagsPlugin, encryptedChatPlugin, activityPlugin, accountsPlugin, explorePlugin, streamsPlugin, translationPlugin, ownFeedsPlugin, tasteChoicesPlugin } from './routes'
+import { postsPlugin, authPlugin, oidcAuthPlugin, oidcClientPlugin, setupPlugin, atBridgePlugin, followPlugin, replyPlugin, actorMetadataPlugin, profilePlugin, mastodonApiPlugin, conversationsPlugin, activityPodsAppPublicPlugin, activityPodsNotificationsPlugin, chatPlugin, linkPreviewPlugin, bookmarksPlugin, mediaUploadsPlugin, mediaSidecarCallbackPlugin, wallPlugin, storiesPlugin, podStoriesPlugin, adminPlugin, myDataPlugin, onboardingPlugin, closedPromptsPlugin, friendsPlugin, starterPacksPlugin, savedFeedsPlugin, reportsPlugin, moderationStrikesPlugin, feedsPlugin, followedHashtagsPlugin, encryptedChatPlugin, activityPlugin, accountsPlugin, explorePlugin, streamsPlugin, translationPlugin, ownFeedsPlugin, listsPlugin, tasteChoicesPlugin } from './routes'
 import atBridgeWebhookPlugin from './routes/atBridgeWebhook'
 import feedGeneratorPlugin from './routes/feedGenerator'
 import apBridgeWebhookPlugin from './routes/apBridgeWebhook'
@@ -15,6 +15,7 @@ import { sweepDeletedPosts } from './services/ownPostCopies'
 import { startBlockSweep } from './services/blockSweep'
 import { startServerBlocks } from './services/serverBlocks'
 import { startSiteAccounts } from './services/siteAccounts'
+import { startPublicLists } from './services/publicLists'
 import { startHighlights } from './services/Highlights'
 import { sendLastNewPosts, startNewPostsStream } from './services/newPostsStream'
 import { endLiveReads } from './services/durableStreams'
@@ -77,6 +78,7 @@ const protectedRoutes = new Elysia({ aot: false })
   .use(translationPlugin)
   .use(feedsPlugin)
   .use(ownFeedsPlugin)
+  .use(listsPlugin)
   .use(tasteChoicesPlugin)
   .use(followedHashtagsPlugin)
   .use(encryptedChatPlugin)
@@ -195,6 +197,7 @@ startNewPostsStream()
 startBlockSweep()
 startServerBlocks()
 startSiteAccounts()
+startPublicLists()
 startHighlights()
 
 /** How long requests under way have to finish when this server is told to stop, as at each deploy. */

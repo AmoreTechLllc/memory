@@ -92,7 +92,8 @@ describe('AtprotoRepoReader', () => {
       if (url.includes('plc.directory')) return doc('https://pds.example')
       return url.includes('cursor=p2')
         ? { records: [record(`at://${did}/${like}/b`, post)] }
-        : { records: [record(`at://${did}/${like}/a`, post), record(`at://${did}/${like}/x`, `${post}0`), record(`at://did:plc:evil/${like}/y`, post)], cursor: 'p2' }
+        : { records: [record(`at://${did}/${like}/a`, post), record(`at://${did}/${like}/x`, `${post}0`), record(`at://did:plc:evil/${like}/y`, post),
+            { uri: `at://${did}/${like}/against`, cid: 'c', value: { subject: { uri: post }, direction: 'down' } }], cursor: 'p2' }
     }
     expect(await ownRecordsOfSubject(did, like, post, fetchJson, noCache)).toEqual([`at://${did}/${like}/a`, `at://${did}/${like}/b`])
     await expect(ownRecordsOfSubject(did, like, post, async url => url.includes('plc.directory') ? doc('https://pds.example') : {}, noCache))

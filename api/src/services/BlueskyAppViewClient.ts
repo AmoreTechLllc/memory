@@ -28,6 +28,7 @@ export interface BlueskyListView {
   uri: string
   name: string
   purpose: 'curation' | 'moderation' | 'reference'
+  description?: string | null
   avatar: string | null
   members: number | null
   creator: string
@@ -364,6 +365,7 @@ export class BlueskyAppViewClient {
       list: {
         uri,
         name,
+        description: typeof raw.description === 'string' ? raw.description.trim().slice(0, 3000) || null : null,
         purpose: raw.purpose === 'app.bsky.graph.defs#modlist' ? 'moderation' : raw.purpose === 'app.bsky.graph.defs#curatelist' ? 'curation' : 'reference',
         avatar: typeof raw.avatar === 'string' && raw.avatar.startsWith('https://') ? raw.avatar : null,
         members: countOf(raw.listItemCount),

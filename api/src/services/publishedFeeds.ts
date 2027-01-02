@@ -14,7 +14,7 @@ import { publishedFeeds } from '../db/schema'
 import type User from '../decorater/User'
 import { namingMissingRight } from './appRights'
 import { type AtRecordUri, createAtRecord, deleteAtRecord, updateAtRecord } from './atprotoRecords'
-import { isPrivatePack, openToOthers } from './feedSources'
+import { isPrivateSource, openToOthers } from './feedSources'
 import type { FeedEntry, FeedRules } from './ownFeeds'
 import { podKy } from './podRequest'
 import { getOwnFeeds, type OwnFeed, ProviderAccountError, type PublishedOnPod, updateOwnFeed } from './ProviderAccount'
@@ -98,10 +98,10 @@ const ownFeed = async (user: User, id: string): Promise<OwnFeed> => {
   return feed
 }
 
-/** A pack that only its maker can open would show its people to everyone. One that can't be read now is no reason to refuse: others don't see it either (feedSources). */
+/** A list or pack that only its maker can open would show its people to everyone. One that can't be read now is no reason to refuse: others don't see it either (feedSources). */
 async function refusePrivatePacks(user: User, include: readonly FeedEntry[]): Promise<void> {
-  const packs = include.flatMap(entry => entry.type === 'pack' ? [entry] : [])
-  const closed = await Promise.all(packs.map(({ value }) => isPrivatePack(user, value).catch(() => false)))
+  const packs = include.flatMap(entry => entry.type === 'pack' || entry.type === 'list' ? [entry] : [])
+  const closed = await Promise.all(packs.map(entry => isPrivateSource(user, entry).catch(() => false)))
   const at = closed.indexOf(true)
   if (at >= 0) throw new PrivatePack(packs[at]!.name ?? '')
 }
@@ -183,9 +183,9 @@ export async function withdrawFeed(user: User, id: string): Promise<void> {
   if (feed) await withdraw(user, feed)
 }
 
-/** Before a change to what goes in: a published feed takes no private starter pack. */
+/** Before a change to what goes in: a published feed takes no private list or starter pack. */
 export async function checkChange(user: User, id: string, include: readonly FeedEntry[] | undefined): Promise<void> {
-  if (!include?.some(({ type }) => type === 'pack')) return
+  if (!include?.some(({ type }) => type === 'pack' || type === 'list')) return
   if (isPublished(user, await ownFeed(user, id))) await refusePrivatePacks(user, include)
 }
 

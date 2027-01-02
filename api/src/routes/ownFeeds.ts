@@ -4,7 +4,7 @@ import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
 import { blockedAmong } from '../services/blockMarks'
 import { FIRST_SCREEN, perMinute } from '../services/Explore'
 import { MAX_TAGS_TAKEN_IN, takeIn } from '../services/followedHashtags'
-import { communitiesOf, findSources, isSourceMissing, sourceMembers, takeInCommunities } from '../services/feedSources'
+import { accountOf, communitiesOf, findSources, isSourceMissing, sourceMembers, takeInCommunities, takeInPeople } from '../services/feedSources'
 import { refreshCounts, type ShownPost } from '../services/countsRefresh'
 import { feedPicture, withPictures } from '../services/feedPictures'
 import { type PodImageRefusal, uploadPodImage } from '../services/podImages'
@@ -258,9 +258,9 @@ export async function readFeedPosts(user: any, body: FeedRequest, others?: { mak
   const isSource = ({ type }: FeedEntry) => type === 'list' || type === 'pack' || type === 'community'
   const tooMany = new Set(wanted.filter(isSource).slice(SOURCES_MAX))
   // One the account blocked since it made the feed no longer fills it.
-  const blocked = user.userId ? await blockedAmong(user, wanted.flatMap(({ type, value }) => type === 'community' ? value : [])) : new Set<string>()
+  const blocked = user.userId ? await blockedAmong(user, wanted.flatMap(({ type, value }) => type === 'community' ? accountOf(value) : [])) : new Set<string>()
   const rules: FeedRules = {
-    include: wanted.filter(entry => !tooMany.has(entry) && !(entry.type === 'community' && blocked.has(entry.value))),
+    include: wanted.filter(entry => !tooMany.has(entry) && !(entry.type === 'community' && blocked.has(accountOf(entry.value)))),
     exclude: body.exclude ?? [],
     together: body.together === true,
   }
@@ -276,6 +276,9 @@ export async function readFeedPosts(user: any, body: FeedRequest, others?: { mak
   const limit = body.limit ?? 20
   // Its newest posts are asked for whenever the feed is opened, and only an empty page waits for them.
   const refreshing = body.cursor ? [] : takeInCommunities(communities)
+  const people = rules.include.flatMap(({ type, value }) => type === 'account' ? value : []).concat(sources.filter(({ value }) => !value.startsWith('at://') || !value.includes('/app.bsky.graph.list/')).flatMap(({ value }) => members.get(value) ?? []))
+  const lists = sources.flatMap(({ type, value }) => type === 'list' ? value : [])
+  const bringing = body.cursor ? false : takeInPeople(lists, people)
   let madeOrder: string | undefined
   const inThatOrder = async (by: Exclude<FeedOrder, 'newest'>): Promise<Page> => {
     const { id, ...page } = await orderedPage(user, rules, by, members, match, outBy, picky, place, limit, madeOrder)
@@ -287,11 +290,12 @@ export async function readFeedPosts(user: any, body: FeedRequest, others?: { mak
     : inThatOrder(order)
   let page = await read()
   let arriving = false
-  if (!body.cursor && !body.leftOut && page.items.length < limit && (match.tags.length || communities.length)) {
+  if (!body.cursor && !body.leftOut && page.items.length < limit && (match.tags.length || communities.length || people.length || lists.length)) {
     // Memory has few posts for these yet: the sidecar takes recent ones in from both networks.
     arriving = true
     const taking = Promise.all([
       takeIn(match.tags.slice(0, MAX_TAGS_TAKEN_IN)),
+      bringing,
       Promise.resolve(refreshing).then(failed => { unread.push(...failed) }),
     ]).then(() => { arriving = false })
     const started = Date.now()
@@ -309,7 +313,7 @@ const ENTRY = t.Union([
   t.Object({ type: t.Literal('account'), value: t.String({ minLength: 8, maxLength: 2048, pattern: '^(https://|did:)' }), handle: t.Optional(t.String({ maxLength: 320 })) }),
 ])
 const SOURCE_TYPE = t.Union([t.Literal('list'), t.Literal('pack'), t.Literal('community')])
-const SOURCE = t.Object({ type: SOURCE_TYPE, value: t.String({ minLength: 8, maxLength: 2048, pattern: '^(https|at)://' }), name: t.Optional(t.String({ maxLength: 300 })) })
+const SOURCE = t.Object({ type: SOURCE_TYPE, value: t.String({ minLength: 8, maxLength: 2048, pattern: '^(https?|at)://' }), name: t.Optional(t.String({ maxLength: 300 })) })
 /** A list, starter pack or community only goes in. */
 const GOES_IN = t.Union([
   t.Object({ type: t.Literal('word'), value: t.String({ minLength: 1, maxLength: 200 }), about: t.Optional(t.Object({ id: t.String({ pattern: '^Q[1-9][0-9]{0,14}$' }), name: t.String({ minLength: 1, maxLength: 200 }) })) }),
@@ -330,7 +334,7 @@ const FEED_ID = t.Object({ id: t.String({ minLength: 1, maxLength: 128, pattern:
 
 const FEED_SHAPE = '{ id, name, description, onHome, avatar, banner, publishedAs, include, exclude, together, order, createdAt, updatedAt }'
 const RULES = 'include and exclude are lists of up to 50 entries: { type: "word", value } (a name, word, phrase or hashtag; one entry finds both the word and the #; in include also about: { id, name }, the one thing it means there, from GET /feeds/meanings) or '
-  + '{ type: "account", value, handle? } (value: a fediverse actor URI or a DID). include can also have up to 10 { type: "list", value, name? } (a public ATProto list, by its at:// address) and { type: "pack", value, name? } (a starter pack of either network): everyone in it, as it is by then, or { type: "community", value, name? } (a fediverse group, by its actor URI): what people post to it. '
+  + '{ type: "account", value, handle? } (value: a fediverse actor URI or a DID). include can also have up to 10 { type: "list", value, name? } (a public ATProto list, by its at:// address, or one made in Paper, by the uri GET /lists/mine gives) and { type: "pack", value, name? } (a starter pack of either network): everyone in it, as it is by then, or { type: "community", value, name? } (a fediverse group, by its actor URI, or a community on ATProto, by its at:// address): what people post to it. '
   + 'together: only posts that have one of the words and are by one of the people or in one of the communities; otherwise either is enough. order: "newest", "popular" (most likes, reposts and answers on both networks together) or "mixed" (new and popular). What is excluded always wins.'
 const PICTURES = 'avatar and banner are given as the url that POST /feeds/mine/pictures answers, or null for none, and come back as a path on this API that shows the picture until tomorrow.'
 const ACCOUNTS = 'accounts: { [address]: { name, handle, avatar } } for the accounts in the rules, as far as they are known.'
@@ -458,8 +462,8 @@ const ownFeedsPlugin = new Elysia({ name: 'ownFeeds' })
     ...signedIn,
     query: t.Object({ type: SOURCE_TYPE, q: t.Optional(t.String({ maxLength: 2048 })) }),
     detail: {
-      description: 'Lists, starter packs or fediverse communities that can go into a feed: { data: [{ type, value, name, by, avatar, members }] }. Without q: the account\'s own. '
-        + 'q can be a link or at:// address (that one, whichever type it is), an @account (what it made) or words (starter packs of that name on ATProto; no network can search lists, so only the account\'s own). Communities: those the account follows, one by !name@server or its page, or by name. '
+      description: 'Lists, starter packs or communities of either network that can go into a feed: { data: [{ type, value, name, by, avatar, members }] }. Without q: the account\'s own. '
+        + 'q can be a link or at:// address (that one, whichever type it is), an @account (what it made) or words (public lists or starter packs about that, the account\'s own first). Communities: those the account follows, one by !name@server or its page, or by name. '
         + 'by is null for the account\'s own. Errors: 404 NOT_FOUND, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
   })

@@ -267,6 +267,13 @@
       "when": 1798886484342,
       "tag": "0037_word_meanings",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1798886485555,
+      "tag": "0038_public_lists",
+      "breakpoints": true
     }
   ]
 }
