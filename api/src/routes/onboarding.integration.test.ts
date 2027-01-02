@@ -13,7 +13,7 @@ const enabled = process.env.MEMORY_REPOST_DB_TEST === 'true'
 const integration = test.skipIf(!enabled)
 const run = crypto.randomUUID().slice(0, 8)
 const calls: { auth: string | null, method: string, path: string, body: unknown }[] = []
-const podSettings: Record<string, Record<string, unknown>[]> = { preferences: [], filters: [] }
+const podSettings: Record<string, Record<string, unknown>[]> = { preferences: [], filters: [], mutes: [] }
 let verified = false
 const followedTags: string[] = []
 let importFails = false
@@ -25,6 +25,7 @@ const sidecarCalls: { auth: string | null, body: any }[] = []
 const sidecar = enabled ? Bun.serve({
   hostname: '127.0.0.1', port: 0,
   async fetch(request) {
+    if (new URL(request.url).pathname.startsWith('/internal/labels/')) return Response.json({ subjects: [], labelers: [] })
     const body = await request.json().catch(() => null) as any
     sidecarCalls.push({ auth: request.headers.get('authorization'), body })
     if (new URL(request.url).pathname !== '/internal/discovery/suggestions') return Response.json({}, { status: 404 })
@@ -64,6 +65,10 @@ const pod = enabled ? Bun.serve({
         return json({ data: podSettings.preferences })
       case 'GET /api/dashboard/apps/moderation/filters':
         return json({ data: podSettings.filters })
+      case 'GET /api/dashboard/apps/moderation/blocks':
+        return json({ data: [] })
+      case 'GET /api/dashboard/apps/moderation/mutes':
+        return json({ data: podSettings.mutes })
       case 'POST /api/dashboard/apps/moderation/preferences':
         podSettings.preferences.push({ '@id': `${url.origin}/settings/p${podSettings.preferences.length}`, ...body.data })
         return json({ data: body.data })
@@ -192,6 +197,9 @@ integration('onboarding end to end, with the provider holding the email proof an
   expect(suggested.accounts[1]).toMatchObject({ protocol: 'at', actorUri: null, handle: 'z.bsky.social' })
   expect(sidecarCalls.at(-1)).toMatchObject({ auth: `Bearer sidecar-${run}`, body: { tags: expect.arrayContaining(['art', 'music']), limit: 30 } })
   expect(Object.keys(sidecarCalls.at(-1)!.body).sort()).toEqual(['limit', 'tags'])
+  // Someone they muted already isn't suggested.
+  podSettings.mutes.push({ subjectCanonicalId: 'did:plc:abc123', subjectProtocol: 'atproto' })
+  expect((await (await request('GET', '/onboarding/suggestions', me.token)).json() as any).accounts.map((a: any) => a.actorUri ?? a.did)).toEqual(['https://a.example/users/x'])
   expect((await request('GET', '/onboarding/suggestions?interests=nope', me.token)).status).toBe(400)
 
   expect(await (await request('POST', '/onboarding/complete', me.token)).json()).toMatchObject({ interests: ['art', 'music'], completedAt: expect.any(String) })

@@ -25,7 +25,7 @@ import {
 import { followHashtags } from '../services/followedHashtags'
 import { wantsAdultContent } from '../services/labelPreferences'
 import { podLabelSettingsUrl } from '../services/podSettingsUrl'
-import { blockedAmong, withoutBlocked } from '../services/blockMarks'
+import { withoutHidden } from './withoutHidden'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
@@ -271,7 +271,7 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
     try {
       const accounts = await suggestAccounts(tagsForInterests(interests), MAX_SUGGESTIONS)
       // The handle of a bridged account names the server it is from.
-      return { accounts: await withoutBlocked(user, accounts, ({ actorUri, did, handle }) => [actorUri, did, handle]) }
+      return { accounts: await withoutHidden(user, accounts, ({ actorUri, did, handle }) => [actorUri, did, handle]) }
     } catch (error) {
       if (!(error instanceof DiscoveryUnavailableError)) throw error
       console.error('[onboarding] suggestions unavailable:', error.message)
@@ -295,8 +295,7 @@ const onboardingPlugin = new Elysia({ name: 'onboarding' })
     if (!interests.length) return { packs: [] }
     try {
       const packs = await suggestPacks(tagsForInterests(interests), MAX_PACK_SUGGESTIONS, await wantsAdultContent(user))
-      const blocked = await blockedAmong(user, packs.map(pack => pack.curator))
-      return { packs: packs.filter(pack => !blocked.has(pack.curator)) }
+      return { packs: await withoutHidden(user, packs, pack => [pack.curator]) }
     } catch (error) {
       if (!(error instanceof DiscoveryUnavailableError)) throw error
       console.error('[onboarding] pack suggestions unavailable:', error.message)

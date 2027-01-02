@@ -37,6 +37,7 @@ type Entry = {
 const cache = new Map<string, Entry>()
 /** Lists that ended at the cap, with more in the repository. */
 const cutOff = new WeakSet<RepoFollows>()
+export const repoFollowsCutOff = (follows: RepoFollows) => cutOff.has(follows)
 
 export interface FollowSources {
   read(did: string): Promise<RepoFollows>
