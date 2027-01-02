@@ -55,4 +55,17 @@ suite('the connection to the database', () => {
     expect(all.every(({ rows }) => rows[0]!.one === 1)).toBe(true)
     await expect(whileWanted(AbortSignal.abort(new Error('left before')), () => Promise.resolve())).rejects.toThrow('left before')
   })
+
+  test('goes on when the database ends the connection a reader\'s query runs on', async () => {
+    const { db, whileWanted } = await import('./client')
+    const mark = `cut-${crypto.randomUUID()}`
+    const asked = whileWanted(new AbortController().signal, on => on.execute(sql`SELECT pg_sleep(20), ${sql.raw(`'${mark}'`)}`)).then(() => 'answered', () => 'failed')
+    const cut = () => db.execute(sql`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+      WHERE state = 'active' AND pid <> pg_backend_pid() AND query LIKE ${`%${mark}%`}`)
+    while (!(await cut()).rows.length) await Bun.sleep(10)
+    expect(await asked).toBe('failed')
+    await Bun.sleep(50)
+    const all = await Promise.all(Array.from({ length: 40 }, () => whileWanted(new AbortController().signal, on => on.execute(sql`SELECT 1 AS one`))))
+    expect(all).toHaveLength(40)
+  })
 })

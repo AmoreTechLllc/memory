@@ -1625,7 +1625,7 @@ async function loadRepostCandidateRows(params: {
   followedAuthorIds?: readonly string[]
   /** People whose reposts are left out, in lower case. */
   hiddenReposters?: ReadonlySet<string>
-  /** Says that the reader has gone. */
+  /** Says that the reader has gone: nothing more is then looked up. */
   signal?: AbortSignal
 }): Promise<UnifiedFeedRow[]> {
   const { fetchLimit, source, hashtag, sinceDate, viewerIds = new Set<string>(), followedAuthorIds, hiddenReposters, signal } = params
@@ -1650,7 +1650,7 @@ async function loadRepostCandidateRows(params: {
   }
 
   const newest = Math.min(500, fetchLimit * 5)
-  const readRecords = (collection?: string) => whileWanted(signal, async on => await on
+  const readRecords = (collection?: string) => db
     .select({
       authorId: atRecords.authorDid,
       authorDisplayName: atIdentities.handle,
@@ -1663,12 +1663,12 @@ async function loadRepostCandidateRows(params: {
     .leftJoin(atIdentities, eq(atRecords.authorDid, atIdentities.did))
     .where(and(...recordFilters, collection ? eq(atRecords.collection, collection) : undefined))
     .orderBy(desc(atRecords.createdAt))
-    .limit(newest))
+    .limit(newest)
   // Everyone's reposts are read one collection at a time: the index then hands over the newest, where both at once have
   // Postgres sort every repost there is. Those of a few people are found by who made them.
   const boostRecords = withoutBlockedReposters(normalizedFollowed.length
     ? await readRecords()
-    : (await Promise.all(REPOST_RECORD_COLLECTIONS.map(collection => readRecords(collection)))).flat()
+    : (await Promise.all(REPOST_RECORD_COLLECTIONS.map(readRecords))).flat()
       // Newest first, and one without a date before all others, as Postgres orders them.
       .sort((a, b) => (b.createdAt?.getTime() ?? Infinity) - (a.createdAt?.getTime() ?? Infinity) || 0)
       .slice(0, newest), !normalizedFollowed.length)
@@ -1704,7 +1704,8 @@ async function loadRepostCandidateRows(params: {
     rowFilters.push(hasHashtag(sql`${unifiedFeedCandidatesView.hashtags}`, sql`${unifiedFeedCandidatesView.content}`, normalizedTag))
   }
 
-  const rows = await whileWanted(signal, async on => await on
+  signal?.throwIfAborted()
+  const rows = (await db
     .select()
     .from(unifiedFeedCandidatesView)
     .where(and(...rowFilters))) as UnifiedFeedRow[]

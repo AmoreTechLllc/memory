@@ -77,10 +77,15 @@ function cancelRunning(client: Running): Promise<void> {
  * that somebody else waits for too. `run` holds one connection, so its queries go one after another: for several at once,
  * call this for each. Without a signal it is the same as using `db`.
  */
-export async function whileWanted<T>(signal: AbortSignal | undefined, run: (on: Pick<typeof db, 'select' | 'execute'>) => Promise<T>): Promise<T> {
+export async function whileWanted<T>(signal: AbortSignal | undefined, run: (on: Pick<typeof db, 'execute'>) => Promise<T>): Promise<T> {
   if (!signal) return run(db)
   signal.throwIfAborted()
   const client = await db.$client.connect()
+  // While a connection is taken out of the pool, the pool doesn't listen for its end, and an error nobody hears of
+  // would end this whole server.
+  let broken: Error | undefined
+  const onError = (error: Error) => { broken = error }
+  client.on('error', onError)
   let over = false
   let ending: Promise<void> | undefined
   const end = () => {
@@ -100,6 +105,7 @@ export async function whileWanted<T>(signal: AbortSignal | undefined, run: (on: 
     signal.removeEventListener('abort', end)
     // Given back only now, so that the word to end never meets the next one's query.
     await ending
-    client.release()
+    client.off('error', onError)
+    client.release(broken)
   }
 }
