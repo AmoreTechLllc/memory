@@ -72,6 +72,7 @@ import {
 } from '../utils/repostGroups'
 import type User from '../decorater/User'
 import { hiddenRepostersOrNone } from '../services/hiddenReposts'
+import { withPostContent } from '../services/postRecord'
 import { bridgedHostSql, leftOutSql, withoutBlockedReposters, withoutBlockedServers } from '../services/serverBlocks'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
@@ -1623,6 +1624,8 @@ async function loadRepostCandidateRows(params: {
   const recordFilters: SQL[] = [
     eq(atRecords.isActive, true),
     inArray(atRecords.collection, [...REPOST_RECORD_COLLECTIONS]),
+    // A relay announcing the posts it passes on reposts nothing. Such rows are no longer written; the old ones age out.
+    sql`${atRecords.sourceRelay} IS DISTINCT FROM ${atRecords.authorDid}`,
   ]
   if (sinceDate) {
     recordFilters.push(gt(atRecords.createdAt, sinceDate))
@@ -3038,8 +3041,9 @@ function summarizeRecord(record: unknown): AtRecordSummary {
   }
 }
 
-function mapRecordForResponse(row: typeof atRecords.$inferSelect, includeRaw: boolean): AtRecordResponseItem {
-  const summary = summarizeRecord(row.record)
+function mapRecordForResponse(row: typeof atRecords.$inferSelect, post: Pick<typeof atPosts.$inferSelect, 'content' | 'facets' | 'embeds'> | null, includeRaw: boolean): AtRecordResponseItem {
+  const record = withPostContent(row.record, post)
+  const summary = summarizeRecord(record)
   const mapped: AtRecordResponseItem = {
     id: row.id,
     authorDid: row.authorDid,
@@ -3058,7 +3062,7 @@ function mapRecordForResponse(row: typeof atRecords.$inferSelect, includeRaw: bo
     summary,
   }
   if (includeRaw) {
-    mapped.record = (row.record as Record<string, unknown> | null) ?? null
+    mapped.record = (record as Record<string, unknown> | null) ?? null
   }
   return mapped
 }
@@ -5150,7 +5154,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           const pattern = `%${search.trim()}%`
           conditions.push(
             or(
-              ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'text', '')`, pattern),
+              ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'text', ${atPosts.content}, '')`, pattern),
               ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'content', '')`, pattern),
               ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'name', '')`, pattern),
               ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'title', '')`, pattern)
@@ -5159,14 +5163,15 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
 
         const rows = await db
-          .select()
+          .select({ record: atRecords, post: { content: atPosts.content, facets: atPosts.facets, embeds: atPosts.embeds } })
           .from(atRecords)
+          .leftJoin(atPosts, eq(atPosts.atUri, atRecords.atUri))
           .where(and(...conditions))
           .orderBy(desc(atRecords.createdAt), desc(atRecords.id))
           .limit(limit)
           .offset(offset)
 
-        return (await withoutBlocked(user, rows, row => [row.authorDid])).map(row => mapRecordForResponse(row, includeRaw ?? false))
+        return (await withoutBlocked(user, rows, row => [row.record.authorDid])).map(row => mapRecordForResponse(row.record, row.post, includeRaw ?? false))
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT records:', err)
         throw new Error('Failed to fetch AT records')
