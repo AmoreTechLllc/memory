@@ -16,7 +16,7 @@ import { startBlockSweep } from './services/blockSweep'
 import { startServerBlocks } from './services/serverBlocks'
 import { startSiteAccounts } from './services/siteAccounts'
 import { startHighlights } from './services/Highlights'
-import { flushNewPosts, startNewPostsStream } from './services/newPostsStream'
+import { sendLastNewPosts, startNewPostsStream } from './services/newPostsStream'
 import { endLiveReads } from './services/durableStreams'
 import { expectOwnChange, handleNotingOwnChange } from './services/ownChanges'
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
@@ -208,7 +208,7 @@ async function stop(): Promise<void> {
   const served = server.stop()
   endLiveReads()
   await Promise.race([served, Bun.sleep(STOP_MS)])
-  await flushNewPosts()
+  await sendLastNewPosts(STOP_MS - 1_000)
   process.exit(0)
 }
 process.on('SIGTERM', () => void stop())

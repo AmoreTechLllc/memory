@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { stream } from '@durable-streams/client'
 import { endLiveReads, readStream, readsUnderWay, responseCursor, SegmentedStream, StreamReadError } from './durableStreams'
-import { flushNewPosts, headNewPosts, noteNewPost, readNewPosts, signalMatcher, type NewPostSignal, type TimelineOf } from './newPostsStream'
+import { flushNewPosts, headNewPosts, noteNewPost, readNewPosts, sendLastNewPosts, signalMatcher, type NewPostSignal, type TimelineOf } from './newPostsStream'
 
 const HOUR = 3_600_000
 const hourly = new SegmentedStream('new-posts', HOUR, true)
@@ -255,6 +255,18 @@ describe.skipIf(!process.env.DURABLE_STREAMS_TEST_URL)('on a Durable Streams ser
     expect((await fetch(`${api.url}?live=sse`)).status).toBe(400)
     expect((await fetch(`${api.url}?offset=now&live=maybe`)).status).toBe(400)
   }, 15_000)
+
+  test('a server that stops sends what came while a batch was on its way too', async () => {
+    await flushNewPosts()
+    const from = (await headNewPosts(new AbortController().signal)).headers.get('stream-next-offset')!
+    noteNewPost({ network: 'atproto', authors: ['did:plc:first'] })
+    const underWay = flushNewPosts()
+    noteNewPost({ network: 'atproto', authors: ['did:plc:second'] })
+    await sendLastNewPosts(2_000)
+    await underWay
+    const answer = await readNewPosts({ offset: from, timeline: { feed: 'everything' }, signal: new AbortController().signal })
+    expect(await answer.json()).toHaveLength(2)
+  })
 
   test('posts noted while the server is away are sent once it is back', async () => {
     const url = process.env.DURABLE_STREAMS_URL
