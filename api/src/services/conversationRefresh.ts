@@ -61,6 +61,23 @@ export function requestConversationRefresh(rootUri: string, now: number = Date.n
   return true
 }
 
+/**
+ * Reads something of a thread that Memory has no copy of, such as a post removed for its age, until the sidecar's
+ * reading brings it or the time is up. Only who asked first waits: a post that is gone everywhere holds up one read.
+ */
+export async function readOnceArrived<T>(
+  rootUri: string, read: () => Promise<T | undefined>, { waitMs = 6_000, everyMs = 500 } = {},
+): Promise<T | undefined> {
+  if (!requestConversationRefresh(rootUri)) return undefined
+  const until = Date.now() + waitMs
+  while (Date.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, everyMs))
+    const found = await read()
+    if (found) return found
+  }
+  return undefined
+}
+
 /** Exported for tests. */
 export function resetConversationRefreshAsks(): void {
   lastAsked.clear()

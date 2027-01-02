@@ -73,7 +73,7 @@ describe('AtprotoRepoReader', () => {
     const code = async (response: Response) => (await repoRefusal(response)).code
     expect(await code(Response.json({ error: 'RecordNotFound' }, { status: 404 }))).toBe('RECORD_NOT_FOUND')
     expect(await code(Response.json({ error: 'RecordNotFound' }, { status: 400 }))).toBe('RECORD_NOT_FOUND')
-    expect(await code(Response.json({ error: 'RepoNotFound' }, { status: 400 }))).toBe('UPSTREAM')
+    expect(await code(Response.json({ error: 'RepoNotFound' }, { status: 400 }))).toBe('REPO_GONE')
     expect(await code(new Response('Not found', { status: 404 }))).toBe('UPSTREAM')
     expect(await code(new Response(null, { status: 502 }))).toBe('UPSTREAM')
   })
