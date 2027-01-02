@@ -30,7 +30,7 @@ import { COPIED_POST, notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, origin
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { profilesOf, storedProfilesOf, withAuthorProfiles } from '../services/profileDirectory'
-import { db } from '../db/client'
+import { db, whileWanted } from '../db/client'
 import { posts, users } from '../db/schema'
 import { atPosts, atIdentities, atFirehoseCursors, unifiedFeedView, atRecords, unifiedFeedCandidatesView, apRemotePosts } from '../db/atBridgeSchema'
 import { desc, eq, and, sql, ilike, or, gt, inArray, type SQL } from 'drizzle-orm'
@@ -1625,8 +1625,10 @@ async function loadRepostCandidateRows(params: {
   followedAuthorIds?: readonly string[]
   /** People whose reposts are left out, in lower case. */
   hiddenReposters?: ReadonlySet<string>
+  /** Says that the reader has gone: nothing more is then looked up. */
+  signal?: AbortSignal
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, sinceDate, viewerIds = new Set<string>(), followedAuthorIds, hiddenReposters } = params
+  const { fetchLimit, source, hashtag, sinceDate, viewerIds = new Set<string>(), followedAuthorIds, hiddenReposters, signal } = params
   const normalizedFollowed = followedAuthorIds
     ? [...new Set(followedAuthorIds.map(id => id.trim()).filter(id => id.length > 0))]
     : []
@@ -1705,6 +1707,7 @@ async function loadRepostCandidateRows(params: {
     rowFilters.push(hasHashtag(sql`${unifiedFeedCandidatesView.hashtags}`, sql`${unifiedFeedCandidatesView.content}`, normalizedTag))
   }
 
+  signal?.throwIfAborted()
   const rows = (await db
     .select()
     .from(unifiedFeedCandidatesView)
@@ -1853,8 +1856,10 @@ export async function queryFeedCandidates(params: {
   publicFeed?: boolean
   /** Whose posts show also from a limited server; the people of `followedAuthorIds` when not given. */
   chosen?: ReadonlySet<string>
+  /** Says that the reader has gone: what is still being looked up is then ended. Only for an answer that is theirs alone. */
+  signal?: AbortSignal
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, hiddenReposters, sinceDate, viewerIds, followedAuthorIds, communities = [], partOf, keysetCursor, uris, clips, mostReacted = false, publicFeed } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, hiddenReposters, sinceDate, viewerIds, followedAuthorIds, communities = [], partOf, keysetCursor, uris, clips, mostReacted = false, publicFeed, signal } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
@@ -2127,8 +2132,8 @@ export async function queryFeedCandidates(params: {
   `
 
   const [result, repostRows] = await Promise.all([
-    db.execute(fullQuery),
-    uris || !reposts ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds, hiddenReposters }),
+    whileWanted(signal, on => on.execute(fullQuery)),
+    uris || !reposts ? [] : loadRepostCandidateRows({ signal, fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds, hiddenReposters }),
   ])
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows
   const postRows = withoutBlockedServers(rows.map(mapDbRowToFeedRow), open)
@@ -2179,8 +2184,8 @@ export async function readablePosts(uris: readonly string[]): Promise<Map<string
   const rows = (await Promise.all([
     of(view.atUri, uris.filter(uri => uri.startsWith('at://'))), of(view.objectUri, uris.filter(uri => !uri.startsWith('at://'))),
   ])).flat()
-  return new Map(rows.flatMap(({ atUri, objectUri, ...post }) =>
-    [atUri, objectUri].filter((uri): uri is string => !!uri).map(uri => [uri, { ...post, hashtags: post.hashtags ?? [] } as ReadablePost] as const)))
+  return new Map(rows.flatMap(({ objectUri, ...post }) =>
+    [post.atUri, objectUri].filter((uri): uri is string => !!uri).map(uri => [uri, { ...post, hashtags: post.hashtags ?? [] } as ReadablePost] as const)))
 }
 
 /** Those of the posts that have a video for Clips. */
@@ -3775,7 +3780,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/feed',
-    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, clips: clipsOnly, taste: wantsTaste, pack }, user, status }) => {
+    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, clips: clipsOnly, taste: wantsTaste, pack }, user, status, request }) => {
       const feedStartTime = Date.now()
       // One account's posts (its profile): its fediverse address and/or its Bluesky DID, newest first.
       const authorIds = [authorUri, authorDid].filter((id): id is string => typeof id === 'string' && id.length > 0)
@@ -3843,6 +3848,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             keysetCursor,
             clips,
             hiddenReposters: await hiddenRepostersRead,
+            // An account's listing goes on behind its page, and others opening it go by what it finds.
+            signal: authorIds.length ? undefined : request.signal,
           }
           return dedupeFeedRows(followedTags && followedIds
             ? await queryForYouCandidates(wanted, followedIds, followedTags)
@@ -3978,7 +3985,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             context: items => attachContext(items, moderationState, extractCurrentUserIds(user)),
           }),
           // Read at the same time, and the page doesn't wait for it longer than for the rest.
-          wantsTaste && (timelineMode === 'foryou' || clips) ? tasteOfPosts(output, TASTE_WAIT_MS) : null,
+          wantsTaste && (timelineMode === 'foryou' || clips) ? tasteOfPosts(output, TASTE_WAIT_MS, undefined, { near: Boolean(clips) }) : null,
         ])
         tasted?.tastes.forEach((taste, index) => { finalOutput[index]!.taste = taste })
         if (clips && !clips.anyLength) {
@@ -4019,6 +4026,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const totalDuration = Date.now() - feedStartTime
         // The pack is gone, not for this reader or can't be read right now.
         if (err instanceof StarterPacksError) return status(err.status, 'This starter pack cannot be read')
+        // Nobody reads this answer any more.
+        if (request.signal.aborted) return status(499, 'The reader has gone')
         console.error('[AT Bridge /feed] Error after', totalDuration, 'ms:', err)
         console.error('[AT Bridge] Failed to fetch unified feed:', err)
         throw new Error('Failed to fetch unified feed', { cause: err })
@@ -4034,7 +4043,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
           '`mode=following` is the people the account follows; `mode=foryou` adds posts with the hashtags it follows (GET /hashtags/follows), where `viaHashtag` names the hashtag a post is there for. ' +
           'With `hashtag` it is that hashtag\'s posts; `words` (such as `words=nfl` for #NFL) adds public posts that have those words, joined or taken apart (`FinalFantasy` finds "final fantasy" and the other way round), from the fediverse only by accounts that ask to be searchable. ' +
-          '`taste=true` with For You or `clips` gives each post `taste`: { numbers, about }, its meaning as 256 signed bytes in base64 (null while it isn\'t known) and what it is about, which the app orders the posts by. ' +
+          '`taste=true` with For You or `clips` gives each post `taste`: { numbers, about }, its meaning as 256 signed bytes in base64 (null while it isn\'t known) and what it is about, which the app orders the posts by; in `clips` also `near`, [[address, closeness]]: Bluesky videos that the same people like. ' +
           '`clips=true` gives only posts with a video, for Clips: up to 3 minutes where the length is known, and of any length with `hashtag`, `authorUri` or `authorDid` and for popular videos, which are marked `popularVideo`; For You then has popular videos too. ' +
           'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show. `arriving` says that newer or other posts of this page are still being taken in, so asking for it again shortly shows more. ' +
           'With `pack` it is the posts of the people in a starter pack, newest first, answered with the status GET /starter-packs/view has when the pack cannot be read.'
@@ -4288,14 +4297,14 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
   .post(
     '/media-checks',
-    async ({ body }) => ({ checks: await checkPostMedia([...new Set(body.uris)]) }),
+    async ({ body }) => ({ checks: await checkPostMedia([...new Set(body.uris)], { partial: body.partial }) }),
     {
-      body: t.Object({ uris: t.Array(t.String({ minLength: 1, maxLength: 3072 }), { minItems: 1, maxItems: 20 }) }),
+      body: t.Object({ uris: t.Array(t.String({ minLength: 1, maxLength: 3072 }), { minItems: 1, maxItems: 20 }), partial: t.Optional(t.Boolean()) }),
       detail: {
         description:
           'For public posts from other servers whose media a feed marks `unchecked`: has the files fetched and looked into, ' +
           'and answers within about 7 seconds with what they may show. Cover a post with something `found` as one marked ' +
-          'sensitive. "waiting" is a file that isn\'t here yet: ask again.',
+          'sensitive. "waiting" is a file that isn\'t here yet: ask again. With `partial`, answers as soon as one of them is ready.',
       },
       ...signedIn,
       response: {
