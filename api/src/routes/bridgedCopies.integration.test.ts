@@ -249,12 +249,12 @@ integration('A post on both networks counts everyone on either, and someone on b
   }
 })
 
-test.skipIf(!enabled || process.env.MEMORY_THREAD_PLAN_TEST !== 'true')('a post\'s copy on Bluesky is found by its address, not by reading every record in order', async () => {
+test.skipIf(!enabled || process.env.MEMORY_THREAD_PLAN_TEST !== 'true')('a post\'s copy on Bluesky is found by its address, not by reading every record or account', async () => {
   const rollback = new Error('discard the made-up records')
   // As the counts of a page of posts ask it: for each post, by addresses that aren't known while the query is planned.
   const lookup = sql`SELECT copy.at_uri FROM ap_remote_posts p LEFT JOIN LATERAL (
-    SELECT r.at_uri FROM ${recordsCopiedFrom(sql`p.object_uri, p.canonical_url`)} r JOIN at_identities ai ON ai.did = r.author_did
-    WHERE ${handleFromServer(sql`ai.handle`, sql`p.author_domain`)} ORDER BY r.at_uri LIMIT 1) copy ON true WHERE p.object_uri = ${note('1')}`
+    SELECT r.at_uri FROM ${recordsCopiedFrom(sql`p.object_uri, p.canonical_url`)} r
+    WHERE ${handleFromServer(sql`r.handle`, sql`p.author_domain`)} ORDER BY r.at_uri LIMIT 1) copy ON true WHERE p.object_uri = ${note('1')}`
   let plan = ''
   await db.transaction(async (tx) => {
     await tx.execute(sql`INSERT INTO at_records (author_did, collection, rkey, at_uri, operation, record, is_active)
@@ -268,4 +268,7 @@ test.skipIf(!enabled || process.env.MEMORY_THREAD_PLAN_TEST !== 'true')('a post\
   }).catch((error: unknown) => { if (error !== rollback) throw error })
   expect(plan).toContain('at_records_bridgy_original_idx')
   expect(plan).not.toContain('at_records_at_uri_unique')
+  // The carousel asks this for thousands of posts at once: going through the accounts for each takes longer than a query may.
+  expect(plan).toContain('at_identities_did_unique')
+  expect(plan).not.toMatch(/"Node Type":"Seq Scan"[^{}]*"Relation Name":"at_identities"/)
 }, 120_000)
