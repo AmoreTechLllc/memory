@@ -4,6 +4,9 @@ on:
     paths:
       - 'api/src/services/threadTree.ts'
       - 'api/src/services/threadTree.integration.test.ts'
+      - 'api/src/services/bridgedCopies.ts'
+      - 'api/src/services/bothNetworks.ts'
+      - 'api/src/routes/bridgedCopies.integration.test.ts'
       - 'api/src/db/**'
       - 'api/drizzle/**'
       - '.github/workflows/thread-root-plan.yml'
@@ -12,6 +15,9 @@ on:
     paths:
       - 'api/src/services/threadTree.ts'
       - 'api/src/services/threadTree.integration.test.ts'
+      - 'api/src/services/bridgedCopies.ts'
+      - 'api/src/services/bothNetworks.ts'
+      - 'api/src/routes/bridgedCopies.integration.test.ts'
       - 'api/src/db/**'
       - 'api/drizzle/**'
       - '.github/workflows/thread-root-plan.yml'
@@ -54,4 +60,4 @@ jobs:
       - run: bun --cwd api drizzle:migrate
       - name: Run conversation correctness and representative plan checks
         working-directory: api
-        run: bun test src/services/threadTree.integration.test.ts
+        run: bun test src/services/threadTree.integration.test.ts src/routes/bridgedCopies.integration.test.ts
