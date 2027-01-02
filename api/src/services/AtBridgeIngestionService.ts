@@ -545,7 +545,7 @@ export class AtBridgeIngestionService {
     if (commit.operation === 'delete') {
       // Soft-delete both canonical raw record and feed projection.
       const gone = { isActive: false, operation: 'delete', firehoseSeq: storedSeq(seq), ingestedAt: new Date(),
-        ...(commit.collection === 'app.bsky.feed.post' || commit.collection === DOCUMENT ? { record: null } : {}) }
+        ...(['app.bsky.feed.post', DOCUMENT, COVES_POST].includes(commit.collection) ? { record: null } : {}) }
       const marked = await db.update(atRecords).set(gone).where(eq(atRecords.atUri, atUri)).returning({ id: atRecords.id })
       // Our own account's post that Memory never saw: noted, as its version on the fediverse may still come.
       if (!marked.length && source === OWN_REPOSITORY) {

@@ -11,6 +11,7 @@ import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
 import { labelSettingsCache, sessionKey } from '../services/labelPreferences'
 import { setServerBlocks } from '../services/serverBlocks'
+import { atBridgeIngestionService } from '../services/AtBridgeIngestionService'
 import * as coves from '../services/covesCommunities'
 import * as explore from '../services/Explore'
 import * as labels from '../services/recommended'
@@ -230,6 +231,23 @@ integration('a community on ATProto lets in the posts it took, with their title,
       await takeInCommunities([community.value])
       expect((await ask('POST', '/feeds/mine/posts', { include: [community] })).body.items.map(uri)).toEqual(left.map(rkey => `at://${writer}/social.coves.community.postv2/${run}${rkey}`))
     }
+    // Nothing of what they said is kept, as their authors may have deleted them.
+    const first = `at://${writer}/social.coves.community.postv2/${run}a`
+    const held = async () => [
+      ...await db.select({ content: atPosts.content, title: atPosts.title, facets: atPosts.facets, shown: atPosts.isPublic }).from(atPosts).where(eq(atPosts.atUri, first)),
+      ...await db.select({ record: atRecords.record, active: atRecords.isActive }).from(atRecords).where(eq(atRecords.atUri, first)),
+    ]
+    const nothing = [{ content: '', title: null, facets: null, shown: false }, { record: null, active: false }]
+    expect(await held()).toEqual(nothing)
+    // Put back: read from its author anew.
+    feed = [post('a', 1)]
+    forgetFeedSources()
+    await takeInCommunities([community.value])
+    expect((await ask('POST', '/feeds/mine/posts', { include: [community] })).body.items[0]).toMatchObject({ atUri: first, content: 'Title a\n\na é link' })
+    // Its author deletes it.
+    await atBridgeIngestionService.processIngressEvent({ seq: 1, did: writer, eventType: '#commit', verifiedAt: new Date().toISOString(), source: 'relay',
+      commit: { rev: '', operation: 'delete', collection: 'social.coves.community.postv2', rkey: `${run}a`, cid: null, record: null, signatureValid: true } } as any)
+    expect(await held()).toEqual(nothing)
   } finally {
     asked.mockRestore()
     written.mockRestore()

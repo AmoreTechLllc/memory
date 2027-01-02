@@ -18,6 +18,7 @@ import { withoutHidden } from '../routes/withoutHidden'
 import { AccountNotFound, publicProfile, requireOpenTo } from './AccountProfiles'
 import { recordCommunityPosts } from './ApRemoteIngestionService'
 import { atBridgeIngestionService } from './AtBridgeIngestionService'
+import { DELETED_POST } from './postRecord'
 import { blockedAmong } from './blockMarks'
 import { BlueskyAppViewClient, type BlueskyListView } from './BlueskyAppViewClient'
 import { asWritten, atCommunity, atCommunityNamed, atCommunityPosts, COVES_POST, isAtCommunity, searchAtCommunities, type AtCommunity } from './covesCommunities'
@@ -344,7 +345,13 @@ async function takeInAtCommunity(community: string): Promise<boolean> {
   if (!read) return false
   const { posts, all } = read
   const gone = await recordCommunityPosts(community, posts, all)
-  if (gone.length) await db.update(atPosts).set({ isPublic: false }).where(inArray(atPosts.atUri, gone))
+  // Taken out by the community or deleted by its author, which the list doesn't say: nothing of it is kept. One that comes back is read anew.
+  if (gone.length) {
+    await db.transaction(async tx => {
+      await tx.update(atPosts).set(DELETED_POST).where(inArray(atPosts.atUri, gone))
+      await tx.update(atRecords).set({ isActive: false, record: null }).where(and(inArray(atRecords.atUri, gone), eq(atRecords.collection, COVES_POST)))
+    })
+  }
   if (!posts.length) return true
   const uris = posts.map(({ uri }) => uri)
   const known = new Map((await db.select({ uri: atPosts.atUri, cid: atPosts.cid }).from(atPosts).where(and(inArray(atPosts.atUri, uris), eq(atPosts.isPublic, true)))).map(({ uri, cid }) => [uri, cid]))
