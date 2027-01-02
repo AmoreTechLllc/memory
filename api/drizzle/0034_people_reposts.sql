@@ -1,0 +1,1 @@
+CREATE INDEX "at_records_reposts_idx" ON "at_records" USING btree ("collection","created_at") WHERE collection = 'canonical.share' AND source_relay IS DISTINCT FROM author_did;

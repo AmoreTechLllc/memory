@@ -143,6 +143,9 @@ function stableRepostId(actorUri: string, objectUri: string): string {
     .slice(0, 32)
 }
 
+/** A relay announces every post it passes on. That brings the post here; it is nobody's repost. */
+const passedOnByRelay = (actorUri: string | null, sourceRelayUri?: string) => !!actorUri && actorUri === sourceRelayUri
+
 async function recordAnnounceActivity(
   activity: Record<string, unknown>,
   objectUri: string,
@@ -151,7 +154,7 @@ async function recordAnnounceActivity(
 ): Promise<void> {
   if (activity['type'] !== 'Announce') return
 
-  if (!actorUri) return
+  if (!actorUri || passedOnByRelay(actorUri, sourceRelayUri)) return
 
   const createdAt = parsePublished(activity['published'])
   // Arrival time is not evidence of a later repost. Require a distinct
@@ -535,6 +538,7 @@ async function ingestSingleActivity(
       return actor && await queueReference(activity, actor, object, sourceRelayUri) ? 'queued' : false
     }
     if (!known.visible) return false
+    if (passedOnByRelay(extractActorUri(activity), sourceRelayUri)) return true
     await recordAnnounceActivity(activity, object, sourceRelayUri)
     noteNewPost({ network: 'activitypods', authors: [extractActorUri(activity)], createdAt: parsePublished(activity['published']) })
     return true
@@ -644,7 +648,7 @@ async function ingestSingleActivity(
   const root = isNew || editing ? await joinThread(objectId).catch(() => null) : null
   // An edit, or a post seen before, is news only when someone reposts it.
   if (isNew) noteNewPost({ network: 'activitypods', authors: [authorWebId], hashtags, uris: [objectId, replyParentUri, root], createdAt: publishedAt })
-  if (activity['type'] === 'Announce') {
+  if (activity['type'] === 'Announce' && !passedOnByRelay(extractActorUri(activity), sourceRelayUri)) {
     noteNewPost({ network: 'activitypods', authors: [extractActorUri(activity)], createdAt: parsePublished(activity['published']) })
   }
   // The counts the post's own server states, read with the post (relay or conversation backfill).

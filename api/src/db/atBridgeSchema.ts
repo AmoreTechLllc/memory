@@ -239,6 +239,8 @@ export const atRecords = table('at_records', {
   index('at_records_bridgy_original_idx').using('hash', sql`(record->>'bridgyOriginalUrl')`).where(sql`record->>'bridgyOriginalUrl' IS NOT NULL`),
   // The newest records of a kind, such as reposts.
   index('at_records_collection_created_at_idx').on(t.collection, t.createdAt),
+  // The newest reposts on the fediverse, without what relays announced (see passedOnByRelay).
+  index('at_records_reposts_idx').on(t.collection, t.createdAt).where(sql`collection = 'canonical.share' AND source_relay IS DISTINCT FROM author_did`),
   // One account's records, such as whom it follows.
   index('at_records_author_did_idx').using('hash', t.authorDid),
   index('at_records_ingested_at_idx').on(t.ingestedAt),

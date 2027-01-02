@@ -24,6 +24,7 @@ import { cacheApActorIfStale, LISTED_BY_COMMUNITY } from '../services/ApRemoteIn
 import { hashtagSpellings } from '../services/hashtagSpellings'
 import { blueskyVideo, CLIP_SECONDS, fediverseTooLong, fediverseVideo } from '../db/clipPosts'
 import { popularVideoUris } from '../services/popularVideos'
+import { type PostTaste, type ReadablePost, tasteOfPosts } from '../services/postMeanings'
 import { matchesHashtag, taggedWith, type HashtagMatch, type PostTable } from '../services/hashtagMatch'
 import { COPIED_POST, notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, passedOnBy, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
@@ -72,13 +73,14 @@ import {
 } from '../utils/repostGroups'
 import type User from '../decorater/User'
 import { hiddenRepostersOrNone } from '../services/hiddenReposts'
+import { withPostContent } from '../services/postRecord'
 import { bridgedHostSql, leftOutSql, withoutBlockedReposters, withoutBlockedServers } from '../services/serverBlocks'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
 import { atprotoFeedMedia, atprotoGif, atprotoLinkCard, atprotoTextLinks, type FeedLinkCard, type TextLink } from '../services/AtprotoMedia'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
-import { attachRemotePostMedia, linksFor, shown } from '../services/remotePostMedia'
+import { attachRemotePostMedia, checkPostMedia, findingsIn, linksFor, shown } from '../services/remotePostMedia'
 import { mentionsIn, type ReplyTarget } from '../services/replyTargets'
 import { addressOf, quotesOf, takeInQuotedPosts, withoutQuoteLine } from '../services/quotedPosts'
 import { followBlocks } from '../services/blockSweep'
@@ -92,7 +94,7 @@ import { readOnceArrived, requestConversationRefresh } from '../services/convers
 import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
 import { repoFollows } from '../services/repoFollowing'
-import { contentSafetyOf, type ContentSafety } from '../services/contentSafety'
+import { contentSafetyOf, findingOf, type ContentSafety } from '../services/contentSafety'
 import { findLabeler, handleOf, withLabelerProfiles } from '../services/labelerProfiles'
 import { labelerDirectory } from '../services/labelerDirectory'
 import { labelerDefinitionsCache, queryLabels, type LabelSubject } from '../services/labelLookup'
@@ -164,6 +166,8 @@ type UnifiedFeedRow = {
   viaHashtag?: string
   /** Clips: the video is popular, so it is shown whatever its length. */
   popularVideo?: boolean
+  /** For You and Clips, when the app asks for it: what it orders the posts by on the phone. */
+  taste?: PostTaste
 }
 
 type FeedItemType = 'post' | 'thread_summary'
@@ -643,7 +647,7 @@ export type ModerationReadyRow<T extends UnifiedFeedRow = UnifiedFeedRow> = T & 
 
 /**
  * What the hide decision reads off a row, read before any row is left out: what its author said about it
- * (sensitive, content warning, self-labels) and whether it has media. Rows from the candidates view carry no
+ * (sensitive, content warning, self-labels), what our media pipeline found in its media, and whether it has media. Rows from the candidates view carry no
  * media flag for Memory's own posts or for Bluesky posts, so a "hide sensitive media" setting would otherwise
  * miss them. One batched read per table for the whole set, run side by side; the local media read is handed
  * on (null when it failed) for attachPostMedia.
@@ -669,7 +673,9 @@ export async function prepareRowsForModeration<T extends UnifiedFeedRow>(
   return {
     rows: safety.map((row, index) => {
       const hasMedia = row.hasMedia === true || atMedia?.[index]?.hasMedia === true || local.rows[index]?.hasMedia === true
-      return (hasMedia === (row.hasMedia === true) ? row : { ...row, hasMedia }) as ModerationReadyRow<T>
+      const found = row.source === 'activitypods' && row.authorId != null ? findingOf(local.media?.get(row.id)) : undefined
+      if (hasMedia === (row.hasMedia === true) && !found) return row as ModerationReadyRow<T>
+      return { ...row, hasMedia, ...(found ? { contentSafety: contentSafetyOf({ ...row.contentSafety, found }) } : {}) } as ModerationReadyRow<T>
     }),
     media: local.media,
   }
@@ -780,6 +786,10 @@ export async function withOriginCounts(items: UnifiedFeedResponseItem[], options
   const counted = await attachOriginCounts(items, options)
   return counted.map(item => ({ ...item, type: mapFeedItemType(item as UnifiedFeedRow) }))
 }
+
+/** The counts step of attachDetails for posts whose replies are still being counted, so that nothing else waits for those. */
+export const countsWith = (metrics: Promise<Map<string, ViewerThreadMetrics>>, origin = withOriginCounts): typeof withOriginCounts =>
+  async (items, options) => origin(applyViewerThreadMetrics(items, await metrics), options)
 
 type Details = (items: UnifiedFeedResponseItem[]) => Promise<UnifiedFeedResponseItem[]>
 
@@ -1176,7 +1186,7 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
             .from(posts).where(inArray(posts.id, localIds))
         : Promise.resolve([]),
       remoteUris.length
-        ? db.select({ uri: apRemotePosts.objectUri, language: apRemotePosts.language, sensitive: apRemotePosts.sensitive, summary: apRemotePosts.summary, postType: apRemotePosts.postType, hasMedia: apRemotePosts.hasMedia })
+        ? db.select({ uri: apRemotePosts.objectUri, language: apRemotePosts.language, sensitive: apRemotePosts.sensitive, summary: apRemotePosts.summary, postType: apRemotePosts.postType, hasMedia: apRemotePosts.hasMedia, author: apRemotePosts.authorWebId, attachments: apRemotePosts.attachments })
             .from(apRemotePosts).where(inArray(apRemotePosts.objectUri, remoteUris))
         : Promise.resolve([]),
       atUris.length
@@ -1189,6 +1199,7 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
       value.postType === 'note' || value.sensitive ? value.summary : null
     const localById = new Map((local as Array<{ id: number, language: string | null, sensitive: boolean, summary: string | null, postType: string }>)
       .map(row => [row.id, row]))
+    const findings = await findingsIn(remote)
     const remoteByUri = new Map((remote as Array<{ uri: string, language: string | null, sensitive: boolean, summary: string | null, postType: string, hasMedia: boolean }>)
       .map(row => [row.uri, row]))
     const atByUri = new Map((at as Array<{ uri: string, cid: string | null, language: string | null, sensitive: boolean, contentWarning: string | null, selfLabels: string[] | null }>)
@@ -1216,7 +1227,7 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
         ...row,
         hasMedia: row.hasMedia === true || found.hasMedia === true,
         language: found.language ?? null,
-        contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found) }),
+        contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found), found: findings.get(found.uri) }),
       }
     })
   } catch (error) {
@@ -1623,6 +1634,8 @@ async function loadRepostCandidateRows(params: {
   const recordFilters: SQL[] = [
     eq(atRecords.isActive, true),
     inArray(atRecords.collection, [...REPOST_RECORD_COLLECTIONS]),
+    // A relay announcing the posts it passes on reposts nothing. Such rows are no longer written; the old ones age out.
+    sql`${atRecords.sourceRelay} IS DISTINCT FROM ${atRecords.authorDid}`,
   ]
   if (sinceDate) {
     recordFilters.push(gt(atRecords.createdAt, sinceDate))
@@ -1789,14 +1802,15 @@ export async function feedPostsByUri(
   const { visible, media } = await moderateFeedRows(rows, moderationState && { ...moderationState, filterContext: context })
   const place = new Map(uris.map((uri, index) => [uri, index]))
   const ordered = visible.sort((a, b) => (place.get(getPostUri(a) ?? '') ?? 0) - (place.get(getPostUri(b) ?? '') ?? 0))
-  const metrics = await loadViewerThreadMetricsByRootUri(
+  const metrics = loadViewerThreadMetricsByRootUri(
     countedUris(ordered), moderationState,
   ).catch((error) => {
     console.warn('[AT Bridge] Thread metrics unavailable for listed posts:', error)
     return new Map<string, ViewerThreadMetrics>()
   })
-  return attachDetails(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse), {
+  return attachDetails(ordered.map(mapFeedItemForResponse), {
     media,
+    origin: countsWith(metrics),
     context: items => attachContext(items, moderationState && { ...moderationState, filterContext: context }, viewerIds),
     counts: { bluesky: counts },
   })
@@ -2150,6 +2164,23 @@ async function queryForYouCandidates(
     const tag = row.hashtags.map(normalizeHashtag).find(name => name && wanted.has(name))
     return tag ? { ...row, viaHashtag: tag.slice(1) } : row
   }), ...popular].sort(compareFeedRowsNewestFirst)
+}
+
+/** The public ones of these posts, by address, with only what their meaning is read from. Blocks and mutes don't matter: nothing of them is shown. */
+export async function readablePosts(uris: readonly string[]): Promise<Map<string, ReadablePost>> {
+  if (!uris.length) return new Map()
+  const view = unifiedFeedCandidatesView
+  // One address at a time: asked for either in one go, the database reads every post there is.
+  const of = async (address: typeof view.atUri | typeof view.objectUri, wanted: string[]) => wanted.length
+    ? db.select({
+        content: view.content, title: view.title, hashtags: view.hashtags, authorWebId: view.authorWebId, isPublic: view.isPublic, atUri: view.atUri, objectUri: view.objectUri,
+      }).from(view).where(and(eq(view.isPublic, true), sql`${address} = ANY(${sqlTextArray(wanted)})`))
+    : []
+  const rows = (await Promise.all([
+    of(view.atUri, uris.filter(uri => uri.startsWith('at://'))), of(view.objectUri, uris.filter(uri => !uri.startsWith('at://'))),
+  ])).flat()
+  return new Map(rows.flatMap(({ atUri, objectUri, ...post }) =>
+    [atUri, objectUri].filter((uri): uri is string => !!uri).map(uri => [uri, { ...post, hashtags: post.hashtags ?? [] } as ReadablePost] as const)))
 }
 
 /** Those of the posts that have a video for Clips. */
@@ -3061,8 +3092,9 @@ function summarizeRecord(record: unknown): AtRecordSummary {
   }
 }
 
-function mapRecordForResponse(row: typeof atRecords.$inferSelect, includeRaw: boolean): AtRecordResponseItem {
-  const summary = summarizeRecord(row.record)
+function mapRecordForResponse(row: typeof atRecords.$inferSelect, post: Pick<typeof atPosts.$inferSelect, 'content' | 'facets' | 'embeds'> | null, includeRaw: boolean): AtRecordResponseItem {
+  const record = withPostContent(row.record, post)
+  const summary = summarizeRecord(record)
   const mapped: AtRecordResponseItem = {
     id: row.id,
     authorDid: row.authorDid,
@@ -3081,7 +3113,7 @@ function mapRecordForResponse(row: typeof atRecords.$inferSelect, includeRaw: bo
     summary,
   }
   if (includeRaw) {
-    mapped.record = (row.record as Record<string, unknown> | null) ?? null
+    mapped.record = (record as Record<string, unknown> | null) ?? null
   }
   return mapped
 }
@@ -3551,6 +3583,9 @@ const recordsQuery = t.Object({
 /** For the posts of a starter pack Memory has little of, how many of its people are looked up. */
 const PACK_PEOPLE_READ = 8
 
+/** The sidecar answers from what it has; slower than this, a page goes without. */
+const TASTE_WAIT_MS = 300
+
 const feedQuery = t.Object({
   limit: t.Integer({ default: 20, maximum: 50, minimum: 1 }),
   offset: t.Integer({ default: 0, minimum: 0 }),
@@ -3559,6 +3594,8 @@ const feedQuery = t.Object({
   hashtag: t.Optional(t.String({ minLength: 2, maxLength: 65 })),
   /** Only posts with a video, for Clips. */
   clips: t.Optional(t.BooleanString()),
+  /** With mode=foryou or clips: what the app orders the posts by. */
+  taste: t.Optional(t.BooleanString()),
   /** With `hashtag`: also posts that have these words, one after the other, joined or taken apart. */
   words: t.Optional(t.String({ maxLength: 100 })),
   mode: t.Optional(t.Union([t.Literal('chronological'), t.Literal('balanced'), t.Literal('following'), t.Literal('foryou')])),
@@ -3649,6 +3686,10 @@ const publicLabelSchema = t.Object({
   name: t.Optional(t.Union([t.String(), t.Null()])),
 })
 
+const mediaFindingSchema = t.Union([t.Literal('nudity'), t.Literal('graphic')], {
+  description: 'What its pictures or video may show, as our media pipeline finds: the post is then sensitive without its author having said so',
+})
+
 /**
  * A post in a thread. Fields beyond these (counts, media, thread metrics) are passed on as they are: the schema
  * documents the post, it doesn't cut what the feed shows for the same post.
@@ -3678,6 +3719,7 @@ const threadItemSchema = t.Object({
   language: t.Optional(t.Union([t.String({ description: 'The language its author declared, as a BCP 47 tag; null when none was' }), t.Null()])),
   contentSafety: t.Optional(t.Union([t.Null(), t.Object({
     sensitive: t.Boolean(),
+    found: t.Optional(mediaFindingSchema),
     contentWarning: t.Union([t.String(), t.Null()]),
     selfLabels: t.Array(t.String()),
   })])),
@@ -3733,7 +3775,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/feed',
-    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, clips: clipsOnly, pack }, user, status }) => {
+    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, clips: clipsOnly, taste: wantsTaste, pack }, user, status }) => {
       const feedStartTime = Date.now()
       // One account's posts (its profile): its fediverse address and/or its Bluesky DID, newest first.
       const authorIds = [authorUri, authorDid].filter((id): id is string => typeof id === 'string' && id.length > 0)
@@ -3921,23 +3963,24 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // The oldest post on the page, by the same order the cursor compares with.
         const cursorRow = useCursorPaging ? pageRows[pageRows.length - 1] : undefined
 
-        let metricsByRootUri = new Map<string, ViewerThreadMetrics>()
-        try {
-          metricsByRootUri = await loadViewerThreadMetricsByRootUri(
-            countedUris(output),
-            moderationState,
-          )
-        } catch (error) {
+        const metricsByRootUri = loadViewerThreadMetricsByRootUri(countedUris(output), moderationState).catch((error) => {
           console.warn('[AT Bridge] Thread metrics unavailable for feed response:', error)
-        }
+          return new Map<string, ViewerThreadMetrics>()
+        })
 
         // Authors found by their words may have changed their mind about that: their profiles are kept a day.
         if (words) for (const author of new Set(output.filter(row => row.objectUri).map(row => row.authorWebId))) void cacheApActorIfStale(author)
 
-        const finalOutput = await attachDetails(applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse), {
-          media: localMedia,
-          context: items => attachContext(items, moderationState, extractCurrentUserIds(user)),
-        })
+        const [finalOutput, tasted] = await Promise.all([
+          attachDetails(output.map(mapFeedItemForResponse), {
+            media: localMedia,
+            origin: countsWith(metricsByRootUri),
+            context: items => attachContext(items, moderationState, extractCurrentUserIds(user)),
+          }),
+          // Read at the same time, and the page doesn't wait for it longer than for the rest.
+          wantsTaste && (timelineMode === 'foryou' || clips) ? tasteOfPosts(output, TASTE_WAIT_MS) : null,
+        ])
+        tasted?.tastes.forEach((taste, index) => { finalOutput[index]!.taste = taste })
         if (clips && !clips.anyLength) {
           const popular = new Set(clips.popular)
           for (const item of finalOutput) if (popular.has(getPostUri(item) ?? '')) item.popularVideo = true
@@ -3978,7 +4021,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         if (err instanceof StarterPacksError) return status(err.status, 'This starter pack cannot be read')
         console.error('[AT Bridge /feed] Error after', totalDuration, 'ms:', err)
         console.error('[AT Bridge] Failed to fetch unified feed:', err)
-        throw new Error('Failed to fetch unified feed')
+        throw new Error('Failed to fetch unified feed', { cause: err })
       }
     },
     {
@@ -3991,6 +4034,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
           '`mode=following` is the people the account follows; `mode=foryou` adds posts with the hashtags it follows (GET /hashtags/follows), where `viaHashtag` names the hashtag a post is there for. ' +
           'With `hashtag` it is that hashtag\'s posts; `words` (such as `words=nfl` for #NFL) adds public posts that have those words, joined or taken apart (`FinalFantasy` finds "final fantasy" and the other way round), from the fediverse only by accounts that ask to be searchable. ' +
+          '`taste=true` with For You or `clips` gives each post `taste`: { numbers, about }, its meaning as 256 signed bytes in base64 (null while it isn\'t known) and what it is about, which the app orders the posts by. ' +
           '`clips=true` gives only posts with a video, for Clips: up to 3 minutes where the length is known, and of any length with `hashtag`, `authorUri` or `authorDid` and for popular videos, which are marked `popularVideo`; For You then has popular videos too. ' +
           'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show. `arriving` says that newer or other posts of this page are still being taken in, so asking for it again shortly shows more. ' +
           'With `pack` it is the posts of the people in a starter pack, newest first, answered with the status GET /starter-packs/view has when the pack cannot be read.'
@@ -4238,6 +4282,30 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }),
         400: t.String(),
         500: t.String(),
+      },
+    },
+  )
+
+  .post(
+    '/media-checks',
+    async ({ body }) => ({ checks: await checkPostMedia([...new Set(body.uris)]) }),
+    {
+      body: t.Object({ uris: t.Array(t.String({ minLength: 1, maxLength: 3072 }), { minItems: 1, maxItems: 20 }) }),
+      detail: {
+        description:
+          'For public posts from other servers whose media a feed marks `unchecked`: has the files fetched and looked into, ' +
+          'and answers within about 7 seconds with what they may show. Cover a post with something `found` as one marked ' +
+          'sensitive. "waiting" is a file that isn\'t here yet: ask again.',
+      },
+      ...signedIn,
+      response: {
+        200: t.Object({
+          checks: t.Array(t.Object({
+            uri: t.String(),
+            state: t.Union([t.Literal('ready'), t.Literal('waiting')]),
+            found: t.Union([mediaFindingSchema, t.Null()]),
+          })),
+        }),
       },
     },
   )
@@ -5129,7 +5197,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return await withoutBlocked(user, results, row => [row.authorDid])
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT posts:', err)
-        throw new Error('Failed to fetch AT posts')
+        throw new Error('Failed to fetch AT posts', { cause: err })
       }
     },
     {
@@ -5173,7 +5241,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           const pattern = `%${search.trim()}%`
           conditions.push(
             or(
-              ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'text', '')`, pattern),
+              ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'text', ${atPosts.content}, '')`, pattern),
               ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'content', '')`, pattern),
               ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'name', '')`, pattern),
               ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'title', '')`, pattern)
@@ -5182,17 +5250,18 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
 
         const rows = await db
-          .select()
+          .select({ record: atRecords, post: { content: atPosts.content, facets: atPosts.facets, embeds: atPosts.embeds } })
           .from(atRecords)
+          .leftJoin(atPosts, eq(atPosts.atUri, atRecords.atUri))
           .where(and(...conditions))
           .orderBy(desc(atRecords.createdAt), desc(atRecords.id))
           .limit(limit)
           .offset(offset)
 
-        return (await withoutBlocked(user, rows, row => [row.authorDid])).map(row => mapRecordForResponse(row, includeRaw ?? false))
+        return (await withoutBlocked(user, rows, row => [row.record.authorDid])).map(row => mapRecordForResponse(row.record, row.post, includeRaw ?? false))
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT records:', err)
-        throw new Error('Failed to fetch AT records')
+        throw new Error('Failed to fetch AT records', { cause: err })
       }
     },
     {
@@ -5225,7 +5294,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return results
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT identities:', err)
-        throw new Error('Failed to fetch AT identities')
+        throw new Error('Failed to fetch AT identities', { cause: err })
       }
     },
     {
@@ -5269,7 +5338,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT status:', err)
-        throw new Error('Failed to fetch AT status')
+        throw new Error('Failed to fetch AT status', { cause: err })
       }
     },
     {

@@ -1,6 +1,6 @@
 {
-  "id": "fd6c95c3-877e-4a60-8fb5-664ad0378b6f",
-  "prevId": "c6f1ef9e-eb7a-4a54-b403-8dfd14fb3e65",
+  "id": "d9727ae3-6bef-4b90-b62e-68f4fd2936fc",
+  "prevId": "3c030188-e6a2-4481-be32-58b10cbe6d41",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -521,6 +521,12 @@
         "blurhash": {
           "name": "blurhash",
           "type": "varchar(128)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "found": {
+          "name": "found",
+          "type": "varchar(16)",
           "primaryKey": false,
           "notNull": false
         },
@@ -3010,6 +3016,28 @@
           "method": "btree",
           "with": {}
         },
+        "at_records_reposts_idx": {
+          "name": "at_records_reposts_idx",
+          "columns": [
+            {
+              "expression": "collection",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "collection = 'canonical.share' AND source_relay IS DISTINCT FROM author_did",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "at_records_author_did_idx": {
           "name": "at_records_author_did_idx",
           "columns": [
@@ -3560,160 +3588,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.public_lists": {
-      "name": "public_lists",
-      "schema": "",
-      "columns": {
-        "uri": {
-          "name": "uri",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "creator": {
-          "name": "creator",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "description": {
-          "name": "description",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "avatar": {
-          "name": "avatar",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "members": {
-          "name": "members",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "copy": {
-          "name": "copy",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "read_at": {
-          "name": "read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "public_lists_creator_idx": {
-          "name": "public_lists_creator_idx",
-          "columns": [
-            {
-              "expression": "creator",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "public_lists_copy_idx": {
-          "name": "public_lists_copy_idx",
-          "columns": [
-            {
-              "expression": "copy",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"public_lists\".\"copy\" IS NOT NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "public_lists_words_idx": {
-          "name": "public_lists_words_idx",
-          "columns": [
-            {
-              "expression": "to_tsvector('simple'::regconfig, left(COALESCE(\"description\", ''::text) || ' '::text || \"name\", 100000))",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "gin",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.public_lists_read": {
-      "name": "public_lists_read",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "cursor": {
-          "name": "cursor",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "started_at": {
-          "name": "started_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "ended_at": {
-          "name": "ended_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "leased_until": {
-          "name": "leased_until",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.received_blocks": {
       "name": "received_blocks",
       "schema": "",
@@ -3997,70 +3871,6 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.word_meanings": {
-      "name": "word_meanings",
-      "schema": "",
-      "columns": {
-        "word": {
-          "name": "word",
-          "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "item": {
-          "name": "item",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "with_it": {
-          "name": "with_it",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "with_others": {
-          "name": "with_others",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "needed": {
-          "name": "needed",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "capital": {
-          "name": "capital",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "read_at": {
-          "name": "read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "word_meanings_word_item_pk": {
-          "name": "word_meanings_word_item_pk",
-          "columns": [
-            "word",
-            "item"
-          ]
-        }
-      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},

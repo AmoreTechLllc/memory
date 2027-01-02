@@ -165,3 +165,23 @@ integration('one account can\'t flood the Pod, by saving, taking back or listing
   await ask('DELETE', { all: true })
   expect(calls).toHaveLength(before)
 })
+
+integration('what For You is ordered by has the choices whose posts are there, without asking anyone who made them', async () => {
+  kept = [{ post: gone, event: 'less', reason: null, at: new Date().toISOString() }, { post: here, event: 'more', reason: 'topic', at: new Date().toISOString() }]
+  const { status, body } = await ask('GET', undefined, '/taste')
+  expect(status).toBe(200)
+  expect(body.data).toMatchObject({ days: 90, interests: [], choices: [{ post: here, event: 'more', reason: 'topic', author: `https://a.example/${run}/ada`, about: [] }] })
+  // No sidecar here: what it would say is missing, and the rest is answered.
+  expect(body.data).toMatchObject({ complete: false, choices: [{ numbers: null }] })
+})
+
+integration('what posts on screen are about is told without a word of the choices, and only for public ones that are there', async () => {
+  const before = calls.length
+  const { status, body } = await ask('POST', { posts: [here, here, gone] }, '/../taste')
+  expect(status).toBe(200)
+  // No sidecar here, so their meaning stays unknown.
+  expect(body.data).toEqual({ complete: false, posts: [{ post: here, numbers: null, about: [] }] })
+  expect(calls).toHaveLength(before)
+  const none = await ask('POST', { posts: [] }, '/../taste')
+  expect([400, 422]).toContain(none.status)
+})
