@@ -287,20 +287,13 @@ export function forgetExplore(): void {
   for (const answers of [keptTrends, keptPopular, keptPages]) answers.forget()
 }
 
-const KEEP_STORIES_MS = 5 * 60_000
 const STORIES_WAIT_MS = 3_000
-let stories: { at: number, links: Promise<TrendingLink[]> } | null = null
 
 /** What other sites have on the event a page is about, as far as that is trending too. Never throws, and doesn't hold its reader up. */
 export async function otherCoverage(url: string, load = () => keptLinks(MAX_LINKS)): Promise<Coverage[]> {
-  if (!stories || Date.now() - stories.at >= KEEP_STORIES_MS) {
-    const asked = { at: Date.now(), links: load() }
-    stories = asked
-    asked.links.catch(() => { if (stories === asked) stories = null })
-  }
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<TrendingLink[]>((resolve) => { timer = setTimeout(() => resolve([]), STORIES_WAIT_MS) })
-  const links = await Promise.race([stories.links.catch(() => []), late])
+  const links = await Promise.race([load().catch(() => []), late])
   clearTimeout(timer)
   return coverageOf(url, links.filter(link => !serverStanding(link.url)))
 }
