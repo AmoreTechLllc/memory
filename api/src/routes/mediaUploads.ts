@@ -33,6 +33,7 @@ import {
   toActivityPubMediaAttachment,
   toPublicMediaAttachment,
 } from '../services/MediaAttachments'
+import { privateMedia } from '../services/privateMedia'
 
 /** Enough of a file's start to tell its type. */
 const SNIFF_BYTES = 64
@@ -281,6 +282,16 @@ const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
       params: t.Object({ token: t.String({ minLength: 34, maxLength: 4_100 }) }),
       // As open as the media itself: whoever was shown the post has the link, and nobody can make one.
       detail: { description: 'The captions of a video or a sound in a post, by the link that came with the post' },
+    }
+  )
+  .get(
+    '/media/private/:token',
+    async ({ params, set, headers, request }) =>
+      await privateMedia(params.token, headers.range, request.signal) ?? refusal(set, headers)(404, 'media.attachments.notFound'),
+    {
+      params: t.Object({ token: t.String({ minLength: 70, maxLength: 80 }) }),
+      // As the captions: whoever was shown the post has the link, for a day or two, and nobody can make one.
+      detail: { description: 'A picture, video or sound of a post that is not public, by the link that came with the post' },
     }
   )
   .delete(
