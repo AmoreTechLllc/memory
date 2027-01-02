@@ -413,13 +413,16 @@ const asName = (entity: Entity, languages: readonly string[]): EntityName => ({
 const fits = (entity: Entity | undefined, phrase: string, items: readonly NamedItem[]) =>
   !!entity?.kind && (!items.some(({ item, main }) => main && item === entity.item) || knownEnough(phrase, entity.links)) && (!isAbbreviation(phrase) || abbreviates(phrase, Object.values(entity.names)))
 
-/** The names in each of these headlines, as far as they are known. Never throws. */
-export async function namesOf(titles: readonly string[]): Promise<{ found: FoundName, entity: Entity }[][]> {
+/**
+ * The names in each of these headlines, as far as they are known. Never throws. `learn`: whether Wikidata is asked for the
+ * others, behind the answer; only for headlines many people shared.
+ */
+export async function namesOf(titles: readonly string[], learn = true): Promise<{ found: FoundName, entity: Entity }[][]> {
   try {
     const phrases = [...new Set(titles.flatMap(namePhrases))]
     const names = await keptNames(phrases)
     const known = await keptEntities(meantItems(names))
-    const open = phrases.filter(phrase => !names.has(phrase) || (meantBy(phrase, names.get(phrase)!) !== null && !known.has(meantBy(phrase, names.get(phrase)!)!)))
+    const open = !learn ? [] : phrases.filter(phrase => !names.has(phrase) || (meantBy(phrase, names.get(phrase)!) !== null && !known.has(meantBy(phrase, names.get(phrase)!)!)))
     if (open.length) lookUpBehind(open)
     return titles.map(title => namesIn(title, phrase => names.get(phrase) ?? [], (item, phrase) => fits(known.get(item), phrase, names.get(phrase) ?? [])).map(found => ({ found, entity: known.get(found.item)! })))
   } catch (error) {
