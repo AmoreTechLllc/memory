@@ -117,6 +117,14 @@ describe('what the Pod says', () => {
     for (const open of [{}, null, policy([]), policy(['as:Public']), { interactionPolicy: { canQuote: { automaticApproval: ['x'] } } }]) expect(limitsReplies(open)).toBe(false)
   })
 
+  it('has a limit in its own canReply too, however the Pod names it', () => {
+    for (const term of ['canReply', 'toot:canReply', 'http://joinmastodon.org/ns#canReply']) {
+      expect(limitsReplies({ [term]: 'https://pod.example/ada' })).toBe(true)
+      expect(limitsReplies({ [term]: ['as:Public', 'https://pod.example/ada'] })).toBe(false)
+    }
+    expect(limitsReplies({ canReply: 'https://pod.example/ada', ...policy(['as:Public']) })).toBe(true)
+  })
+
   it('is read page by page, and never from elsewhere', async () => {
     const pages: Record<string, unknown> = {
       [OWN]: policy('https://pod.example/ada'),

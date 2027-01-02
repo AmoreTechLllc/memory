@@ -13,6 +13,7 @@ import { MAX_LANGUAGE_TAG } from '../utils/postLanguage'
 import { MAX_ALT_TEXT_LENGTH } from '../services/altText'
 import { editOwnPost, postSource } from '../services/editPost'
 import { setPostPinned } from '../services/profileFeatured'
+import { QUOTE_LIMITS, REPLY_LIMITS } from '../postLimits'
 import { deleteOwnPost, PublishError, publishPost, type Published } from '../services/publishPost'
 import { PostEditError } from '../services/postEdit'
 
@@ -65,6 +66,8 @@ const postsRoutes = new Elysia({ name: 'posts' })
         }), { maxItems: 200, description: 'Styled parts of a note, as places in `content` counted in UTF-16 units.' })),
         replyTo: t.Optional(t.String({ minLength: 6, maxLength: 3072, description: 'The post this answers: its https:// address, or at:// for a Bluesky post (then public, at most 300 characters).' })),
         quoteOf: t.Optional(t.String({ minLength: 6, maxLength: 3072, description: 'The post this quotes, the same way. Not together with replyTo.' })),
+        canReply: t.Optional(t.Union(REPLY_LIMITS.map(limit => t.Literal(limit)), { description: 'Who may reply: anyone (the default), your followers, the accounts you follow, only the people it mentions, or nobody. The people it mentions may always reply. Not on a reply: who started the conversation decides.' })),
+        canQuote: t.Optional(t.Union(QUOTE_LIMITS.map(limit => t.Literal(limit)), { description: 'Who may quote it. Bluesky has no choice for followers, so that is nobody there.' })),
         postType: t.Optional(t.Union([t.Literal('note'), t.Literal('article')], { default: 'note' })),
         name: t.Optional(t.String({ minLength: 1, maxLength: 160 })),
         summary: t.Optional(t.String({ minLength: 1, maxLength: 500, description: 'On a note: its content warning (shown before the post, as on Mastodon). On an article: its teaser.' })),
