@@ -141,6 +141,8 @@ export const mediaAttachments = table('media_attachments', {
   focusX: integer('focus_x'),
   focusY: integer('focus_y'),
   blurhash: varchar('blurhash', { length: 128 }),
+  /** What it may show, as our media pipeline finds: nudity or graphic. Taken off when the author says it isn't sensitive. */
+  found: varchar('found', { length: 16 }),
   width: integer('width'),
   height: integer('height'),
   durationMs: integer('duration_ms'),

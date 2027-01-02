@@ -7,6 +7,7 @@ import { and, eq, isNull } from 'drizzle-orm'
 import { HTTPError } from 'ky'
 import { db } from '../db/client'
 import { apRemotePosts, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
+import { withPostContent } from './postRecord'
 import { mediaAttachments, posts } from '../db/schema'
 import type User from '../decorater/User'
 import { publishedNoteHtml, publishedSensitive, type MemoryPostType, type PostAudience } from '../postPayload'
@@ -132,9 +133,10 @@ async function storedRecord(place: AtRecordUri, read = ownRecord): Promise<JsonR
       await removeMissedAtPost(place.did, `at://${place.did}/${place.collection}/${place.rkey}`)
       throw new PublishError(404, 'posts.editNotFound')
     }
-    const [row] = await db.select({ record: atRecords.record }).from(atRecords)
+    const [row] = await db.select({ record: atRecords.record, post: { content: atPosts.content, facets: atPosts.facets, embeds: atPosts.embeds } })
+      .from(atRecords).leftJoin(atPosts, eq(atPosts.atUri, atRecords.atUri))
       .where(and(eq(atRecords.atUri, `at://${place.did}/${place.collection}/${place.rkey}`), eq(atRecords.isActive, true))).limit(1)
-    if (row?.record && typeof row.record === 'object') return row.record as JsonRecord
+    if (row?.record && typeof row.record === 'object') return withPostContent(row.record, row.post) as JsonRecord
     console.error('[edit] Bluesky post not read', { did: place.did, rkey: place.rkey, error: error instanceof Error ? error.message : String(error) })
     throw new PublishError(502, 'posts.editFailed')
   }
@@ -197,7 +199,8 @@ async function editNote(user: User, uri: string, { content, formats, ...edit }: 
   // A note's summary is its content warning: kept unless the edit changes it (null removes it).
   const summary = edit.summary === undefined ? row ? row.summary : heldSummary(stored) : edit.summary
   // A note that keeps or gains a warning is sensitive. Left out, the flag stays, also when the warning goes.
-  const asked = edit.sensitive ?? (row ? row.sensitive : contentSafetyFromApObject(stored, postType).sensitive)
+  // The Pod can have marked the post as it went out, for what is in its pictures.
+  const asked = edit.sensitive ?? (row?.sensitive || contentSafetyFromApObject(stored, postType).sensitive)
   const sensitive = publishedSensitive({ postType, summary, sensitive: asked })
   const language = edit.language === undefined ? languageOfApObject(stored) : edit.language
   const hashtags = mergeHashtags(content, edit.hashtags)
@@ -214,6 +217,8 @@ async function editNote(user: User, uri: string, { content, formats, ...edit }: 
   await db.transaction(async (tx) => {
     if (row) await tx.update(posts).set({ ...shown, name }).where(eq(posts.id, row.id))
     if (row && described) await keepAlts(tx, row.id, edit.alts!)
+    // What our media pipeline finds can be wrong: the author's word stands.
+    if (row && edit.sensitive === false) await tx.update(mediaAttachments).set({ found: null }).where(eq(mediaAttachments.postId, row.id))
     await tx.update(apRemotePosts).set({ ...shown, title: name, ...(described ? { attachments: attachmentsOf(stored) } : {}) })
       .where(and(eq(apRemotePosts.objectUri, uri), eq(apRemotePosts.authorWebId, user.getWebId()), isNull(apRemotePosts.deletedAt)))
   })
