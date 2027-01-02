@@ -6,7 +6,7 @@ export const DOCS_PATH = '/docs'
 const UNPREFIXED = ['/health', DOCS_PATH]
 
 // Paths whose shape an outside protocol fixes (Mastodon clients, OAuth, Bluesky XRPC, pod webhooks): no deprecation notice, errors left as they are.
-const PROTOCOL_PATHS = ['/api/v1', '/oauth', '/xrpc', '/activitypods/webhooks', '/ap/webhook', '/at/webhook', '/media/sidecar']
+const PROTOCOL_PATHS = ['/api/v1', '/oauth', '/xrpc', '/.well-known', '/activitypods/webhooks', '/ap/webhook', '/at/webhook', '/media/sidecar']
 
 function matches(pathname: string, path: string): boolean {
   return pathname === path || pathname.startsWith(`${path}/`)

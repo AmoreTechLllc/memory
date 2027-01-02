@@ -361,10 +361,12 @@ export interface OwnFeed extends FeedRules {
   /** Its own pictures: files on the account's Pod that only the account can read. */
   avatar: string | null
   banner: string | null
+  /** The at:// address of its record when everyone may see the feed. */
+  publishedAs: string | null
   createdAt: string
   updatedAt: string
 }
-export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'avatar' | 'banner' | 'include' | 'exclude' | 'together' | 'order'>>
+export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'avatar' | 'banner' | 'publishedAs' | 'include' | 'exclude' | 'together' | 'order'>>
 
 const OWN_FEEDS = '/api/dashboard/feeds/mine'
 const FEED_ENTRIES: ReadonlySet<unknown> = new Set(['word', 'account', 'list', 'pack', 'community'])
@@ -381,6 +383,7 @@ function ownFeedOf(raw: unknown): OwnFeed | null {
     onHome: feed.onHome === true,
     avatar: typeof feed.avatar === 'string' ? feed.avatar : null,
     banner: typeof feed.banner === 'string' ? feed.banner : null,
+    publishedAs: typeof feed.publishedAs === 'string' ? feed.publishedAs : null,
     include: known(feed.include),
     exclude: known(feed.exclude),
     together: feed.together === true,
@@ -396,11 +399,27 @@ const oneFeed = (result: { data?: unknown } | undefined): OwnFeed => {
   return feed
 }
 
+/**
+ * What the Pod clearly says of where a feed is published: its address, or null when it isn't or the feed is gone.
+ * Undefined when that can't be told: no list, a feed without an id, or one that says nothing of it (an older Pod).
+ */
+export type PublishedOnPod = (id: string) => string | null | undefined
+
+function publishedOnPod(feeds: unknown): PublishedOnPod {
+  if (!Array.isArray(feeds) || !feeds.every(feed => typeof feed?.id === 'string')) return () => undefined
+  const said = new Map<string, unknown>(feeds.map(feed => [feed.id, feed.publishedAs]))
+  return (id) => {
+    if (!said.has(id)) return null
+    const publishedAs = said.get(id)
+    return typeof publishedAs === 'string' || publishedAs === null ? publishedAs : undefined
+  }
+}
+
 /** The feeds the account made, oldest first, and how many it can have. */
-export async function getOwnFeeds(user: User): Promise<{ max: number, feeds: OwnFeed[] }> {
+export async function getOwnFeeds(user: User): Promise<{ max: number, feeds: OwnFeed[], publishedAs: PublishedOnPod }> {
   const { data } = await call<{ data?: { max?: unknown, feeds?: unknown } }>(user, 'get', OWN_FEEDS)
   const feeds = Array.isArray(data?.feeds) ? data.feeds : []
-  return { max: Number(data?.max) || 0, feeds: feeds.flatMap(feed => ownFeedOf(feed) ?? []) }
+  return { max: Number(data?.max) || 0, feeds: feeds.flatMap(feed => ownFeedOf(feed) ?? []), publishedAs: publishedOnPod(data?.feeds) }
 }
 
 export const createOwnFeed = async (user: User, fields: OwnFeedFields) => oneFeed(await call(user, 'post', OWN_FEEDS, fields))

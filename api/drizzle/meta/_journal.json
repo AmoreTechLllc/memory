@@ -253,6 +253,13 @@
       "when": 1798865773542,
       "tag": "0035_media_findings",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798886483308,
+      "tag": "0036_published_feeds",
+      "breakpoints": true
     }
   ]
 }

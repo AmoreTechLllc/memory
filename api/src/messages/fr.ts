@@ -213,6 +213,8 @@ export const fr: Record<string, string> = {
   'tasteChoices.tryAgain': 'Ce que vous voulez voir plus ou moins ne peut pas être lu ni modifié pour le moment. Réessayez dans un instant',
   'savedFeeds.accessRequired': 'Memory a besoin de l’autorisation Modifier vos fils sur votre Pod (Paramètres, Autorisations des applications) pour cela',
   'ownFeeds.invalid': 'Ce fil ne peut pas être enregistré. Vérifiez son nom et ce qu’il contient',
+  'ownFeeds.noIdentity': 'Votre compte a besoin d’une identité ATProto pour publier un fil',
+  'ownFeeds.privatePack': 'Le pack de démarrage {name} n’est visible que par vous. Rendez-le public ou retirez-le du fil',
   'ownFeeds.notFound': 'Ce fil n’existe plus',
   'ownFeeds.sourceNotFound': 'Rien trouvé à cet endroit. Vérifiez le lien ou le nom',
   'ownFeeds.tooMany': 'Vous avez atteint le nombre maximal de fils. Supprimez-en un pour en créer un autre',

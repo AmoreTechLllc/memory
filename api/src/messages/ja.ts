@@ -228,6 +228,8 @@ export const ja: Record<string, string> = {
   'tasteChoices.tryAgain': '現在、増やしたい投稿や減らしたい投稿を読み込みまたは変更できません。しばらくしてからもう一度お試しください',
   'savedFeeds.accessRequired': 'この操作には、Podの「フィードの変更」権限（「設定」の「アプリの権限」）がMemoryに必要です',
   'ownFeeds.invalid': 'このフィードは保存できません。名前と含める内容を確認してください',
+  'ownFeeds.noIdentity': 'フィードを公開するには、アカウントにATProtoのIDが必要です',
+  'ownFeeds.privatePack': 'スターターパック「{name}」を開けるのはあなただけです。公開するか、フィードから外してください',
   'ownFeeds.notFound': 'このフィードはもうありません',
   'ownFeeds.sourceNotFound': '見つかりませんでした。リンクまたは名前を確認してください',
   'ownFeeds.tooMany': '作成できるフィードの上限に達しています。新しく作るには、どれかを削除してください',

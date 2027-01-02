@@ -2,17 +2,21 @@ import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
 import { and, eq, inArray, like, or, sql } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 import { db } from '../db/client'
-import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
-import { users } from '../db/schema'
+import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
+import { publishedFeeds, users } from '../db/schema'
 import User from '../decorater/User'
 import { recordCommunityPosts } from '../services/ApRemoteIngestionService'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
 import { labelSettingsCache, sessionKey } from '../services/labelPreferences'
+import { setServerBlocks } from '../services/serverBlocks'
 import * as explore from '../services/Explore'
 import * as labels from '../services/recommended'
 import { communitiesOf, forgetFeedSources, takeInCommunities } from '../services/feedSources'
+import { forgetPacks } from '../services/StarterPacks'
+import feedGeneratorPlugin from './feedGenerator'
+import feedsPlugin from './feeds'
 import ownFeedsPlugin from './ownFeeds'
 import setupPlugin from './setup'
 
@@ -34,14 +38,32 @@ let pictureType = 'image/png'
 /** A Pod that keeps feeds as the real one does, as far as Memory sees it. */
 let feeds: Record<string, unknown>[] = []
 let refuse: { status: number, type: string } | null = null
+/** The account's ATProto repo, by record key, and what makes a write to it fail. */
+const records = new Map<string, Record<string, any>>()
+let repoDown = false
+let packOpen = true
+const myDid = `did:plc:${run}me`
 /** Whom the account muted. */
 let mutes: string[] = []
 const pod = Bun.serve({
   port: 0,
   async fetch(request): Promise<Response> {
     const { pathname } = new URL(request.url)
-    if (pathname === '/api/dashboard/starter-packs/view') return Response.json({ data: { uri: packUri, curator: `${host}/open`, name: 'Pack', members: [{ id: `${host}/open` }] } })
+    if (pathname === '/api/dashboard/starter-packs/view') return Response.json({ data: { source: 'local', discoverable: packOpen, uri: packUri, curator: `${host}/open`, name: 'Pack', members: [{ id: `${host}/open` }] } })
     if (request.method === 'POST' && pathname.endsWith('/data/semapps/file')) return new Response(null, { status: 201, headers: { location: `${pod.url.origin}/${run}/data/semapps/file/1.png` } })
+    if (pathname === '/api/atproto/records/media') {
+      const { avatar } = await request.json() as { avatar?: boolean }
+      return Response.json({ blob: { $type: 'blob', ref: { $link: 'bafy' }, mimeType: avatar ? 'image/jpeg' : 'image/webp', size: 9 } })
+    }
+    if (pathname.startsWith('/api/atproto/records')) {
+      if (repoDown) return Response.json({ error: 'UpstreamFailure' }, { status: 502 })
+      const { collection, rkey, record } = await request.json() as { collection: string, rkey: string, record?: object }
+      const action = pathname.split('/')[4]
+      if (action && !records.has(rkey)) return Response.json({ type: 'RecordNotFound', error: 'RecordNotFound' }, { status: 404 })
+      if (action === 'delete') records.delete(rkey)
+      else records.set(rkey, record!)
+      return Response.json({ uri: `at://${myDid}/${collection}/${rkey}`, cid: 'bafy' })
+    }
     if (pathname === '/api/dashboard/apps/moderation/mutes') return Response.json({ data: mutes.map(subjectCanonicalId => ({ subjectCanonicalId })) })
     if (!pathname.startsWith('/api/dashboard/feeds/mine')) return Response.json({ data: [] })
     if (refuse) return Response.json({ type: refuse.type }, { status: refuse.status })
@@ -69,6 +91,8 @@ const app = new Elysia({ aot: false })
     return jwt.sign(getTokenObject(user))
   })
   .use(ownFeedsPlugin)
+  .use(feedsPlugin)
+  .use(feedGeneratorPlugin)
 
 let token = ''
 const ask = async (method: string, path: string, body?: object, signedIn = true) => {
@@ -437,6 +461,196 @@ integration('a feed has a picture of its own, which a link shows without a sign-
   expect((await ask('GET', '/feeds/mine')).body.data.feeds[0].avatar).toBeNull()
   expect((await show(feed.avatar)).status).toBe(404)
   feeds = []
+})
+
+integration('a published feed is there for everyone, in Paper and in other ATProto apps, until it is withdrawn', async () => {
+  const identity = (atprotoDid: string | null) => db.update(users).set({ atprotoDid }).where(like(users.webId, `%/${run}`))
+  await identity(myDid)
+  const id = crypto.randomUUID()
+  const address = `at://${myDid}/app.bsky.feed.generator/${id}`
+  const q = (more: object = {}) => new URLSearchParams({ feed: address, ...more }).toString()
+  const skeleton = (more?: object) => ask('GET', `/xrpc/app.bsky.feed.getFeedSkeleton?${q(more)}`, undefined, false)
+  const banner = `${pod.url.origin}/${run}/data/semapps/file/2.png`
+  feeds = [{ id, name: 'Games', description: 'All of them', onHome: false, avatar: `${pod.url.origin}/${run}/data/semapps/file/1.png`, banner, createdAt: '2026-12-31T04:00:00.000Z', ...rules }]
+  expect(await skeleton()).toMatchObject({ status: 400, body: { error: 'UnknownFeed' } })
+  expect((await ask('POST', `/feeds/mine/${id}/publish`, undefined, false)).status).toBe(401)
+
+  // One that fails half-way leaves nothing public.
+  repoDown = true
+  expect((await ask('POST', `/feeds/mine/${id}/publish`)).status).toBeGreaterThanOrEqual(500)
+  repoDown = false
+  expect(await skeleton()).toMatchObject({ status: 400, body: { error: 'UnknownFeed' } })
+  expect(feeds[0]!.publishedAs).toBeUndefined()
+
+  expect((await ask('POST', `/feeds/mine/${id}/publish`)).body.data.feed.publishedAs).toBe(address)
+  const server = (await ask('GET', '/.well-known/did.json', undefined, false)).body
+  expect(records.get(id)).toMatchObject({ did: server.id, displayName: 'Games', description: 'All of them', avatar: { mimeType: 'image/jpeg' } })
+  expect((await ask('GET', '/xrpc/app.bsky.feed.describeFeedGenerator', undefined, false)).body).toMatchObject({ did: server.id, feeds: expect.arrayContaining([{ uri: address }]) })
+
+  // Another app gets its ATProto posts, page after page; Paper those of both networks.
+  const first = (await skeleton({ limit: '2' })).body
+  expect(first.feed).toEqual([{ post: at('tag') }, { post: at('word') }])
+  expect((await skeleton({ limit: '2', cursor: first.cursor })).body).toEqual({ feed: [{ post: at('friend') }] })
+  expect(await skeleton({ cursor: 'nonsense' })).toMatchObject({ status: 400, body: { error: 'InvalidRequest' } })
+  const posts = async (cursor?: string) => (await ask('GET', `/feeds/posts?${new URLSearchParams({ uri: address, limit: '3', ...(cursor ? { cursor } : {}) })}`)).body
+  const page = await posts()
+  expect(page).toMatchObject({ status: 'ok', hasMore: true })
+  expect([...page.items, ...(await posts(page.nextCursor)).items].map(uri)).toEqual([`${host}/tag`, at('tag'), `${host}/word`, at('word'), at('friend')])
+
+  // One that Paper shows as its fediverse original goes out by its address on ATProto.
+  const fresh = `both${run}`
+  const inBoth = (id: string, author: string, minutes: number, authorDomain = `${run}.example`) => ({ objectUri: id, authorWebId: author, authorName: 'both', authorDomain, content: '<p>New</p>', hashtags: [fresh], createdAt: ago(minutes) })
+  const copyOfOther = `https://bsky.brid.gy/convert/ap/${at('other')}`
+  await db.insert(apRemotePosts).values([
+    inBoth(`${host}/pair`, `${host}/open`, 1), inBoth(`${host}/unpaired`, `${host}/open`, 2), inBoth(copyOfOther, `https://bsky.brid.gy/ap/${did('other')}`, 3, 'bsky.brid.gy'),
+  ])
+  await db.insert(postPairs).values({ firstUri: `${host}/pair`, secondUri: at('friend') })
+  await db.update(apRemotePosts).set({ hashtags: [kettle, fresh] }).where(eq(apRemotePosts.objectUri, `${host}/original2`))
+  await db.update(atPosts).set({ hashtags: [`#${fresh}`] }).where(inArray(atPosts.atUri, [at('friend'), at('copy2')]))
+  await ask('PATCH', `/feeds/mine/${id}`, { include: [word(fresh)] })
+  try {
+    expect((await posts()).items.map(uri)).toEqual([`${host}/pair`, `${host}/unpaired`, copyOfOther])
+    expect((await skeleton()).body).toEqual({ feed: [at('friend'), at('other'), at('copy2')].map(post => ({ post })) })
+    // The maker chose who is in it, not its readers: of a limited server they see only those they follow.
+    await ask('PATCH', `/feeds/mine/${id}`, { include: [{ type: 'account', value: `${host}/open` }] })
+    expect((await skeleton({ limit: '8' })).body.feed).toEqual([{ post: at('friend') }])
+    const [reader] = await db.insert(users).values({ name: 'reader', webId: `${pod.url.origin}/reader${run}`, email: `r@${run}.example`, providerEndpoint: pod.url.origin, podToken: encryptToken('pod-token') }).returning({ id: users.id })
+    const mine = token
+    const byReader = async () => {
+      token = await (await app.handle(new Request(`http://localhost/token?id=${reader!.id}`))).text()
+      try { return (await posts()).items.map(uri) } finally { token = mine }
+    }
+    const all = (await posts()).items.map(uri)
+    expect(all).toContain(`${host}/pair`)
+    expect(await byReader()).toEqual(all)
+    const follow = { authorDid: `${pod.url.origin}/reader${run}`, collection: 'canonical.follow', rkey: run, atUri: `at://follow${run}/canonical.follow/1`, isActive: true, createdAt: new Date(),
+      record: { subject: { activityPubActorUri: `${host}/open` } } }
+    setServerBlocks({ domains: [], servers: { rejected: [], suspended: [], limited: [{ domain: `${run}.example` }], allowed: [] } })
+    try {
+      expect((await skeleton({ limit: '9' })).body.feed).toEqual([])
+      expect((await posts()).items.map(uri)).toEqual(all)
+      expect(await byReader()).toEqual([])
+      await db.insert(atRecords).values(follow as any)
+      expect(await byReader()).toEqual(all)
+    } finally {
+      setServerBlocks(null)
+      await db.delete(atRecords).where(eq(atRecords.atUri, follow.atUri))
+      await db.delete(users).where(eq(users.id, reader!.id))
+      await ask('PATCH', `/feeds/mine/${id}`, { include: [word(fresh)] })
+    }
+    // Gone from ATProto, or for fewer than everyone there.
+    await db.update(atPosts).set({ isPublic: false }).where(eq(atPosts.atUri, at('friend')))
+    expect((await skeleton({ limit: '7' })).body.feed).toEqual([{ post: at('other') }, { post: at('copy2') }])
+  } finally {
+    await db.delete(postPairs).where(eq(postPairs.firstUri, `${host}/pair`))
+    await db.delete(apRemotePosts).where(inArray(apRemotePosts.objectUri, [`${host}/pair`, `${host}/unpaired`, copyOfOther]))
+    await db.update(apRemotePosts).set({ hashtags: [kettle] }).where(eq(apRemotePosts.objectUri, `${host}/original2`))
+    await db.update(atPosts).set({ hashtags: null, isPublic: true }).where(inArray(atPosts.atUri, [at('friend'), at('copy2')]))
+    await ask('PATCH', `/feeds/mine/${id}`, { include: rules.include })
+  }
+
+  // What stays out can name people: that is the maker's own.
+  const about = (await ask('GET', `/feeds/published?uri=${encodeURIComponent(address)}`)).body.data
+  expect(about).toMatchObject({ banner, include: rules.include, order: 'newest' })
+  expect(JSON.stringify(about)).not.toContain(did('enemy'))
+
+  // A change shows at once, and only one to what the record says writes that again.
+  records.get(id)!.untouched = true
+  await ask('PATCH', `/feeds/mine/${id}`, { include: [word(persona)] })
+  expect((await posts()).items.map(uri)).toEqual([`${host}/word`])
+  expect(records.get(id)!.untouched).toBe(true)
+  await ask('PATCH', `/feeds/mine/${id}`, { name: 'More games' })
+  expect(records.get(id)).toMatchObject({ displayName: 'More games', createdAt: '2026-12-31T04:00:00.000Z' })
+
+  expect((await ask('DELETE', `/feeds/mine/${id}/publish`)).body.data.feed.publishedAs).toBeNull()
+  expect(records.has(id)).toBe(false)
+  // At once, also a page that was just given.
+  expect((await skeleton({ limit: '2' })).body.error).toBe('UnknownFeed')
+  // Deleting a published feed takes its public side with it.
+  await ask('POST', `/feeds/mine/${id}/publish`)
+  await ask('DELETE', `/feeds/mine/${id}`)
+  expect([records.size, feeds.length, (await skeleton({ limit: '8' })).body.error]).toEqual([0, 0, 'UnknownFeed'])
+
+  // A starter pack that only its maker can open isn't shown to anyone else, and says why it can't go out.
+  await identity(myDid)
+  const pack = { type: 'pack', value: packUri, name: 'Pack' }
+  const packed = async (openTo = true) => { packOpen = openTo; forgetPacks(); return (await ask('GET', `/feeds/published?uri=${encodeURIComponent(address)}`)).body.data.include }
+  feeds = [{ id, name: 'Games', ...rules, include: [pack, word(nier)] }]
+  packOpen = false
+  forgetPacks()
+  const closed = await ask('POST', `/feeds/mine/${id}/publish`)
+  expect([closed.status, closed.body.error.code, records.size]).toEqual([409, 'PRIVATE_PACK', 0])
+  expect(closed.body.error.message).toContain('Pack')
+  packOpen = true
+  forgetPacks()
+  await ask('POST', `/feeds/mine/${id}/publish`)
+  expect(await packed()).toHaveLength(2)
+  expect((await skeleton({ limit: '9' })).body.feed).not.toEqual([])
+  expect(await packed(false)).toEqual([word(nier)])
+  expect((await ask('PATCH', `/feeds/mine/${id}`, { include: [pack] })).body.error.code).toBe('PRIVATE_PACK')
+  packOpen = true
+  forgetPacks()
+
+  // The Pod can't make it stand for another feed, whoever wrote that there.
+  const other = `at://did:plc:${run}other/app.bsky.feed.generator/whats-hot`
+  feeds[0]!.publishedAs = other
+  expect((await ask('GET', '/feeds/mine')).body.data.feeds[0].publishedAs).toBeNull()
+  await ask('PATCH', `/feeds/mine/${id}`, { name: 'Taken' })
+  expect((await ask('GET', `/feeds/published?uri=${encodeURIComponent(other)}`)).status).toBe(404)
+
+  // A page is worked out so often a minute for one feed; the others stay open.
+  for (let i = 0; i < 60; i++) await skeleton({ cursor: `none${i}` })
+  expect((await skeleton({ cursor: 'one-more' })).status).toBe(429)
+  expect((await ask('GET', '/xrpc/app.bsky.feed.getFeedSkeleton?feed=memory-latest&limit=1', undefined, false)).status).toBe(200)
+
+  // Deleting takes back a record that the Pod knows nothing of, and one cut off half-way is taken back by itself.
+  await ask('DELETE', `/feeds/mine/${id}`)
+  expect(records.size).toBe(0)
+  feeds = [{ id, name: 'Games', publishedAs: null, ...rules }]
+  records.set(id, {})
+  await db.insert(publishedFeeds).values({ atUri: address, userId: (await db.select({ id: users.id }).from(users).where(like(users.webId, `%/${run}`)))[0]!.id, feedId: id, rules: rules as never, pending: true, updatedAt: ago(5) })
+  expect((await skeleton()).body.error).toBe('UnknownFeed')
+  const settled = async (tries = 50) => {
+    await ask('GET', '/feeds/mine')
+    // Its record goes first, then what this server knows of it.
+    for (let i = 0; i < tries && (records.size || await db.$count(publishedFeeds, eq(publishedFeeds.feedId, id))); i++) await Bun.sleep(20)
+    return records.size
+  }
+  expect(await settled()).toBe(0)
+  // An answer that isn't clear about the feed takes nothing back.
+  await ask('POST', `/feeds/mine/${id}/publish`)
+  await db.update(publishedFeeds).set({ updatedAt: ago(5) }).where(eq(publishedFeeds.feedId, id))
+  const asItWas = feeds
+  const { exclude: _, ...unreadable } = asItWas[0]!
+  const { publishedAs: __, ...older } = asItWas[0]!
+  for (const odd of [[unreadable], [older], [{ name: 'Games' }], undefined as unknown as typeof feeds]) {
+    feeds = odd
+    await ask('GET', '/feeds/mine')
+    await Bun.sleep(100)
+    expect([records.size, (await ask('GET', `/feeds/published?uri=${encodeURIComponent(address)}`)).status]).toEqual([1, 200])
+  }
+  feeds = asItWas
+  // One that another app deleted on the Pod, or took back there, does go.
+  for (const change of [() => { feeds[0]!.publishedAs = null }, () => { feeds = [] }]) {
+    await ask('POST', `/feeds/mine/${id}/publish`)
+    change()
+    // Nothing goes yet: a short wait shows that.
+    expect(await settled(10)).toBe(1)
+    await db.update(publishedFeeds).set({ updatedAt: ago(5) }).where(eq(publishedFeeds.feedId, id))
+    expect(await settled()).toBe(0)
+    expect((await skeleton()).body.error).toBe('UnknownFeed')
+  }
+
+  // The general feeds have one limit, whatever address they are asked for by.
+  const general = async (n: number) => (await ask('GET', `/xrpc/app.bsky.feed.getFeedSkeleton?feed=at://did:web:a${n}.example/app.bsky.feed.generator/memory-following&limit=1&cursor=none${n}`, undefined, false)).status
+  const answers = []
+  for (let n = 0; n < 61; n++) answers.push(await general(n))
+  expect([answers[0], answers[60]]).toEqual([200, 429])
+
+  await identity(null)
+  feeds = [{ id, name: 'Games', ...rules }]
+  const refused = await ask('POST', `/feeds/mine/${id}/publish`)
+  expect([refused.status, refused.body.error.code]).toEqual([409, 'NO_ATPROTO_IDENTITY'])
 })
 
 integration('says what went wrong, in words of its own', async () => {
