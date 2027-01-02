@@ -2161,8 +2161,8 @@ export async function readablePosts(uris: readonly string[]): Promise<Map<string
   const rows = (await Promise.all([
     of(view.atUri, uris.filter(uri => uri.startsWith('at://'))), of(view.objectUri, uris.filter(uri => !uri.startsWith('at://'))),
   ])).flat()
-  return new Map(rows.flatMap(({ atUri, objectUri, ...post }) =>
-    [atUri, objectUri].filter((uri): uri is string => !!uri).map(uri => [uri, { ...post, hashtags: post.hashtags ?? [] } as ReadablePost] as const)))
+  return new Map(rows.flatMap(({ objectUri, ...post }) =>
+    [post.atUri, objectUri].filter((uri): uri is string => !!uri).map(uri => [uri, { ...post, hashtags: post.hashtags ?? [] } as ReadablePost] as const)))
 }
 
 /** Those of the posts that have a video for Clips. */
@@ -3962,7 +3962,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             context: items => attachContext(items, moderationState, extractCurrentUserIds(user)),
           }),
           // Read at the same time, and the page doesn't wait for it longer than for the rest.
-          wantsTaste && (timelineMode === 'foryou' || clips) ? tasteOfPosts(output, TASTE_WAIT_MS) : null,
+          wantsTaste && (timelineMode === 'foryou' || clips) ? tasteOfPosts(output, TASTE_WAIT_MS, undefined, { near: Boolean(clips) }) : null,
         ])
         tasted?.tastes.forEach((taste, index) => { finalOutput[index]!.taste = taste })
         if (clips && !clips.anyLength) {
@@ -4020,7 +4020,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
           '`mode=following` is the people the account follows; `mode=foryou` adds posts with the hashtags it follows (GET /hashtags/follows), where `viaHashtag` names the hashtag a post is there for. ' +
           'With `hashtag` it is that hashtag\'s posts; `words` (such as `words=nfl` for #NFL) adds public posts that have those words, joined or taken apart (`FinalFantasy` finds "final fantasy" and the other way round), from the fediverse only by accounts that ask to be searchable. ' +
-          '`taste=true` with For You or `clips` gives each post `taste`: { numbers, about }, its meaning as 256 signed bytes in base64 (null while it isn\'t known) and what it is about, which the app orders the posts by. ' +
+          '`taste=true` with For You or `clips` gives each post `taste`: { numbers, about }, its meaning as 256 signed bytes in base64 (null while it isn\'t known) and what it is about, which the app orders the posts by; in `clips` also `near`, [[address, closeness]]: Bluesky videos that the same people like. ' +
           '`clips=true` gives only posts with a video, for Clips: up to 3 minutes where the length is known, and of any length with `hashtag`, `authorUri` or `authorDid` and for popular videos, which are marked `popularVideo`; For You then has popular videos too. ' +
           'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show. `arriving` says that newer or other posts of this page are still being taken in, so asking for it again shortly shows more. ' +
           'With `pack` it is the posts of the people in a starter pack, newest first, answered with the status GET /starter-packs/view has when the pack cannot be read.'
@@ -4274,14 +4274,14 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
   .post(
     '/media-checks',
-    async ({ body }) => ({ checks: await checkPostMedia([...new Set(body.uris)]) }),
+    async ({ body }) => ({ checks: await checkPostMedia([...new Set(body.uris)], { partial: body.partial }) }),
     {
-      body: t.Object({ uris: t.Array(t.String({ minLength: 1, maxLength: 3072 }), { minItems: 1, maxItems: 20 }) }),
+      body: t.Object({ uris: t.Array(t.String({ minLength: 1, maxLength: 3072 }), { minItems: 1, maxItems: 20 }), partial: t.Optional(t.Boolean()) }),
       detail: {
         description:
           'For public posts from other servers whose media a feed marks `unchecked`: has the files fetched and looked into, ' +
           'and answers within about 7 seconds with what they may show. Cover a post with something `found` as one marked ' +
-          'sensitive. "waiting" is a file that isn\'t here yet: ask again.',
+          'sensitive. "waiting" is a file that isn\'t here yet: ask again. With `partial`, answers as soon as one of them is ready.',
       },
       ...signedIn,
       response: {

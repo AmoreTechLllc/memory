@@ -33,6 +33,7 @@ import {
   toActivityPubMediaAttachment,
   toPublicMediaAttachment,
 } from '../services/MediaAttachments'
+import { AltTextError, altTextModel, writeAltText } from '../services/altTextWriter'
 import { privateMedia } from '../services/privateMedia'
 
 /** Enough of a file's start to tell its type. */
@@ -267,6 +268,41 @@ const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
       return saved ? { ok: true } : refusal(set, headers)(404, 'media.attachments.notFound')
     },
     { detail: { description: 'Leaves the captions out of the post' }, ...signedIn }
+  )
+  .get(
+    '/media/alt-text',
+    async ({ user }) => ({ model: await altTextModel(user) }),
+    {
+      detail: { description: 'What would write alt text for this account, or null: { name, url, own }. `own` is false when the picture leaves the Pod\'s own servers' },
+      ...signedIn,
+    }
+  )
+  .post(
+    '/media/alt-text',
+    async ({ body, set, user, headers }) => {
+      const refuse = refusal(set, headers)
+      try {
+        return { text: await writeAltText(user, { ...body, language: languageTag(body.language) ?? undefined }) }
+      } catch (error) {
+        if (!(error instanceof AltTextError)) throw error
+        switch (error.reason) {
+          case 'off': return refuse(503, 'media.altText.off')
+          case 'busy': return refuse(503, 'media.altText.busy')
+          case 'too-often': return refuse(429, 'media.altText.tooOften')
+          case 'unavailable': return refuse(503, 'media.altText.unavailable')
+        }
+      }
+    },
+    {
+      body: t.Object({
+        kind: t.Union([t.Literal('picture'), t.Literal('gif'), t.Literal('video')]),
+        // Small JPEG files: the Pod takes 600 KB each.
+        pictures: t.Array(t.String({ minLength: 100, maxLength: 800_010, pattern: '^[A-Za-z0-9+/]+={0,2}$' }), { minItems: 1, maxItems: 4 }),
+        language: t.Optional(t.String({ maxLength: 35 })),
+      }),
+      detail: { description: 'A first version of the alt text of a picture, or of a video by up to four of its moments, for its author to check. Nothing is kept' },
+      ...signedIn,
+    }
   )
   .get(
     '/media/captions/:token',
