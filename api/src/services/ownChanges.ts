@@ -7,6 +7,7 @@
  * app next reads.
  */
 import { noteAccountChanges, type AccountChange } from './accountStream'
+import { forgetViewerReads } from './viewerReads'
 import { API_PREFIX } from '../apiPrefix'
 
 const SETTINGS = /^\/(at\/moderation\/|accounts\/(follow|unfollow)$|follows$|hashtags\/follows$)/
@@ -43,6 +44,8 @@ export function expectOwnChange({ request, path, body, user }: any): void {
 export async function handleNotingOwnChange(request: Request, handle: (request: Request) => Response | Promise<Response>): Promise<Response> {
   const response = await handle(request)
   const change = expected.get(request)
+  // Also when it failed: part of it may have gone through.
+  if (change) forgetViewerReads(change.account)
   if (change && response.ok) {
     noteAccountChanges([change]).then(() => { failing = false }, (error) => {
       if (!failing) console.warn('[ownChanges] Could not tell the account\'s open apps:', error instanceof Error ? error.message : error)
