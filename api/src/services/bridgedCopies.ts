@@ -68,12 +68,14 @@ export const handleFromServer = (handle: SQL, domain: SQL) =>
   sql`right(lower(${handle}), length(${domain}) + ${sql.raw(String(BRIDGED_HANDLE.length + 1))}) = '.' || lower(${domain}) || ${sql.raw(`'${BRIDGED_HANDLE}'`)}`
 
 /**
- * The Bluesky records that say they were copied from one of these addresses; whoever wrote them may say so, see handleFromServer.
- * OFFSET 0 has Postgres find them by their address first. Left to itself it may read every record in the order that the query
- * around this asks for, or go through every account: minutes instead of a millisecond, changing from one day to the next.
+ * The Bluesky records that say they were copied from one of these addresses, with their author's `handle`; whoever wrote
+ * them may say so, see handleFromServer.
+ * OFFSET 0 has Postgres find them by their address first, and the handle is asked for one record at a time. Left to itself
+ * Postgres may read every record in the order that the query around this asks for, or join every account anew for each
+ * post: minutes instead of a millisecond, changing from one day to the next.
  */
 export const recordsCopiedFrom = (addresses: SQL) => sql`(
-      SELECT r.at_uri, r.author_did FROM at_records r
+      SELECT r.at_uri, (SELECT ai.handle FROM at_identities ai WHERE ai.did = r.author_did) AS handle FROM at_records r
       WHERE r.is_active AND r.record->>'bridgyOriginalUrl' IS NOT NULL AND r.record->>'bridgyOriginalUrl' = ANY(ARRAY[${addresses}]::text[])
       OFFSET 0
     )`
@@ -232,7 +234,7 @@ export async function atprotoAddresses(uris: readonly string[]): Promise<Map<str
         UNION ALL SELECT p.object_uri::text, NULL, split_part(u.web_id, '/', 3) FROM posts p JOIN users u ON u.id = p.author_id WHERE p.object_uri = ANY(${asked})
       ) o
       CROSS JOIN LATERAL ${recordsCopiedFrom(sql`o.uri, o.url`)} r
-      JOIN at_identities ai ON ai.did = r.author_did AND ${handleFromServer(sql`ai.handle`, sql`o.domain`)}
+      WHERE ${handleFromServer(sql`r.handle`, sql`o.domain`)}
     ) f
     JOIN at_posts a ON a.at_uri = f.at_uri AND a.is_public = true
     ORDER BY f.uri, f.rank, f.at_uri`)
