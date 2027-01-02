@@ -67,6 +67,17 @@ const copiedAtUri = (objectUri: SQL) => sql`substr(${objectUri}, ${sql.raw(Strin
 export const handleFromServer = (handle: SQL, domain: SQL) =>
   sql`right(lower(${handle}), length(${domain}) + ${sql.raw(String(BRIDGED_HANDLE.length + 1))}) = '.' || lower(${domain}) || ${sql.raw(`'${BRIDGED_HANDLE}'`)}`
 
+/**
+ * The Bluesky records that say they were copied from one of these addresses; whoever wrote them may say so, see handleFromServer.
+ * OFFSET 0 has Postgres find them by their address first. Left to itself it may read every record in the order that the query
+ * around this asks for, or go through every account: minutes instead of a millisecond, changing from one day to the next.
+ */
+export const recordsCopiedFrom = (addresses: SQL) => sql`(
+      SELECT r.at_uri, r.author_did FROM at_records r
+      WHERE r.is_active AND r.record->>'bridgyOriginalUrl' IS NOT NULL AND r.record->>'bridgyOriginalUrl' = ANY(ARRAY[${addresses}]::text[])
+      OFFSET 0
+    )`
+
 const isBridgedHandle = (handle: SQL) => sql`lower(${handle}) LIKE ${sql.raw(`'%${BRIDGED_HANDLE}'`)}`
 
 interface FeedReach {
