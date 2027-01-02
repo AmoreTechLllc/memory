@@ -3,6 +3,7 @@ import { readFileSync } from 'fs'
 import Elysia from 'elysia'
 import atBridgePlugin, { prepareRowsForModeration } from './atBridge'
 import setupPlugin from './setup'
+import { answerConnectionsWith } from '../db/connectionForTests'
 import { db } from '../db/client'
 import { apRemotePosts, atPosts, atRecords, unifiedFeedCandidatesView, unifiedFeedView } from '../db/atBridgeSchema'
 import { mediaAttachments, posts } from '../db/schema'
@@ -148,10 +149,13 @@ function mockThreadDb(byTable: Map<unknown, unknown[]>, executeRows: unknown[] =
     }
     return chain
   }
-  let executed = 0
-  // The feed's candidate query comes first; any later raw query (reposts) finds nothing.
-  dbLike.execute = async () => ({ rows: executed++ === 0 ? executeRows : [] })
-  return () => Object.assign(dbLike, original)
+  // The feed's candidate query has a connection of its own; any other raw query finds nothing.
+  dbLike.execute = async () => ({ rows: [] })
+  const restoreConnection = answerConnectionsWith(() => executeRows)
+  return () => {
+    Object.assign(dbLike, original)
+    restoreConnection()
+  }
 }
 
 describe('GET /at/thread keeps the moderation fields', () => {

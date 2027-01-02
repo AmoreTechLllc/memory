@@ -30,7 +30,7 @@ import { COPIED_POST, notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, origin
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { profilesOf, storedProfilesOf, withAuthorProfiles } from '../services/profileDirectory'
-import { db } from '../db/client'
+import { db, whileWanted } from '../db/client'
 import { posts, users } from '../db/schema'
 import { atPosts, atIdentities, atFirehoseCursors, unifiedFeedView, atRecords, unifiedFeedCandidatesView, apRemotePosts } from '../db/atBridgeSchema'
 import { desc, eq, and, sql, ilike, or, gt, inArray, type SQL } from 'drizzle-orm'
@@ -1625,8 +1625,10 @@ async function loadRepostCandidateRows(params: {
   followedAuthorIds?: readonly string[]
   /** People whose reposts are left out, in lower case. */
   hiddenReposters?: ReadonlySet<string>
+  /** Says that the reader has gone: nothing more is then looked up. */
+  signal?: AbortSignal
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, sinceDate, viewerIds = new Set<string>(), followedAuthorIds, hiddenReposters } = params
+  const { fetchLimit, source, hashtag, sinceDate, viewerIds = new Set<string>(), followedAuthorIds, hiddenReposters, signal } = params
   const normalizedFollowed = followedAuthorIds
     ? [...new Set(followedAuthorIds.map(id => id.trim()).filter(id => id.length > 0))]
     : []
@@ -1702,6 +1704,7 @@ async function loadRepostCandidateRows(params: {
     rowFilters.push(hasHashtag(sql`${unifiedFeedCandidatesView.hashtags}`, sql`${unifiedFeedCandidatesView.content}`, normalizedTag))
   }
 
+  signal?.throwIfAborted()
   const rows = (await db
     .select()
     .from(unifiedFeedCandidatesView)
@@ -1844,8 +1847,10 @@ export async function queryFeedCandidates(params: {
   clips?: ClipsWanted
   /** For `uris` that nobody chose, such as what is popular: posts of limited servers stay out. */
   publicFeed?: boolean
+  /** Says that the reader has gone: what is still being looked up is then ended. Only for an answer that is theirs alone. */
+  signal?: AbortSignal
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, hiddenReposters, sinceDate, viewerIds, followedAuthorIds, partOf, keysetCursor, uris, clips, publicFeed } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, hiddenReposters, sinceDate, viewerIds, followedAuthorIds, partOf, keysetCursor, uris, clips, publicFeed, signal } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
@@ -2103,8 +2108,8 @@ export async function queryFeedCandidates(params: {
   `
 
   const [result, repostRows] = await Promise.all([
-    db.execute(fullQuery),
-    uris || !reposts ? [] : loadRepostCandidateRows({ fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds, hiddenReposters }),
+    whileWanted(signal, on => on.execute(fullQuery)),
+    uris || !reposts ? [] : loadRepostCandidateRows({ signal, fetchLimit, source, hashtag, sinceDate, viewerIds, followedAuthorIds, hiddenReposters }),
   ])
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows
   const postRows = withoutBlockedServers(rows.map(mapDbRowToFeedRow), open)
@@ -3752,7 +3757,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/feed',
-    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, clips: clipsOnly, taste: wantsTaste, pack }, user, status }) => {
+    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, clips: clipsOnly, taste: wantsTaste, pack }, user, status, request }) => {
       const feedStartTime = Date.now()
       // One account's posts (its profile): its fediverse address and/or its Bluesky DID, newest first.
       const authorIds = [authorUri, authorDid].filter((id): id is string => typeof id === 'string' && id.length > 0)
@@ -3820,6 +3825,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             keysetCursor,
             clips,
             hiddenReposters: await hiddenRepostersRead,
+            // An account's listing goes on behind its page, and others opening it go by what it finds.
+            signal: authorIds.length ? undefined : request.signal,
           }
           return dedupeFeedRows(followedTags && followedIds
             ? await queryForYouCandidates(wanted, followedIds, followedTags)
@@ -3996,6 +4003,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const totalDuration = Date.now() - feedStartTime
         // The pack is gone, not for this reader or can't be read right now.
         if (err instanceof StarterPacksError) return status(err.status, 'This starter pack cannot be read')
+        // Nobody reads this answer any more.
+        if (request.signal.aborted) return status(499, 'The reader has gone')
         console.error('[AT Bridge /feed] Error after', totalDuration, 'ms:', err)
         console.error('[AT Bridge] Failed to fetch unified feed:', err)
         throw new Error('Failed to fetch unified feed', { cause: err })
