@@ -305,12 +305,12 @@ async function findCommunities(user: User, text: string): Promise<FeedSource[]> 
   if (people.status === 'rejected' && elsewhere.status === 'rejected') throw people.reason
   for (const { status, reason } of [people, elsewhere] as { status: string, reason?: unknown }[]) if (status === 'rejected') console.warn('[feed-sources] communities of one network can\'t be searched:', reason instanceof Error ? reason.message : reason)
   const groups = (people.status === 'fulfilled' ? people.value.people : []).filter(({ group, actorUri }) => group && actorUri)
-    .map(({ actorUri, name, handle, avatarUrl }): FeedSource => ({ type: 'community', value: actorUri!, name: name ?? handle ?? actorUri!, by: byHandle(handle), avatar: avatarUrl, members: null }))
-  const known = new Set(groups.map(({ value }) => value))
+  const known = new Set(groups.map(({ actorUri }) => actorUri!))
   const others = (elsewhere.status === 'fulfilled' ? elsewhere.value : []).filter(({ uri }) => !known.has(uri) && known.add(uri))
   // One of each in turn, as each network puts its best first.
   const [here, there] = await Promise.all([
-    withoutHidden(user, groups, ({ value, by }) => [value, by]),
+    withoutHidden(user, groups, ({ actorUri, did, handle }) => [actorUri, did, handle]).then(left => left.map(({ actorUri, name, handle, avatarUrl }): FeedSource =>
+      ({ type: 'community', value: actorUri!, name: name ?? handle ?? actorUri!, by: byHandle(handle), avatar: avatarUrl, members: null }))),
     withoutHidden(user, others, ({ did, uri }) => [did, accountOf(uri)]).then(left => left.map(fromAtCommunity)),
   ])
   return Array.from({ length: Math.max(here.length, there.length) }, (_, index) => [here[index], there[index]]).flat().filter(source => source !== undefined)

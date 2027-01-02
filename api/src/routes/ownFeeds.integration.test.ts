@@ -482,11 +482,11 @@ integration('packs for adults are found only once adult content is turned on, an
 
 integration('packs and communities by someone muted or hidden by a labeler are not found by words', async () => {
   const [ann, bo, cy] = ['a', 'b', 'c'].map(letter => `did:plc:${letter.repeat(24)}`) as [string, string, string]
-  const group = (name: string) => ({ actorUri: `${host}/c/${name}`, did: null, name, handle: `@${name}@${run}.example`, avatarUrl: null, group: true })
+  const group = (name: string) => ({ actorUri: `${host}/c/${name}`, did: name === 'labelled' ? cy : null, name, handle: `@${name}@${run}.example`, avatarUrl: null, group: true })
   const spies = [
     spyOn(BlueskyAppViewClient.prototype, 'searchStarterPacks').mockResolvedValue([ann, bo, cy].map(creator =>
       ({ uri: `at://${creator}/app.bsky.graph.starterpack/1`, name: creator, creator, creatorHandle: null, members: 3, adult: false }))),
-    spyOn(explore, 'searchPeople').mockResolvedValue({ people: ['loud', 'calm'].map(group), partial: false } as any),
+    spyOn(explore, 'searchPeople').mockResolvedValue({ people: ['loud', 'labelled', 'calm'].map(group), partial: false } as any),
     spyOn(coves, 'searchAtCommunities').mockResolvedValue([ann, cy].map(did =>
       ({ did, uri: `at://${did}/social.coves.community.profile/self`, name: did === ann ? 'ours' : 'hidden', handle: null, avatar: null, members: 3 })) as any),
     spyOn(labels, 'labelledAccounts').mockImplementation(async (_user, ids) => new Map(ids.includes(cy) ? [[cy, 'hide']] : [])),
