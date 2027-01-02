@@ -35,7 +35,8 @@ while an account here has its Pod with another provider, whose follows Memory ca
 
 ## Choosing the windows
 
-Set `AT_BRIDGE_RETENTION_ENABLED=true` and `AT_BRIDGE_RETENTION_DRY_RUN=true`. Nothing is removed. Every run logs what the
+Set `AT_BRIDGE_RETENTION_ENABLED=true` and `AT_BRIDGE_RETENTION_DRY_RUN=true`. Nothing is removed. The first run
+starts ten minutes after the server. Every run logs what the
 configured windows would remove, and a report for each table: its rows and size, how many rows arrived in the last day,
 when the oldest came in, how many only the longer window keeps (`followed`), and how many a window of 1, 3, 7, 14 or 30 days would remove.
 
