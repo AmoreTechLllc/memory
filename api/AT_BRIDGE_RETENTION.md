@@ -58,3 +58,63 @@ when the oldest came in, how many only the longer window keeps (`followed`), and
 
 Postgres reuses the space of removed rows, so the files stop growing but don't shrink. `VACUUM FULL` gives space back to
 the disk, but it locks the table and needs room for a second copy, so use it only in a maintenance window.
+
+## One-shot storage diagnostic (default off)
+
+An operator may request catalog-only storage statistics for the three remote
+content relations, separately from retention. The existing retention service
+must already be enabled; do not enable retention just for this diagnostic.
+
+- `AT_BRIDGE_STORAGE_STATS_ENABLED=true` (the exact lower-case value; otherwise off).
+- `AT_BRIDGE_STORAGE_STATS_EXPECTED_DATABASE`: independently verified exact Memory
+  database name, not a URI or credential.
+- `AT_BRIDGE_STORAGE_STATS_REQUEST_AT`: explicit UTC ISO timestamp from
+  `new Date().toISOString()`. The request is valid for 15 minutes; it is attempted
+  only after an existing retention run finishes and only if the current pool
+  already has an idle connection and no waiting clients.
+
+The diagnostic runs independently of retention's result, never performs a new
+content scan or changes rows, and consumes one attempt per process (including
+failure). No independent timer or persistent completion ledger is introduced.
+It is **not** a recurring schedule: a restart or additional replica inside the
+15-minute window could repeat the request. Coordinate with the single staging
+replica, remove the opt-in after capture, and do not prolong a request if it
+misses the retention cadence. Do not enable it in production merely to test it.
+
+Read the fixed-prefix `[AtBridgeStorageStats] Diagnostic` aggregate log; unavailable
+results only emit a fixed warning, never the database name, credentials, SQL or
+error details. These are catalog estimates and configured compression methods,
+not a measured bloat ratio or a count of actually compressed values. TOAST bytes
+are part of table bytes, and estimates and sizes can move during writes.
+
+### Optional maintenance detail
+
+The same default-off, one-shot storage diagnostic accepts
+`AT_BRIDGE_STORAGE_STATS_DETAIL=maintenance` in the existing short request
+window. The detail cannot enable the diagnostic by itself. It adds the three
+relations' configured and effective vacuum/analyze inputs, trigger estimates,
+and up to 16 index OIDs per relation, with the full index count for truncation.
+Trigger estimates use catalog tuple estimates and the PG18 unfrozen fraction.
+Forced wraparound work and worker scheduling are outside these estimates.
+Index counters describe observations since the relevant stats resets and
+cannot establish that an index is dispensable.
+
+When the existing role has full statement-statistics visibility and the
+extension is usable, the audit emits at most ten normalized identifiers
+ranked by cumulative temporary blocks written, then read, for the confirmed
+database. It calls the extension with query text disabled and emits neither
+SQL text nor user identifiers. Extension absence, masking, or known access
+errors report unavailable. No extension installation or role changes are
+part of the diagnostic.
+
+Compare two independently authorized snapshots using the same database OID,
+server start, database and statement reset timestamps, relation/index OIDs,
+and matching non-null statement epoch fingerprints. The fingerprint covers
+the sorted multiset of contributing entry epochs, including duplicates, and
+contains no role identifiers. Matching earliest/latest times and entry counts
+alone can miss a reset. Compare the extension's eviction counter as well.
+Treat unknown epochs, eviction, resets,
+missing top-list entries or decreasing counters as inconclusive. The top list
+can change between snapshots and per-object resets may lack an epoch. A
+cumulative top list cannot attribute a historical spill spike or explain a
+statement's plan.
