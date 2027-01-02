@@ -13,7 +13,7 @@ permissions:
 jobs:
   catch-up:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       PAPEL_STREAM_CATCH_UP_PROOF: confirmed
       CGO_ENABLED: '0'
@@ -37,17 +37,22 @@ jobs:
           module_dir="$(go mod download -json github.com/durable-streams/durable-streams/packages/caddy-plugin@461b40267aabd644558f9b19dbb9507dd5f691cf | python3 -c 'import json,sys; print(json.load(sys.stdin)["Dir"])')"
           baseline="$RUNNER_TEMP/pinned-streams-recovery-build"
           experiment="$RUNNER_TEMP/pinned-streams-catch-up-experiment"
-          mkdir "$baseline"
+          larger="$RUNNER_TEMP/large/pinned-streams-catch-up-experiment"
+          mkdir "$baseline" "$RUNNER_TEMP/large"
           cp -a "$module_dir/." "$baseline/"
           chmod u+w "$baseline" "$baseline/module.go" "$baseline/store" "$baseline/store/file_store.go" "$baseline/store/bbolt.go"
           python3 streams/patches/patch-pinned-store.py "$baseline"
           python3 streams/patches/patch-absolute-expiry.py "$baseline" streams/patches/absolute-expiry-gc.go
           cp -a "$baseline" "$experiment"
-          chmod u+w "$experiment/handler.go"
+          cp -a "$baseline" "$larger"
+          chmod u+w "$experiment/handler.go" "$larger/handler.go"
           python3 streams/catch-up-proofs/apply-experiment.py "$experiment"
+          python3 streams/catch-up-proofs/apply-experiment.py --large "$larger"
           (cd "$baseline" && go build -buildvcs=false -o "$RUNNER_TEMP/baseline-caddy" ./cmd/caddy)
           (cd "$experiment" && go build -buildvcs=false -o "$RUNNER_TEMP/experiment-caddy" ./cmd/caddy)
           python3 streams/catch-up-proofs/catch-up-http.py "$RUNNER_TEMP/baseline-caddy" "$RUNNER_TEMP/experiment-caddy" streams/Caddyfile | tee "$RUNNER_TEMP/catch-up-results/http.jsonl"
+          (cd "$larger" && go build -buildvcs=false -o "$RUNNER_TEMP/large-caddy" ./cmd/caddy)
+          python3 streams/catch-up-proofs/full-replay-http.py "$RUNNER_TEMP/baseline-caddy" "$RUNNER_TEMP/experiment-caddy" "$RUNNER_TEMP/large-caddy" streams/Caddyfile | tee "$RUNNER_TEMP/catch-up-results/full-replay.jsonl"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

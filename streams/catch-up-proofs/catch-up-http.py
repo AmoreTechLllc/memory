@@ -112,12 +112,19 @@ def page(client, path, offset, content_type=JSON):
     return headers, body
 
 
-def replay(client, path, values, offsets, content_type, bounded, start=0):
+def replay(client, path, values, offsets, content_type, bounded, start=0, *,
+           message_cap=MESSAGE_CAP, byte_cap=BYTE_CAP, rtt=0, traffic=None):
     seen = start
     pages = 0
     while True:
         previous = seen
+        if rtt:
+            time.sleep(rtt / 2)
         headers, body = page(client, path, position(offsets[seen]), content_type)
+        if rtt:
+            time.sleep(rtt / 2)
+        if traffic is not None:
+            traffic["bytes"] += len(body)
         tail = headers.get("stream-up-to-date") == "true"
         # Check exact wire framing, using the next-offset as an independent
         # lookup into the fixture's committed physical frame boundaries.
@@ -131,8 +138,8 @@ def replay(client, path, values, offsets, content_type, bounded, start=0):
         assert body == expected
         assert tail == (seen == len(values))
         if bounded:
-            assert seen - previous <= MESSAGE_CAP
-            assert offsets[seen] - offsets[previous] <= BYTE_CAP or seen - previous == 1
+            assert seen - previous <= message_cap
+            assert offsets[seen] - offsets[previous] <= byte_cap or seen - previous == 1
         pages += 1
         if tail:
             return pages
