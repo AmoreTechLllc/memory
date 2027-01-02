@@ -60,6 +60,14 @@ describe('Blacksky communities', () => {
     }
   })
 
+  test('the first search goes on without a list that takes long, and the next has it', async () => {
+    const read = Promise.withResolvers<{ uri: string, text: string }[]>()
+    const all = createDirectory(async () => ['a'], () => read.promise)
+    expect(await all(5)).toEqual([])
+    read.resolve([{ uri: at('books'), text: 'books' }])
+    expect((await all(1_000)).map(({ text }) => text)).toEqual(['books'])
+  })
+
   test('one for members only is not given', async () => {
     const config = (record: unknown) => blackskyCommunity(at('books'), false, async () => record as never)
     expect(await config({ visibility: 'gated', contentType: 'communityRecord' })).toBeNull()

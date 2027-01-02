@@ -21,7 +21,7 @@ import { atBridgeIngestionService } from './AtBridgeIngestionService'
 import { DELETED_POST } from './postRecord'
 import { blockedAmong } from './blockMarks'
 import { BlueskyAppViewClient, type BlueskyListView } from './BlueskyAppViewClient'
-import { blackskyCommunity, blackskyCommunityNamed, blackskyCommunityPosts, isBlackskyCommunity, searchBlackskyCommunities, type BlackskyCommunity } from './blackskyCommunities'
+import { blackskyCommunity, blackskyCommunityNamed, blackskyCommunityPosts, isBlackskyCommunity, readyBlackskyCommunities, searchBlackskyCommunities, type BlackskyCommunity } from './blackskyCommunities'
 import { asWritten, atCommunity, atCommunityNamed, atCommunityPosts, COVES_POST, isAtCommunity, searchAtCommunities, type AtCommunity } from './covesCommunities'
 import { discoveryRequest, httpsUrl, takeInAuthorPosts } from './Discovery'
 import { searchPeople } from './Explore'
@@ -289,7 +289,10 @@ const fromBlacksky = ({ uri, name, handle, avatar }: BlackskyCommunity): FeedSou
 
 /** Communities to add: those followed, one by its address (!games@lemmy.example, @games@lemmy.example, !nba@coves.social or its page), or by name on both networks. */
 async function findCommunities(user: User, text: string): Promise<FeedSource[]> {
-  if (!text) return followedCommunities(user)
+  if (!text) {
+    readyBlackskyCommunities()
+    return followedCommunities(user)
+  }
   const named = atCommunityNamed(text)
   if (named) {
     const found = await atCommunity(named)

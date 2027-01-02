@@ -9,7 +9,7 @@
  * 2027, 38 of them public), so all are read now and then. BLACKSKY_COMMUNITIES=false turns this off.
  */
 import { AtprotoRepoError, ownRecord, publicJson, resolvePds } from './AtprotoRepoReader'
-import { httpsUrl } from './Discovery'
+import { discoveryConfigured, httpsUrl } from './Discovery'
 import { feedInfo, feedPosts, isFeedUri, waitForPosts, type Feed } from './Feeds'
 import { plain, readReposWith, startsWord } from './labelerDirectory'
 
@@ -24,7 +24,8 @@ const SITES = new Set(['blacksky.community', 'bsky.app'])
 
 const FRESH_MS = 6 * 60 * 60_000
 const RETRY_MS = 10 * 60_000
-const WAIT_MS = 6_000
+/** Reading them all takes some five seconds: a search that comes before that goes on without them. */
+const WAIT_MS = 1_500
 const MOST_REPOS = 2_000
 const AT_ONCE = 10
 const MOST_FOUND = 25
@@ -114,6 +115,12 @@ export function createDirectory(readRepos: () => Promise<string[]>, read: (did: 
 }
 
 const directory = createDirectory(() => readReposWith(CONFIG, MOST_REPOS), did => publicOnesOf(did))
+
+/** Has them read by the time someone who opens the search has typed a name. Never throws. */
+export function readyBlackskyCommunities(all = directory): void {
+  // Without the sidecar none could be shown.
+  if (!off() && discoveryConfigured()) void all()
+}
 
 /** Communities by their words, the most liked first. */
 export async function searchBlackskyCommunities(words: string, adult: boolean, all = directory): Promise<BlackskyCommunity[]> {
