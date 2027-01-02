@@ -231,8 +231,7 @@ export async function atprotoAddresses(uris: readonly string[]): Promise<Map<str
         SELECT object_uri::text AS uri, canonical_url::text AS url, author_domain::text AS domain FROM ap_remote_posts WHERE object_uri = ANY(${asked})
         UNION ALL SELECT p.object_uri::text, NULL, split_part(u.web_id, '/', 3) FROM posts p JOIN users u ON u.id = p.author_id WHERE p.object_uri = ANY(${asked})
       ) o
-      JOIN at_records r ON r.is_active AND r.record->>'bridgyOriginalUrl' IS NOT NULL
-        AND r.record->>'bridgyOriginalUrl' = ANY(ARRAY[o.uri, o.url]::text[])
+      CROSS JOIN LATERAL ${recordsCopiedFrom(sql`o.uri, o.url`)} r
       JOIN at_identities ai ON ai.did = r.author_did AND ${handleFromServer(sql`ai.handle`, sql`o.domain`)}
     ) f
     JOIN at_posts a ON a.at_uri = f.at_uri AND a.is_public = true
