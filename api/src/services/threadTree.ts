@@ -154,7 +154,7 @@ async function onBothNetworks(uri: string): Promise<string[]> {
       SELECT p.object_uri, NULL, split_part(u.web_id, '/', 3) FROM posts p JOIN users u ON u.id = p.author_id WHERE p.object_uri = ${uri} AND p.is_public
     ) o
     CROSS JOIN LATERAL ${recordsCopiedFrom(sql`o.object_uri, o.canonical_url`)} r
-    JOIN at_identities ai ON ai.did = r.author_did AND ${handleFromServer(sql`ai.handle`, sql`o.author_domain`)}`)
+    WHERE ${handleFromServer(sql`r.handle`, sql`o.author_domain`)}`)
   const original = (await originalsOfCopies([uri])).get(uri)
   return [...new Set([uri, ...rows.map(row => String(row.uri)), ...(original ? [original] : []),
     ...(uri.startsWith('at://') ? [`${COPIED_POST}${uri}`] : [])])]
