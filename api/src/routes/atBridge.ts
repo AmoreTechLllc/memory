@@ -3955,7 +3955,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         if (err instanceof StarterPacksError) return status(err.status, 'This starter pack cannot be read')
         console.error('[AT Bridge /feed] Error after', totalDuration, 'ms:', err)
         console.error('[AT Bridge] Failed to fetch unified feed:', err)
-        throw new Error('Failed to fetch unified feed')
+        throw new Error('Failed to fetch unified feed', { cause: err })
       }
     },
     {
@@ -5106,7 +5106,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return await withoutBlocked(user, results, row => [row.authorDid])
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT posts:', err)
-        throw new Error('Failed to fetch AT posts')
+        throw new Error('Failed to fetch AT posts', { cause: err })
       }
     },
     {
@@ -5169,7 +5169,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return (await withoutBlocked(user, rows, row => [row.authorDid])).map(row => mapRecordForResponse(row, includeRaw ?? false))
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT records:', err)
-        throw new Error('Failed to fetch AT records')
+        throw new Error('Failed to fetch AT records', { cause: err })
       }
     },
     {
@@ -5202,7 +5202,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return results
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT identities:', err)
-        throw new Error('Failed to fetch AT identities')
+        throw new Error('Failed to fetch AT identities', { cause: err })
       }
     },
     {
@@ -5246,7 +5246,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT status:', err)
-        throw new Error('Failed to fetch AT status')
+        throw new Error('Failed to fetch AT status', { cause: err })
       }
     },
     {
