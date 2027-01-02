@@ -23,6 +23,7 @@ import {
 } from '../services/StarterPacks'
 import { AppRightMissingError, appRightMissing } from '../services/appRights'
 import { blockedAmong } from '../services/blockMarks'
+import { withoutHidden } from './withoutHidden'
 import { DiscoveryUnavailableError, type PackSuggestion, popularKits, searchPacks } from '../services/Discovery'
 import { wantsAdultContent } from '../services/labelPreferences'
 import { type PodImageRefusal, uploadPodImage } from '../services/podImages'
@@ -67,12 +68,11 @@ function failWith(set: any, locale: ApiLocale, error: unknown, label: string) {
   return apiError(known.code, translate(locale, known.key))
 }
 
-/** A list of packs from discovery, without those of people the account blocks or who block it. */
+/** A list of packs from discovery, without those of people the account hides or who block it. */
 async function found(user: any, set: any, headers: any, label: string, list: () => Promise<{ packs: PackSuggestion[], adultLeftOut?: boolean }>) {
   try {
     const { packs, ...rest } = await list()
-    const blocked = await blockedAmong(user, packs.map(pack => pack.curator))
-    return { packs: packs.filter(pack => !blocked.has(pack.curator)), ...rest }
+    return { packs: await withoutHidden(user, packs, pack => [pack.curator]), ...rest }
   } catch (error) {
     if (!(error instanceof DiscoveryUnavailableError)) throw error
     console.error(`[starter-packs] ${label} unavailable:`, error.message)

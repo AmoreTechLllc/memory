@@ -32,15 +32,20 @@ const sidecar = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   async fetch(request) {
     const path = new URL(request.url).pathname.replace('/internal/discovery/', '')
+    if (path === '/internal/labels/query') {
+      const { subjects } = await request.json() as any
+      return Response.json({ subjects: subjects.map((uri: string) => ({ uri, labels: uri === 'did:plc:spammer' ? [{ src: 'did:plc:labeler', val: '!hide' }] : [] })) })
+    }
+    if (path === '/internal/labels/labelers') return Response.json({ labelers: [] })
     calls.push({ path, body: await request.json() })
     if (sidecarStatus !== 200) return Response.json({}, { status: sidecarStatus })
     if (path === 'feeds') {
-      const feeds = [feed('maker'), feed('blocked'), feed('maker'), feed('muted'), { uri: 'nonsense' }]
+      const feeds = [feed('maker'), feed('blocked'), feed('maker'), feed('muted'), feed('spammer'), { uri: 'nonsense' }]
       return Response.json({ popular: feeds, trending: [], forTags: feeds, byPeople: feeds, paper: 'none', surf: withSurf ? feeds : undefined, categories: [
         { category: 'nature', feeds }, { category: 'astrology', feeds }, { category: 'music', feeds: [feed('blocked')] },
       ] })
     }
-    if (path === 'search-feeds') return Response.json({ feeds: [feed('blocked'), feed('maker')], cursor: 'more', adultLeftOut: true })
+    if (path === 'search-feeds') return Response.json({ feeds: [feed('blocked'), feed('spammer'), feed('maker')], cursor: 'more', adultLeftOut: true })
     // Out of order, with one nobody asked for.
     if (path === 'feed-info') return Response.json({ feeds: [feed('maker', 'extra'), feed('maker', 'b'), feed('maker', 'a')] })
     return Response.json(page)
@@ -61,7 +66,7 @@ const pod = Bun.serve({
         { pattern: 'homeonly', action: 'hide', contexts: ['home'], enabled: true },
       ] })
     }
-    if (pathname.endsWith('/labels')) return Response.json({ data: { labelers: [], labels: [], adultContentEnabled: true } })
+    if (pathname.endsWith('/labels')) return Response.json({ data: { labelers: [{ did: 'did:plc:labeler' }], labels: [], adultContentEnabled: true } })
     return Response.json({ data: [] })
   },
 })
@@ -117,7 +122,7 @@ afterAll(async () => {
   await db.delete(users).where(inArray(users.id, ids))
 })
 
-integration('feeds to explore leave out those by accounts the account blocks or mutes', async () => {
+integration('feeds to explore leave out those by accounts the account blocks or mutes, or its labelers hide', async () => {
   expect((await get('/feeds/explore', 9)).status).toBe(401)
   await db.insert(onboardingPreferences).values({ userId: people[0]!.id, ...normalizeOnboardingPreferences({ interests: ['photography', 'music'] }) })
   const { status, body } = await get('/feeds/explore')

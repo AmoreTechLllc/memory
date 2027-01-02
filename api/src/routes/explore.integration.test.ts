@@ -22,6 +22,13 @@ const name = `explore-${crypto.randomUUID().slice(0, 8)}`
 let slowListing = 0
 /** How long the stand-in Pod takes to answer. */
 let slowPod = 0
+const LABELER = 'did:plc:labeler'
+/** Accounts the reader's labeler labels as adult. */
+const labelled = new Set<string>()
+/** Whom the reader mutes. */
+const mutes = ['did:plc:muted']
+/** What the reader said they want less of. */
+let choices: unknown[] = []
 const sidecarCalls: { path: string, body: any }[] = []
 /** What the stand-in Pod answers for blocks and mutes. */
 let moderation = 200
@@ -51,6 +58,12 @@ const sidecar = Bun.serve({
     const path = new URL(request.url).pathname
     // Posts shown have their counts read again in the background (countsRefresh.test.ts).
     if (path === '/internal/ap/counts/refresh') return Response.json({ taken: 0 }, { status: 202 })
+    // Asked apart from the lists, for whoever is on them.
+    if (path === '/internal/labels/query') {
+      const { subjects } = await request.json() as any
+      return Response.json({ subjects: subjects.map((subject: any) => ({ uri: subject.uri ?? subject, labels: labelled.has(subject) ? [{ src: LABELER, val: 'porn' }] : [] })) })
+    }
+    if (path === '/internal/labels/labelers') return Response.json({ labelers: [] })
     sidecarCalls.push({ path, body: await request.json() })
     if (path.endsWith('/author-posts')) {
       const { actorUri, before } = sidecarCalls.at(-1)!.body
@@ -123,11 +136,13 @@ const pod = Bun.serve({
       if (uri !== pack) return Response.json({ type: 'NOT_FOUND', code: 404 }, { status: 404 })
       return Response.json({ data: { uri, curator: 'https://a.example/users/curator', members: ['packed', 'packed-new'].map(id => ({ id: `${author}-${id}` })) } })
     }
+    if (pathname === '/api/dashboard/feeds/choices') return Response.json({ data: { canonicalAccountId: `${new URL(request.url).origin}/${name}`, max: 500, days: 90, choices } })
     if (!pathname.startsWith('/api/dashboard/apps/moderation/')) return Response.json({}, { status: 404 })
     if (moderation !== 200) return Response.json({ code: moderation }, { status: moderation })
     if (pathname.endsWith('/blocks')) return Response.json({ data: [{ subjectCanonicalId: 'https://a.example/users/Blocked', subjectProtocol: 'activitypub' }] })
-    if (pathname.endsWith('/mutes')) return Response.json({ data: [{ subjectCanonicalId: 'did:plc:muted', subjectProtocol: 'atproto' }] })
+    if (pathname.endsWith('/mutes')) return Response.json({ data: mutes.map(id => ({ subjectCanonicalId: id, subjectProtocol: id.startsWith('did:') ? 'atproto' : 'activitypub' })) })
     if (pathname.endsWith('/filters')) return Response.json({ data: [{ pattern: 'homeonly', action: 'hide', contexts: ['home'], enabled: true }] })
+    if (pathname.endsWith('/labels')) return Response.json({ data: { labelers: [{ did: LABELER }], labels: [] } })
     return Response.json({ data: [] })
   },
 })
@@ -202,6 +217,19 @@ integration('Explore lists people without those the account blocks or mutes, and
   // No interests saved yet: popular accounts. Then the interests' hashtags.
   expect((await get('/explore/suggested')).body.data.map((person: any) => person.id)).toEqual(['did:plc:shown'])
   expect(sidecarCalls.at(-1)!.body).toEqual({ tags: [], limit: 30, popularOnly: true })
+
+  // Nor is someone their labeler calls adult, while adult content is off, or whom they asked for less of.
+  labelled.add('did:plc:shown')
+  expect((await get('/explore/suggested')).body.data).toEqual([])
+  expect((await get('/explore/people?q=sh')).body.data).toEqual([])
+  expect((await get('/explore/people?q=shown.bsky.social')).body.data).toMatchObject([{ id: 'did:plc:shown', avatarUrl: null }])
+  labelled.clear()
+  for (const [reason, left] of [['person', 0], ['topic', 1]] as const) {
+    choices = [{ post: atPost, event: 'less', reason, at: new Date().toISOString() }]
+    expect((await get('/explore/suggested')).body.data).toHaveLength(left)
+  }
+  choices = []
+
   await db.insert(onboardingPreferences).values({ userId, ...normalizeOnboardingPreferences({ interests: ['photography'] }) })
   await get('/explore/suggested')
   expect(sidecarCalls.at(-1)!.body.tags).toContain('photography')
@@ -466,6 +494,11 @@ integration('Explore lists people without those the account blocks or mutes, and
   // Loops' popular kits, only those at their curator's own server.
   const kits = await get('/starter-packs/popular')
   expect(kits.body.packs.map((kit: any) => [kit.uri, kit.avatar])).toEqual([['https://loops.example/kits/1', 'https://cdn.example/1.png']])
+
+  // None by someone the reader mutes.
+  mutes.push('https://loops.example/users/1')
+  expect((await get('/starter-packs/popular')).body.packs).toEqual([])
+  mutes.pop()
 
   // A search finds them like any other pack.
   const searched = await get('/starter-packs/search?q=kites')

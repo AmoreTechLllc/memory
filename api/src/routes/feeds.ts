@@ -11,6 +11,7 @@ import {
 } from '../services/Feeds'
 import { wantsAdultContent } from '../services/labelPreferences'
 import { withoutBlocked } from '../services/blockMarks'
+import { withoutLabelled } from '../services/recommended'
 import { withOriginalAccounts } from '../services/bridgedCopies'
 import { followedHashtags } from '../services/followedHashtags'
 import { savedInterests } from '../services/readerTopics'
@@ -75,14 +76,14 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
         wantsAdultContent(user),
       ])
       const tags = tagsForFeeds(followedTags, interests.map(id => tagsForInterests([id])))
-      return { data: await filterFeeds(await exploreFeeds({ hidden: hidden ?? new Set(), followed, tags, adult }), feeds => withoutBlocked(user, feeds, idsOfCreator)) }
+      return { data: await filterFeeds(await exploreFeeds({ hidden: hidden ?? new Set(), followed, tags, adult }), async feeds => withoutLabelled(user, await withoutBlocked(user, feeds, idsOfCreator), idsOfCreator)) }
     } catch (error) {
       return unavailable(set, headers, error, 'explore')
     }
   }, {
     ...signedIn,
     detail: {
-      description: 'Custom feeds to try, without those by accounts the account blocks or mutes: { data: { popular, trending, forYou, '
+      description: 'Custom feeds to try, without those by accounts the account blocks or mutes, or that its labelers\' labels hide or put behind a warning: { data: { popular, trending, forYou, '
         + 'fromFollows, paper, surf, categories: [{ category, feeds }] } }. forYou is by the account\'s followed hashtags and interests, '
         + `fromFollows is made by people it follows, paper is served by Paper's own architecture, surf is made with Surf (surf.social). A feed is ${FEED_SHAPE}. personal: it only `
         + 'works when it knows who reads. Feeds for adults are only in the lists, in search and in info when the account turned adult content on. The lists are empty where feeds are turned off. Errors: 429 RATE_LIMITED, 503 TRY_AGAIN.',
@@ -98,7 +99,7 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
     try {
       const [hidden, adult] = await Promise.all([resolveHiddenSubjects(user), wantsAdultContent(user)])
       const { feeds, nextCursor, adultLeftOut } = await searchFeeds(q, query.cursor, hidden ?? new Set(), adult)
-      return { data: await withoutBlocked(user, feeds, idsOfCreator), nextCursor, adultLeftOut }
+      return { data: await withoutLabelled(user, await withoutBlocked(user, feeds, idsOfCreator), idsOfCreator), nextCursor, adultLeftOut }
     } catch (error) {
       return unavailable(set, headers, error, 'search')
     }
@@ -106,7 +107,7 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
     ...signedIn,
     query: t.Object({ q: t.String({ minLength: 1, maxLength: 100 }), cursor: t.Optional(t.String({ minLength: 1, maxLength: 2048 })) }),
     detail: {
-      description: 'Custom feeds by name or subject, without those by accounts the account blocks or mutes: { data: [feed], nextCursor, adultLeftOut }, each as in '
+      description: 'Custom feeds by name or subject, without those by accounts the account blocks or mutes, or that its labelers\' labels hide or put behind a warning: { data: [feed], nextCursor, adultLeftOut }, each as in '
         + 'GET /feeds/explore. A page can be empty and still have a nextCursor. adultLeftOut: feeds for adults matched and were left out, as the account has not turned adult content on or hides it. Errors: 400 QUERY_TOO_SHORT, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
   })
