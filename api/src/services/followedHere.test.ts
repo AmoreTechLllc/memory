@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { readFollowedHere, readPodFollowedActors, type FollowedHereSources } from './followedHere'
+import { AtprotoRepoError } from './AtprotoRepoReader'
+import { readFollowedHere, repoIsGone, readPodFollowedActors, type FollowedHereSources } from './followedHere'
 
 const sources = (over: Partial<FollowedHereSources> = {}): FollowedHereSources => ({
   accounts: async () => [
@@ -29,6 +30,28 @@ describe('readFollowedHere', () => {
   it('an account whose repository is gone follows nobody', async () => {
     const followed = await readFollowedHere(sources({ repo: async () => { throw new Error('gone') }, gone: async () => true }))
     expect(followed).toEqual({ ids: ['https://a.example/1'], complete: true, missing: [] })
+  })
+})
+
+describe('repoIsGone', () => {
+  const did = `did:plc:${'a'.repeat(24)}`
+  const noPds = new AtprotoRepoError('NO_PDS', 'x')
+  const doc = (service: unknown[]) => async () => ({ id: did, service })
+  const pds = { id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: 'https://pds.example' }
+
+  it('is so by the word of the server or the directory alone', async () => {
+    expect(await repoIsGone(did, new AtprotoRepoError('REPO_GONE', 'x'))).toBe(true)
+    expect(await repoIsGone(did, noPds, doc([]))).toBe(true)
+    expect(await repoIsGone(did, noPds, async () => { throw new AtprotoRepoError('UPSTREAM', 'x', 410) })).toBe(true)
+  })
+
+  it('is not so for what may only be out of reach', async () => {
+    expect(await repoIsGone(did, new AtprotoRepoError('UPSTREAM', 'x', 502))).toBe(false)
+    expect(await repoIsGone(did, new Error('timeout'))).toBe(false)
+    expect(await repoIsGone(did, noPds, async () => { throw new AtprotoRepoError('UPSTREAM', 'x', 503) })).toBe(false)
+    // The document couldn't be read a moment ago, and names a PDS after all.
+    expect(await repoIsGone(did, noPds, doc([pds]))).toBe(false)
+    expect(await repoIsGone(did, noPds, async () => ({}))).toBe(false)
   })
 })
 

@@ -11,7 +11,7 @@ import { isNotNull } from 'drizzle-orm'
 import { db } from '../db/client'
 import { users } from '../db/schema'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
-import { AtprotoRepoError, didDocumentUrl, publicJson } from './AtprotoRepoReader'
+import { AtprotoRepoError, didDocumentUrl, pdsFromDidDocument, publicJson } from './AtprotoRepoReader'
 import { readRepoFollows, repoFollowsCutOff } from './repoFollowing'
 
 export interface FollowedHere {
@@ -59,13 +59,14 @@ export async function readPodFollowedActors(): Promise<{ origin: string, actors:
 }
 
 /** Whether the account's repository is gone for good or switched off, rather than out of reach for now. */
-async function repoIsGone(did: string, error: unknown, fetchJson = publicJson): Promise<boolean> {
+export async function repoIsGone(did: string, error: unknown, fetchJson = publicJson): Promise<boolean> {
   if (!(error instanceof AtprotoRepoError)) return false
   if (error.code === 'REPO_GONE') return true
   const url = error.code === 'NO_PDS' ? didDocumentUrl(did) : null
   if (!url) return false
   // A document that was read and names no PDS, or a DID that was ended.
-  return fetchJson(url).then(() => true, (reason: unknown) => reason instanceof AtprotoRepoError && (reason.status === 404 || reason.status === 410))
+  return fetchJson(url).then(doc => (doc as { id?: unknown } | null)?.id === did && !pdsFromDidDocument(doc, did),
+    (reason: unknown) => reason instanceof AtprotoRepoError && (reason.status === 404 || reason.status === 410))
 }
 
 export interface FollowedHereSources {
@@ -80,7 +81,8 @@ const SOURCES: FollowedHereSources = {
   accounts: () => db.select({ webId: users.webId, atprotoDid: users.atprotoDid }).from(users).where(isNotNull(users.webId)),
   pod: readPodFollowedActors,
   async repo(did) {
-    const follows = await readRepoFollows(did)
+    // By a fresh DID document: the server an account moved away from would say that its repository is gone.
+    const follows = await readRepoFollows(did, publicJson, async () => null)
     return repoFollowsCutOff(follows) ? null : [...follows.keys()]
   },
   gone: (did, error) => repoIsGone(did, error),
