@@ -266,13 +266,15 @@ integration('a public community on Blacksky is found and lets in what is posted 
   const key = '3jzfcijpj2z2a'
   const post = `at://${did('open')}/app.bsky.feed.post/${key}`
   let members = false
+  let read = 0
   const written = spyOn(repoReader, 'publicJson').mockImplementation(async (url) => {
     if (url.startsWith('https://plc.directory/')) return { id: place, service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: 'https://pds.example' }] }
     return { uri: community.value, value: members ? { visibility: 'gated', contentType: 'communityRecord' } : { visibility: 'public', contentType: 'publicRecord' } }
   })
   const known = spyOn(discovery, 'discoveryRequest').mockImplementation((async (path: string) => {
     if (path === 'feed-info') return { feeds: [{ uri: feed, protocol: 'at', name: 'Books', description: '', avatarUrl: null, likes: 3, creator: { did: place, handle: 'books.example', name: 'Books', avatarUrl: null } }] }
-    if (path === 'feed-posts') return members ? { status: 'members' } : { status: 'ok', uris: [post, `at://${did('open')}/app.bsky.feed.post/self`], cursor: null }
+    if (path === 'feed-posts') read++
+    if (path === 'feed-posts') return { status: 'ok', uris: [post, `at://${did('open')}/app.bsky.feed.post/self`], cursor: null }
     throw new Error('not asked here')
   }) as typeof discovery.discoveryRequest)
   await db.insert(atPosts).values({ atUri: post, authorDid: did('open'), rkey: key, content: 'A good book', isPublic: true, createdAt: new Date('2023-06-30T00:00:00Z') } as any)
@@ -285,10 +287,13 @@ integration('a public community on Blacksky is found and lets in what is posted 
     expect(body.items[0].because).toMatchObject(community)
     expect(body.items[0].repostCount ?? 0).toBe(0)
     expect((await repostersOf([post])).size).toBe(0)
-    // It closes: nothing more is taken from it, and it isn't offered.
+    // It closes: its feed isn't even asked for, what was in it isn't shown as from it, and it isn't offered.
+    expect(read).toBe(1)
     members = true
     forgetFeedSources()
-    expect(await takeInCommunities([community.value])).toEqual([community.value])
+    const closed = await ask('POST', '/feeds/mine/posts', { include: [community] })
+    expect(closed.body).toMatchObject({ unread: [community.value], items: [] })
+    expect(read).toBe(1)
     expect((await ask('GET', `/feeds/sources?type=community&q=${encodeURIComponent(feed)}`)).status).toBe(404)
   } finally {
     known.mockRestore()

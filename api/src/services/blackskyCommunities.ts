@@ -29,8 +29,8 @@ const MOST_REPOS = 2_000
 const AT_ONCE = 10
 const MOST_FOUND = 25
 
-/** There is no such record or repository, rather than no answer. */
-const isGone = (error: unknown) => error instanceof AtprotoRepoError && (error.code === 'NO_PDS' || error.status === 400 || error.status === 404)
+/** Its server says that the record or repository is gone. A failed lookup, or a bare 400 or 404, can come from anything on the way. */
+const isGone = (error: unknown) => error instanceof AtprotoRepoError && (error.code === 'RECORD_NOT_FOUND' || error.code === 'REPO_GONE')
 const off = () => process.env.BLACKSKY_COMMUNITIES === 'false'
 const isPublic = (config: unknown) => {
   const { visibility, contentType } = (config ?? {}) as Record<string, unknown>
@@ -96,7 +96,8 @@ export function createDirectory(readRepos: () => Promise<string[]>, read: (did: 
     }))
     if (dids.length && failed === dids.length) throw new Error('none could be read')
     kept = found
-    until = now() + (failed ? RETRY_MS : FRESH_MS)
+    // A few old repositories never answer: only when many fail is something down.
+    until = now() + (failed * 4 > dids.length ? RETRY_MS : FRESH_MS)
   }
 
   /** All that are known. The first reader waits for them a little; after that the old ones are given while they are read anew. */
@@ -140,15 +141,19 @@ export async function blackskyCommunityNamed(typed: string, didOf: (actor: strin
   }
 }
 
+/** Whether the community is there and anyone may read it, as its own record says now. Throws when that can't be read. */
+async function isOpen(did: string, key: string, record = ownRecord): Promise<boolean> {
+  return isPublic(await record(did, CONFIG, key).catch((error) => {
+    if (isGone(error)) return null
+    throw error
+  }))
+}
+
 /** One that anyone can read; null when it isn't there, or is for its members only. */
 export async function blackskyCommunity(uri: string, adult: boolean, record = ownRecord): Promise<BlackskyCommunity | null> {
   const [, did, key] = COMMUNITY.exec(uri) ?? []
   if (off() || !did || !key) return null
-  const config = await record(did, CONFIG, key).catch((error) => {
-    if (isGone(error)) return null
-    throw error
-  })
-  const [feed] = isPublic(config) ? await feedInfo([feedOf(uri)], adult) : []
+  const [feed] = await isOpen(did, key, record) ? await feedInfo([feedOf(uri)], adult) : []
   return feed ? fromFeed(feed) : null
 }
 
@@ -167,12 +172,15 @@ export function timeOfKey(uri: string): number | null {
 const NEWEST = 30
 
 /**
- * The newest posts in it, the newest first, and whether those are all; null when it can't be read, as when it has
- * become one for members. They are on their way to Memory then, and some are waited for.
+ * The newest posts in it, the newest first, and whether those are all; null when it can't be read, and
+ * 'closed' when it is gone or for its members only now: its feed isn't asked for then. The posts are on their way to
+ * Memory, and some are waited for.
  */
-export async function blackskyCommunityPosts(uri: string): Promise<{ posts: { uri: string, at: string }[], all: boolean } | null> {
+export async function blackskyCommunityPosts(uri: string): Promise<{ posts: { uri: string, at: string }[], all: boolean } | 'closed' | null> {
+  const [, did, key] = COMMUNITY.exec(uri) ?? []
   const feed = feedOf(uri)
-  if (off() || !COMMUNITY.test(uri) || !isFeedUri(feed)) return null
+  if (off() || !did || !key || !isFeedUri(feed)) return null
+  if (!await isOpen(did, key)) return 'closed'
   const page = await feedPosts(feed, { limit: NEWEST })
   if (page.status !== 'ok') return null
   const now = Date.now()

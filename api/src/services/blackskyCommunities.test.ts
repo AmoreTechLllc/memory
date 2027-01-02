@@ -33,23 +33,25 @@ describe('Blacksky communities', () => {
     expect(await publicOnesOf(DID, json)).toEqual([{ uri: at('books'), text: 'cafe books\nwe read.' }])
   })
 
-  test('the list stays while it is read anew, and one that is gone leaves it', async () => {
+  test('the list stays while it is read anew or something is down, and one that is gone leaves it', async () => {
     let now = 0
-    let answer: 'ok' | 'away' | 'gone' = 'ok'
+    let answer: 'ok' | 'away' | 'nowhere' | 'gone' = 'ok'
     let reads = 0
     const other = { uri: at('other'), text: 'other' }
     const all = createDirectory(async () => ['a', 'b'], async (did) => {
       reads++
       if (did === 'b') return [other]
       if (answer === 'away') throw new Error('away')
-      if (answer === 'gone') throw new AtprotoRepoError('UPSTREAM', 'HTTP 400', 400)
+      // plc.directory is down, which reads as an account with no server.
+      if (answer === 'nowhere') throw new AtprotoRepoError('NO_PDS', 'no server')
+      if (answer === 'gone') throw new AtprotoRepoError('REPO_GONE', 'HTTP 400', 400)
       return [{ uri: at('books'), text: 'books' }]
     }, () => now)
     const names = async () => (await all()).map(({ text }) => text).sort()
     expect(await names()).toEqual(['books', 'other'])
     await names()
     expect(reads).toBe(2)
-    for (const [next, left] of [['away', ['books', 'other']], ['gone', ['other']]] as const) {
+    for (const [next, left] of [['away', ['books', 'other']], ['nowhere', ['books', 'other']], ['gone', ['other']]] as const) {
       answer = next
       now += 7 * 60 * 60_000
       await names()

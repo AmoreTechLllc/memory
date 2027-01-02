@@ -382,6 +382,11 @@ async function takeInAtCommunity(community: string): Promise<boolean> {
 async function takeInBlackskyCommunity(community: string): Promise<boolean> {
   const read = await blackskyCommunityPosts(community)
   if (!read) return false
+  if (read === 'closed') {
+    // What was in it while it was open isn't shown as from it any longer.
+    await recordCommunityPosts(community, [], true)
+    return false
+  }
   await recordCommunityPosts(community, read.posts, read.all)
   return true
 }
