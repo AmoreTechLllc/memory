@@ -33,9 +33,19 @@ export async function reportAtBridgeStorageStats(pool: Pick<Pool, 'connect'>, ex
   const client = await pool.connect()
   let began = false
   let failed = false
+  let broken = false
+  // pg-pool's idle listener is removed while this client is checked out.
+  // Consume connection errors here even between queries; never release a broken
+  // connection for reuse and never report a successful observation from it.
+  const onError = () => { broken = true }
+  const ensureConnected = () => {
+    if (broken) throw new Error('Storage audit connection lost')
+  }
+  client.on('error', onError)
   try {
     await client.query('BEGIN READ ONLY')
     began = true
+    ensureConnected()
     await client.query("SET LOCAL statement_timeout = '2s'")
     await client.query("SET LOCAL lock_timeout = '250ms'")
     await client.query("SET LOCAL idle_in_transaction_session_timeout = '5s'")
@@ -114,8 +124,10 @@ export async function reportAtBridgeStorageStats(pool: Pick<Pool, 'connect'>, ex
     // No actual bloat estimate is computed. Counts are statistics estimates,
     // reset / vacuum dates can be absent, sizes can move under concurrent writes,
     // and TOAST is a subset of table_bytes, never an additional total.
+    ensureConnected()
     await client.query('COMMIT')
     began = false
+    ensureConnected()
     return {
       databaseConfirmed: true as const,
       stats: database.rows[0],
@@ -123,12 +135,15 @@ export async function reportAtBridgeStorageStats(pool: Pick<Pool, 'connect'>, ex
       compression: compression.rows,
     }
   } catch (error) {
-    if (began) {
+    if (began && !broken) {
       try { await client.query('ROLLBACK') }
       catch { failed = true }
     } else failed = true
     throw error
   } finally {
-    client.release(failed)
+    // Release installs the pool's own idle listener synchronously. Keep ours
+    // attached through cleanup and release so there is no unhandled-error gap.
+    try { client.release(failed || broken) }
+    finally { client.off('error', onError) }
   }
 }
