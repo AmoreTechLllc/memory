@@ -4,7 +4,11 @@ Memory keeps copies of what other servers send it, and by default never removes 
 
 - `ap_remote_posts`: fediverse posts, mostly from the relays.
 - `at_posts`: Bluesky posts as the feeds show them.
-- `at_records`: raw records: Bluesky posts, likes and follows, and boosts from the fediverse.
+- `at_records`: raw records: Bluesky posts, likes and follows, and boosts from the fediverse. A Bluesky post's words, links
+  and media are in `at_posts` only; its record keeps the rest (`services/postRecord.ts`).
+
+A relay announces every post it passes on. That is not kept as a boost: the post is stored, the announcement isn't.
+A post its author deletes loses its words and media here at once, on both networks; the empty row goes with the window.
 
 `AtBridgeRetentionService` removes those older than a window, counted from when Memory received them. It is off unless
 `AT_BRIDGE_RETENTION_ENABLED=true`. Removing a copy never touches the post on its own server.

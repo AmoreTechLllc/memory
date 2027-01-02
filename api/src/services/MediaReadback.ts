@@ -11,6 +11,7 @@ import { mediaAttachments, users } from '../db/schema'
 import User from '../decorater/User'
 import ActivityPod from './ActivityPod'
 import { shownSaved, type ShownCaptions } from './captions'
+import { mediaFinding, type MediaFinding } from './contentSafety'
 import { isKlipyGif } from './klipy'
 import { updateMediaAttachmentProcessed, type MediaAttachmentProcessedUpdate } from './MediaAttachments'
 import { decryptPodTokenForUser } from './PodTokenService'
@@ -22,6 +23,10 @@ export type FeedMediaItem = {
   presentation?: 'gif'
   /** Another server's video that our media pipeline hasn't fetched yet: it is on its way, and may prove to be a GIF. */
   pending?: true
+  /** Another server's file that our media pipeline hasn't looked at yet: ask about its post before showing it. */
+  unchecked?: true
+  /** What it may show, as our media pipeline finds: to be shown as sensitive. */
+  found?: MediaFinding
   alt?: string
   poster?: string
   width?: number
@@ -67,6 +72,8 @@ export function toFeedMediaItem(row: typeof mediaAttachments.$inferSelect): Feed
   if (row.width) item.width = row.width
   if (row.height) item.height = row.height
   if (row.blurhash) item.blurhash = row.blurhash
+  const found = mediaFinding(row.found)
+  if (found) item.found = found
   if (row.captions) item.captions = shownSaved(row.id, row.captions)
   return item
 }
@@ -105,7 +112,7 @@ export async function refreshPendingPostMedia(postIds: number[]): Promise<number
         const owner = owners.get(row.userId)
         if (!owner) continue
         const document = await ActivityPod.getOwnObject(owner, row.sourceUrl)
-        const processed = processedFieldsFromPodFile(document, row.sourceUrl)
+        const processed = stillToBeLookedAt(document, row) ? null : processedFieldsFromPodFile(document, row.sourceUrl)
         if (processed && await updateMediaAttachmentProcessed(row.sourceUrl, processed) === 'updated') {
           updated += 1
         } else {
@@ -126,6 +133,18 @@ export async function refreshPendingPostMedia(postIds: number[]): Promise<number
     console.warn('[MediaReadback] Pending media lookup failed', error instanceof Error ? error.message : String(error))
   }
   return updated
+}
+
+/** How long a picture or video waits, at most, for what the pipeline finds in it once it is public. */
+const LOOK_WAIT_MS = 10 * 60_000
+
+/**
+ * Whether the pipeline has only made the private copy, which it doesn't look into: a post that is public has a
+ * public one made, a moment later. What is never made public is looked at by nobody, and not waited for longer.
+ */
+export function stillToBeLookedAt(document: Record<string, unknown>, row: { kind: string, createdAt: Date }, now = Date.now()): boolean {
+  const visibility = firstString(document['apods:mediaPipelineVisibility'] ?? document.mediaPipelineVisibility)
+  return visibility === 'private' && row.kind !== 'audio' && now - row.createdAt.getTime() < LOOK_WAIT_MS
 }
 
 async function ownerWithToken(userId: number): Promise<User | null> {
@@ -183,11 +202,14 @@ export function processedFieldsFromPodFile(
   const poster = httpsUrl(firstString(document.icon ?? document['as:icon']))
   const moved = url !== null && url !== sourceUrl
   if (!moved && !width && !blurhash) return null
+  // The label can be one value or several.
+  const marks = [document['apods:mediaPipelineModerationLabel'] ?? document.mediaPipelineModerationLabels].flat().map(firstString)
   return {
     canonicalUrl: url ?? sourceUrl,
     width,
     height,
     blurhash,
     previewUrl: poster,
+    ...(marks.includes('graphic') ? { found: 'graphic' } : marks.includes('nudity') ? { found: 'nudity' } : {}),
   }
 }

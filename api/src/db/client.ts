@@ -1,6 +1,27 @@
 import { drizzle } from 'drizzle-orm/node-postgres'
 
-export const db = drizzle({ connection: process.env.DB_URL || '', casing: 'snake_case' })
+/** One screen asks for several things at once, each with a few queries: with the driver's own 10, a few slow ones hold up everybody. */
+const connections = Number(process.env.DB_MAX_CONNECTIONS)
+const MAX_CONNECTIONS = Number.isInteger(connections) && connections > 0 ? connections : 30
+/** How long a query waits for a connection. Then it fails, and the app can ask again, instead of everyone waiting for good. */
+const CONNECT_TIMEOUT_MS = 10_000
+
+export const db = drizzle({
+  connection: {
+    connectionString: process.env.DB_URL || '',
+    max: MAX_CONNECTIONS,
+    connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+    // So that one the network dropped without a word is found out.
+    keepAlive: true,
+  },
+  casing: 'snake_case',
+})
+
+// Postgres ends idle connections when it restarts. The pool opens new ones when they are needed, but without someone to
+// hear of it, the error would end this whole server.
+db.$client.on('error', (error) => {
+  console.warn('[db] an idle connection ended:', error.message)
+})
 
 // Each is set per connection, which also works through a connection pooler.
 const SETTINGS = [

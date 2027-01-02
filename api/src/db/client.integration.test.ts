@@ -20,4 +20,17 @@ suite('the connection to the database', () => {
     const after = await db.execute(sql`SELECT current_setting('statement_timeout') AS statement`)
     expect(after.rows[0]).toEqual({ statement: '30s' })
   })
+
+  test('goes on after the database ended its connections', async () => {
+    const { db } = await import('./client')
+    const { Client } = await import('pg')
+    const own = (await db.execute(sql`SELECT pg_backend_pid() AS pid`)).rows[0] as { pid: number }
+    const admin = new Client({ connectionString: process.env.DB_URL })
+    await admin.connect()
+    await admin.query('SELECT pg_terminate_backend($1)', [own.pid])
+    await admin.end()
+    await Bun.sleep(200)
+    const next = (await db.execute(sql`SELECT pg_backend_pid() AS pid`)).rows[0] as { pid: number }
+    expect(next.pid).not.toBe(own.pid)
+  })
 })
