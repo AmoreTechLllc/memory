@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { db } from '../db/client'
-import { maybePersistDirectMessage } from './ActivityPodsNotifications'
+import { isDirectMessageTo, maybePersistDirectMessage, withdrawDirectMessage } from './ActivityPodsNotifications'
 
 type DbLike = Record<string, unknown>
 
@@ -145,6 +145,50 @@ describe('maybePersistDirectMessage', () => {
 
     expect(transactionCalls).toBe(0)
     expect(insertedValues.length).toBe(0)
+  })
+
+  it("tells a direct message from a followers-only post", () => {
+    const me = 'https://pod.example/me'
+    const bob = 'https://social.example/users/bob'
+    const direct = (audience: Record<string, unknown>, object = audience) => isDirectMessageTo(me, audience, object)
+    expect(direct({ to: [me] })).toBe(true)
+    expect(direct({ to: me, cc: ['https://social.example/users/ann'] })).toBe(true)
+    expect(direct({ to: [{ id: me }] })).toBe(true)
+    expect(direct({})).toBe(true)
+    // Mastodon's followers-only post, and the same with a mention of this account.
+    expect(direct({ to: [`${bob}/followers`] })).toBe(false)
+    expect(direct({ to: [`${bob}/followers`], cc: [me] })).toBe(false)
+    expect(direct({ to: [me] }, { to: [me], cc: [`${bob}/followers`] })).toBe(false)
+    expect(direct({ to: ['https://social.example/circles/4'] })).toBe(false)
+    expect(direct({ to: [me], cc: ['as:Public'] })).toBe(false)
+  })
+
+  it('does not put a followers-only post into chat', async () => {
+    const audience = { to: ['https://bob.example/followers'], cc: ['https://alice.example/profile/card#me'] }
+    await maybePersistDirectMessage(7, {
+      type: 'Add',
+      object: {
+        id: 'https://bob.example/activities/9', type: 'Create', actor: 'https://bob.example/profile/card#me', ...audience,
+        published: '2026-05-02T12:00:00.000Z',
+        object: { id: 'https://bob.example/objects/9', type: 'Note', content: 'for my followers', ...audience },
+      },
+    })
+    expect(transactionCalls).toBe(0)
+  })
+
+  it("empties the copy of a message its sender deleted", async () => {
+    const original = dbLike.update
+    const changes: unknown[] = []
+    dbLike.update = () => ({ set: (values: unknown) => ({ where: async () => { changes.push(values) } }) })
+    try {
+      await withdrawDirectMessage({ type: 'Create', actor: 'https://bob.example/b', object: 'https://bob.example/o/1' })
+      await withdrawDirectMessage({ type: 'Delete', actor: 'https://bob.example/b', object: 'https://bob.example/b' })
+      expect(changes).toEqual([])
+      await withdrawDirectMessage({ type: 'Delete', actor: 'https://bob.example/b', object: { id: 'https://bob.example/o/1', type: 'Tombstone' } })
+      expect(changes).toEqual([expect.objectContaining({ text: '', attachments: [], deletedAt: expect.any(Date) })])
+    } finally {
+      dbLike.update = original
+    }
   })
 
   it('does not persist self-messages', async () => {
