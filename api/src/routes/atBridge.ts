@@ -4265,14 +4265,14 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
 
   .post(
     '/media-checks',
-    async ({ body }) => ({ checks: await checkPostMedia([...new Set(body.uris)]) }),
+    async ({ body }) => ({ checks: await checkPostMedia([...new Set(body.uris)], { partial: body.partial }) }),
     {
-      body: t.Object({ uris: t.Array(t.String({ minLength: 1, maxLength: 3072 }), { minItems: 1, maxItems: 20 }) }),
+      body: t.Object({ uris: t.Array(t.String({ minLength: 1, maxLength: 3072 }), { minItems: 1, maxItems: 20 }), partial: t.Optional(t.Boolean()) }),
       detail: {
         description:
           'For public posts from other servers whose media a feed marks `unchecked`: has the files fetched and looked into, ' +
           'and answers within about 7 seconds with what they may show. Cover a post with something `found` as one marked ' +
-          'sensitive. "waiting" is a file that isn\'t here yet: ask again.',
+          'sensitive. "waiting" is a file that isn\'t here yet: ask again. With `partial`, answers as soon as one of them is ready.',
       },
       ...signedIn,
       response: {
