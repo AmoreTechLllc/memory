@@ -27,6 +27,7 @@ import { popularVideoUris } from '../services/popularVideos'
 import { type PostTaste, type ReadablePost, tasteOfPosts } from '../services/postMeanings'
 import { matchesHashtag, taggedWith, type HashtagMatch, type PostTable } from '../services/hashtagMatch'
 import { COPIED_POST, notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
+import { AWAY_PER_AUTHOR, awayParts, spreadAcross } from '../services/awayPosts'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { readOncePerViewer } from '../services/viewerReads'
@@ -3606,6 +3607,11 @@ const feedQuery = t.Object({
   authorDid: t.Optional(t.String({ minLength: 8, maxLength: 512, pattern: '^did:(plc|web):[A-Za-z0-9.%:-]+$' })),
   /** Only posts of the people in this starter pack, newest first (its address, as GET /starter-packs/view takes it). */
   pack: t.Optional(t.String({ minLength: 7, maxLength: 2048 })),
+  /**
+   * With mode=following: when the reader last looked at their feed (ISO-8601). The answer is then one page of what the
+   * people they follow posted since, a day back at most, taken evenly from across that time (see services/awayPosts).
+   */
+  away: t.Optional(t.String({ minLength: 10, maxLength: 64 })),
 })
 
 /**
@@ -3769,7 +3775,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
   // -------------------------------------------------------------------------
   .get(
     '/feed',
-    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, clips: clipsOnly, taste: wantsTaste, pack }, user, status, request }) => {
+    async ({ query: { limit, offset, cursor, source, hashtag, words, mode, apWeight, atWeight, excludeViewed, since, context: filterContext, authorUri, authorDid, clips: clipsOnly, taste: wantsTaste, pack, away }, user, status, request }) => {
       const feedStartTime = Date.now()
       // One account's posts (its profile): its fediverse address and/or its Bluesky DID, newest first.
       const authorIds = [authorUri, authorDid].filter((id): id is string => typeof id === 'string' && id.length > 0)
@@ -3780,8 +3786,16 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return status(400, 'That feed cursor is not valid. Start again with cursor=start.')
       }
       const useCursorPaging = startsCursorPaging || keysetCursor !== null
+      // What was missed is one page of Following and of nothing narrower: there is no second page to ask for.
+      if (away !== undefined && (mode !== 'following' || authorUri || authorDid || pack || hashtag?.trim() || clipsOnly || since || offset || keysetCursor)) {
+        return status(400, 'away goes with mode=following alone, and has one page.')
+      }
+      const awayWindow = away === undefined ? null : awayParts(away)
+      if (away !== undefined && !awayWindow) {
+        return useCursorPaging ? ({ items: [], nextCursor: null, hasMore: false } as FeedPageResponse) : []
+      }
       try {
-        console.log('[AT Bridge /feed] Request started', { limit, offset, cursor: !!cursor, source, hashtag, mode })
+        console.log('[AT Bridge /feed] Request started', { limit, offset, cursor: !!cursor, source, hashtag, mode, away: !!awayWindow })
         // In the background, at most every few minutes per user: keep the Pod inbox subscription in place and
         // read in inbox items Memory missed, so the feed never silently stops receiving posts.
         const viewer = user as { userId?: number; token?: string } | undefined
@@ -3825,6 +3839,13 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             : []
         }
 
+        // Their own posts are not something they missed.
+        const ownIds = extractCurrentUserIds(user)
+        const awayAuthors = awayWindow && followedIds ? [...followedIds].filter(id => !ownIds.has(id)) : null
+        if (awayWindow && !awayAuthors?.length) {
+          return useCursorPaging ? ({ items: [], nextCursor: null, hasMore: false } as FeedPageResponse) : []
+        }
+
         const followedTags = await tagsRead
         // What someone looks up (a hashtag, words, an account) may be of any length, and so may what is popular.
         const clips: ClipsWanted | undefined = clipsOnly ? { popular: await popularVideoUris(), anyLength: Boolean(hashtag?.trim() || authorIds.length) } : undefined
@@ -3839,6 +3860,21 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             hiddenReposters: await hiddenRepostersRead,
             // An account's listing goes on behind its page, and others opening it go by what it finds.
             signal: authorIds.length ? undefined : request.signal,
+          }
+          if (awayWindow && awayAuthors) {
+            // Each part of the time away is read for itself: read together, a busy last hour would be all that comes.
+            // People's own posts only: what someone passed on is not what they had to say.
+            const perPart = Math.min(40, limit * 3)
+            const parts = await Promise.all(awayWindow.map(part => queryFeedCandidates({
+              ...wanted,
+              fetchLimit: perPart,
+              sinceDate: part.from,
+              // The cursor is before-and-not-with, and a part is up to and with its end.
+              keysetCursor: { v: 1, createdAt: new Date(part.to.getTime() + 1).toISOString(), id: 0 },
+              followedAuthorIds: awayAuthors,
+              reposts: false,
+            })))
+            return dedupeFeedRows(parts.flat())
           }
           return dedupeFeedRows(followedTags && followedIds
             ? await queryForYouCandidates(wanted, followedIds, followedTags)
@@ -3894,7 +3930,10 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const bumpStartTime = Date.now()
         // A pack's posts are its people's own: a reply isn't swapped for the post of someone outside the pack.
         // Clips is made of the videos themselves, never of the thread one was answered in.
-        const bumpedResults = inPack || clips ? candidateRows : await applyReplyThreadBumps(candidateRows, followsRead)
+        // What was missed is what people posted, not what they answered: a reply needs its conversation.
+        const bumpedResults = inPack || clips ? candidateRows
+          : awayWindow ? candidateRows.filter(row => !row.replyParentUri)
+          : await applyReplyThreadBumps(candidateRows, followsRead)
         console.log('[AT Bridge /feed] Thread bumps applied', { duration: Date.now() - bumpStartTime, results: bumpedResults.length })
 
         // Every row, however it came in (a post, a repost from the candidates view, a followed reply's thread anchor),
@@ -3908,7 +3947,8 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           // Null stands for a read that failed: the media is then read again for the page.
           localMedia = localMedia && media && new Map([...localMedia, ...media])
           console.log('[AT Bridge /feed] Moderation filtered', { visible: visible.length, hidden: flagged - visible.length })
-          if (!excludeViewed || !isViewershipIntegrationEnabled()) return visible
+          // What the reader has seen already, in this app or another of theirs, was not missed.
+          if ((!excludeViewed && !awayWindow) || !isViewershipIntegrationEnabled()) return visible
           const objectIds = [...new Set(visible.map(feedItemObjectId).filter((value): value is string => !!value))]
           if (!objectIds.length) return visible
           try {
@@ -3924,7 +3964,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
 
         let cursorScopedResults: ModerationReadyRow[]
-        if (useCursorPaging) {
+        if (awayWindow) {
+          // Labels take long to read, so a few times the page is chosen first, and the page from what may be shown.
+          const chosen = spreadAcross(withoutHiddenReposters(bumpedResults, moderationState), awayWindow, limit * 3, AWAY_PER_AUTHOR + 1)
+          cursorScopedResults = spreadAcross(await shownOf(chosen), awayWindow, limit)
+        } else if (useCursorPaging) {
           // The page is the newest posts that may be shown, so the newest are decided on first and the rest only when
           // too few of those are left: labels of many posts take long to read. Hidden reposters are taken off before,
           // because that moves a post in time.
