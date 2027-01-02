@@ -8,7 +8,7 @@ import { apRemotePosts } from '../db/atBridgeSchema'
 import { isPublicHttpUrl } from '../utils/urlGuards'
 import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { readPublicPost } from './apObjectResolution'
-import { apObjectHasMedia, contentSafetyFromApObject, normalizeContentWarning, type ContentSafety } from './contentSafety'
+import { apObjectHasMedia, contentSafetyFromApObject, findingOf, mediaFinding, normalizeContentWarning, type ContentSafety, type MediaFinding } from './contentSafety'
 import { namedCaptions, shownNamed, type NamedCaptions } from './captions'
 import type { FeedMediaItem } from './MediaReadback'
 import { klipyFile } from './klipy'
@@ -196,20 +196,20 @@ const MAX_LINKS_KEPT = 20_000
 const MAX_ANSWER_BYTES = 1_000_000
 
 type Asked = { url: string, account: string, kind?: 'video' }
-/** A file's link, and for a video whether it is shown as a GIF, once the pipeline has fetched it. */
-type FileLink = { link: string, presentation?: 'gif' | 'video', askAgainAt?: number }
+/** A file's link, and once the pipeline has fetched it, what it may show and whether a video is shown as a GIF. */
+type FileLink = { link: string, presentation?: 'gif' | 'video', state?: 'ready' | 'failed', found?: MediaFinding, askAgainAt?: number }
 export const keyOf = ({ url, account }: Asked) => `${url}\n${account}`
-/** How long a video the pipeline hasn't fetched yet waits before it is asked about again. */
-const PRESENTATION_RETRY_MS = 60_000
-/** A file's link never changes, so it is asked for once; a video's is asked for again until its kind is known. */
+/** How long a file the pipeline hasn't fetched yet waits before it is asked about again. */
+const FILE_RETRY_MS = 60_000
+/** A file's link never changes; it is asked for again until what is in the file is known. */
 const links = new Map<string, FileLink>()
 let restingUntil = 0
 
-async function askForLinks(asked: Asked[], fetchImpl: typeof fetch, signal: AbortSignal): Promise<void> {
+async function askForLinks(asked: Asked[], fetchImpl: typeof fetch, signal: AbortSignal, fetchNow: boolean): Promise<void> {
   const response = await fetchImpl(`${sidecarBaseUrl()}/internal/media/links`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${sidecarToken()}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ items: asked }),
+    body: JSON.stringify({ items: asked, ...(fetchNow ? { fetch: true } : {}) }),
     redirect: 'error',
     signal,
   })
@@ -226,25 +226,33 @@ async function askForLinks(asked: Asked[], fetchImpl: typeof fetch, signal: Abor
     if (!entry || !/^https?:\/\//.test(link)) continue
     if (links.size >= MAX_LINKS_KEPT && !links.has(key)) links.delete(links.keys().next().value as string)
     const presentation = item?.presentation === 'gif' || item?.presentation === 'video' ? item.presentation : undefined
+    const state = item?.state === 'ready' || item?.state === 'failed' ? item.state : presentation ? 'ready' : undefined
+    const found = mediaFinding(item?.sensitive)
     links.set(key, {
       link,
-      ...(presentation ? { presentation } : entry.kind === 'video' ? { askAgainAt: Date.now() + PRESENTATION_RETRY_MS } : {}),
+      ...(presentation ? { presentation } : {}),
+      ...(state ? { state } : {}),
+      ...(found ? { found } : {}),
+      ...(state === 'ready' ? {} : { askAgainAt: Date.now() + FILE_RETRY_MS }),
     })
   }
 }
 
-/** The links for these files, by `keyOf`; those without one are missing. Never throws. */
-export async function linksFor(asked: Asked[], fetchImpl: typeof fetch = fetch): Promise<Map<string, FileLink>> {
+/**
+ * The links for these files, by `keyOf`; those without one are missing. With `fetchNow`, files the pipeline doesn't
+ * have are fetched now and asked about again however recently they were. Never throws.
+ */
+export async function linksFor(asked: Asked[], fetchImpl: typeof fetch = fetch, fetchNow = false): Promise<Map<string, FileLink>> {
   const unknown = [...new Map(asked.map(entry => [keyOf(entry), entry])).values()].filter(entry => {
     if (klipyFile(entry.url)) return false
     const known = links.get(keyOf(entry))
-    return !known || (known.askAgainAt !== undefined && known.askAgainAt <= Date.now())
+    return !known || (known.askAgainAt !== undefined && (fetchNow || known.askAgainAt <= Date.now()))
   })
   if (unknown.length > 0 && sidecarBaseUrl() && sidecarToken() && Date.now() >= restingUntil) {
     const signal = AbortSignal.timeout(LINKS_WAIT_MS)
     const calls: Asked[][] = []
     for (let start = 0; start < unknown.length; start += LINKS_PER_CALL) calls.push(unknown.slice(start, start + LINKS_PER_CALL))
-    const answers = await Promise.allSettled(calls.map(call => askForLinks(call, fetchImpl, signal)))
+    const answers = await Promise.allSettled(calls.map(call => askForLinks(call, fetchImpl, signal, fetchNow)))
     const failed = answers.find(answer => answer.status === 'rejected')
     if (failed) {
       restingUntil = Date.now() + LINKS_REST_MS
@@ -267,7 +275,7 @@ export function shown(attachment: RemoteAttachment, account: string, known: Map<
   const { type, alt, width, height, blurhash } = attachment
   const captions = shownNamed(attachment.captions)
   // Other servers send GIFs as videos, and nothing says so: the pipeline tells by the file, as Mastodon does.
-  const presentation = known.get(keyOf({ url: attachment.url, account }))?.presentation
+  const { presentation, state, found } = known.get(keyOf({ url: attachment.url, account })) ?? {}
   const looping = type === 'video' && !attachment.notGif && presentation === 'gif'
   const still = type === 'video' || type === 'gif'
     ? (attachment.poster && linkOf(attachment.poster)) || (isProxied(url) ? `${url}?variant=thumbnail` : undefined)
@@ -277,6 +285,8 @@ export function shown(attachment: RemoteAttachment, account: string, known: Map<
     url,
     ...(looping ? { presentation: 'gif' as const } : {}),
     ...(type === 'video' && !presentation && isProxied(url) ? { pending: true as const } : {}),
+    ...(type !== 'audio' && !state && isProxied(url) ? { unchecked: true as const } : {}),
+    ...(found ? { found } : {}),
     ...(still ? { poster: still } : {}),
     ...(alt ? { alt } : {}),
     ...(width && height ? { width, height } : {}),
@@ -295,6 +305,20 @@ type Stored = {
 type Shows = {
   source: 'activitypods' | 'atproto', authorId: number | null, objectUri: string | null, hasMedia?: boolean, media?: FeedMediaItem[]
   contentSafety?: ContentSafety | null
+}
+
+const askedOf = (attachments: RemoteAttachment[] | null, account: string): Asked[] => (attachments ?? []).flatMap(({ type, url, poster }): Asked[] =>
+  [{ url, account, ...(type === 'video' ? { kind: 'video' as const } : {}) }, ...(poster ? [{ url: poster, account }] : [])])
+
+/** What is known to be in the media of these posts, by address: of a file nobody has looked at yet, nothing. Never throws. */
+export async function findingsIn(
+  posts: Array<{ uri: string, author: string, attachments: RemoteAttachment[] | null }>, fetchImpl: typeof fetch = fetch,
+): Promise<Map<string, MediaFinding>> {
+  const known = await linksFor(posts.flatMap(({ attachments, author }) => askedOf(attachments, author)), fetchImpl)
+  return new Map(posts.flatMap(({ uri, author, attachments }) => {
+    const found = findingOf(askedOf(attachments, author).map(asked => known.get(keyOf(asked)) ?? {}))
+    return found ? [[uri, found] as const] : []
+  }))
 }
 
 const storedAttachments = (uris: string[]): Promise<Stored[]> => db
@@ -328,8 +352,7 @@ export async function attachRemotePostMedia<T extends Shows>(
     const stored = await read(uris)
     const missing = stored.filter(post => post.attachments === null)
     if (missing.length > 0) void readAgain(missing)
-    const known = await linksFor(stored.flatMap(({ author: account, attachments }) =>
-      (attachments ?? []).flatMap(({ type, url, poster }): Asked[] => [{ url, account, ...(type === 'video' ? { kind: 'video' as const } : {}) }, ...(poster ? [{ url: poster, account }] : [])])), fetchImpl)
+    const known = await linksFor(stored.flatMap(({ author, attachments }) => askedOf(attachments, author)), fetchImpl)
     const byUri = new Map(stored.map(post => [post.objectUri, post]))
     return items.map(item => {
       const post = byUri.get(uriOf(item) ?? '')
@@ -342,6 +365,50 @@ export async function attachRemotePostMedia<T extends Shows>(
     return items
   }
 }
+
+// ---------------------------------------------------------------------------
+// Looking before showing
+// ---------------------------------------------------------------------------
+
+export type MediaCheck = { uri: string, state: 'ready' | 'waiting', found: MediaFinding | null }
+
+const CHECK_WAIT_MS = 7_000
+const CHECK_AGAIN_MS = 400
+
+/**
+ * Has the media of these public posts fetched, which the pipeline looks into as it does, and answers once it has or
+ * after a while: an app asks this for posts whose media is `unchecked`, so a picture is known before it is shown, not
+ * after its first view. "ready" is also said of a post with nothing to wait for. Never throws.
+ */
+export async function checkPostMedia(
+  uris: string[],
+  { read = publicAttachments, fetchImpl = fetch, waitMs = CHECK_WAIT_MS, againMs = CHECK_AGAIN_MS }: {
+    read?: (uris: string[]) => Promise<Array<Pick<Stored, 'objectUri' | 'author' | 'attachments'>>>, fetchImpl?: typeof fetch, waitMs?: number, againMs?: number
+  } = {},
+): Promise<MediaCheck[]> {
+  try {
+    const asked = new Map((await read(uris)).map(({ objectUri, author, attachments }) => [objectUri, askedOf(attachments, author)]))
+    const until = Date.now() + waitMs
+    for (;;) {
+      const known = await linksFor([...asked.values()].flat(), fetchImpl, true)
+      const answers = uris.map((uri): MediaCheck => {
+        // A file without a link isn't shown at all.
+        const files = (asked.get(uri) ?? []).flatMap(file => known.get(keyOf(file)) ?? [])
+        return { uri, state: files.every(({ state }) => state) ? 'ready' : 'waiting', found: findingOf(files) ?? null }
+      })
+      if (answers.every(({ state }) => state === 'ready') || Date.now() + againMs >= until) return answers
+      await new Promise(resolve => setTimeout(resolve, againMs))
+    }
+  } catch (error) {
+    console.warn('[remote media] could not look into the media of posts:', error instanceof Error ? error.message : error)
+    return uris.map(uri => ({ uri, state: 'waiting', found: null }))
+  }
+}
+
+const publicAttachments = (uris: string[]) => db
+  .select({ objectUri: apRemotePosts.objectUri, author: apRemotePosts.authorWebId, attachments: apRemotePosts.attachments })
+  .from(apRemotePosts)
+  .where(and(inArray(apRemotePosts.objectUri, uris), eq(apRemotePosts.isPublic, true)))
 
 // ---------------------------------------------------------------------------
 // Posts from before attachments were kept

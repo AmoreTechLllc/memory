@@ -4,14 +4,28 @@
  *   ActivityPub  `sensitive` (Misskey/Pleroma `nsfw`), and `summary` on a Note = its content warning
  *   ATProto      self-labels (com.atproto.label.defs#selfLabels) on the post record
  *
- * The sidecar carries the same three on canonical intents (content.contentSafety). This is never a moderation
+ * and, beside what the author said, what our own media pipeline found in the media (`found`): a picture or video that
+ * may show nudity or gore is treated as if its author had marked it.
+ *
+ * The sidecar carries the author's three on canonical intents (content.contentSafety). This is never a moderation
  * decision: labelers' labels and the viewer's settings are applied when a post is shown (moderationDecision.ts).
  */
 import { isLabelIdentifier } from './labelSyntax'
 
+/** What a picture or video may show, as our media pipeline finds. It can be wrong. */
+export type MediaFinding = 'nudity' | 'graphic'
+
+export const mediaFinding = (value: unknown): MediaFinding | undefined => value === 'nudity' || value === 'graphic' ? value : undefined
+
+/** The finding a post is shown with, of those on its files: gore before nudity. */
+export const findingOf = (media: ReadonlyArray<{ found?: MediaFinding }> | null | undefined): MediaFinding | undefined =>
+  media?.some(({ found }) => found === 'graphic') ? 'graphic' : media?.find(({ found }) => found)?.found
+
 export type ContentSafety = {
-  /** The author marked the post (or its media) sensitive. */
+  /** The author marked the post (or its media) sensitive, or something was found in its media. */
   sensitive: boolean
+  /** Why it is sensitive when the author didn't say so. */
+  found?: MediaFinding
   /** The text the post is folded behind, plain text; null for none. */
   contentWarning: string | null
   /** ATProto self-label values, lower case, e.g. "nudity". */
@@ -122,9 +136,11 @@ export function contentSafetyOf(values: {
   sensitive?: boolean | null
   contentWarning?: string | null
   selfLabels?: readonly string[] | null
+  found?: MediaFinding
 }): ContentSafety {
   return {
-    sensitive: values.sensitive === true,
+    sensitive: values.sensitive === true || values.found !== undefined,
+    ...(values.found && values.sensitive !== true ? { found: values.found } : {}),
     contentWarning: normalizeContentWarning(values.contentWarning ?? null),
     selfLabels: normalizeSelfLabels(values.selfLabels ?? []),
   }

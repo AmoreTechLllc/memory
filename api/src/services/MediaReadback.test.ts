@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { mediaAttachments, posts, users } from '../db/schema'
-import { loadLocalPostMedia, processedFieldsFromPodFile, refreshPendingPostMedia, toFeedMediaItem } from './MediaReadback'
+import { loadLocalPostMedia, processedFieldsFromPodFile, refreshPendingPostMedia, stillToBeLookedAt, toFeedMediaItem } from './MediaReadback'
 import { encryptToken } from './TokenVault'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
@@ -39,6 +39,29 @@ test('unsafe or malformed values are dropped', () => {
   expect(processedFieldsFromPodFile({ url: SOURCE, width: 640, height: 0 }, SOURCE)).toEqual({
     canonicalUrl: SOURCE, width: 640, height: null, blurhash: null, previewUrl: null,
   })
+})
+
+test('what the pipeline found in the file is read with it, and kept on what the feed shows', () => {
+  const url = 'https://cdn.example/a.avif'
+  const found = (document: object) => processedFieldsFromPodFile({ url, ...document }, SOURCE)?.found
+  expect(found({ mediaPipelineModerationLabels: ['nudity'] })).toBe('nudity')
+  expect(found({ 'apods:mediaPipelineModerationLabel': 'nudity' })).toBe('nudity')
+  expect(found({ 'apods:mediaPipelineModerationLabel': [{ '@value': 'nudity' }, 'graphic'] })).toBe('graphic')
+  expect(found({ 'apods:mediaPipelineModerationLabel': ['spam'] })).toBeUndefined()
+  expect(found({})).toBeUndefined()
+  const row = { kind: 'image', state: 'ready', sourceUrl: SOURCE, canonicalUrl: url } as any
+  expect(toFeedMediaItem({ ...row, found: 'graphic' })?.found).toBe('graphic')
+  expect(toFeedMediaItem({ ...row, found: null })).not.toHaveProperty('found')
+})
+
+test('a picture with only its private copy made is read again, for a while', () => {
+  const now = Date.now()
+  const row = { kind: 'image', createdAt: new Date(now - 60_000) }
+  expect(stillToBeLookedAt({ 'apods:mediaPipelineVisibility': 'private' }, row, now)).toBe(true)
+  expect(stillToBeLookedAt({ mediaPipelineVisibility: 'public' }, row, now)).toBe(false)
+  expect(stillToBeLookedAt({}, row, now)).toBe(false)
+  expect(stillToBeLookedAt({ mediaPipelineVisibility: 'private' }, { ...row, kind: 'audio' }, now)).toBe(false)
+  expect(stillToBeLookedAt({ mediaPipelineVisibility: 'private' }, { ...row, createdAt: new Date(now - 3_600_000) }, now)).toBe(false)
 })
 
 test('the feed shows the processed copy only once the row is ready', () => {
