@@ -109,7 +109,11 @@ part of the diagnostic.
 
 Compare two independently authorized snapshots using the same database OID,
 server start, database and statement reset timestamps, relation/index OIDs,
-and matching statement entry epochs. Treat unknown epochs, eviction, resets,
+and matching non-null statement epoch fingerprints. The fingerprint covers
+the sorted multiset of contributing entry epochs, including duplicates, and
+contains no role identifiers. Matching earliest/latest times and entry counts
+alone can miss a reset. Compare the extension's eviction counter as well.
+Treat unknown epochs, eviction, resets,
 missing top-list entries or decreasing counters as inconclusive. The top list
 can change between snapshots and per-object resets may lack an epoch. A
 cumulative top list cannot attribute a historical spill spike or explain a

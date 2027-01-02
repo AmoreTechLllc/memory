@@ -5,8 +5,10 @@ import { createAtBridgeStorageDiagnostic } from './atBridgeStorageDiagnostic'
 
 test.skipIf(process.env.MEMORY_STORAGE_STATS_PROOF !== 'true')('PG18 catalog maintenance and statement spill snapshots', async () => {
   const url = new URL(process.env.DB_URL || '')
+  const requireSpill = process.env.MEMORY_STORAGE_STATS_REQUIRE_SPILL
+  const allowedPorts = requireSpill === 'true' ? ['5432', '55432'] : ['5432']
   if (url.protocol !== 'postgres:' || !['localhost', '127.0.0.1'].includes(url.hostname) ||
-      url.port !== '5432' || !['/postgres', '/memory'].includes(url.pathname)) {
+      !allowedPorts.includes(url.port) || !['/postgres', '/memory'].includes(url.pathname)) {
     throw new Error('Not a disposable PostgreSQL fixture')
   }
   const suffix = crypto.randomUUID().replaceAll('-', '')
@@ -86,7 +88,9 @@ test.skipIf(process.env.MEMORY_STORAGE_STATS_PROOF !== 'true')('PG18 catalog mai
     expect(events).toHaveLength(1)
     expect(JSON.parse(events[0][1]).maintenance.spill).toEqual({ available: false })
 
-    if (!String(rows[0].preload).includes('pg_stat_statements')) return
+    const preloaded = String(rows[0].preload).split(',').map(name => name.trim()).includes('pg_stat_statements')
+    if (requireSpill !== undefined) expect(preloaded).toBe(requireSpill === 'true')
+    if (!preloaded) return
     const schema = '"maintenance proof"'
     await owner.query('CREATE SCHEMA ' + schema)
     await owner.query('CREATE EXTENSION pg_stat_statements WITH SCHEMA ' + schema)
@@ -119,12 +123,37 @@ test.skipIf(process.env.MEMORY_STORAGE_STATS_PROOF !== 'true')('PG18 catalog mai
     const observed = after.spill.top.find(row => {
       const prior = previous.get(row.queryid)
       return prior && row.earliest_entry === prior.earliest_entry && row.latest_entry === prior.latest_entry &&
+        row.epoch_fingerprint !== null && row.epoch_fingerprint === prior.epoch_fingerprint &&
         BigInt(row.calls) - BigInt(prior.calls) === 1n &&
         BigInt(row.blocks_written) > BigInt(prior.blocks_written)
     })
     expect(observed).toBeDefined()
     expect(Object.keys(observed!).sort()).toEqual(['blocks_read', 'blocks_written', 'calls', 'earliest_entry',
-      'entries', 'latest_entry', 'queryid'])
+      'entries', 'epoch_fingerprint', 'latest_entry', 'queryid'])
+    await readOnly.query("SET work_mem = '64kB'")
+    await readOnly.query(sort)
+    await readOnly.query('RESET work_mem')
+    const withSecondEntry = (await reportAtBridgeStorageStats(readOnly, database, true)).maintenance!.spill
+    if (!withSecondEntry.available) throw new Error('Fixture grouped spill statistics unavailable')
+    const grouped = withSecondEntry.top.find(row => row.queryid === observed?.queryid)
+    expect(grouped?.entries).toBe(2)
+    expect(grouped?.epoch_fingerprint).toMatch(/^[a-f0-9]{64}$/)
+    await owner.query(
+      'SELECT ' + schema + '.pg_stat_statements_reset($1::regrole::oid, $2::oid, $3::bigint)',
+      [observer, after.snapshot.database_oid, observed?.queryid],
+    )
+    await readOnly.query("SET work_mem = '64kB'")
+    await readOnly.query(sort)
+    await readOnly.query('RESET work_mem')
+    const afterEntryReset = (await reportAtBridgeStorageStats(readOnly, database, true)).maintenance!.spill
+    if (!afterEntryReset.available) throw new Error('Fixture post-reset spill statistics unavailable')
+    expect(afterEntryReset.stats_reset).toBe(withSecondEntry.stats_reset)
+    expect(afterEntryReset.dealloc).toBe(withSecondEntry.dealloc)
+    const regrouped = afterEntryReset.top.find(row => row.queryid === observed?.queryid)
+    expect(regrouped?.entries).toBe(2)
+    expect(regrouped?.epoch_fingerprint).toMatch(/^[a-f0-9]{64}$/)
+    expect(regrouped?.epoch_fingerprint).not.toBe(grouped?.epoch_fingerprint)
+
     for (let depth = 1; depth <= 11; depth++) {
       const expression = 'md5('.repeat(depth) + 'i::text' + ')'.repeat(depth)
       await owner.query(sort.replace('md5(i::text)', expression))

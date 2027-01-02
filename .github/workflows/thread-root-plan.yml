@@ -76,4 +76,26 @@ jobs:
         run: bun test src/services/threadTree.integration.test.ts src/routes/bridgedCopies.integration.test.ts
       - name: Run read-only Memory storage audit proof
         working-directory: api
+        env:
+          MEMORY_STORAGE_STATS_REQUIRE_SPILL: "false"
         run: bun test src/services/atBridgeStorageStats.integration.test.ts src/services/atBridgeMaintenanceStats.integration.test.ts
+
+      - name: Require PostgreSQL 18 statement spill proof
+        working-directory: api
+        env:
+          FIXTURE_SERVICE: ${{ job.services.postgres.id }}
+          DB_URL: postgres://postgres:localpassword@localhost:55432/memory
+          MEMORY_STORAGE_STATS_REQUIRE_SPILL: "true"
+        run: |
+          set -euo pipefail
+          image="$(docker inspect --format '{{.Image}}' "$FIXTURE_SERVICE")"
+          args=(--detach --rm --publish 127.0.0.1:55432:5432
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=localpassword -e POSTGRES_DB=memory)
+          container="$(docker run "${args[@]}" "$image" -c shared_preload_libraries=pg_stat_statements)"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          for attempt in {1..30}; do
+            if docker exec "$container" pg_isready -q -h 127.0.0.1 -U postgres -d memory; then break; fi
+            sleep 1
+          done
+          docker exec "$container" pg_isready -q -h 127.0.0.1 -U postgres -d memory
+          bun test src/services/atBridgeMaintenanceStats.integration.test.ts

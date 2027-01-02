@@ -4,7 +4,7 @@ const MAX_INDEXES_PER_TABLE = 16
 const MAX_SPILL_IDENTIFIERS = 10
 
 type SpillRow = {
-  queryid: string; entries: number; earliest_entry: string; latest_entry: string
+  queryid: string; entries: number; earliest_entry: string; latest_entry: string; epoch_fingerprint: string | null
   calls: string; blocks_read: string; blocks_written: string
 }
 type Spill = { stats_reset: string | null; dealloc: string; block_size: number; top: SpillRow[] }
@@ -99,7 +99,12 @@ async function readStatementSpill(client: PoolClient) {
     const result = await client.query<Spill>(`
       WITH ranked AS (
         SELECT queryid::text, count(*)::int AS entries, min(stats_since)::text AS earliest_entry,
-          max(stats_since)::text AS latest_entry, sum(calls) AS calls,
+          max(stats_since)::text AS latest_entry,
+          CASE WHEN count(stats_since) = count(*) THEN
+            pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+              string_agg(EXTRACT(EPOCH FROM stats_since)::text, ',' ORDER BY stats_since), 'UTF8'
+            )), 'hex') END AS epoch_fingerprint,
+          sum(calls) AS calls,
           sum(temp_blks_read) AS blocks_read, sum(temp_blks_written) AS blocks_written
         FROM ${schema}.pg_stat_statements(false) s
         WHERE dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
@@ -110,7 +115,7 @@ async function readStatementSpill(client: PoolClient) {
       SELECT stats_reset::text, dealloc::text, current_setting('block_size')::int AS block_size,
         COALESCE((SELECT jsonb_agg(jsonb_build_object(
           'queryid', r.queryid, 'entries', r.entries, 'earliest_entry', r.earliest_entry,
-          'latest_entry', r.latest_entry, 'calls', r.calls::text, 'blocks_read', r.blocks_read::text,
+          'latest_entry', r.latest_entry, 'epoch_fingerprint', r.epoch_fingerprint, 'calls', r.calls::text, 'blocks_read', r.blocks_read::text,
           'blocks_written', r.blocks_written::text
         ) ORDER BY r.blocks_written DESC, r.blocks_read DESC, r.queryid) FROM ranked r), '[]'::jsonb) AS top
       FROM ${schema}.pg_stat_statements_info()`, [MAX_SPILL_IDENTIFIERS])
