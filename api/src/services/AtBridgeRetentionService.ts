@@ -327,10 +327,12 @@ export function startAtBridgeRetentionService(env: NodeJS.ProcessEnv = process.e
     return null
   }
 
+  // A dry run is only for reading, so it leaves a server that just started, and its visitors, alone at first.
+  const firstRunAt = Date.now() + (config.dryRun ? DRY_RUN_AFTER_MS : 0)
   let running = false
   const execute = async () => {
     // A run that outlasts the interval is left to finish.
-    if (running) return
+    if (running || Date.now() < firstRunAt) return
     running = true
     try {
       const followed = await followedNow()
@@ -346,8 +348,7 @@ export function startAtBridgeRetentionService(env: NodeJS.ProcessEnv = process.e
     }
   }
 
-  // A dry run is only for reading, so it leaves a server that just started, and its visitors, alone at first.
-  if (config.dryRun) setTimeout(() => void execute(), DRY_RUN_AFTER_MS).unref?.()
+  if (config.dryRun) setTimeout(() => void execute(), DRY_RUN_AFTER_MS + 1000).unref?.()
   else void execute()
   const timer = setInterval(() => {
     void execute()
