@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { mediaAttachments, posts, users } from '../db/schema'
 import { loadLocalPostMedia, processedFieldsFromPodFile, refreshPendingPostMedia, stillToBeLookedAt, toFeedMediaItem } from './MediaReadback'
+import { privateMedia } from './privateMedia'
 import { encryptToken } from './TokenVault'
 
 const integration = test.skipIf(process.env.MEMORY_REPOST_DB_TEST !== 'true')
@@ -103,6 +104,13 @@ integration('media on a Memory post is read back from the Pod and shown in its p
     expect(await refreshPendingPostMedia([post.id])).toBe(0)
     expect((await loadLocalPostMedia([post.id])).get(post.id)).toEqual([{ type: 'image', url: source, alt: 'A photo' }])
     expect(await refreshPendingPostMedia([post.id])).toBe(0)
+
+    // Not a public post: its readers get the file through Memory, as the Pod won't give it to a browser.
+    await db.update(posts).set({ isPublic: false }).where(eq(posts.id, post.id))
+    const [shown] = (await loadLocalPostMedia([post.id])).get(post.id)!
+    expect(shown!.url).toStartWith(`/media/private/${attachment.id}.`)
+    expect((await privateMedia(shown!.url.split('/').at(-1)!, undefined))).toBeNull() // The stand-in Pod answers JSON.
+    await db.update(posts).set({ isPublic: true }).where(eq(posts.id, post.id))
 
     // Processed: the next read after the wait records the CDN copy.
     fileDocument = { id: source, url: 'https://cdn.example/photo.avif', width: 640, height: 480, blurhash: 'LKO2?U%2Tw=w]~RBVZRi};RPxuwH' }
