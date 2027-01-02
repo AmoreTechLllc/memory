@@ -97,7 +97,7 @@ const conversationsRoutes = new Elysia({ name: 'conversations' })
         return result
       } catch (e) {
         console.error('Error fetching conversations:', e)
-        throw new Error(translate(locale, 'conversations.fetchListFailed'))
+        throw new Error(translate(locale, 'conversations.fetchListFailed'), { cause: e })
       }
     },
     {

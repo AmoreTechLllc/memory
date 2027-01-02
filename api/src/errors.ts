@@ -41,8 +41,26 @@ export function toApiError(code: string | number, error: unknown): { status: num
       if (isValidationErrorConstructionFault(error)) {
         return { status: 422, body: apiError('VALIDATION', 'Request validation failed') }
       }
+      if (isDatabaseBusy(error)) return { status: 503, body: apiError('SERVICE_UNAVAILABLE', 'Too busy to answer, try again in a moment') }
       return { status: 500, body: apiError('INTERNAL_ERROR', 'Internal server error') }
   }
+}
+
+const DATABASE_BUSY = new Set(['57014', '57P01', '57P02', '57P03', '53300'])
+const NO_CONNECTION = new Set(['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT'])
+
+/** A query that got no connection in time (db/client), that took too long, or that came while the database starts, stops or is away. */
+export function isDatabaseBusy(error: unknown): boolean {
+  let ofQuery = false
+  for (let at = error, depth = 0; at instanceof Error && depth < 5; at = at.cause, depth++) {
+    const code = String((at as { code?: unknown }).code ?? '')
+    if (DATABASE_BUSY.has(code)) return true
+    if (at.message === 'timeout exceeded when trying to connect' || at.message.startsWith('Connection terminated')) return true
+    // Other servers can be away as well: these say so of the database only under a query of ours.
+    ofQuery ||= at.message.startsWith('Failed query')
+    if (ofQuery && NO_CONNECTION.has(code)) return true
+  }
+  return false
 }
 
 function isValidationErrorConstructionFault(error: unknown): boolean {

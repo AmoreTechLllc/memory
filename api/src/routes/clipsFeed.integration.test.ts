@@ -143,6 +143,12 @@ test.skipIf(!enabled)('clips=true: the videos of a feed, short unless popular or
   })
   expect((await feed('mode=following')).seen).toEqual([uri('short'), uri('own-uploaded')])
   expect((await feed('mode=foryou')).seen).toEqual([uri('short'), uri('long-popular'), uri('own-uploaded')])
+  // For the app to order them by, in every feed, when it asks.
+  for (const mode of ['foryou', 'balanced']) {
+    const response = await app.handle(new Request(`http://localhost/at/feed?clips=true&limit=20&mode=${mode}&taste=true&cursor=start`, { headers: { authorization: `Bearer ${token}` } }))
+    const item = (await response.json() as any).items.find((one: any) => one.objectUri === uri('short'))
+    expect(Array.isArray(item.taste.about)).toBe(true)
+  }
   // Looked up: of any length.
   expect((await feed(`mode=chronological&hashtag=${tag}`)).seen).toEqual([uri('short'), uri('long'), uri('long-popular')])
   expect((await feed(`authorUri=${encodeURIComponent(ada)}`)).seen).toEqual([uri('short'), uri('long')])

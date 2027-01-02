@@ -7,6 +7,9 @@
  * `<segment>_<offset in that segment>`, still opaque and in order, and one that is too old answers 410.
  */
 
+import http from 'node:http'
+import https from 'node:https'
+
 const CONTENT_TYPE = 'application/json'
 const REQUEST_TIMEOUT_MS = 5_000
 /** The server holds a long poll 20 s; past this it is stuck. */
@@ -40,7 +43,89 @@ export class StreamReadError extends Error {
 
 export const isClosed = (response: Response) => response.headers.get('stream-closed')?.toLowerCase() === 'true'
 
-type Chunk = { entries: unknown[], next: Position, upToDate: boolean }
+/** Shared by everyone who reads from the same place, so never changed. */
+type Chunk = { readonly entries: readonly unknown[], readonly next: Position, readonly upToDate: boolean }
+
+/**
+ * Reads under way that others can join. Everybody at the tail of a stream waits for the same news, so one wait on the
+ * server answers them all, and what it brings is parsed once.
+ */
+const underWay = new Map<string, { answer: Promise<unknown>, readers: number, stop: AbortController }>()
+
+/** For tests and logs: how many reads the Durable Streams server is asked for now. */
+export const readsUnderWay = () => underWay.size
+
+/** Joins the read of that name, or begins it. It is given up once nobody waits for it any more. */
+function together<T>(name: string, signal: AbortSignal | undefined, begin: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  if (signal?.aborted) return Promise.reject(signal.reason)
+  let read = underWay.get(name)
+  if (!read) {
+    const stop = new AbortController()
+    read = { answer: begin(stop.signal), readers: 0, stop }
+    underWay.set(name, read)
+    const mine = read
+    const over = () => { if (underWay.get(name) === mine) underWay.delete(name) }
+    read.answer.then(over, over)
+  }
+  const joined = read
+  joined.readers++
+  return new Promise<T>((resolve, reject) => {
+    const leave = () => {
+      signal?.removeEventListener('abort', gone)
+      if (--joined.readers > 0) return
+      // Forgotten first, so that whoever comes next begins anew instead of joining one that is being given up.
+      if (underWay.get(name) === joined) underWay.delete(name)
+      joined.stop.abort()
+    }
+    const gone = () => {
+      leave()
+      reject(signal!.reason)
+    }
+    signal?.addEventListener('abort', gone, { once: true })
+    joined.answer.then((value) => {
+      if (signal?.aborted) return
+      leave()
+      resolve(value as T)
+    }, (error) => {
+      if (signal?.aborted) return
+      leave()
+      reject(error)
+    })
+  })
+}
+
+/** Connections of their own for waits, as many as it takes, kept open between them. */
+const waits = { 'http:': new http.Agent({ keepAlive: true }), 'https:': new https.Agent({ keepAlive: true }) }
+
+/**
+ * A GET that the server may hold open. Not with fetch: Bun has at most 256 of those under way in the whole process
+ * (https://bun.sh/docs/runtime/networking/fetch#simultaneous-connection-limit), so as many open apps, each waiting for
+ * news of its own account, would leave nothing else here able to ask anybody anything.
+ */
+function getAndWait(address: string, headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
+  const url = new URL(address)
+  const secure = url.protocol === 'https:'
+  return new Promise((resolve, reject) => {
+    const request = (secure ? https : http).get(url, { headers, signal, agent: waits[secure ? 'https:' : 'http:'] }, (incoming) => {
+      const answer = incoming as unknown as NodeJS.ReadableStream & Pick<http.IncomingMessage, 'complete' | 'statusCode' | 'headers'>
+      let body = ''
+      answer.setEncoding('utf8')
+      answer.on('data', (part: string) => { body += part })
+      answer.on('error', reject)
+      // Cut off in the middle, 'end' never comes.
+      answer.on('close', () => { if (!answer.complete) reject(new Error('the answer was cut off')) })
+      answer.on('end', () => {
+        const status = answer.statusCode ?? 502
+        const known = new Headers()
+        for (const [name, value] of Object.entries(answer.headers)) if (value !== undefined) known.set(name, String(value))
+        // A redirect is no answer here, as with fetch below.
+        if (status < 200 || (status >= 300 && status < 400)) return reject(new Error(`the stream answered ${status}`))
+        resolve(new Response(status === 204 ? null : body, { status, headers: known }))
+      })
+    })
+    request.on('error', reject)
+  })
+}
 
 export class SegmentedStream {
   /**
@@ -78,17 +163,15 @@ export class SegmentedStream {
     return position
   }
 
-  async call(method: string, segment: string, init: { query?: string, headers?: Record<string, string>, body?: string, signal?: AbortSignal, timeout?: number } = {}): Promise<Response> {
+  async call(method: string, segment: string, init: { query?: string, headers?: Record<string, string>, body?: string, signal?: AbortSignal, waits?: boolean } = {}): Promise<Response> {
     const server = streamSettings()
     if (!server) throw new StreamReadError(503, 'Live updates are not set up here.')
-    const timeout = AbortSignal.timeout(init.timeout ?? REQUEST_TIMEOUT_MS)
-    return fetch(`${server.url}/${this.path}/${segment}${init.query ? `?${init.query}` : ''}`, {
-      method,
-      headers: { ...init.headers, Authorization: `Bearer ${server.token}` },
-      body: init.body,
-      redirect: 'error',
-      signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
-    })
+    const timeout = AbortSignal.timeout(init.waits ? LONG_POLL_TIMEOUT_MS : REQUEST_TIMEOUT_MS)
+    const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
+    const url = `${server.url}/${this.path}/${segment}${init.query ? `?${init.query}` : ''}`
+    const headers = { ...init.headers, Authorization: `Bearer ${server.token}` }
+    if (init.waits) return getAndWait(url, headers, signal)
+    return fetch(url, { method, headers, body: init.body, redirect: 'error', signal })
   }
 
   /** Creates a segment, or finds it there. False: it has been closed already. */
@@ -119,7 +202,11 @@ export class SegmentedStream {
   }
 
   /** The tail of the current segment, which is made if nothing has made it yet. */
-  async tail(signal?: AbortSignal): Promise<Position> {
+  tail(signal?: AbortSignal): Promise<Position> {
+    return together(`${streamSettings()?.url}/${this.path} tail`, signal, stop => this.findTail(stop))
+  }
+
+  private async findTail(signal: AbortSignal): Promise<Position> {
     let segment = this.segmentAt(Date.now())
     for (let tries = 0; tries < 3; tries++) {
       const response = await this.call('HEAD', segment, { signal })
@@ -132,13 +219,17 @@ export class SegmentedStream {
   }
 
   /** What comes after a position, going on into the next segment where one ends. With `wait`, holds for news at the tail. */
-  async readAfter(position: Position, wait: boolean, signal?: AbortSignal): Promise<Chunk> {
+  readAfter(position: Position, wait: boolean, signal?: AbortSignal): Promise<Chunk> {
+    return together(`${streamSettings()?.url}/${this.path} ${joinOffset(position)} ${wait}`, signal, stop => this.readOn(position, wait, stop))
+  }
+
+  private async readOn(position: Position, wait: boolean, signal: AbortSignal): Promise<Chunk> {
     let { segment, offset } = position
     for (let moves = 0; moves < 4; moves++) {
       const over = !this.closes && segment < this.segmentAt(Date.now() - LATE_MS)
       const holds = wait && !over
       const query = new URLSearchParams(holds ? { live: 'long-poll', offset } : { offset }).toString()
-      const response = await this.call('GET', segment, { query, signal, timeout: holds ? LONG_POLL_TIMEOUT_MS : undefined })
+      const response = await this.call('GET', segment, { query, signal, waits: holds })
       if (response.status === 404 || response.status === 410) {
         await response.body?.cancel()
         // Nothing was written in that period, or it has expired since.
@@ -188,10 +279,19 @@ export type StreamRequest = {
   onEnd?: () => void
   /** For tests. */
   sseWindowMs?: number
+  pollWindowMs?: number
+}
+
+let closing = new AbortController()
+
+/** Ends every live read here as at the end of its time, with its offset, so its app goes on from there at the next server. */
+export function endLiveReads(): void {
+  closing.abort()
+  closing = new AbortController()
 }
 
 /** What a reader gets for the entries stored: JSON messages, or none when the entries aren't for them. */
-type MessagesOf = (entries: unknown[]) => string[]
+type MessagesOf = (entries: readonly unknown[]) => string[]
 
 /** The protocol's HEAD: the tail offset, without a body. */
 export async function headStream(stream: SegmentedStream, signal: AbortSignal): Promise<Response> {
@@ -215,16 +315,19 @@ export async function readStream(source: SegmentedStream, request: StreamRequest
   if (live === 'sse') return sse(source, request, position, messagesOf)
 
   if (live === 'long-poll') {
-    const until = Date.now() + POLL_WINDOW_MS
+    // Ends our wait even in the middle of the server's own: together they could outlast what the connection may be silent.
+    const window = AbortSignal.any([AbortSignal.timeout(request.pollWindowMs ?? POLL_WINDOW_MS), closing.signal])
+    const waiting = AbortSignal.any([signal, window])
     let next = position
     for (;;) {
-      const chunk = await source.readAfter(next, true, signal).catch(unavailable)
+      const chunk = await source.readAfter(next, true, waiting)
+        .catch(error => window.aborted && !signal.aborted ? { entries: [], next, upToDate: true } : unavailable(error))
       next = chunk.next
       const messages = messagesOf(chunk.entries)
       const headers = { ...COMMON, 'Stream-Next-Offset': joinOffset(next), 'Stream-Cursor': responseCursor(request.cursor) }
       if (messages.length) return new Response(bodyOf(messages), { headers: { ...headers, 'Content-Type': CONTENT_TYPE, ...(chunk.upToDate ? { 'Stream-Up-To-Date': 'true' } : {}) } })
-      // Entries that aren't for this reader don't end the wait. The server's own wait may run a little past ours.
-      if (Date.now() >= until) return new Response(null, { status: 204, headers: { ...headers, 'Stream-Up-To-Date': 'true' } })
+      // Entries that aren't for this reader don't end the wait.
+      if (window.aborted) return new Response(null, { status: 204, headers: { ...headers, 'Stream-Up-To-Date': 'true' } })
     }
   }
 
@@ -275,12 +378,19 @@ function sse(source: SegmentedStream, request: StreamRequest, start: Position, m
       ping = setInterval(() => send(': ping\n\n'), PING_MS)
       void (async () => {
         const closeAt = Date.now() + (request.sseWindowMs ?? SSE_WINDOW_MS)
-        const late = setTimeout(() => reading.abort(), closeAt - Date.now())
+        let over = false
+        const finish = () => {
+          over = true
+          reading.abort()
+        }
+        const late = setTimeout(finish, closeAt - Date.now())
+        const { signal: closed } = closing
+        closed.addEventListener('abort', finish, { once: true })
         let next = start
         let told = false
         let upToDate = false
         try {
-          while (!ended && Date.now() < closeAt) {
+          while (!ended && !over) {
             // The first read doesn't wait, so the client knows at once where it stands.
             const chunk = await source.readAfter(next, told, reading.signal)
             next = chunk.next
@@ -295,6 +405,7 @@ function sse(source: SegmentedStream, request: StreamRequest, start: Position, m
           if (!reading.signal.aborted) console.warn('[durableStreams] A live read ended:', error instanceof Error ? error.message : error)
         } finally {
           clearTimeout(late)
+          closed.removeEventListener('abort', finish)
           if (told) control(next, upToDate)
           const open = !ended
           end()

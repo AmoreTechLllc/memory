@@ -22,7 +22,9 @@ const setupPlugin = new Elysia({ name: 'setup' })
       exp: `${sessionTtlSeconds()}s`
     })
   )
-  .use(cors({ origin: corsOriginPolicy() }))
+  // A browser asks before each call to another address whether it may. It keeps the answer as long as it can: 2 hours in
+  // Chrome, 10 minutes in Safari. The plugin's own 5 seconds made it ask before nearly every call.
+  .use(cors({ origin: corsOriginPolicy(), maxAge: 86_400 }))
   // Scoped so it reaches the routes of every module that uses this plugin, not only its own.
   .derive({ as: 'scoped' }, context => {
     const { headers, set } = context

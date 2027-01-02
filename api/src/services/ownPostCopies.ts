@@ -7,6 +7,7 @@ import { apRemotePosts, atPosts, atRecords, postPairs } from '../db/atBridgeSche
 import { db } from '../db/client'
 import { mediaAttachments, posts, users } from '../db/schema'
 import { withdrawObject } from './ApRemoteIngestionService'
+import { DELETED_POST } from './postRecord'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Author = { webId: string, atprotoDid?: string | null }
@@ -21,7 +22,7 @@ export async function withdrawCopies(tx: Transaction, author: Author, uri: strin
   for (const object of new Set(objects)) await withdrawObject(object, author.webId, null, undefined, tx)
   const records = [uri, ...others].filter(item => author.atprotoDid && item.startsWith(`at://${author.atprotoDid}/`))
   if (records.length) {
-    await tx.update(atPosts).set({ isPublic: false }).where(and(inArray(atPosts.atUri, records), eq(atPosts.authorDid, author.atprotoDid!)))
+    await tx.update(atPosts).set(DELETED_POST).where(and(inArray(atPosts.atUri, records), eq(atPosts.authorDid, author.atprotoDid!)))
   }
 }
 
@@ -68,8 +69,8 @@ export async function removeOwnPostOf(did: string, atUri: string): Promise<void>
 
 /** The account's own repository says this post is gone, and Memory missed that. */
 export async function removeMissedAtPost(did: string, atUri: string): Promise<void> {
-  await db.update(atRecords).set({ isActive: false, operation: 'delete' }).where(and(eq(atRecords.atUri, atUri), eq(atRecords.authorDid, did)))
-  await db.update(atPosts).set({ isPublic: false }).where(and(eq(atPosts.atUri, atUri), eq(atPosts.authorDid, did)))
+  await db.update(atRecords).set({ isActive: false, operation: 'delete', record: null }).where(and(eq(atRecords.atUri, atUri), eq(atRecords.authorDid, did)))
+  await db.update(atPosts).set(DELETED_POST).where(and(eq(atPosts.atUri, atUri), eq(atPosts.authorDid, did)))
   await removeOwnPostOf(did, atUri)
 }
 
