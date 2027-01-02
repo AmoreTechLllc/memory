@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apRemotePosts, atPosts, atRecords } from '../db/atBridgeSchema'
 import { bookmarks, posts, users } from '../db/schema'
-import { readAtBridgeRetentionConfig, reportAtBridgeRetention, runAtBridgeRetention } from './AtBridgeRetentionService'
+import { readAtBridgeRetentionConfig, reportAtBridgeRetention, runAtBridgeRetention, unhurried } from './AtBridgeRetentionService'
 
 const enabled = process.env.MEMORY_REPOST_DB_TEST === 'true'
 
@@ -158,4 +158,12 @@ test.skipIf(!enabled)('posts of followed people, and what those shared, quoted o
     expect(await runAtBridgeRetention({ ...config, followedRetentionDays: 90 }, tx, followed)).toEqual(removed(4, 3, 3))
     throw new Rollback()
   }).catch(error => { if (!(error instanceof Rollback)) throw error })
+})
+
+test.skipIf(!enabled)('a statement over a whole table gets more time and one core, and other queries keep theirs', async () => {
+  const settings = sql`SELECT current_setting('statement_timeout') AS limit, current_setting('max_parallel_workers_per_gather') AS workers`
+  const rowOf = (result: unknown) => (result as { rows: { limit: string, workers: string }[] }).rows[0]
+  const before = rowOf(await db.execute(settings))
+  expect(rowOf(await unhurried(db, settings))).toEqual({ limit: '20min', workers: '0' })
+  expect(rowOf(await db.execute(settings))).toEqual(before)
 })

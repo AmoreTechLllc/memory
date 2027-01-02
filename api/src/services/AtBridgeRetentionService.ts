@@ -213,9 +213,11 @@ function steps(config: AtBridgeRetentionConfig): Step[] {
 
 const rowsOf = (result: unknown) => (result as { rows: Record<string, unknown>[] }).rows
 
-/** One statement over a whole table: it may take longer than the limit that every other query has (db/client.ts). */
-const unhurried = (database: Pick<typeof db, 'transaction'>, statement: SQL) => database.transaction(async (tx) => {
-  await tx.execute(sql`SET LOCAL statement_timeout = '10min'`)
+/** One statement over a whole table: it may take longer than the limit that every other query has (db/client.ts).
+    Nobody waits for it, so it keeps to one of the database's cores. */
+export const unhurried = (database: Pick<typeof db, 'transaction'>, statement: SQL) => database.transaction(async (tx) => {
+  await tx.execute(sql`SET LOCAL statement_timeout = '20min'`)
+  await tx.execute(sql`SET LOCAL max_parallel_workers_per_gather = 0`)
   return tx.execute(statement)
 })
 
@@ -316,6 +318,8 @@ async function followedNow(): Promise<FollowedHere> {
   return followed
 }
 
+const DRY_RUN_AFTER_MS = 10 * 60 * 1000
+
 export function startAtBridgeRetentionService(env: NodeJS.ProcessEnv = process.env): Timer | null {
   const config = readAtBridgeRetentionConfig(env)
   if (!config.enabled) {
@@ -323,10 +327,12 @@ export function startAtBridgeRetentionService(env: NodeJS.ProcessEnv = process.e
     return null
   }
 
+  // A dry run is only for reading, so it leaves a server that just started, and its visitors, alone at first.
+  const firstRunAt = Date.now() + (config.dryRun ? DRY_RUN_AFTER_MS : 0)
   let running = false
   const execute = async () => {
     // A run that outlasts the interval is left to finish.
-    if (running) return
+    if (running || Date.now() < firstRunAt) return
     running = true
     try {
       const followed = await followedNow()
@@ -342,7 +348,8 @@ export function startAtBridgeRetentionService(env: NodeJS.ProcessEnv = process.e
     }
   }
 
-  void execute()
+  if (config.dryRun) setTimeout(() => void execute(), DRY_RUN_AFTER_MS + 1000).unref?.()
+  else void execute()
   const timer = setInterval(() => {
     void execute()
   }, config.intervalMs)

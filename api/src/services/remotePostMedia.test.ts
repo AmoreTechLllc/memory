@@ -257,5 +257,9 @@ test('a post whose media nobody has looked at is looked into at once, and answer
   expect(bodies).toHaveLength(3)
   expect(bodies[1]).toMatchObject({ fetch: true })
   expect(await checkPostMedia(['slow'], { read, fetchImpl, waitMs: 20, againMs: 5 })).toEqual([{ uri: 'slow', state: 'waiting', found: null }])
+  // One that is known doesn't wait for a slow one, when asked for what there is.
+  expect(await checkPostMedia(['slow', 'nude'], { read, fetchImpl, waitMs: 60_000, againMs: 1, partial: true })).toEqual([
+    { uri: 'slow', state: 'waiting', found: null }, { uri: 'nude', state: 'ready', found: 'nudity' },
+  ])
   expect(await checkPostMedia(['slow'], { read: async () => { throw new Error('no database') }, fetchImpl })).toEqual([{ uri: 'slow', state: 'waiting', found: null }])
 })

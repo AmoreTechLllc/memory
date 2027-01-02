@@ -33,6 +33,8 @@ import {
   toActivityPubMediaAttachment,
   toPublicMediaAttachment,
 } from '../services/MediaAttachments'
+import { AltTextError, altTextModel, writeAltText } from '../services/altTextWriter'
+import { privateMedia } from '../services/privateMedia'
 
 /** Enough of a file's start to tell its type. */
 const SNIFF_BYTES = 64
@@ -268,6 +270,41 @@ const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
     { detail: { description: 'Leaves the captions out of the post' }, ...signedIn }
   )
   .get(
+    '/media/alt-text',
+    async ({ user }) => ({ model: await altTextModel(user) }),
+    {
+      detail: { description: 'What would write alt text for this account, or null: { name, url, own }. `own` is false when the picture leaves the Pod\'s own servers' },
+      ...signedIn,
+    }
+  )
+  .post(
+    '/media/alt-text',
+    async ({ body, set, user, headers }) => {
+      const refuse = refusal(set, headers)
+      try {
+        return { text: await writeAltText(user, { ...body, language: languageTag(body.language) ?? undefined }) }
+      } catch (error) {
+        if (!(error instanceof AltTextError)) throw error
+        switch (error.reason) {
+          case 'off': return refuse(503, 'media.altText.off')
+          case 'busy': return refuse(503, 'media.altText.busy')
+          case 'too-often': return refuse(429, 'media.altText.tooOften')
+          case 'unavailable': return refuse(503, 'media.altText.unavailable')
+        }
+      }
+    },
+    {
+      body: t.Object({
+        kind: t.Union([t.Literal('picture'), t.Literal('gif'), t.Literal('video')]),
+        // Small JPEG files: the Pod takes 600 KB each.
+        pictures: t.Array(t.String({ minLength: 100, maxLength: 800_010, pattern: '^[A-Za-z0-9+/]+={0,2}$' }), { minItems: 1, maxItems: 4 }),
+        language: t.Optional(t.String({ maxLength: 35 })),
+      }),
+      detail: { description: 'A first version of the alt text of a picture, or of a video by up to four of its moments, for its author to check. Nothing is kept' },
+      ...signedIn,
+    }
+  )
+  .get(
     '/media/captions/:token',
     async ({ params, set, headers }) => {
       const target = targetOf(params.token)
@@ -281,6 +318,16 @@ const mediaUploadsPlugin = new Elysia({ name: 'media-uploads' })
       params: t.Object({ token: t.String({ minLength: 34, maxLength: 4_100 }) }),
       // As open as the media itself: whoever was shown the post has the link, and nobody can make one.
       detail: { description: 'The captions of a video or a sound in a post, by the link that came with the post' },
+    }
+  )
+  .get(
+    '/media/private/:token',
+    async ({ params, set, headers, request }) =>
+      await privateMedia(params.token, headers.range, request.signal) ?? refusal(set, headers)(404, 'media.attachments.notFound'),
+    {
+      params: t.Object({ token: t.String({ minLength: 70, maxLength: 80 }) }),
+      // As the captions: whoever was shown the post has the link, for a day or two, and nobody can make one.
+      detail: { description: 'A picture, video or sound of a post that is not public, by the link that came with the post' },
     }
   )
   .delete(
