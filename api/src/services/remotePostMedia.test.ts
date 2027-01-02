@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test'
-import { attachmentsOf, attachRemotePostMedia, forgetRemoteMediaForTests, keyOf, pageOf, shown, type RemoteAttachment } from './remotePostMedia'
+import { attachmentsOf, attachRemotePostMedia, checkPostMedia, findingsIn, forgetRemoteMediaForTests, keyOf, pageOf, shown, type RemoteAttachment } from './remotePostMedia'
 
 const AUTHOR = 'https://social.example/users/ana'
 const POST = 'https://social.example/users/ana/statuses/1'
@@ -73,8 +73,8 @@ test('shows the pipeline’s links, signed for the author, and asks once for eac
   const [shown] = await attachRemotePostMedia([post()], { read, fetchImpl })
   const video = `https://media.example/media/proxy/sig/${btoa('https://files.example/b.mp4')}`
   expect(shown).toEqual({ ...post(), media: [
-    { type: 'image', url: `https://media.example/media/proxy/sig/${btoa('https://files.example/a.jpg')}`, alt: 'A cat', width: 12, height: 8 },
-    { type: 'video', url: video, pending: true, poster: `${video}?variant=thumbnail` },
+    { type: 'image', url: `https://media.example/media/proxy/sig/${btoa('https://files.example/a.jpg')}`, unchecked: true, alt: 'A cat', width: 12, height: 8 },
+    { type: 'video', url: video, pending: true, unchecked: true, poster: `${video}?variant=thumbnail` },
   ] } as never)
   expect(calls).toEqual([{
     url: 'http://sidecar.test/internal/media/links', token: 'Bearer token',
@@ -211,4 +211,51 @@ test('captions that a video names come with it, by our own link', async () => {
   expect(item!.captions).toEqual([{ language: 'fr', url: expect.stringMatching(/^\/media\/captions\//), automatic: true }])
   // A picture has none.
   expect(attachmentsOf({ attachment: { ...video, type: 'Image', mediaType: 'image/png', url: 'https://tube.example/a.png' } })[0]).not.toHaveProperty('captions')
+})
+
+/** A pipeline that knows these files, and the others only once it was asked to fetch them. */
+function pipeline(files: Record<string, { sensitive?: string, state?: string }>, later: Record<string, { sensitive?: string, state?: string }> = {}) {
+  const bodies: Array<{ fetch?: boolean }> = []
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as { items: Array<{ url: string }>, fetch?: boolean }
+    const had = bodies.some(({ fetch }) => fetch)
+    bodies.push(body)
+    return Response.json({ items: body.items.map(item => ({
+      ...item, link: `https://media.example/media/proxy/sig/${btoa(item.url)}`, ...(files[item.url] ?? (had ? later[item.url] : undefined)),
+    })) })
+  }) as unknown as typeof fetch
+  return { bodies, fetchImpl }
+}
+const at = (name: string) => `https://files.example/${name}.jpg`
+const pictures = (...names: string[]): RemoteAttachment[] => names.map(name => ({ type: 'image', url: at(name) }))
+
+test('what the pipeline found in a file is told of its post before it is shown, and of the file', async () => {
+  const { fetchImpl } = pipeline({ [at('plain')]: { state: 'ready' }, [at('nude')]: { state: 'ready', sensitive: 'nudity' }, [at('gore')]: { state: 'ready', sensitive: 'graphic' }, [at('odd')]: { state: 'ready', sensitive: 'funny' } })
+  expect([...await findingsIn([
+    { uri: 'a', author: AUTHOR, attachments: pictures('plain', 'odd', 'new') },
+    { uri: 'b', author: AUTHOR, attachments: pictures('plain', 'nude') },
+    { uri: 'c', author: AUTHOR, attachments: pictures('nude', 'gore') },
+    { uri: 'd', author: AUTHOR, attachments: [{ type: 'video', url: 'https://files.example/v.mp4', poster: at('nude') }] },
+    { uri: 'e', author: AUTHOR, attachments: null },
+  ], fetchImpl)]).toEqual([['b', 'nudity'], ['c', 'graphic'], ['d', 'nudity']])
+  const [shown] = await attachRemotePostMedia([post()], { read: stored(pictures('plain', 'nude', 'new')), fetchImpl })
+  expect((shown as { media?: Array<object> }).media?.map(({ unchecked, found }: { unchecked?: boolean, found?: string }) => [unchecked, found]))
+    .toEqual([[undefined, undefined], [undefined, 'nudity'], [true, undefined]])
+})
+
+test('a post whose media nobody has looked at is looked into at once, and answered when that is done', async () => {
+  const { bodies, fetchImpl } = pipeline({}, { [at('nude')]: { state: 'ready', sensitive: 'nudity' }, [at('gone')]: { state: 'failed' } })
+  const read = async (uris: string[]) => [{ objectUri: 'nude', attachments: pictures('nude') }, { objectUri: 'gone', attachments: pictures('gone') }, { objectUri: 'slow', attachments: pictures('slow') }, { objectUri: 'words', attachments: [] }]
+    .filter(({ objectUri }) => uris.includes(objectUri)).map(entry => ({ ...entry, author: AUTHOR }))
+  // The feed asked a moment ago: that doesn't keep it from being asked again.
+  await findingsIn([{ uri: 'nude', author: AUTHOR, attachments: pictures('nude') }], fetchImpl)
+  expect(bodies).toEqual([expect.not.objectContaining({ fetch: true })])
+  expect(await checkPostMedia(['nude', 'gone', 'words', 'unknown'], { read, fetchImpl, againMs: 1 })).toEqual([
+    { uri: 'nude', state: 'ready', found: 'nudity' }, { uri: 'gone', state: 'ready', found: null },
+    { uri: 'words', state: 'ready', found: null }, { uri: 'unknown', state: 'ready', found: null },
+  ])
+  expect(bodies).toHaveLength(3)
+  expect(bodies[1]).toMatchObject({ fetch: true })
+  expect(await checkPostMedia(['slow'], { read, fetchImpl, waitMs: 20, againMs: 5 })).toEqual([{ uri: 'slow', state: 'waiting', found: null }])
+  expect(await checkPostMedia(['slow'], { read: async () => { throw new Error('no database') }, fetchImpl })).toEqual([{ uri: 'slow', state: 'waiting', found: null }])
 })
