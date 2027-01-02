@@ -92,8 +92,8 @@ const readRemote = (uris: string[]) => rowsOf(sql`
   FROM ap_remote_posts p
   LEFT JOIN post_pairs pp ON pp.first_uri = p.object_uri
   LEFT JOIN LATERAL (
-    SELECT r.at_uri FROM ${recordsCopiedFrom(sql`p.object_uri, p.canonical_url`)} r JOIN at_identities ai ON ai.did = r.author_did
-    WHERE pp.second_uri IS NULL AND ${handleFromServer(sql`ai.handle`, sql`p.author_domain`)}
+    SELECT r.at_uri FROM ${recordsCopiedFrom(sql`p.object_uri, p.canonical_url`)} r
+    WHERE pp.second_uri IS NULL AND ${handleFromServer(sql`r.handle`, sql`p.author_domain`)}
     ORDER BY r.at_uri LIMIT 1
   ) bridged ON true
   LEFT JOIN at_posts c ON c.at_uri = COALESCE(pp.second_uri, bridged.at_uri) AND c.is_public
