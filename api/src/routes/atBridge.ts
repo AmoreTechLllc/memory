@@ -784,6 +784,10 @@ export async function withOriginCounts(items: UnifiedFeedResponseItem[], options
   return counted.map(item => ({ ...item, type: mapFeedItemType(item as UnifiedFeedRow) }))
 }
 
+/** The counts step of attachDetails for posts whose replies are still being counted, so that nothing else waits for those. */
+export const countsWith = (metrics: Promise<Map<string, ViewerThreadMetrics>>, origin = withOriginCounts): typeof withOriginCounts =>
+  async (items, options) => origin(applyViewerThreadMetrics(items, await metrics), options)
+
 type Details = (items: UnifiedFeedResponseItem[]) => Promise<UnifiedFeedResponseItem[]>
 
 /**
@@ -1792,14 +1796,15 @@ export async function feedPostsByUri(
   const { visible, media } = await moderateFeedRows(rows, moderationState && { ...moderationState, filterContext: context })
   const place = new Map(uris.map((uri, index) => [uri, index]))
   const ordered = visible.sort((a, b) => (place.get(getPostUri(a) ?? '') ?? 0) - (place.get(getPostUri(b) ?? '') ?? 0))
-  const metrics = await loadViewerThreadMetricsByRootUri(
+  const metrics = loadViewerThreadMetricsByRootUri(
     countedUris(ordered), moderationState,
   ).catch((error) => {
     console.warn('[AT Bridge] Thread metrics unavailable for listed posts:', error)
     return new Map<string, ViewerThreadMetrics>()
   })
-  return attachDetails(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse), {
+  return attachDetails(ordered.map(mapFeedItemForResponse), {
     media,
+    origin: countsWith(metrics),
     context: items => attachContext(items, moderationState && { ...moderationState, filterContext: context }, viewerIds),
     counts: { bluesky: counts },
   })
@@ -3910,21 +3915,17 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // The oldest post on the page, by the same order the cursor compares with.
         const cursorRow = useCursorPaging ? pageRows[pageRows.length - 1] : undefined
 
-        let metricsByRootUri = new Map<string, ViewerThreadMetrics>()
-        try {
-          metricsByRootUri = await loadViewerThreadMetricsByRootUri(
-            countedUris(output),
-            moderationState,
-          )
-        } catch (error) {
+        const metricsByRootUri = loadViewerThreadMetricsByRootUri(countedUris(output), moderationState).catch((error) => {
           console.warn('[AT Bridge] Thread metrics unavailable for feed response:', error)
-        }
+          return new Map<string, ViewerThreadMetrics>()
+        })
 
         // Authors found by their words may have changed their mind about that: their profiles are kept a day.
         if (words) for (const author of new Set(output.filter(row => row.objectUri).map(row => row.authorWebId))) void cacheApActorIfStale(author)
 
-        const finalOutput = await attachDetails(applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse), {
+        const finalOutput = await attachDetails(output.map(mapFeedItemForResponse), {
           media: localMedia,
+          origin: countsWith(metricsByRootUri),
           context: items => attachContext(items, moderationState, extractCurrentUserIds(user)),
         })
         if (clips && !clips.anyLength) {
@@ -3967,7 +3968,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         if (err instanceof StarterPacksError) return status(err.status, 'This starter pack cannot be read')
         console.error('[AT Bridge /feed] Error after', totalDuration, 'ms:', err)
         console.error('[AT Bridge] Failed to fetch unified feed:', err)
-        throw new Error('Failed to fetch unified feed')
+        throw new Error('Failed to fetch unified feed', { cause: err })
       }
     },
     {
@@ -5142,7 +5143,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return await withoutBlocked(user, results, row => [row.authorDid])
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT posts:', err)
-        throw new Error('Failed to fetch AT posts')
+        throw new Error('Failed to fetch AT posts', { cause: err })
       }
     },
     {
@@ -5206,7 +5207,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return (await withoutBlocked(user, rows, row => [row.record.authorDid])).map(row => mapRecordForResponse(row.record, row.post, includeRaw ?? false))
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT records:', err)
-        throw new Error('Failed to fetch AT records')
+        throw new Error('Failed to fetch AT records', { cause: err })
       }
     },
     {
@@ -5239,7 +5240,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return results
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT identities:', err)
-        throw new Error('Failed to fetch AT identities')
+        throw new Error('Failed to fetch AT identities', { cause: err })
       }
     },
     {
@@ -5283,7 +5284,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT status:', err)
-        throw new Error('Failed to fetch AT status')
+        throw new Error('Failed to fetch AT status', { cause: err })
       }
     },
     {
