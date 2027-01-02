@@ -1,5 +1,5 @@
 {
-  "id": "7fd4c5c1-0bda-4631-9c30-4b9ecd5ae728",
+  "id": "7a807818-bb53-4e70-b808-d9fa3b8b3c0c",
   "prevId": "d682ca3b-df5d-452c-9554-95ca6faad0a9",
   "version": "7",
   "dialect": "postgresql",
@@ -521,12 +521,6 @@
         "blurhash": {
           "name": "blurhash",
           "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "found": {
-          "name": "found",
-          "type": "varchar(16)",
           "primaryKey": false,
           "notNull": false
         },
@@ -2923,6 +2917,28 @@
           "method": "btree",
           "with": {}
         },
+        "at_records_reposts_idx": {
+          "name": "at_records_reposts_idx",
+          "columns": [
+            {
+              "expression": "collection",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "collection = 'canonical.share' AND source_relay IS DISTINCT FROM author_did",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "at_records_author_did_idx": {
           "name": "at_records_author_did_idx",
           "columns": [
@@ -3381,47 +3397,6 @@
           "isUnique": false,
           "concurrently": false,
           "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.moved_posts": {
-      "name": "moved_posts",
-      "schema": "",
-      "columns": {
-        "copy_uri": {
-          "name": "copy_uri",
-          "type": "varchar(2048)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "original_uri": {
-          "name": "original_uri",
-          "type": "varchar(2048)",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "moved_posts_original_uri_idx": {
-          "name": "moved_posts_original_uri_idx",
-          "columns": [
-            {
-              "expression": "original_uri",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "hash",
           "with": {}
         }
       },
@@ -4071,6 +4046,47 @@
           "where": "\"chat_messages\".\"object_uri\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.moved_posts": {
+      "name": "moved_posts",
+      "schema": "",
+      "columns": {
+        "copy_uri": {
+          "name": "copy_uri",
+          "type": "varchar(2048)",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "original_uri": {
+          "name": "original_uri",
+          "type": "varchar(2048)",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "moved_posts_original_uri_idx": {
+          "name": "moved_posts_original_uri_idx",
+          "columns": [
+            {
+              "expression": "original_uri",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "hash",
           "with": {}
         }
       },

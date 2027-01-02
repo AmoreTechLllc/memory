@@ -7,6 +7,7 @@ import { and, eq, isNull } from 'drizzle-orm'
 import { HTTPError } from 'ky'
 import { db } from '../db/client'
 import { apRemotePosts, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
+import { withPostContent } from './postRecord'
 import { mediaAttachments, posts } from '../db/schema'
 import type User from '../decorater/User'
 import { publishedNoteHtml, publishedSensitive, type MemoryPostType, type PostAudience } from '../postPayload'
@@ -132,9 +133,10 @@ async function storedRecord(place: AtRecordUri, read = ownRecord): Promise<JsonR
       await removeMissedAtPost(place.did, `at://${place.did}/${place.collection}/${place.rkey}`)
       throw new PublishError(404, 'posts.editNotFound')
     }
-    const [row] = await db.select({ record: atRecords.record }).from(atRecords)
+    const [row] = await db.select({ record: atRecords.record, post: { content: atPosts.content, facets: atPosts.facets, embeds: atPosts.embeds } })
+      .from(atRecords).leftJoin(atPosts, eq(atPosts.atUri, atRecords.atUri))
       .where(and(eq(atRecords.atUri, `at://${place.did}/${place.collection}/${place.rkey}`), eq(atRecords.isActive, true))).limit(1)
-    if (row?.record && typeof row.record === 'object') return row.record as JsonRecord
+    if (row?.record && typeof row.record === 'object') return withPostContent(row.record, row.post) as JsonRecord
     console.error('[edit] Bluesky post not read', { did: place.did, rkey: place.rkey, error: error instanceof Error ? error.message : String(error) })
     throw new PublishError(502, 'posts.editFailed')
   }

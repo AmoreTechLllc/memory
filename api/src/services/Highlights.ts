@@ -296,6 +296,7 @@ export async function repostersOf(uris: readonly string[]): Promise<Map<string, 
         SELECT * FROM at_records WHERE (record #>> '{subject,uri}') = ANY(${textArray(uris)}) AND collection = 'app.bsky.feed.repost' AND is_active
         UNION ALL
         SELECT * FROM at_records WHERE (record #>> '{object,canonicalObjectId}') = ANY(${textArray(uris)}) AND collection = 'canonical.share' AND is_active
+          AND source_relay IS DISTINCT FROM author_did
       ) reposts LEFT JOIN at_identities ai ON ai.did = reposts.author_did ORDER BY reposts.created_at DESC NULLS LAST LIMIT ${MAX_REPOSTS}`)
   }) as unknown as { rows: Row[] }
   for (const { row } of withoutBlockedReposters(rows.map(row => ({ row, authorId: text(row.author_did), authorDisplayName: text(row.handle) })), false)) {
