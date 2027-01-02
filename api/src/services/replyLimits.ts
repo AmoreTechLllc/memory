@@ -146,8 +146,13 @@ const idOf = (value: unknown): string | null => {
 const termOf = (value: unknown, name: string): unknown => (isObject(value) ? value[name] ?? value[`gts:${name}`] ?? value[`https://gotosocial.org/ns#${name}`] : undefined)
 const PUBLIC = new Set(['https://www.w3.org/ns/activitystreams#Public', 'as:Public', 'Public'])
 
-/** Whether a post's interactionPolicy limits who may answer. An empty or missing list means anyone. */
+/**
+ * Whether a post limits who may answer: by its own canReply (FEP-5624), which the Pod goes by where there is one, or
+ * by its interactionPolicy, in which an empty or missing list means anyone.
+ */
 export function limitsReplies(post: unknown): boolean {
+  const own = isObject(post) ? listOf(post.canReply ?? post['toot:canReply'] ?? post['http://joinmastodon.org/ns#canReply']).map(idOf) : []
+  if (own.length > 0) return !own.some(id => id !== null && PUBLIC.has(id))
   const canReply = listOf(termOf(listOf(termOf(post, 'interactionPolicy'))[0], 'canReply'))[0]
   const named = [...listOf(termOf(canReply, 'automaticApproval')), ...listOf(termOf(canReply, 'manualApproval'))].map(idOf)
   return named.length > 0 && !listOf(termOf(canReply, 'automaticApproval')).map(idOf).some(id => id !== null && PUBLIC.has(id))

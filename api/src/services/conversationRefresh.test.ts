@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
-import { requestConversationRefresh, resetConversationRefreshAsks } from './conversationRefresh'
+import { readOnceArrived, requestConversationRefresh, resetConversationRefreshAsks } from './conversationRefresh'
 
 const asks: Array<{ authorization: string | null; body: unknown }> = []
 let server: ReturnType<typeof Bun.serve>
@@ -58,5 +58,22 @@ describe('requestConversationRefresh', () => {
       process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN = 'sidecar-token'
       process.env.SIDECAR_TOKEN = previous
     }
+  })
+})
+
+describe('readOnceArrived', () => {
+  const post = 'https://origin.example/users/alice/statuses/9'
+
+  it('gives the post once it has come, and stops reading', async () => {
+    let reads = 0
+    expect(await readOnceArrived(post, async () => ++reads === 3 ? 'post' : undefined, { waitMs: 1_000, everyMs: 5 })).toBe('post')
+    expect(reads).toBe(3)
+  })
+
+  it('gives up in time, and does not wait again for the same post', async () => {
+    expect(await readOnceArrived(post, async () => undefined, { waitMs: 30, everyMs: 5 })).toBeUndefined()
+    let reads = 0
+    expect(await readOnceArrived(post, async () => { reads += 1; return 'post' }, { waitMs: 1_000, everyMs: 5 })).toBeUndefined()
+    expect(reads).toBe(0)
   })
 })

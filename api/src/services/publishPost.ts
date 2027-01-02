@@ -16,6 +16,7 @@ import { deriveArticleCanonicalUrl } from '../articleShare'
 import { buildOutboxPost, publishedContentWarning, publishedNoteHtml, publishedSensitive, type MemoryPostType, type PostAudience, type PostMention } from '../postPayload'
 import type { MediaAttachmentInput } from '../types'
 import { cacheApActorIfStale } from './ApRemoteIngestionService'
+import { gateRecords, type PostLimits } from '../postLimits'
 import { mergeHashtags } from '../utils/hashtags'
 import { looksLikeMfm } from '../utils/mfm'
 import type { TextFormat } from '../utils/noteHtml'
@@ -43,7 +44,7 @@ export class PublishError extends Error {
   }
 }
 
-export interface PublishInput {
+export interface PublishInput extends PostLimits {
   content: string
   hashtags?: string[] | null
   audience: PostAudience
@@ -124,13 +125,16 @@ async function replyContext(user: User, uri: string) {
     console.error('[publish] reply policy not read', { error: error instanceof Error ? error.message : String(error) })
     throw podSignInEnded(error) ? new PublishError(403, 'posts.podSignInEnded') : new PublishError(502, 'reply.resolveFailed')
   }
-  if (policy.mayReply === false) throw new PublishError(403, 'reply.notAllowed')
+  // Under their own post a person always answers and waits for nobody, even where its limit names them among those the
+  // Pod approves first (FEP-5624's canReply): that would send the answer to them alone.
+  const own = policy.authorityUri === user.getWebId()
+  if (policy.mayReply === false && !own) throw new PublishError(403, 'reply.notAllowed')
   // One for fewer people than everyone is in no public thread, but a reply written here says which it answers.
   const root = await joinThread(uri).catch(() => null)
     ?? (await db.select({ root: posts.replyRootUri }).from(posts).where(eq(posts.objectUri, uri)).limit(1))[0]?.root
   const author = policy.authorityUri ? { uri: policy.authorityUri, name: await handleOf(policy.authorityUri) } : null
   return {
-    uri, author, needsApproval: policy.requiresApproval === true,
+    uri, author, needsApproval: policy.requiresApproval === true && !own,
     policyLabel: policy.policyLabel ?? null, rootUri: root ?? uri,
   }
 }
@@ -139,6 +143,8 @@ export async function publishPost(user: User, input: PublishInput): Promise<Publ
   const content = cleaned(input.content)
   const { replyTo = null, quoteOf = null } = input
   if (replyTo && quoteOf) throw new PublishError(400, 'posts.replyOrQuote')
+  // Who may answer is up to whoever started the conversation.
+  if (replyTo && input.canReply && input.canReply !== 'anyone') throw new PublishError(400, 'posts.replyLimitOnReply')
   const hasMedia = Boolean(input.attachments?.length || input.attachmentIds?.length)
   if (content.trim().length === 0 && !hasMedia) throw new PublishError(400, 'posts.contentOrAttachmentRequired')
   const language = input.language ? languageTag(input.language) : null
@@ -184,6 +190,10 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
   const place = { did, collection: 'app.bsky.feed.post', rkey: key ? tidOf(user, key) : newTid() }
   let created
   try {
+    // The limits first, so that the post is never there without them, and its fediverse version finds them.
+    for (const gate of gateRecords(`at://${did}/${place.collection}/${place.rkey}`, input, createdAt, mentions.length > 0)) {
+      await createAtRecord(user, { ...place, collection: gate.collection }, gate.record)
+    }
     created = await createAtRecord(user, place, record)
   } catch (error) {
     console.error('[publish] Bluesky post not written', { userId: user.userId, error: error instanceof Error ? error.message : String(error) })
@@ -268,6 +278,8 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
         ...(input.replyTo ? { replyTo: input.replyTo } : {}),
         ...(input.language ? { language: input.language } : {}),
         ...(input.quoteOf ? { quoteOf: input.quoteOf } : {}),
+        ...(input.canReply ? { canReply: input.canReply } : {}),
+        ...(input.canQuote ? { canQuote: input.canQuote } : {}),
       })
     : null
   const answer = (post: PostRow, pendingApproval = false, policyLabel: string | null = null): Published =>
@@ -289,6 +301,7 @@ async function publishNote(user: User, input: PublishInput): Promise<Published> 
 
   const note = buildOutboxPost({
     user, content, hashtags, isPublic, audience, postType, name, summary, sensitive, mentions, formats, reply, quote, language,
+    limits: { canReply: input.canReply, canQuote: input.canQuote },
     attachments: [...media.map(toActivityPubMediaAttachment), ...(attachments ?? [])],
   })
   let objectUri: string | null = null
