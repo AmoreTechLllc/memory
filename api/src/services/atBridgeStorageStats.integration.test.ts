@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { Pool } from 'pg'
 import { reportAtBridgeStorageStats } from './atBridgeStorageStats'
+import { createAtBridgeStorageDiagnostic } from './atBridgeStorageDiagnostic'
 
 const enabled = process.env.MEMORY_STORAGE_STATS_PROOF === 'true'
 
@@ -64,6 +65,81 @@ test.skipIf(!enabled)('PostgreSQL 18 storage audit binds Memory identity and pre
       expect(BigInt(row.index_bytes) > 0n).toBe(true)
       for (const value of [row.estimated_live, row.estimated_dead, row.inserted, row.updated, row.deleted, row.hot_updated])
         expect(BigInt(value) >= 0n).toBe(true)
+    }
+    // This is exactly the dispatcher used after the existing retention run.
+    // Its disabled/expired paths must not even inspect the pool.
+    const events: string[][] = []
+    const logger = { info: (...args: string[]) => { events.push(args) }, warn: (...args: string[]) => { events.push(args) } }
+    let inspected = 0
+    const forbiddenPool = {
+      get idleCount() { inspected++; throw new Error('must not inspect pool') },
+      get waitingCount() { inspected++; throw new Error('must not inspect pool') },
+      connect() { inspected++; throw new Error('must not connect') },
+    } as unknown as Parameters<typeof createAtBridgeStorageDiagnostic>[1]
+    const requestedMs = Date.now()
+    const request = {
+      AT_BRIDGE_STORAGE_STATS_ENABLED: 'true',
+      AT_BRIDGE_STORAGE_STATS_EXPECTED_DATABASE: 'memory',
+      AT_BRIDGE_STORAGE_STATS_REQUEST_AT: new Date(requestedMs).toISOString(),
+    }
+    expect(createAtBridgeStorageDiagnostic({}, forbiddenPool, logger)).toBeUndefined()
+    expect(createAtBridgeStorageDiagnostic({ ...request, AT_BRIDGE_STORAGE_STATS_ENABLED: 'TRUE' }, forbiddenPool, logger)).toBeUndefined()
+    await createAtBridgeStorageDiagnostic(request, forbiddenPool, logger, () => requestedMs + 900_000)?.()
+    expect(inspected).toBe(0)
+    expect(events).toEqual([])
+    expect(createAtBridgeStorageDiagnostic({ ...request, AT_BRIDGE_STORAGE_STATS_EXPECTED_DATABASE: '' }, forbiddenPool, logger)).toBeUndefined()
+    expect(events.splice(0)).toEqual([['[AtBridgeStorageStats] Diagnostic unavailable']])
+    expect(inspected).toBe(0)
+
+    const qualified = createAtBridgeStorageDiagnostic(request, pool, logger)
+    expect(qualified).toBeDefined()
+    await qualified?.()
+    await qualified?.()
+    expect(events).toHaveLength(1)
+    expect(events[0][0]).toBe('[AtBridgeStorageStats] Diagnostic')
+    const payload = JSON.parse(events[0][1])
+    expect(payload.databaseConfirmed).toBe(true)
+    expect(payload.tables.map((row: { name: string }) => row.name)).toEqual(result.tables.map(row => row.name))
+    expect(payload.compression).toEqual(result.compression)
+    expect(payload.elapsedMs).toBeGreaterThanOrEqual(0)
+    expect(payload).not.toHaveProperty('database')
+    events.length = 0
+
+    const wrong = createAtBridgeStorageDiagnostic({
+      ...request, AT_BRIDGE_STORAGE_STATS_EXPECTED_DATABASE: 'do-not-log-this-db-name',
+    }, pool, logger)
+    await wrong?.()
+    await wrong?.()
+    expect(events.splice(0)).toEqual([['[AtBridgeStorageStats] Diagnostic unavailable']])
+    const unavailable = createAtBridgeStorageDiagnostic({
+      ...request, AT_BRIDGE_STORAGE_STATS_EXPECTED_DATABASE: 'postgres',
+    }, wrongSchema, logger)
+    await unavailable?.()
+    expect(events.splice(0)).toEqual([['[AtBridgeStorageStats] Diagnostic unavailable']])
+
+    // An actual native relation lock must hit the short lock deadline rather
+    // than leaving behind an open transaction; the dispatcher reports only
+    // static failure text and consumes the failed request.
+    const locker = await pool.connect()
+    try {
+      await locker.query('BEGIN')
+      await locker.query('LOCK TABLE public.at_records IN ACCESS EXCLUSIVE MODE')
+      await pool.query('SELECT 1') // ensure a second idle connection exists
+      await expect(reportAtBridgeStorageStats(pool, 'memory')).rejects.toMatchObject({ code: '55P03' })
+      const locked = createAtBridgeStorageDiagnostic(request, pool, logger)
+      const started = performance.now()
+      await locked?.()
+      const elapsed = performance.now() - started
+      expect(elapsed).toBeLessThan(5000)
+      await locked?.()
+      expect(events.splice(0)).toEqual([['[AtBridgeStorageStats] Diagnostic unavailable']])
+      console.info('[AtBridgeStorageStats] PG18 dispatcher lock proof', JSON.stringify({
+        elapsedMs: Math.round(elapsed), expiredAndDisabledZeroPoolCalls: true, oneShot: true,
+        wrongDatabaseSafeFailure: true, wrongSchemaSafeFailure: true,
+      }))
+    } finally {
+      await locker.query('ROLLBACK')
+      locker.release()
     }
     expect(await snapshot()).toEqual(before)
     const check = await pool.query("SELECT current_setting('transaction_read_only') AS read_only")
