@@ -2,6 +2,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../db/client'
 import { readFollowedHere, type FollowedHere } from './followedHere'
 import { ENGAGEMENT_CONTRACT } from './repostDelivery'
+import { createAtBridgeStorageDiagnostic } from './atBridgeStorageDiagnostic'
 
 const PROTECTED_ACTIVE_RECORD_COLLECTIONS = [
   'app.bsky.graph.follow',
@@ -329,6 +330,7 @@ export function startAtBridgeRetentionService(env: NodeJS.ProcessEnv = process.e
 
   // A dry run is only for reading, so it leaves a server that just started, and its visitors, alone at first.
   const firstRunAt = Date.now() + (config.dryRun ? DRY_RUN_AFTER_MS : 0)
+  const storageDiagnostic = createAtBridgeStorageDiagnostic(env, db.$client)
   let running = false
   const execute = async () => {
     // A run that outlasts the interval is left to finish.
@@ -345,6 +347,9 @@ export function startAtBridgeRetentionService(env: NodeJS.ProcessEnv = process.e
       console.error('[AtBridgeRetention] Run failed', error)
     } finally {
       running = false
+      // A short-lived operator request may observe storage after this run.
+      // Never await it or alter retention's own status, cadence, or work.
+      void storageDiagnostic?.()
     }
   }
 
