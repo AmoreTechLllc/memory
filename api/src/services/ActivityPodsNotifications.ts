@@ -2,7 +2,7 @@ import { getFrontendOrigins } from './oidcClientDocument'
 import crypto from 'crypto'
 import { podKy as ky } from './podRequest'
 import { readAsAccount } from './podRead'
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { notifications, users } from '../db/schema'
 import { chatConvos, chatMembers, chatMessages } from '../db/chatSchema'
@@ -817,6 +817,21 @@ function extractUriString(value: unknown): string | null {
   return null
 }
 
+/** A followers collection, as servers name it: a post sent to one is for everyone who follows its author. */
+const isFollowersCollection = (uri: string) => /\/followers\/?$/u.test(uri.split(/[?#]/u)[0])
+
+/**
+ * Whether a post is a direct message to this account: sent to it by name (or naming nobody, as a blind copy arrives),
+ * and neither to the public nor to its author's followers. A followers-only post is not a message, also when it
+ * mentions the account.
+ */
+export function isDirectMessageTo(webId: string, activity: Record<string, unknown>, object: Record<string, unknown>): boolean {
+  const audience = [activity, object].flatMap(part => [part.to, part.cc, part.audience]).flatMap(toArrayValue)
+    .map(extractUriString).filter((uri): uri is string => uri !== null)
+  if (audience.some(uri => AS_PUBLIC_IRIS.has(uri) || isFollowersCollection(uri))) return false
+  return audience.length === 0 || audience.includes(webId)
+}
+
 function deriveConvoIdFromDids(dids: string[]): string {
   const sorted = [...dids].sort()
   return `convo_${crypto.createHash('sha256').update(sorted.join('|')).digest('hex').slice(0, 32)}`
@@ -949,7 +964,10 @@ export async function processInboxNotification(userId: number, payload: Record<s
     handled = false
     console.error('[InboxWebhook] block error:', err instanceof Error ? err.message : String(err))
   })
-  await persistDirectMessage(recipientUser, activity).catch(err => {
+  await (async () => {
+    await persistDirectMessage(recipientUser, activity)
+    await withdrawDirectMessage(activity)
+  })().catch(err => {
     handled = false
     console.error('[InboxWebhook] DM persist error:', err instanceof Error ? err.message : String(err))
   })
@@ -1028,14 +1046,8 @@ async function persistDirectMessage(recipientUser: SelectUsers, activity: Record
   const objTypes = toArrayValue(objRecord.type)
   if (!objTypes.some(t => t === 'Note')) return
 
-  // 6. Must be a direct message — no AS Public IRI in any recipient list
-  const allRecipients = [
-    ...toArrayValue(objRecord.to),
-    ...toArrayValue(objRecord.cc),
-    ...toArrayValue(activity.to),
-    ...toArrayValue(activity.cc),
-  ]
-  if (allRecipients.some(r => typeof r === 'string' && AS_PUBLIC_IRIS.has(r))) return
+  // 6. Must be a direct message to this account
+  if (!recipientWebId || !isDirectMessageTo(recipientWebId, activity, objRecord)) return
 
   // 7. Extract sender — must be an absolute HTTP(S) URI
   const actorUri = extractUriString(activity.actor)
@@ -1114,6 +1126,20 @@ async function persistDirectMessage(recipientUser: SelectUsers, activity: Record
       rev: updated?.rev ?? 1,
     }).onConflictDoNothing()
   })
+}
+
+/**
+ * A direct message its sender deleted: Memory's copy of it goes too, words and attachments included. Only the sender's
+ * own Delete counts, and what stays is the place it had in the conversation.
+ */
+export async function withdrawDirectMessage(activity: Record<string, unknown>): Promise<void> {
+  if (!toArrayValue(activity.type).some(type => type === 'Delete')) return
+  const sender = extractUriString(activity.actor)
+  const objectUri = extractUriString(activity.object)
+  if (!sender || !objectUri || sender === objectUri) return
+  await db.update(chatMessages)
+    .set({ text: '', mentions: [], hashtags: [], attachments: [], deletedAt: new Date() })
+    .where(and(eq(chatMessages.objectUri, objectUri), eq(chatMessages.senderDid, sender), isNull(chatMessages.deletedAt)))
 }
 
 export async function recordNotificationDelivery(userId: number, payload: Record<string, unknown>) {
