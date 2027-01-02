@@ -3,10 +3,8 @@ import { apiError } from '../errors'
 import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
 import { mayChangeChoices, mayListChoices, mayReadTaste } from '../services/Feeds'
 import { getTasteChoices, ProviderAccountError, removeTasteChoice, saveTasteChoice } from '../services/ProviderAccount'
-import { eq } from 'drizzle-orm'
-import { db } from '../db/client'
-import { onboardingPreferences } from '../db/schema'
-import { tasteOfPosts } from '../services/postMeanings'
+import { aboutTag, tasteOfPosts } from '../services/postMeanings'
+import { readerTopics, savedInterests } from '../services/readerTopics'
 import { feedPostsByUri, readablePosts } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
@@ -79,10 +77,7 @@ const tasteChoicesPlugin = new Elysia({ name: 'tasteChoices' })
     set.headers['cache-control'] = 'private, no-store'
     if (!mayReadTaste(user.userId)) return tooMany(set, localeFromHeaders(headers))
     try {
-      const [{ days, choices }, [saved]] = await Promise.all([
-        getTasteChoices(user),
-        db.select({ interests: onboardingPreferences.interests }).from(onboardingPreferences).where(eq(onboardingPreferences.userId, user.userId)).limit(1),
-      ])
+      const [{ days, choices }, interests, { own }] = await Promise.all([getTasteChoices(user), savedInterests(user.userId), readerTopics(user)])
       const posts = await readablePosts(choices.map(({ post }) => post))
       const known = choices.filter(({ post }) => posts.has(post))
       const { tastes, complete } = await tasteOfPosts(known.map(({ post }) => posts.get(post)!), TASTE_WAIT_MS)
@@ -90,7 +85,8 @@ const tasteChoicesPlugin = new Elysia({ name: 'tasteChoices' })
         data: {
           days,
           complete,
-          interests: saved?.interests ?? [],
+          interests,
+          topics: [...new Set([...own].map(aboutTag).filter((name): name is string => name !== null))],
           choices: known.map((choice, index) => ({ ...choice, author: posts.get(choice.post)!.authorWebId, ...tastes[index]! })),
         },
       }
@@ -100,9 +96,30 @@ const tasteChoicesPlugin = new Elysia({ name: 'tasteChoices' })
   }, {
     ...signedIn,
     detail: {
-      description: 'What the app orders For You by on the phone: { data: { choices: [{ post, event, reason, at, author, numbers, about }], interests, days, complete } }. '
+      description: 'What the app orders For You by on the phone: { data: { choices: [{ post, event, reason, at, author, numbers, about }], interests, topics, days, complete } }. '
         + 'The account\'s choices whose posts are still there, with their authors, their meaning (numbers) and what they are about, as `taste` in GET /at/feed, '
         + `and the ids of its interests. Not complete while some posts are still being read: ask again in a while. ${ERRORS}`,
+    },
+  })
+  .post('/feeds/taste', async ({ user, body, set, headers }: any) => {
+    set.headers['cache-control'] = 'private, no-store'
+    if (!mayReadTaste(user.userId)) return tooMany(set, localeFromHeaders(headers))
+    try {
+      const uris = [...new Set<string>(body.posts)]
+      const posts = await readablePosts(uris)
+      const known = uris.filter(uri => posts.has(uri))
+      const { tastes, complete } = await tasteOfPosts(known.map(uri => posts.get(uri)!), TASTE_WAIT_MS, undefined, { near: true })
+      return { data: { complete, posts: known.map((post, index) => ({ post, ...tastes[index]! })) } }
+    } catch (error) {
+      return failWith(set, localeFromHeaders(headers), error, 'taste')
+    }
+  }, {
+    ...signedIn,
+    body: t.Object({ posts: t.Array(POST, { minItems: 1, maxItems: 50 }) }),
+    detail: {
+      description: 'What public posts that are on screen are about, for those whose meaning wasn\'t known yet when their page was read: { posts: [address] } → '
+        + '{ data: { posts: [{ post, numbers, about, near }], complete } }. Posts that are gone or not public are left out. The app says nothing of what the person did with them. '
+        + `Not complete while some are still being read: ask again in a while. ${ERRORS}`,
     },
   })
   .post('/feeds/choices', async ({ user, body, set, headers }: any) => {
