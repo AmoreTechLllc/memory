@@ -174,3 +174,14 @@ integration('what For You is ordered by has the choices whose posts are there, w
   // No sidecar here: what it would say is missing, and the rest is answered.
   expect(body.data).toMatchObject({ complete: false, choices: [{ numbers: null }] })
 })
+
+integration('what posts on screen are about is told without a word of the choices, and only for public ones that are there', async () => {
+  const before = calls.length
+  const { status, body } = await ask('POST', { posts: [here, here, gone] }, '/../taste')
+  expect(status).toBe(200)
+  // No sidecar here, so their meaning stays unknown.
+  expect(body.data).toEqual({ complete: false, posts: [{ post: here, numbers: null, about: [] }] })
+  expect(calls).toHaveLength(before)
+  const none = await ask('POST', { posts: [] }, '/../taste')
+  expect([400, 422]).toContain(none.status)
+})
