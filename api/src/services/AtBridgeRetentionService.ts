@@ -299,6 +299,12 @@ export async function reportAtBridgeRetention(
   return report
 }
 
+/** The report reads whole tables for minutes, longer than a query may normally take (db/client.ts). */
+export const reportWithTime = (followed: FollowedHere) => db.transaction(async tx => {
+  await tx.execute(sql`SET LOCAL statement_timeout = '10min'`)
+  return reportAtBridgeRetention(tx, followed)
+}, { accessMode: 'read only' })
+
 /** Follows are read again after this long, or on the next run while some are missing. */
 const FOLLOWS_KEPT_MS = 6 * 60 * 60 * 1000
 let lastFollowed: { at: number, followed: FollowedHere } | null = null
@@ -328,7 +334,7 @@ export function startAtBridgeRetentionService(env: NodeJS.ProcessEnv = process.e
       if (!followed.complete) console.warn('[AtBridgeRetention] Not all follows could be read, so every post stays for the longer window:', followed.missing.join('; '))
       const summary = await runAtBridgeRetention(config, db, followed)
       console.info(config.dryRun ? '[AtBridgeRetention] Counted, nothing removed' : '[AtBridgeRetention] Completed run', JSON.stringify(summary))
-      if (config.dryRun) console.info('[AtBridgeRetention] Report', JSON.stringify(await reportAtBridgeRetention(db, followed)))
+      if (config.dryRun) console.info('[AtBridgeRetention] Report', JSON.stringify(await reportWithTime(followed)))
     } catch (error) {
       console.error('[AtBridgeRetention] Run failed', error)
     } finally {
