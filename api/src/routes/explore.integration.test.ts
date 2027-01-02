@@ -108,6 +108,9 @@ const sidecar = Bun.serve({
     if (path.endsWith('/trending')) {
       return Response.json({ trends: [{ name: '#tides', tag: 'tides', people: 5, posts: 9, networks: ['ap', 'at'], source: 'relays' }] })
     }
+    if (path.endsWith('/popular-posts-day')) {
+      return Response.json({ posts: [{ uri: apPost('tides'), category: 'science', networks: ['ap', 'at'] }, { uri: atPost, category: 'science', networks: ['at'] }] })
+    }
     if (path.endsWith('/popular-posts')) {
       return Response.json({ posts: [
         { uri: atPost, category: 'science', networks: ['at'] }, { uri: apPost('not-here-yet'), category: null, networks: ['ap'] },
@@ -251,6 +254,14 @@ integration('Explore lists people without those the account blocks or mutes, and
     .toEqual([[atPost, 'science', ['at']], [apPost('tides'), 'science', ['ap', 'at']]])
   expect(popular.body.data[0].item).toMatchObject({ source: 'atproto', likeCount: 0, viewerHasLiked: false })
   expect((await get('/explore/popular?category=astrology')).status).toBe(422)
+
+  // Across the day: the sidecar's other list, in its order, kept apart from the first.
+  const day = await get('/explore/popular?category=science&across=day')
+  expect(day.status).toBe(200)
+  expect(sidecarCalls.find(call => call.path.endsWith('/popular-posts-day'))!.body).toEqual({ limit: 50, category: 'science', languages: ['ja', 'en'] })
+  expect(day.body.data.map((entry: any) => entry.item.atUri ?? entry.item.objectUri)).toEqual([apPost('tides'), atPost])
+  expect((await get('/explore/popular?category=science')).body.data.map((entry: any) => entry.item.atUri ?? entry.item.objectUri)).toEqual([atPost, apPost('tides')])
+  expect((await get('/explore/popular?across=week')).status).toBe(422)
 
   // The carousel: a Bluesky video and a page two networks share, without what is marked sensitive or by a blocked account.
   const did = `did:plc:${'a'.repeat(24)}`
