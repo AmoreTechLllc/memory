@@ -154,7 +154,7 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
       if (own) {
         // Made here: its posts on the fediverse too, which the feed's ATProto side can't have.
         const others = own.userId === user.userId ? undefined
-          : { maker: await accountOf(own.userId).catch(() => null) ?? undefined, follows: await follows }
+          : { maker: await accountOf(own.userId).catch(() => null) ?? undefined, makerId: own.userId, follows: await follows }
         const page = await readFeedPosts(user, { ...own.rules, limit: Math.min(query.limit ?? 20, 30), ...(cursor ? { cursor } : {}) }, others)
         if (!page) {
           set.status = 400

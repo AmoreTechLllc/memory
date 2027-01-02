@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
 import { and, eq, inArray, like, or, sql } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 import { db } from '../db/client'
-import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
+import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords, postPairs, wordMeanings } from '../db/atBridgeSchema'
 import { publishedFeeds, users } from '../db/schema'
 import User from '../decorater/User'
 import { recordCommunityPosts } from '../services/ApRemoteIngestionService'
@@ -15,6 +15,7 @@ import * as explore from '../services/Explore'
 import * as labels from '../services/recommended'
 import { communitiesOf, forgetFeedSources, takeInCommunities } from '../services/feedSources'
 import { forgetPacks } from '../services/StarterPacks'
+import { evidenceIn } from '../services/wordMeanings'
 import feedGeneratorPlugin from './feedGenerator'
 import feedsPlugin from './feeds'
 import ownFeedsPlugin from './ownFeeds'
@@ -256,6 +257,27 @@ integration('lists what stays out, each with what keeps it out', async () => {
   expect((await ask('POST', '/feeds/mine/posts', { include: rules.include, leftOut: true })).body.items).toEqual([])
 })
 
+integration('a word that means one thing: posts that mean another stay out, and are listed with it', async () => {
+  const about = { ...word(nier), about: { id: 'Q1572908', name: 'NieR' } }
+  await db.insert(wordMeanings).values({ word: nier, item: 'Q1572908', withIt: ['Playing'], withOthers: [], needed: true, capital: false })
+  try {
+    const one = (await ask('POST', '/feeds/mine/posts', { include: [about] })).body
+    expect(one.items.map(uri)).toEqual([at('word')])
+    expect(one.items[0].because).toEqual(about)
+    expect(one.leftOut).toBeGreaterThan(3)
+    expect((await ask('POST', '/feeds/mine/posts', { include: [about], order: 'popular' })).body.items.map(uri)).toEqual([at('word')])
+    const out = (await ask('POST', '/feeds/mine/posts', { include: [about], exclude: [word(spoilers)], leftOut: true })).body.items
+    expect(out.map(uri)).not.toContain(at('word'))
+    expect(out.find((item: any) => uri(item) === at('out')).out).toEqual(word(spoilers))
+    expect(out.find((item: any) => uri(item) === at('enemy')).out).toEqual(about)
+    // One nothing is known of, while Wikidata can't be asked, means whatever it means.
+    expect((await ask('POST', '/feeds/mine/posts', { include: [{ ...about, about: { id: 'Q2', name: 'x' } }] })).body.items.length).toBeGreaterThan(3)
+    expect((await ask('GET', `/feeds/meanings?word=${nier}`)).body).toEqual({ data: [] })
+  } finally {
+    await db.delete(wordMeanings).where(eq(wordMeanings.word, nier))
+  }
+})
+
 integration('a pinned post at the top of a community\'s list takes nothing out, nor does a share that came by itself', async () => {
   const group = `${host}/c/pinned`
   const list = (...posts: [string, number][]) => recordCommunityPosts(group, posts.map(([id, minutes]) => ({ uri: `${host}/${id}`, at: ago(minutes).toISOString() })))
@@ -281,6 +303,41 @@ integration('a bridged copy gives way to its original, also when another entry l
   expect(await shown(word(lantern), account(`${host}/bridged`))).toEqual([`${host}/original`])
   expect(await shown(account(did('copy2')))).toEqual([at('copy2')])
   expect(await shown(word(kettle), account(did('copy2')))).toEqual([`${host}/original2`])
+})
+
+integration('looks a meaning up behind whoever reads, keeps it, and only so many for one account', async () => {
+  const [word, wd] = [`Cloud${run}`, (item: string) => `http://www.wikidata.org/entity/${item}`]
+  let asked = 0
+  let answer = () => {}
+  const held = new Promise<void>(resolve => { answer = resolve })
+  const wikidata = async (query: string) => {
+    asked++
+    await held
+    if (query.includes('?name ?item ?links')) return `name,item,links\r\n${word},${wd('Q1')},20\r\n`
+    return query.includes('?item ?work ?of ?how') ? `item,work,of,how\r\n${wd('Q1')},${wd('Q1')},${wd('Q1')},self\r\n` : `of,name\r\n${wd('Q1')},Cloud Strife\r\n`
+  }
+  const entry = { type: 'word' as const, value: `#${word}`, about: { id: 'Q1', name: 'Cloud Strife' } }
+  const kept = () => db.select().from(wordMeanings).where(eq(wordMeanings.word, word.toLowerCase()))
+  const stale = `old${run}`
+  try {
+    await db.insert(wordMeanings).values({ word: stale, item: 'Q9', withIt: [], withOthers: [], needed: false, capital: false, readAt: new Date(Date.now() - 100 * 86_400_000) })
+    expect(await evidenceIn([entry], run, wikidata, 5)).toEqual({ evidence: new Map(), pending: true })
+    // Two readers ask once.
+    expect((await evidenceIn([entry], run, wikidata, 5)).pending).toBe(true)
+    expect(asked).toBe(1)
+    answer()
+    const { evidence, pending } = await evidenceIn([{ ...entry, value: word }], run, wikidata, 5_000)
+    expect([[...evidence.values()][0]?.withIt, pending]).toEqual([['Cloud Strife', 'Cloud'], false])
+    expect((await kept()).length).toBe(1)
+    expect((await db.select().from(wordMeanings).where(eq(wordMeanings.word, stale))).length).toBe(0)
+    // Things the word isn't the name of are never kept, and an account runs out of tries.
+    const before = asked
+    for (let index = 0; index < 60; index++) await evidenceIn([{ ...entry, about: { id: `Q${1000 + index}`, name: 'x' } }], run, wikidata, 5_000)
+    expect(asked - before).toBe(39)
+    expect((await kept()).length).toBe(1)
+  } finally {
+    await db.delete(wordMeanings).where(inArray(wordMeanings.word, [word.toLowerCase(), stale]))
+  }
 })
 
 integration('a bridged copy stays in a community\'s feed, unless the feed has its original too', async () => {

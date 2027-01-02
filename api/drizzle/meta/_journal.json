@@ -260,6 +260,13 @@
       "when": 1798886483308,
       "tag": "0036_published_feeds",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1798886484342,
+      "tag": "0037_word_meanings",
+      "breakpoints": true
     }
   ]
 }
