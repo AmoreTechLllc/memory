@@ -379,11 +379,14 @@ const CHECK_AGAIN_MS = 400
  * Has the media of these public posts fetched, which the pipeline looks into as it does, and answers once it has or
  * after a while: an app asks this for posts whose media is `unchecked`, so a picture is known before it is shown, not
  * after its first view. "ready" is also said of a post with nothing to wait for. Never throws.
+ *
+ * With `partial`, it answers as soon as one of them is known, so that one slow file doesn't hold up a screen of pictures:
+ * the app shows that one and asks again for the rest. Apps from before this count how often they ask, so they don't get it.
  */
 export async function checkPostMedia(
   uris: string[],
-  { read = publicAttachments, fetchImpl = fetch, waitMs = CHECK_WAIT_MS, againMs = CHECK_AGAIN_MS }: {
-    read?: (uris: string[]) => Promise<Array<Pick<Stored, 'objectUri' | 'author' | 'attachments'>>>, fetchImpl?: typeof fetch, waitMs?: number, againMs?: number
+  { read = publicAttachments, fetchImpl = fetch, waitMs = CHECK_WAIT_MS, againMs = CHECK_AGAIN_MS, partial = false }: {
+    read?: (uris: string[]) => Promise<Array<Pick<Stored, 'objectUri' | 'author' | 'attachments'>>>, fetchImpl?: typeof fetch, waitMs?: number, againMs?: number, partial?: boolean
   } = {},
 ): Promise<MediaCheck[]> {
   try {
@@ -396,7 +399,8 @@ export async function checkPostMedia(
         const files = (asked.get(uri) ?? []).flatMap(file => known.get(keyOf(file)) ?? [])
         return { uri, state: files.every(({ state }) => state) ? 'ready' : 'waiting', found: findingOf(files) ?? null }
       })
-      if (answers.every(({ state }) => state === 'ready') || Date.now() + againMs >= until) return answers
+      const enough = partial ? answers.some(({ state }) => state === 'ready') : answers.every(({ state }) => state === 'ready')
+      if (enough || Date.now() + againMs >= until) return answers
       await new Promise(resolve => setTimeout(resolve, againMs))
     }
   } catch (error) {
