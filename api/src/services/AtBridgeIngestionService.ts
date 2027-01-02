@@ -41,6 +41,7 @@ import { posts, users } from '../db/schema'
 import User from '../decorater/User'
 import { publishedNoteHtml } from '../postPayload'
 import { and, eq, isNotNull } from 'drizzle-orm'
+import { DELETED_POST, withoutPostContent } from './postRecord'
 
 // ---------------------------------------------------------------------------
 // Types (mirrors at.ingress.v1 event schema)
@@ -541,7 +542,8 @@ export class AtBridgeIngestionService {
 
     if (commit.operation === 'delete') {
       // Soft-delete both canonical raw record and feed projection.
-      const gone = { isActive: false, operation: 'delete', firehoseSeq: storedSeq(seq), ingestedAt: new Date() }
+      const gone = { isActive: false, operation: 'delete', firehoseSeq: storedSeq(seq), ingestedAt: new Date(),
+        ...(commit.collection === 'app.bsky.feed.post' || commit.collection === DOCUMENT ? { record: null } : {}) }
       const marked = await db.update(atRecords).set(gone).where(eq(atRecords.atUri, atUri)).returning({ id: atRecords.id })
       // Our own account's post that Memory never saw: noted, as its version on the fediverse may still come.
       if (!marked.length && source === OWN_REPOSITORY) {
@@ -552,12 +554,13 @@ export class AtBridgeIngestionService {
 
       await db
         .update(atPosts)
-        .set({ isPublic: false })
+        .set(DELETED_POST)
         .where(eq(atPosts.atUri, atUri))
       await removeOwnPostOf(did, atUri)
       return
     }
 
+    const stored = commit.collection === 'app.bsky.feed.post' ? withoutPostContent(record, extractRecordContent(record) ?? '') : record
     await db
       .insert(atRecords)
       .values({
@@ -567,7 +570,7 @@ export class AtBridgeIngestionService {
         atUri,
         cid: commit.cid,
         operation: commit.operation,
-        record,
+        record: stored,
         isActive: true,
         createdAt,
         ingestedAt: new Date(),
@@ -579,7 +582,7 @@ export class AtBridgeIngestionService {
         set: {
           cid: commit.cid,
           operation: commit.operation,
-          record,
+          record: stored,
           isActive: true,
           createdAt,
           ingestedAt: new Date(),
@@ -769,7 +772,7 @@ export class AtBridgeIngestionService {
     if (operation === 'delete') {
       await db
         .update(atPosts)
-        .set({ isPublic: false })
+        .set(DELETED_POST)
         .where(eq(atPosts.atUri, uri))
       // Also hard-delete from the wall projection when this is a wall post removal.
       if (intent.kind === 'WallPostDelete') {
