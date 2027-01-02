@@ -33,4 +33,26 @@ suite('the connection to the database', () => {
     const next = (await db.execute(sql`SELECT pg_backend_pid() AS pid`)).rows[0] as { pid: number }
     expect(next.pid).not.toBe(own.pid)
   })
+
+  test('ends the query of a reader who has gone, and nobody else\'s', async () => {
+    const { db, whileWanted } = await import('./client')
+    const mark = `gone-${crypto.randomUUID()}`
+    const running = async () => Number((await db.execute(sql`SELECT COUNT(*) AS n FROM pg_stat_activity
+      WHERE state = 'active' AND pid <> pg_backend_pid() AND query LIKE ${`%${mark}%`}`)).rows[0]!.n)
+    const slow = (seconds: number) => sql`SELECT pg_sleep(${sql.raw(String(seconds))}), ${sql.raw(`'${mark}'`)}`
+    const reader = new AbortController()
+    const gone = whileWanted(reader.signal, async (on) => { await on.execute(slow(20)); await on.execute(slow(20)) }).then(() => 'answered', error => error)
+    const stays = whileWanted(new AbortController().signal, on => on.execute(slow(1))).then(() => 'answered')
+    while (await running() < 2) await Bun.sleep(10)
+    const left = Date.now()
+    reader.abort(new Error('left'))
+    expect(await gone).toMatchObject({ message: 'left' })
+    expect(Date.now() - left).toBeLessThan(900)
+    expect(await running()).toBe(1)
+    expect(await stays).toBe('answered')
+    // More than the pool has: each was given back, and none still carries the word to end.
+    const all = await Promise.all(Array.from({ length: 60 }, () => whileWanted(new AbortController().signal, on => on.execute(sql`SELECT 1 AS one`))))
+    expect(all.every(({ rows }) => rows[0]!.one === 1)).toBe(true)
+    await expect(whileWanted(AbortSignal.abort(new Error('left before')), () => Promise.resolve())).rejects.toThrow('left before')
+  })
 })
