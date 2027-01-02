@@ -103,7 +103,7 @@ const sidecar = Bun.serve({
     }
     if (path.endsWith('/popular-kits') || path.endsWith('/pack-search')) {
       const kit = { uri: 'https://loops.example/kits/1', protocol: 'ap', curator: 'https://loops.example/users/1', curatorHandle: '@kit@loops.example', name: 'Kites', members: 3, tags: ['kites'], avatar: 'https://cdn.example/1.png' }
-      return Response.json({ packs: [kit, { ...kit, uri: 'https://elsewhere.example/2' }] })
+      return Response.json({ packs: [kit, { ...kit, uri: 'https://elsewhere.example/2' }], ...(path.endsWith('/pack-search') ? { adultLeftOut: true } : {}) })
     }
     if (path.endsWith('/trending')) {
       return Response.json({ trends: [{ name: '#tides', tag: 'tides', people: 5, posts: 9, networks: ['ap', 'at'], source: 'relays' }] })
@@ -501,7 +501,10 @@ integration('Explore lists people without those the account blocks or mutes, and
   mutes.pop()
 
   // A search finds them like any other pack.
-  expect((await get('/starter-packs/search?q=kites')).body.packs.map((pack: any) => pack.uri)).toEqual(['https://loops.example/kits/1'])
+  const searched = await get('/starter-packs/search?q=kites')
+  expect(searched.body.packs.map((pack: any) => pack.uri)).toEqual(['https://loops.example/kits/1'])
+  // The app says so when packs for adults were left out.
+  expect(searched.body.adultLeftOut).toBe(true)
   // Only whether packs for adults may be among them goes along, off unless the account turned them on.
   expect(sidecarCalls.find(call => call.path.endsWith('/pack-search'))!.body).toEqual({ q: 'kites', limit: 30, adult: false })
 

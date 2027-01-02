@@ -98,8 +98,8 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
     if (!maySearchFeeds(user.userId)) return tooMany(set, headers)
     try {
       const [hidden, adult] = await Promise.all([resolveHiddenSubjects(user), wantsAdultContent(user)])
-      const { feeds, nextCursor } = await searchFeeds(q, query.cursor, hidden ?? new Set(), adult)
-      return { data: await withoutLabelled(user, await withoutBlocked(user, feeds, idsOfCreator), idsOfCreator), nextCursor }
+      const { feeds, nextCursor, adultLeftOut } = await searchFeeds(q, query.cursor, hidden ?? new Set(), adult)
+      return { data: await withoutLabelled(user, await withoutBlocked(user, feeds, idsOfCreator), idsOfCreator), nextCursor, adultLeftOut }
     } catch (error) {
       return unavailable(set, headers, error, 'search')
     }
@@ -107,8 +107,8 @@ const feedsPlugin = new Elysia({ name: 'feeds' })
     ...signedIn,
     query: t.Object({ q: t.String({ minLength: 1, maxLength: 100 }), cursor: t.Optional(t.String({ minLength: 1, maxLength: 2048 })) }),
     detail: {
-      description: 'Custom feeds by name or subject, without those by accounts the account blocks or mutes, or that its labelers\' labels hide or put behind a warning: { data: [feed], nextCursor }, each as in '
-        + 'GET /feeds/explore. A page can be empty and still have a nextCursor. Errors: 400 QUERY_TOO_SHORT, 429 RATE_LIMITED, 503 TRY_AGAIN.',
+      description: 'Custom feeds by name or subject, without those by accounts the account blocks or mutes, or that its labelers\' labels hide or put behind a warning: { data: [feed], nextCursor, adultLeftOut }, each as in '
+        + 'GET /feeds/explore. A page can be empty and still have a nextCursor. adultLeftOut: feeds for adults matched and were left out, as the account has not turned adult content on or hides it. Errors: 400 QUERY_TOO_SHORT, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
   })
   .get('/feeds/info', async ({ user, query, headers, set }: any) => {
