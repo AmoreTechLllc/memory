@@ -105,6 +105,27 @@ const tasteChoicesPlugin = new Elysia({ name: 'tasteChoices' })
         + `and the ids of its interests. Not complete while some posts are still being read: ask again in a while. ${ERRORS}`,
     },
   })
+  .post('/feeds/taste', async ({ user, body, set, headers }: any) => {
+    set.headers['cache-control'] = 'private, no-store'
+    if (!mayReadTaste(user.userId)) return tooMany(set, localeFromHeaders(headers))
+    try {
+      const uris = [...new Set<string>(body.posts)]
+      const posts = await readablePosts(uris)
+      const known = uris.filter(uri => posts.has(uri))
+      const { tastes, complete } = await tasteOfPosts(known.map(uri => posts.get(uri)!), TASTE_WAIT_MS)
+      return { data: { complete, posts: known.map((post, index) => ({ post, ...tastes[index]! })) } }
+    } catch (error) {
+      return failWith(set, localeFromHeaders(headers), error, 'taste')
+    }
+  }, {
+    ...signedIn,
+    body: t.Object({ posts: t.Array(POST, { minItems: 1, maxItems: 50 }) }),
+    detail: {
+      description: 'What public posts that are on screen are about, for those whose meaning wasn\'t known yet when their page was read: { posts: [address] } → '
+        + '{ data: { posts: [{ post, numbers, about }], complete } }. Posts that are gone or not public are left out. The app says nothing of what the person did with them. '
+        + `Not complete while some are still being read: ask again in a while. ${ERRORS}`,
+    },
+  })
   .post('/feeds/choices', async ({ user, body, set, headers }: any) => {
     const locale = localeFromHeaders(headers)
     if (!mayChangeChoices(user.userId)) return tooMany(set, locale)
