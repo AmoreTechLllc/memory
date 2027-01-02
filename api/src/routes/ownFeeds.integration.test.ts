@@ -14,6 +14,7 @@ import { encryptToken } from '../services/TokenVault'
 import { labelSettingsCache, sessionKey } from '../services/labelPreferences'
 import { setServerBlocks } from '../services/serverBlocks'
 import { atBridgeIngestionService } from '../services/AtBridgeIngestionService'
+import * as blacksky from '../services/blackskyCommunities'
 import * as coves from '../services/covesCommunities'
 import * as explore from '../services/Explore'
 import * as labels from '../services/recommended'
@@ -554,15 +555,17 @@ integration('packs and communities by someone muted or hidden by a labeler are n
     spyOn(explore, 'searchPeople').mockResolvedValue({ people: ['loud', 'labelled', 'calm'].map(group), partial: false } as any),
     spyOn(coves, 'searchAtCommunities').mockResolvedValue([ann, cy].map(did =>
       ({ did, uri: `at://${did}/social.coves.community.profile/self`, name: did === ann ? 'ours' : 'hidden', handle: null, avatar: null, members: 3 })) as any),
+    spyOn(blacksky, 'searchBlackskyCommunities').mockResolvedValue([cy, ann, bo].map(did =>
+      ({ uri: `at://${did}/community.blacksky.feed.config/books`, name: did === cy ? 'kept away' : did === ann ? 'books' : 'films', handle: null, avatar: null }))),
     spyOn(labels, 'labelledAccounts').mockImplementation(async (_user, ids) => new Map(ids.includes(cy) ? [[cy, 'hide']] : [])),
   ]
   const found = async (type: string) => (await ask('GET', `/feeds/sources?type=${type}&q=games`)).body.data.map(({ name }: any) => name)
   try {
     expect(await found('pack')).toEqual([ann, bo])
-    expect(await found('community')).toEqual(['loud', 'ours', 'calm'])
+    expect(await found('community')).toEqual(['loud', 'ours', 'books', 'calm', 'films'])
     mutes = [bo, `${host}/c/loud`]
     expect(await found('pack')).toEqual([ann])
-    expect(await found('community')).toEqual(['calm', 'ours'])
+    expect(await found('community')).toEqual(['calm', 'ours', 'books'])
   } finally {
     mutes = []
     for (const spy of spies) spy.mockRestore()
