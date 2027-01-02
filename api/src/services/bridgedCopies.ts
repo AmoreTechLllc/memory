@@ -68,13 +68,15 @@ export const handleFromServer = (handle: SQL, domain: SQL) =>
   sql`right(lower(${handle}), length(${domain}) + ${sql.raw(String(BRIDGED_HANDLE.length + 1))}) = '.' || lower(${domain}) || ${sql.raw(`'${BRIDGED_HANDLE}'`)}`
 
 /**
- * The Bluesky records that say they were copied from one of these addresses; whoever wrote them may say so, see handleFromServer.
- * OFFSET 0 has Postgres find them by their address first. Left to itself it may read every record in the order that the query
- * around this asks for, or go through every account: minutes instead of a millisecond, changing from one day to the next.
+ * The bridge's copies on Bluesky of a post with these addresses, on a server of this domain.
+ * Written so that Postgres finds the records by their address first (OFFSET 0), and then only the accounts that wrote those
+ * (a subquery of its own, where a join may read every account once per post). Left to itself it has done either: minutes
+ * instead of milliseconds for the thousands of posts behind the highlights, changing from one day to the next.
  */
-export const recordsCopiedFrom = (addresses: SQL) => sql`(
-      SELECT r.at_uri, r.author_did FROM at_records r
+export const recordsCopiedFrom = (addresses: SQL, domain: SQL) => sql`(
+      SELECT r.at_uri FROM at_records r
       WHERE r.is_active AND r.record->>'bridgyOriginalUrl' IS NOT NULL AND r.record->>'bridgyOriginalUrl' = ANY(ARRAY[${addresses}]::text[])
+        AND (SELECT ${handleFromServer(sql`ai.handle`, domain)} FROM at_identities ai WHERE ai.did = r.author_did)
       OFFSET 0
     )`
 

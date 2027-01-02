@@ -19,7 +19,7 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../db/client'
 import { withBridgedAccount } from './bridgedPeople'
-import { COPIED_ACCOUNT, COPIED_POST, handleFromServer, originalsOfCopies, recordsCopiedFrom, textArray } from './bridgedCopies'
+import { COPIED_ACCOUNT, COPIED_POST, originalsOfCopies, recordsCopiedFrom, textArray } from './bridgedCopies'
 
 /** A post's counts as another server states them; one it does not state is missing or null. */
 export interface StatedCounts { like?: number | null, repost?: number | null, reply?: number | null, quote?: number | null }
@@ -92,8 +92,8 @@ const readRemote = (uris: string[]) => rowsOf(sql`
   FROM ap_remote_posts p
   LEFT JOIN post_pairs pp ON pp.first_uri = p.object_uri
   LEFT JOIN LATERAL (
-    SELECT r.at_uri FROM ${recordsCopiedFrom(sql`p.object_uri, p.canonical_url`)} r JOIN at_identities ai ON ai.did = r.author_did
-    WHERE pp.second_uri IS NULL AND ${handleFromServer(sql`ai.handle`, sql`p.author_domain`)}
+    SELECT r.at_uri FROM ${recordsCopiedFrom(sql`p.object_uri, p.canonical_url`, sql`p.author_domain`)} r
+    WHERE pp.second_uri IS NULL
     ORDER BY r.at_uri LIMIT 1
   ) bridged ON true
   LEFT JOIN at_posts c ON c.at_uri = COALESCE(pp.second_uri, bridged.at_uri) AND c.is_public

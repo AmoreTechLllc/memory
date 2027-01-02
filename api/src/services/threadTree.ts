@@ -12,7 +12,7 @@
  */
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../db/client'
-import { COPIED_POST, handleFromServer, originalsOfCopies, recordsCopiedFrom, textArray } from './bridgedCopies'
+import { COPIED_POST, originalsOfCopies, recordsCopiedFrom, textArray } from './bridgedCopies'
 
 /** More answers than this are not walked through: the thread is then read by its first post's address alone. */
 const MOST_ANSWERS = 3000
@@ -153,8 +153,7 @@ async function onBothNetworks(uri: string): Promise<string[]> {
       UNION ALL
       SELECT p.object_uri, NULL, split_part(u.web_id, '/', 3) FROM posts p JOIN users u ON u.id = p.author_id WHERE p.object_uri = ${uri} AND p.is_public
     ) o
-    CROSS JOIN LATERAL ${recordsCopiedFrom(sql`o.object_uri, o.canonical_url`)} r
-    JOIN at_identities ai ON ai.did = r.author_did AND ${handleFromServer(sql`ai.handle`, sql`o.author_domain`)}`)
+    CROSS JOIN LATERAL ${recordsCopiedFrom(sql`o.object_uri, o.canonical_url`, sql`o.author_domain`)} r`)
   const original = (await originalsOfCopies([uri])).get(uri)
   return [...new Set([uri, ...rows.map(row => String(row.uri)), ...(original ? [original] : []),
     ...(uri.startsWith('at://') ? [`${COPIED_POST}${uri}`] : [])])]
