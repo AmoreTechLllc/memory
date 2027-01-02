@@ -12,6 +12,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apRemotePosts, atRecords } from '../db/atBridgeSchema'
 import type User from '../decorater/User'
+import { withoutHidden } from '../routes/withoutHidden'
 import { AccountNotFound, publicProfile, requireOpenTo } from './AccountProfiles'
 import { recordCommunityPosts } from './ApRemoteIngestionService'
 import { blockedAmong } from './blockMarks'
@@ -248,8 +249,7 @@ async function findCommunities(user: User, text: string): Promise<FeedSource[]> 
   }
   const { people } = await searchPeople(text, { hidden: new Set(), followed: new Set() })
   const groups = people.filter(({ group, actorUri }) => group && actorUri)
-  const blocked = await blockedAmong(user, groups.map(({ actorUri }) => actorUri!))
-  return groups.filter(({ actorUri }) => !blocked.has(actorUri!))
+  return (await withoutHidden(user, groups, ({ actorUri, did, handle }) => [actorUri, did, handle]))
     .map(({ actorUri, name, handle, avatarUrl }): FeedSource => ({ type: 'community', value: actorUri!, name: name ?? handle ?? actorUri!, by: byHandle(handle), avatar: avatarUrl, members: null }))
 }
 
@@ -330,9 +330,8 @@ export async function findSources(user: User, type: SourceType, typed: string): 
   if (type === 'list') return own
   const packs = await appView.searchStarterPacks(text)
   const found = packs.some(({ adult }) => adult) && !await wantsAdultContent(user) ? packs.filter(({ adult }) => !adult) : packs
-  const blocked = await blockedAmong(user, found.map(({ creator }) => creator))
   const known = new Set(own.map(({ value }) => value))
-  return [...own, ...found.filter(({ uri, creator }) => !blocked.has(creator) && !known.has(uri))
+  return [...own, ...(await withoutHidden(user, found.filter(({ uri }) => !known.has(uri)), ({ creator }) => [creator]))
     .map(({ uri, name, creatorHandle, members }): FeedSource => ({ type, value: uri, name, by: byHandle(creatorHandle), avatar: null, members }))]
 }
 
