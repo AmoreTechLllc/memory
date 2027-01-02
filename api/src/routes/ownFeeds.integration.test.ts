@@ -8,10 +8,13 @@ import User from '../decorater/User'
 import { recordCommunityPosts } from '../services/ApRemoteIngestionService'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
+import * as discovery from '../services/Discovery'
+import { repostersOf } from '../services/Highlights'
 import { encryptToken } from '../services/TokenVault'
 import { labelSettingsCache, sessionKey } from '../services/labelPreferences'
 import { setServerBlocks } from '../services/serverBlocks'
 import { atBridgeIngestionService } from '../services/AtBridgeIngestionService'
+import * as blacksky from '../services/blackskyCommunities'
 import * as coves from '../services/covesCommunities'
 import * as explore from '../services/Explore'
 import * as labels from '../services/recommended'
@@ -253,6 +256,51 @@ integration('a community on ATProto lets in the posts it took, with their title,
     written.mockRestore()
     await db.delete(atPosts).where(eq(atPosts.authorDid, writer))
     await db.delete(atRecords).where(inArray(atRecords.authorDid, [writer, community.value]))
+  }
+})
+
+integration('a public community on Blacksky is found and lets in what is posted to it, which nobody reposted', async () => {
+  forgetFeedSources()
+  const place = `did:plc:${'k'.repeat(24)}`
+  const feed = `at://${place}/app.bsky.feed.generator/books`
+  const community = { type: 'community' as const, value: `at://${place}/community.blacksky.feed.config/books`, name: 'Books' }
+  const key = '3jzfcijpj2z2a'
+  const post = `at://${did('open')}/app.bsky.feed.post/${key}`
+  let members = false
+  let read = 0
+  const written = spyOn(repoReader, 'publicJson').mockImplementation(async (url) => {
+    if (url.startsWith('https://plc.directory/')) return { id: place, service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: 'https://pds.example' }] }
+    return { uri: community.value, value: members ? { visibility: 'gated', contentType: 'communityRecord' } : { visibility: 'public', contentType: 'publicRecord' } }
+  })
+  const known = spyOn(discovery, 'discoveryRequest').mockImplementation((async (path: string) => {
+    if (path === 'feed-info') return { feeds: [{ uri: feed, protocol: 'at', name: 'Books', description: '', avatarUrl: null, likes: 3, creator: { did: place, handle: 'books.example', name: 'Books', avatarUrl: null } }] }
+    if (path === 'feed-posts') read++
+    if (path === 'feed-posts') return { status: 'ok', uris: [post, `at://${did('open')}/app.bsky.feed.post/self`], cursor: null }
+    throw new Error('not asked here')
+  }) as typeof discovery.discoveryRequest)
+  await db.insert(atPosts).values({ atUri: post, authorDid: did('open'), rkey: key, content: 'A good book', isPublic: true, createdAt: new Date('2023-06-30T00:00:00Z') } as any)
+  try {
+    const found = await ask('GET', `/feeds/sources?type=community&q=${encodeURIComponent(feed)}`)
+    expect(found.body.data).toMatchObject([{ type: 'community', value: community.value, name: 'Books' }])
+    const { body } = await ask('POST', '/feeds/mine/posts', { include: [community] })
+    expect(body.unread).toEqual([])
+    expect(body.items.map(uri)).toEqual([post])
+    expect(body.items[0].because).toMatchObject(community)
+    expect(body.items[0].repostCount ?? 0).toBe(0)
+    expect((await repostersOf([post])).size).toBe(0)
+    // It closes: its feed isn't even asked for, what was in it isn't shown as from it, and it isn't offered.
+    expect(read).toBe(1)
+    members = true
+    forgetFeedSources()
+    const closed = await ask('POST', '/feeds/mine/posts', { include: [community] })
+    expect(closed.body).toMatchObject({ unread: [community.value], items: [] })
+    expect(read).toBe(1)
+    expect((await ask('GET', `/feeds/sources?type=community&q=${encodeURIComponent(feed)}`)).status).toBe(404)
+  } finally {
+    known.mockRestore()
+    written.mockRestore()
+    await db.delete(atPosts).where(eq(atPosts.atUri, post))
+    await db.delete(atRecords).where(eq(atRecords.authorDid, community.value))
   }
 })
 
@@ -507,15 +555,17 @@ integration('packs and communities by someone muted or hidden by a labeler are n
     spyOn(explore, 'searchPeople').mockResolvedValue({ people: ['loud', 'labelled', 'calm'].map(group), partial: false } as any),
     spyOn(coves, 'searchAtCommunities').mockResolvedValue([ann, cy].map(did =>
       ({ did, uri: `at://${did}/social.coves.community.profile/self`, name: did === ann ? 'ours' : 'hidden', handle: null, avatar: null, members: 3 })) as any),
+    spyOn(blacksky, 'searchBlackskyCommunities').mockResolvedValue([cy, ann, bo].map(did =>
+      ({ uri: `at://${did}/community.blacksky.feed.config/books`, name: did === cy ? 'kept away' : did === ann ? 'books' : 'films', handle: null, avatar: null }))),
     spyOn(labels, 'labelledAccounts').mockImplementation(async (_user, ids) => new Map(ids.includes(cy) ? [[cy, 'hide']] : [])),
   ]
   const found = async (type: string) => (await ask('GET', `/feeds/sources?type=${type}&q=games`)).body.data.map(({ name }: any) => name)
   try {
     expect(await found('pack')).toEqual([ann, bo])
-    expect(await found('community')).toEqual(['loud', 'ours', 'calm'])
+    expect(await found('community')).toEqual(['loud', 'ours', 'books', 'calm', 'films'])
     mutes = [bo, `${host}/c/loud`]
     expect(await found('pack')).toEqual([ann])
-    expect(await found('community')).toEqual(['calm', 'ours'])
+    expect(await found('community')).toEqual(['calm', 'ours', 'books'])
   } finally {
     mutes = []
     for (const spy of spies) spy.mockRestore()

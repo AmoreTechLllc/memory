@@ -8,7 +8,7 @@
  *
  * A community is a fediverse group (Lemmy, PieFed, Mbin and others). It passes on what people post to it by announcing
  * it, so what is in it is what it announced, whoever wrote it. One made in Paper will be such a group too. Communities on
- * ATProto (covesCommunities) are kept the same way: what is in them is what they took.
+ * ATProto (covesCommunities, blackskyCommunities) are kept the same way: what is in them is what they took.
  */
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'
@@ -21,6 +21,7 @@ import { atBridgeIngestionService } from './AtBridgeIngestionService'
 import { DELETED_POST } from './postRecord'
 import { blockedAmong } from './blockMarks'
 import { BlueskyAppViewClient, type BlueskyListView } from './BlueskyAppViewClient'
+import { blackskyCommunity, blackskyCommunityNamed, blackskyCommunityPosts, isBlackskyCommunity, readyBlackskyCommunities, searchBlackskyCommunities, type BlackskyCommunity } from './blackskyCommunities'
 import { asWritten, atCommunity, atCommunityNamed, atCommunityPosts, COVES_POST, isAtCommunity, searchAtCommunities, type AtCommunity } from './covesCommunities'
 import { discoveryRequest, httpsUrl, takeInAuthorPosts } from './Discovery'
 import { searchPeople } from './Explore'
@@ -283,16 +284,26 @@ async function followedCommunities(user: User): Promise<FeedSource[]> {
 
 const fromAtCommunity = ({ uri, name, handle, avatar, members }: AtCommunity): FeedSource => ({ type: 'community', value: uri, name, by: handle, avatar, members })
 /** The account a community is, for blocks. */
-export const accountOf = (community: string) => isAtCommunity(community) ? community.split('/')[2]! : community
+export const accountOf = (community: string) => isAtCommunity(community) || isBlackskyCommunity(community) ? community.split('/')[2]! : community
+const fromBlacksky = ({ uri, name, handle, avatar }: BlackskyCommunity): FeedSource => ({ type: 'community', value: uri, name, by: byHandle(handle), avatar, members: null })
 
 /** Communities to add: those followed, one by its address (!games@lemmy.example, @games@lemmy.example, !nba@coves.social or its page), or by name on both networks. */
 async function findCommunities(user: User, text: string): Promise<FeedSource[]> {
-  if (!text) return followedCommunities(user)
+  if (!text) {
+    readyBlackskyCommunities()
+    return followedCommunities(user)
+  }
   const named = atCommunityNamed(text)
   if (named) {
     const found = await atCommunity(named)
     if (!found || (await blockedAmong(user, [found.did, accountOf(found.uri)])).size) throw new SourceNotFound()
     return [fromAtCommunity(found)]
+  }
+  const onBlacksky = await blackskyCommunityNamed(text, actor => publicProfile(actor).then(({ did }) => did ?? null))
+  if (onBlacksky) {
+    const found = await blackskyCommunity(onBlacksky, await wantsAdultContent(user))
+    if (!found || (await blockedAmong(user, [accountOf(found.uri)])).size) throw new SourceNotFound()
+    return [fromBlacksky(found)]
   }
   if (/^https:\/\//i.test(text) || /^[!@][^\s@]+@[^\s@]+$/.test(text)) {
     const id = text.replace(/^!/, '@')
@@ -302,19 +313,22 @@ async function findCommunities(user: User, text: string): Promise<FeedSource[]> 
     if ((await blockedAmong(user, [profile.uri])).size) throw new SourceNotFound()
     return [{ type: 'community', value: profile.uri, name: profile.name, by: byHandle(profile.handle), avatar: profile.avatarUrl, members: profile.counts.followers }]
   }
-  const [people, elsewhere] = await Promise.allSettled([searchPeople(text, { hidden: new Set(), followed: new Set() }), searchAtCommunities(text)])
-  if (people.status === 'rejected' && elsewhere.status === 'rejected') throw people.reason
-  for (const { status, reason } of [people, elsewhere] as { status: string, reason?: unknown }[]) if (status === 'rejected') console.warn('[feed-sources] communities of one network can\'t be searched:', reason instanceof Error ? reason.message : reason)
+  const [people, elsewhere, blacksky] = await Promise.allSettled([
+    searchPeople(text, { hidden: new Set(), followed: new Set() }), searchAtCommunities(text), wantsAdultContent(user).then(adult => searchBlackskyCommunities(text, adult)),
+  ])
+  if (people.status === 'rejected' && elsewhere.status === 'rejected' && blacksky.status === 'rejected') throw people.reason
+  for (const { status, reason } of [people, elsewhere, blacksky] as { status: string, reason?: unknown }[]) if (status === 'rejected') console.warn('[feed-sources] communities of one network can\'t be searched:', reason instanceof Error ? reason.message : reason)
   const groups = (people.status === 'fulfilled' ? people.value.people : []).filter(({ group, actorUri }) => group && actorUri)
   const known = new Set(groups.map(({ actorUri }) => actorUri!))
   const others = (elsewhere.status === 'fulfilled' ? elsewhere.value : []).filter(({ uri }) => !known.has(uri) && known.add(uri))
   // One of each in turn, as each network puts its best first.
-  const [here, there] = await Promise.all([
+  const [here, there, alsoThere] = await Promise.all([
     withoutHidden(user, groups, ({ actorUri, did, handle }) => [actorUri, did, handle]).then(left => left.map(({ actorUri, name, handle, avatarUrl }): FeedSource =>
       ({ type: 'community', value: actorUri!, name: name ?? handle ?? actorUri!, by: byHandle(handle), avatar: avatarUrl, members: null }))),
     withoutHidden(user, others, ({ did, uri }) => [did, accountOf(uri)]).then(left => left.map(fromAtCommunity)),
+    withoutHidden(user, blacksky.status === 'fulfilled' ? blacksky.value : [], ({ uri, handle }) => [accountOf(uri), handle]).then(left => left.map(fromBlacksky)),
   ])
-  return Array.from({ length: Math.max(here.length, there.length) }, (_, index) => [here[index], there[index]]).flat().filter(source => source !== undefined)
+  return Array.from({ length: Math.max(here.length, there.length, alsoThere.length) }, (_, index) => [here[index], there[index], alsoThere[index]]).flat().filter(source => source !== undefined)
 }
 
 /** The last read of each community, shared by everyone who looks meanwhile: whether it could be read. */
@@ -367,9 +381,23 @@ async function takeInAtCommunity(community: string): Promise<boolean> {
   return true
 }
 
+/** The newest posts of a community on Blacksky, which are ordinary posts: one that leaves it is still its author's, and stays. */
+async function takeInBlackskyCommunity(community: string): Promise<boolean> {
+  const read = await blackskyCommunityPosts(community)
+  if (!read) return false
+  if (read === 'closed') {
+    // What was in it while it was open isn't shown as from it any longer.
+    await recordCommunityPosts(community, [], true)
+    return false
+  }
+  await recordCommunityPosts(community, read.posts, read.all)
+  return true
+}
+
 async function takeInCommunity(community: string): Promise<boolean> {
   const now = Date.now()
   try {
+    if (isBlackskyCommunity(community)) return await takeInBlackskyCommunity(community)
     if (isAtCommunity(community)) return await takeInAtCommunity(community)
     const answer = await discoveryRequest<{ posts?: unknown, read?: unknown, empty?: unknown }>('community-posts', { actorUri: community }, 10_000)
     if (answer?.read !== true) throw new Error('not read')

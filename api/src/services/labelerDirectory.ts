@@ -30,12 +30,12 @@ export type DirectoryEntry = { did: string, profile: LabelerProfile, likeCount: 
 export type DirectoryPage = { items: DirectoryEntry[], total: number, cursor: string | null }
 
 /** One spelling for what is searched and what is asked: no case, accents or width. */
-const plain = (text: string) => text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+export const plain = (text: string) => text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
 /**
  * Whether a searched word is in a text, at the start of one of its words: "ai" is not in "fair". Scripts that don't put
  * spaces between words are searched anywhere.
  */
-function has(text: string, word: string): boolean {
+export function startsWord(text: string, word: string): boolean {
   if (/[^\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Common}]/u.test(word)) return text.includes(word)
   for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + 1)) {
     if (at === 0 || !/[\p{L}\p{N}]/u.test(text[at - 1])) return true
@@ -93,11 +93,14 @@ function nameIn({ names }: LabelName, locale: string): string {
 }
 
 /** Repos that hold a labeler record, as the relay lists them. */
-export async function readLabelerDids(fetchImpl: typeof fetch = fetch): Promise<string[]> {
+export const readLabelerDids = (fetchImpl: typeof fetch = fetch) => readReposWith('app.bsky.labeler.service', MAX_LABELERS, fetchImpl)
+
+/** Repos that hold a record of this kind, as the relay lists them. */
+export async function readReposWith(collection: string, most: number, fetchImpl: typeof fetch = fetch): Promise<string[]> {
   const dids = new Set<string>()
   let cursor = ''
-  for (let page = 0; page < 10 && dids.size < MAX_LABELERS; page += 1) {
-    const params = new URLSearchParams({ collection: 'app.bsky.labeler.service', limit: '1000', ...(cursor ? { cursor } : {}) })
+  for (let page = 0; page < 10 && dids.size < most; page += 1) {
+    const params = new URLSearchParams({ collection, limit: '1000', ...(cursor ? { cursor } : {}) })
     const response = await fetchImpl(`${RELAY}?${params}`, { headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(10_000) })
     if (!response.ok) throw new Error(`The relay answered ${response.status}`)
     const body: unknown = await response.json()
@@ -106,7 +109,7 @@ export async function readLabelerDids(fetchImpl: typeof fetch = fetch): Promise<
     if (typeof body.cursor !== 'string' || !body.cursor || body.cursor === cursor) break
     cursor = body.cursor
   }
-  return [...dids].slice(0, MAX_LABELERS)
+  return [...dids].slice(0, most)
 }
 
 export function createLabelerDirectory(
@@ -168,7 +171,7 @@ export function createLabelerDirectory(
     if (!kept) return null
 
     const words = plain(search).split(/\s+/).map(word => word.replace(/^[@#]+/, '')).filter(Boolean).slice(0, 8)
-    const hit = (text: string) => words.some(word => has(text, word))
+    const hit = (text: string) => words.some(word => startsWord(text, word))
     const matches: { labeler: Labeler, labels: LabelName[], rank: number }[] = []
     for (const labeler of kept.ranked) {
       if (labeler.adult && !adult) continue
@@ -177,10 +180,10 @@ export function createLabelerDirectory(
         matches.push({ labeler, labels, rank: 0 })
         continue
       }
-      const byName = words.every(word => has(labeler.named, word))
+      const byName = words.every(word => startsWord(labeler.named, word))
       const hits = labels.filter(({ names }) => names.some(({ name }) => hit(plain(name))))
       const text = [labeler.named, labeler.about, ...hits.flatMap(({ names }) => names.map(({ name }) => plain(name)))].join('\n')
-      if (!byName && !words.every(word => has(text, word))) continue
+      if (!byName && !words.every(word => startsWord(text, word))) continue
       // The labels that were searched for are the ones shown.
       matches.push({ labeler, labels: [...hits, ...labels.filter(one => !hits.includes(one))], rank: byName ? 0 : hits.length ? 1 : 2 })
     }
