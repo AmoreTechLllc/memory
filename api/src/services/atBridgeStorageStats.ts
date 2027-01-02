@@ -1,4 +1,5 @@
 import type { Pool } from 'pg'
+import { readAtBridgeMaintenanceStats } from './atBridgeMaintenanceStats'
 
 /**
  * Inactive diagnostic: the caller must supply the already-authorized Memory pool
@@ -26,7 +27,7 @@ type Counts = {
 }
 type Column = { name: TableName; oid: string; column: string; compression: string }
 
-export async function reportAtBridgeStorageStats(pool: Pick<Pool, 'connect'>, expectedDatabase: string) {
+export async function reportAtBridgeStorageStats(pool: Pick<Pool, 'connect'>, expectedDatabase: string, maintenance = false) {
   if (!expectedDatabase || expectedDatabase.trim() !== expectedDatabase) {
     throw new Error('Storage audit requires an explicit database name')
   }
@@ -121,6 +122,7 @@ export async function reportAtBridgeStorageStats(pool: Pick<Pool, 'connect'>, ex
         current_setting('default_toast_compression') AS default_toast_compression
       FROM pg_catalog.pg_stat_database WHERE datname = current_database()`)
     if (database.rows.length !== 1) throw new Error('Storage audit statistics unavailable')
+    const details = maintenance ? await readAtBridgeMaintenanceStats(client, oids) : undefined
     // No actual bloat estimate is computed. Counts are statistics estimates,
     // reset / vacuum dates can be absent, sizes can move under concurrent writes,
     // and TOAST is a subset of table_bytes, never an additional total.
@@ -133,6 +135,7 @@ export async function reportAtBridgeStorageStats(pool: Pick<Pool, 'connect'>, ex
       stats: database.rows[0],
       tables: counters.rows,
       compression: compression.rows,
+      ...(details ? { maintenance: details } : {}),
     }
   } catch (error) {
     if (began && !broken) {

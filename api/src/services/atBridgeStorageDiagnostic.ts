@@ -33,6 +33,7 @@ export function createAtBridgeStorageDiagnostic(
     return undefined
   }
 
+  const maintenance = env.AT_BRIDGE_STORAGE_STATS_DETAIL === 'maintenance'
   let attempted = false
   return async () => {
     if (attempted) return
@@ -45,7 +46,7 @@ export function createAtBridgeStorageDiagnostic(
       if (pool.waitingCount > 0 || pool.idleCount < 1) return
       attempted = true
       const started = performance.now()
-      const result = await reportAtBridgeStorageStats(pool, expectedDatabase)
+      const result = await reportAtBridgeStorageStats(pool, expectedDatabase, maintenance)
       log.info('[AtBridgeStorageStats] Diagnostic', JSON.stringify({
         ...result, elapsedMs: Math.round(performance.now() - started),
       }))

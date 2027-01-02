@@ -86,3 +86,35 @@ results only emit a fixed warning, never the database name, credentials, SQL or
 error details. These are catalog estimates and configured compression methods,
 not a measured bloat ratio or a count of actually compressed values. TOAST bytes
 are part of table bytes, and estimates and sizes can move during writes.
+
+### Optional maintenance detail
+
+The same default-off, one-shot storage diagnostic accepts
+`AT_BRIDGE_STORAGE_STATS_DETAIL=maintenance` in the existing short request
+window. The detail cannot enable the diagnostic by itself. It adds the three
+relations' configured and effective vacuum/analyze inputs, trigger estimates,
+and up to 16 index OIDs per relation, with the full index count for truncation.
+Trigger estimates use catalog tuple estimates and the PG18 unfrozen fraction.
+Forced wraparound work and worker scheduling are outside these estimates.
+Index counters describe observations since the relevant stats resets and
+cannot establish that an index is dispensable.
+
+When the existing role has full statement-statistics visibility and the
+extension is usable, the audit emits at most ten normalized identifiers
+ranked by cumulative temporary blocks written, then read, for the confirmed
+database. It calls the extension with query text disabled and emits neither
+SQL text nor user identifiers. Extension absence, masking, or known access
+errors report unavailable. No extension installation or role changes are
+part of the diagnostic.
+
+Compare two independently authorized snapshots using the same database OID,
+server start, database and statement reset timestamps, relation/index OIDs,
+and matching non-null statement epoch fingerprints. The fingerprint covers
+the sorted multiset of contributing entry epochs, including duplicates, and
+contains no role identifiers. Matching earliest/latest times and entry counts
+alone can miss a reset. Compare the extension's eviction counter as well.
+Treat unknown epochs, eviction, resets,
+missing top-list entries or decreasing counters as inconclusive. The top list
+can change between snapshots and per-object resets may lack an epoch. A
+cumulative top list cannot attribute a historical spill spike or explain a
+statement's plan.
