@@ -151,6 +151,7 @@ export const pt: Record<string, string> = {
   'posts.podSignInEnded': 'Seu Pod pede que você entre de novo antes de publicar',
   'posts.audienceRequired': 'Diga para quem é o post',
   'posts.replyOrQuote': 'Um post pode responder a outro ou citá-lo, não os dois',
+  'posts.replyLimitOnReply': 'Só quem começou a conversa pode escolher quem responde',
   'posts.atPublicOnly': 'Respostas e citações de posts do Bluesky são sempre públicas',
   'posts.atMediaUnsupported': 'Só arquivos enviados com o post podem ser adicionados a uma resposta ou citação do Bluesky',
   'posts.atAudioUnsupported': 'Posts do Bluesky não podem ter áudio',

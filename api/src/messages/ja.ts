@@ -151,6 +151,7 @@ export const ja: Record<string, string> = {
   'posts.podSignInEnded': '投稿する前に、Podにもう一度サインインしてください',
   'posts.audienceRequired': '投稿の公開範囲を指定してください',
   'posts.replyOrQuote': '返信と引用を同時に行うことはできません',
+  'posts.replyLimitOnReply': '返信できる人を選べるのは、会話を始めた人だけです',
   'posts.atPublicOnly': 'Blueskyの投稿への返信と引用は常に公開されます',
   'posts.atMediaUnsupported': 'Blueskyの投稿への返信や引用には、投稿と一緒にアップロードしたファイルだけを追加できます',
   'posts.atAudioUnsupported': 'Blueskyの投稿に音声は付けられません',
