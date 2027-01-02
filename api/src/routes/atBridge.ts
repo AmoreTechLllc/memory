@@ -79,7 +79,7 @@ import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ow
 import ActivityPod from '../services/ActivityPod'
 import { atprotoFeedMedia, atprotoGif, atprotoLinkCard, atprotoTextLinks, type FeedLinkCard, type TextLink } from '../services/AtprotoMedia'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
-import { attachRemotePostMedia, linksFor, shown } from '../services/remotePostMedia'
+import { attachRemotePostMedia, checkPostMedia, findingsIn, linksFor, shown } from '../services/remotePostMedia'
 import { mentionsIn, type ReplyTarget } from '../services/replyTargets'
 import { addressOf, quotesOf, takeInQuotedPosts, withoutQuoteLine } from '../services/quotedPosts'
 import { followBlocks } from '../services/blockSweep'
@@ -93,7 +93,7 @@ import { readOnceArrived, requestConversationRefresh } from '../services/convers
 import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
 import { repoFollows } from '../services/repoFollowing'
-import { contentSafetyOf, type ContentSafety } from '../services/contentSafety'
+import { contentSafetyOf, findingOf, type ContentSafety } from '../services/contentSafety'
 import { findLabeler, handleOf, withLabelerProfiles } from '../services/labelerProfiles'
 import { labelerDirectory } from '../services/labelerDirectory'
 import { labelerDefinitionsCache, queryLabels, type LabelSubject } from '../services/labelLookup'
@@ -644,7 +644,7 @@ export type ModerationReadyRow<T extends UnifiedFeedRow = UnifiedFeedRow> = T & 
 
 /**
  * What the hide decision reads off a row, read before any row is left out: what its author said about it
- * (sensitive, content warning, self-labels) and whether it has media. Rows from the candidates view carry no
+ * (sensitive, content warning, self-labels), what our media pipeline found in its media, and whether it has media. Rows from the candidates view carry no
  * media flag for Memory's own posts or for Bluesky posts, so a "hide sensitive media" setting would otherwise
  * miss them. One batched read per table for the whole set, run side by side; the local media read is handed
  * on (null when it failed) for attachPostMedia.
@@ -670,7 +670,9 @@ export async function prepareRowsForModeration<T extends UnifiedFeedRow>(
   return {
     rows: safety.map((row, index) => {
       const hasMedia = row.hasMedia === true || atMedia?.[index]?.hasMedia === true || local.rows[index]?.hasMedia === true
-      return (hasMedia === (row.hasMedia === true) ? row : { ...row, hasMedia }) as ModerationReadyRow<T>
+      const found = row.source === 'activitypods' && row.authorId != null ? findingOf(local.media?.get(row.id)) : undefined
+      if (hasMedia === (row.hasMedia === true) && !found) return row as ModerationReadyRow<T>
+      return { ...row, hasMedia, ...(found ? { contentSafety: contentSafetyOf({ ...row.contentSafety, found }) } : {}) } as ModerationReadyRow<T>
     }),
     media: local.media,
   }
@@ -1181,7 +1183,7 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
             .from(posts).where(inArray(posts.id, localIds))
         : Promise.resolve([]),
       remoteUris.length
-        ? db.select({ uri: apRemotePosts.objectUri, language: apRemotePosts.language, sensitive: apRemotePosts.sensitive, summary: apRemotePosts.summary, postType: apRemotePosts.postType, hasMedia: apRemotePosts.hasMedia })
+        ? db.select({ uri: apRemotePosts.objectUri, language: apRemotePosts.language, sensitive: apRemotePosts.sensitive, summary: apRemotePosts.summary, postType: apRemotePosts.postType, hasMedia: apRemotePosts.hasMedia, author: apRemotePosts.authorWebId, attachments: apRemotePosts.attachments })
             .from(apRemotePosts).where(inArray(apRemotePosts.objectUri, remoteUris))
         : Promise.resolve([]),
       atUris.length
@@ -1194,6 +1196,7 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
       value.postType === 'note' || value.sensitive ? value.summary : null
     const localById = new Map((local as Array<{ id: number, language: string | null, sensitive: boolean, summary: string | null, postType: string }>)
       .map(row => [row.id, row]))
+    const findings = await findingsIn(remote)
     const remoteByUri = new Map((remote as Array<{ uri: string, language: string | null, sensitive: boolean, summary: string | null, postType: string, hasMedia: boolean }>)
       .map(row => [row.uri, row]))
     const atByUri = new Map((at as Array<{ uri: string, cid: string | null, language: string | null, sensitive: boolean, contentWarning: string | null, selfLabels: string[] | null }>)
@@ -1221,7 +1224,7 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
         ...row,
         hasMedia: row.hasMedia === true || found.hasMedia === true,
         language: found.language ?? null,
-        contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found) }),
+        contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found), found: findings.get(found.uri) }),
       }
     })
   } catch (error) {
@@ -3635,6 +3638,10 @@ const publicLabelSchema = t.Object({
   name: t.Optional(t.Union([t.String(), t.Null()])),
 })
 
+const mediaFindingSchema = t.Union([t.Literal('nudity'), t.Literal('graphic')], {
+  description: 'What its pictures or video may show, as our media pipeline finds: the post is then sensitive without its author having said so',
+})
+
 /**
  * A post in a thread. Fields beyond these (counts, media, thread metrics) are passed on as they are: the schema
  * documents the post, it doesn't cut what the feed shows for the same post.
@@ -3664,6 +3671,7 @@ const threadItemSchema = t.Object({
   language: t.Optional(t.Union([t.String({ description: 'The language its author declared, as a BCP 47 tag; null when none was' }), t.Null()])),
   contentSafety: t.Optional(t.Union([t.Null(), t.Object({
     sensitive: t.Boolean(),
+    found: t.Optional(mediaFindingSchema),
     contentWarning: t.Union([t.String(), t.Null()]),
     selfLabels: t.Array(t.String()),
   })])),
@@ -4220,6 +4228,30 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }),
         400: t.String(),
         500: t.String(),
+      },
+    },
+  )
+
+  .post(
+    '/media-checks',
+    async ({ body }) => ({ checks: await checkPostMedia([...new Set(body.uris)]) }),
+    {
+      body: t.Object({ uris: t.Array(t.String({ minLength: 1, maxLength: 3072 }), { minItems: 1, maxItems: 20 }) }),
+      detail: {
+        description:
+          'For public posts from other servers whose media a feed marks `unchecked`: has the files fetched and looked into, ' +
+          'and answers within about 7 seconds with what they may show. Cover a post with something `found` as one marked ' +
+          'sensitive. "waiting" is a file that isn\'t here yet: ask again.',
+      },
+      ...signedIn,
+      response: {
+        200: t.Object({
+          checks: t.Array(t.Object({
+            uri: t.String(),
+            state: t.Union([t.Literal('ready'), t.Literal('waiting')]),
+            found: t.Union([mediaFindingSchema, t.Null()]),
+          })),
+        }),
       },
     },
   )
