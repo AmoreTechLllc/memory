@@ -3,7 +3,7 @@ import { eq, inArray, like, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { posts, users } from '../db/schema'
 import { apRemotePosts, atIdentities, atPosts, atRecords, postPairs } from '../db/atBridgeSchema'
-import { savePostPairs, withOriginalAccounts } from '../services/bridgedCopies'
+import { handleFromServer, recordsCopiedFrom, savePostPairs, withOriginalAccounts } from '../services/bridgedCopies'
 import type { ShownPost } from '../services/countsRefresh'
 import { attachOriginCounts, recordOriginCounts } from '../services/originCounts'
 import { queryFeedCandidates } from './atBridge'
@@ -248,3 +248,24 @@ integration('A post on both networks counts everyone on either, and someone on b
     await db.delete(users).where(inArray(users.id, people.map(({ id }) => id)))
   }
 })
+
+test.skipIf(!enabled || process.env.MEMORY_THREAD_PLAN_TEST !== 'true')('a post\'s copy on Bluesky is found by its address, not by reading every record in order', async () => {
+  const rollback = new Error('discard the made-up records')
+  // As the counts of a page of posts ask it: for each post, by addresses that aren't known while the query is planned.
+  const lookup = sql`SELECT copy.at_uri FROM ap_remote_posts p LEFT JOIN LATERAL (
+    SELECT r.at_uri FROM ${recordsCopiedFrom(sql`p.object_uri, p.canonical_url`)} r JOIN at_identities ai ON ai.did = r.author_did
+    WHERE ${handleFromServer(sql`ai.handle`, sql`p.author_domain`)} ORDER BY r.at_uri LIMIT 1) copy ON true WHERE p.object_uri = ${note('1')}`
+  let plan = ''
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`INSERT INTO at_records (author_did, collection, rkey, at_uri, operation, record, is_active)
+      SELECT 'did:plc:plan' || n % 20000, 'app.bsky.feed.post', 'r' || n, 'at://did:plc:plan' || n % 20000 || '/app.bsky.feed.post/r' || n, 'create',
+        CASE WHEN n % 4 = 0 THEN jsonb_build_object('text', repeat('x', 300), 'bridgyOriginalUrl', 'https://plan.example/s/' || n) ELSE jsonb_build_object('text', repeat('x', 300)) END, true
+      FROM generate_series(1, 300000) n`)
+    await tx.execute(sql`INSERT INTO at_identities (did, handle) SELECT 'did:plc:plan' || n, 'u' || n || CASE WHEN n % 4 = 0 THEN '.srv' || n % 300 || '.example.ap.brid.gy' ELSE '.example' END FROM generate_series(0, 19999) n`)
+    await tx.execute(sql`ANALYZE at_records, at_identities`)
+    plan = JSON.stringify((await tx.execute(sql`EXPLAIN (FORMAT JSON) ${lookup}`)).rows)
+    throw rollback
+  }).catch((error: unknown) => { if (error !== rollback) throw error })
+  expect(plan).toContain('at_records_bridgy_original_idx')
+  expect(plan).not.toContain('at_records_at_uri_unique')
+}, 120_000)
