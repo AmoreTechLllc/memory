@@ -110,6 +110,9 @@ test('popular posts are kept only with an address, once, and the category is pas
   ] })
   expect(await popularPosts('music', ['en'])).toEqual([{ uri, category: 'music', networks: ['at'] }])
   expect(asked.at(-1)).toMatchObject({ path: '/internal/discovery/popular-posts', body: { limit: 50, category: 'music', languages: ['en'] } })
+  // Across the day it is the sidecar's other list, asked for the same way.
+  expect(await popularPosts('music', ['en'], true)).toEqual([{ uri, category: 'music', networks: ['at'] }])
+  expect(asked.at(-1)).toMatchObject({ path: '/internal/discovery/popular-posts-day', body: { limit: 50, category: 'music', languages: ['en'] } })
 })
 
 test('one account may search 40 times a minute', () => {

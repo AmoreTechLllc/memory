@@ -187,9 +187,15 @@ export function toPopularPost(raw: unknown): PopularPost | null {
   return { uri: entry.uri, category: categoryOf(entry.category), networks: networksOf(entry.networks) }
 }
 
-/** Popular posts on both networks, best first. All of them, since some may not be here yet or be hidden for the viewer. */
-export async function popularPosts(category?: Category, languages: string[] = []): Promise<PopularPost[]> {
-  const body = await discoveryRequest<{ posts?: unknown }>('popular-posts', { limit: 50, languages, ...(category ? { category } : {}) }, 10_000)
+/**
+ * Popular posts on both networks, best first. All of them, since some may not be here yet or be hidden for the viewer.
+ *
+ * Best now means mostly by those awake now: a post loses half its weight every three hours. With `acrossDay` the order
+ * is the sidecar's second one, in which each four hours of the last day have as many places as any other, so what the
+ * other side of the world liked overnight stands beside this hour's.
+ */
+export async function popularPosts(category?: Category, languages: string[] = [], acrossDay = false): Promise<PopularPost[]> {
+  const body = await discoveryRequest<{ posts?: unknown }>(acrossDay ? 'popular-posts-day' : 'popular-posts', { limit: 50, languages, ...(category ? { category } : {}) }, 10_000)
   const posts = (Array.isArray(body.posts) ? body.posts : []).map(toPopularPost).filter((post): post is PopularPost => post !== null)
   return [...new Map(posts.map(post => [post.uri, post])).values()]
 }
@@ -271,8 +277,8 @@ export const keptTrending = async (limit: number, category?: Category, languages
   (await keptTrends(keyOf(languages, 'trending', category), () => trending(MAX_TRENDS, category, languages))).slice(0, limit)
 export const keptPopularTags = async (limit: number, category?: Category, languages: string[] = []) =>
   (await keptTrends(keyOf(languages, 'popular', category), () => popularTags(MAX_TRENDS, category, languages))).slice(0, limit)
-export const keptPopularPosts = (category?: Category, languages: string[] = []) =>
-  keptPopular(keyOf(languages, category), () => popularPosts(category, languages))
+export const keptPopularPosts = (category?: Category, languages: string[] = [], acrossDay = false) =>
+  keptPopular(keyOf(languages, category, acrossDay ? 'day' : undefined), () => popularPosts(category, languages, acrossDay))
 export async function keptLinks(limit: number, category?: Category, languages: string[] = []): Promise<TrendingLink[]> {
   const links = await keptPages(keyOf(languages, category), waitedFor =>
     trendingLinks(MAX_LINKS, category, languages, fetchLinkPreview, waitedFor ? PAGE_WAIT_READER_MS : PAGE_WAIT_MS))

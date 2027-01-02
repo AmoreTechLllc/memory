@@ -151,7 +151,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
   })
   .get('/explore/popular', async ({ user, query, headers, set }: any) => {
     try {
-      const popular = new Map((await keptPopularPosts(query.category, readerLanguages(headers['accept-language']))).map(post => [post.uri, post]))
+      const popular = new Map((await keptPopularPosts(query.category, readerLanguages(headers['accept-language']), query.across === 'day')).map(post => [post.uri, post]))
       const items = (await feedPostsByUri([...popular.keys()], user, { publicFeed: true })).slice(0, query.limit ?? 20)
       return {
         data: items.map((item) => {
@@ -164,12 +164,14 @@ const explorePlugin = new Elysia({ name: 'explore' })
     }
   }, {
     ...signedIn,
-    query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_POPULAR })), category: categoryQuery }),
+    query: t.Object({ limit: t.Optional(t.Numeric({ minimum: 1, maximum: MAX_POPULAR })), category: categoryQuery, across: t.Optional(t.Literal('day')) }),
     detail: {
       description: 'Posts popular now on the fediverse and ATProto, by likes, reposts, replies and quotes against age, best first, one per '
         + 'author, those in the languages of Accept-Language before others: { data: [{ item, category, networks }] }. '
         + 'item is a post as in GET /at/feed, with the account\'s blocks, mutes, filters and content settings applied. networks has both '
-        + 'when the post is bridged. Errors: 503 TRY_AGAIN.',
+        + 'when the post is bridged. With across=day the order is not of this hour: each four hours of the last day take turns, each giving the post '
+        + 'most people reached, so what was liked while the reader slept, on another continent above all, stands beside what is liked now. '
+        + 'Errors: 503 TRY_AGAIN.',
     },
   })
   .get('/explore/highlights', async ({ user, query, headers, set }: any) => {
