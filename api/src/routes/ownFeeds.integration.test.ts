@@ -11,6 +11,9 @@ import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
 import { labelSettingsCache, sessionKey } from '../services/labelPreferences'
 import { setServerBlocks } from '../services/serverBlocks'
+import * as coves from '../services/covesCommunities'
+import * as explore from '../services/Explore'
+import * as labels from '../services/recommended'
 import { communitiesOf, forgetFeedSources, takeInCommunities } from '../services/feedSources'
 import * as repoReader from '../services/AtprotoRepoReader'
 import { forgetPacks } from '../services/StarterPacks'
@@ -43,6 +46,8 @@ const records = new Map<string, Record<string, any>>()
 let repoDown = false
 let packOpen = true
 const myDid = `did:plc:${run}me`
+/** Whom the account muted. */
+let mutes: string[] = []
 const pod = Bun.serve({
   port: 0,
   async fetch(request): Promise<Response> {
@@ -62,6 +67,7 @@ const pod = Bun.serve({
       else records.set(rkey, record!)
       return Response.json({ uri: `at://${myDid}/${collection}/${rkey}`, cid: 'bafy' })
     }
+    if (pathname === '/api/dashboard/apps/moderation/mutes') return Response.json({ data: mutes.map(subjectCanonicalId => ({ subjectCanonicalId })) })
     if (!pathname.startsWith('/api/dashboard/feeds/mine')) return Response.json({ data: [] })
     if (refuse) return Response.json({ type: refuse.type }, { status: refuse.status })
     const [id, , kind] = pathname.split('/').slice(5)
@@ -471,6 +477,30 @@ integration('packs for adults are found only once adult content is turned on, an
   } finally {
     getJson.mockRestore()
     labelSettingsCache.forget(key)
+  }
+})
+
+integration('packs and communities by someone muted or hidden by a labeler are not found by words', async () => {
+  const [ann, bo, cy] = ['a', 'b', 'c'].map(letter => `did:plc:${letter.repeat(24)}`) as [string, string, string]
+  const group = (name: string) => ({ actorUri: `${host}/c/${name}`, did: null, name, handle: `@${name}@${run}.example`, avatarUrl: null, group: true })
+  const spies = [
+    spyOn(BlueskyAppViewClient.prototype, 'searchStarterPacks').mockResolvedValue([ann, bo, cy].map(creator =>
+      ({ uri: `at://${creator}/app.bsky.graph.starterpack/1`, name: creator, creator, creatorHandle: null, members: 3, adult: false }))),
+    spyOn(explore, 'searchPeople').mockResolvedValue({ people: ['loud', 'calm'].map(group), partial: false } as any),
+    spyOn(coves, 'searchAtCommunities').mockResolvedValue([ann, cy].map(did =>
+      ({ did, uri: `at://${did}/social.coves.community.profile/self`, name: did === ann ? 'ours' : 'hidden', handle: null, avatar: null, members: 3 })) as any),
+    spyOn(labels, 'labelledAccounts').mockImplementation(async (_user, ids) => new Map(ids.includes(cy) ? [[cy, 'hide']] : [])),
+  ]
+  const found = async (type: string) => (await ask('GET', `/feeds/sources?type=${type}&q=games`)).body.data.map(({ name }: any) => name)
+  try {
+    expect(await found('pack')).toEqual([ann, bo])
+    expect(await found('community')).toEqual(['loud', 'ours', 'calm'])
+    mutes = [bo, `${host}/c/loud`]
+    expect(await found('pack')).toEqual([ann])
+    expect(await found('community')).toEqual(['calm', 'ours'])
+  } finally {
+    mutes = []
+    for (const spy of spies) spy.mockRestore()
   }
 })
 

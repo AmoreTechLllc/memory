@@ -14,6 +14,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
 import type User from '../decorater/User'
+import { withoutHidden } from '../routes/withoutHidden'
 import { AccountNotFound, publicProfile, requireOpenTo } from './AccountProfiles'
 import { recordCommunityPosts } from './ApRemoteIngestionService'
 import { atBridgeIngestionService } from './AtBridgeIngestionService'
@@ -307,9 +308,11 @@ async function findCommunities(user: User, text: string): Promise<FeedSource[]> 
     .map(({ actorUri, name, handle, avatarUrl }): FeedSource => ({ type: 'community', value: actorUri!, name: name ?? handle ?? actorUri!, by: byHandle(handle), avatar: avatarUrl, members: null }))
   const known = new Set(groups.map(({ value }) => value))
   const others = (elsewhere.status === 'fulfilled' ? elsewhere.value : []).filter(({ uri }) => !known.has(uri) && known.add(uri))
-  const blocked = await blockedAmong(user, [...groups.map(({ value }) => value), ...others.flatMap(({ did, uri }) => [did, accountOf(uri)])])
   // One of each in turn, as each network puts its best first.
-  const [here, there] = [groups.filter(({ value }) => !blocked.has(value)), others.filter(({ did, uri }) => !blocked.has(did) && !blocked.has(accountOf(uri))).map(fromAtCommunity)]
+  const [here, there] = await Promise.all([
+    withoutHidden(user, groups, ({ value, by }) => [value, by]),
+    withoutHidden(user, others, ({ did, uri }) => [did, accountOf(uri)]).then(left => left.map(fromAtCommunity)),
+  ])
   return Array.from({ length: Math.max(here.length, there.length) }, (_, index) => [here[index], there[index]]).flat().filter(source => source !== undefined)
 }
 
@@ -426,14 +429,14 @@ export async function communitiesOf(uris: readonly string[], communities: readon
 
 export interface FoundList extends FeedSource { creator: string, description: string | null, copy: string | null }
 
-/** Public lists by their words. Left out: those of accounts that are gone, hidden by the network, or blocked by the reader. */
+/** Public lists by their words. Left out: those of accounts that are gone, hidden by the network, or blocked, muted or hidden by the reader. */
 export async function foundLists(user: User, text: string, limit = 25): Promise<FoundList[]> {
   // More than are shown, as some makers fall away.
   const found = await searchLists(text, limit * 2)
   if (!found.length) return []
   const dids = [...new Set(found.flatMap(({ creator }) => creator.startsWith('did:') ? creator : []))]
   const others = [...new Set(found.flatMap(({ creator }) => creator.startsWith('did:') ? [] : creator))]
-  const [profiles, local, blocked] = await Promise.all([
+  const [profiles, local] = await Promise.all([
     appView.getProfiles(dids),
     Promise.all(others.map(async (id): Promise<[string, string | null][]> => {
       try {
@@ -443,10 +446,9 @@ export async function foundLists(user: User, text: string, limit = 25): Promise<
         return error instanceof AccountNotFound ? [] : [[id, null]]
       }
     })),
-    blockedAmong(user, [...dids, ...others]),
   ])
   const handles = new Map<string, string | null>([...local.flat(), ...profiles.filter(profile => !labelled((profile as { labels?: unknown }).labels)).map(({ did, handle }) => [did, handle] as const)])
-  const shown = found.filter(({ creator }) => handles.has(creator) && !blocked.has(creator)).slice(0, limit)
+  const shown = (await withoutHidden(user, found.filter(({ creator }) => handles.has(creator)), ({ creator }) => [creator, handles.get(creator)])).slice(0, limit)
   // Memory may not have heard yet that a list made in Paper is private or gone: what its Pod shows to everyone decides.
   const open = await Promise.all(shown.map(async (found): Promise<typeof shown> => {
     const { uri, creator, copy } = found
@@ -490,9 +492,8 @@ export async function findSources(user: User, type: SourceType, typed: string): 
   }
   const packs = await appView.searchStarterPacks(text)
   const found = packs.some(({ adult }) => adult) && !await wantsAdultContent(user) ? packs.filter(({ adult }) => !adult) : packs
-  const blocked = await blockedAmong(user, found.map(({ creator }) => creator))
   const known = new Set(own.map(({ value }) => value))
-  return [...own, ...found.filter(({ uri, creator }) => !blocked.has(creator) && !known.has(uri))
+  return [...own, ...(await withoutHidden(user, found.filter(({ uri }) => !known.has(uri)), ({ creator }) => [creator]))
     .map(({ uri, name, creatorHandle, members }): FeedSource => ({ type, value: uri, name, by: byHandle(creatorHandle), avatar: null, members }))]
 }
 

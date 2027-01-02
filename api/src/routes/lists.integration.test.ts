@@ -8,6 +8,7 @@ import User from '../decorater/User'
 import * as profiles from '../services/AccountProfiles'
 import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { forgetFeedSources } from '../services/feedSources'
+import * as labels from '../services/recommended'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
 import listsPlugin from './lists'
@@ -24,6 +25,8 @@ const AT_LIST = `at://${MAKER}/app.bsky.graph.list/${run}`
 /** A Pod that keeps lists as the real one does, as far as Memory sees it. */
 let lists: Record<string, any>[] = []
 let refuse: { status: number, type: string } | null = null
+/** Whom the account muted. */
+let mutes: string[] = []
 const pod = Bun.serve({
   port: 0,
   async fetch(request): Promise<Response> {
@@ -34,6 +37,7 @@ const pod = Bun.serve({
       if (!list?.isPublic) return Response.json({}, { status: 404 })
       return Response.json({ type: 'Collection', attributedTo: list.owner, name: list.name, items: [], atprotoMembers: list.members.map(({ value }: any) => value) })
     }
+    if (pathname === '/api/dashboard/apps/moderation/mutes') return Response.json({ data: mutes.map(subjectCanonicalId => ({ subjectCanonicalId })) })
     if (!pathname.startsWith('/api/dashboard/lists/mine') || !mine) return Response.json({ data: [] })
     if (refuse) return Response.json({ type: refuse.type }, { status: refuse.status })
     const [id, people] = pathname.split('/').slice(5)
@@ -124,6 +128,24 @@ integration('a list is made, changed, read and deleted, and found only while it 
   expect((await ask('DELETE', '/lists/mine/n1')).status).toBe(200)
   expect(await search(run)).toEqual([])
   expect(await ask('DELETE', '/lists/mine/n1')).toMatchObject({ status: 404, body: { error: { code: 'LIST_NOT_FOUND' } } })
+})
+
+integration('a list by someone muted or hidden by a labeler is not found by words, and opens by its address', async () => {
+  const hidden = `did:plc:${'h'.repeat(24)}`
+  const row = { name: `Quiet ${run}`, members: 5 }
+  await db.insert(publicLists).values([{ ...row, uri: AT_LIST, creator: MAKER }, { ...row, uri: `at://${hidden}/app.bsky.graph.list/1`, creator: hidden }])
+  const spy = spyOn(labels, 'labelledAccounts').mockImplementation(async (_user, ids) => new Map(ids.includes(hidden) ? [[hidden, 'hide']] : []))
+  try {
+    expect((await search(run)).map(({ uri }: any) => uri)).toEqual([AT_LIST])
+    mutes = [MAKER]
+    expect(await search(run)).toEqual([])
+    expect((await ask('GET', `/feeds/sources?type=list&q=${run}`)).body.data).toEqual([])
+    expect((await view(AT_LIST)).status).toBe(200)
+  } finally {
+    mutes = []
+    spy.mockRestore()
+    await db.delete(publicLists).where(like(publicLists.name, 'Quiet %'))
+  }
 })
 
 integration('a list made private is not found, also when Memory was told late, nor by its copy', async () => {
