@@ -29,6 +29,7 @@ import { matchesHashtag, taggedWith, type HashtagMatch, type PostTable } from '.
 import { COPIED_POST, notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, passedOnBy, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
+import { readOncePerViewer } from '../services/viewerReads'
 import { profilesOf, storedProfilesOf, withAuthorProfiles } from '../services/profileDirectory'
 import { db, whileWanted } from '../db/client'
 import { posts, users } from '../db/schema'
@@ -1114,6 +1115,17 @@ async function moderationWithoutPod(user: ModerationUser): Promise<ViewerModerat
 }
 
 async function resolveViewerModerationState(
+  user: ModerationUser,
+): Promise<ViewerModerationState | null> {
+  const account = blockOwnerOf(user).webId
+  const session = normalizeString(user.token)
+  if (!account || !session) return readViewerModerationState(user)
+  const state = await readOncePerViewer(account, session, () => readViewerModerationState(user))
+  // Each page notes on its own copy who of its authors blocks the viewer.
+  return state && { ...state }
+}
+
+async function readViewerModerationState(
   user: ModerationUser,
 ): Promise<ViewerModerationState | null> {
   const baseUrl = getUserDashboardBaseUrl(user)
