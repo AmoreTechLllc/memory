@@ -5,6 +5,8 @@ on:
       - 'api/src/services/threadTree.ts'
       - 'api/src/services/threadTree.integration.test.ts'
       - 'api/src/services/atBridgeStorageStats.ts'
+      - 'api/src/services/atBridgeMaintenanceStats.ts'
+      - 'api/src/services/atBridgeMaintenanceStats.integration.test.ts'
       - 'api/src/services/atBridgeStorageDiagnostic.ts'
       - 'api/src/services/AtBridgeRetentionService.ts'
       - 'api/src/services/atBridgeStorageStats.integration.test.ts'
@@ -20,6 +22,8 @@ on:
       - 'api/src/services/threadTree.ts'
       - 'api/src/services/threadTree.integration.test.ts'
       - 'api/src/services/atBridgeStorageStats.ts'
+      - 'api/src/services/atBridgeMaintenanceStats.ts'
+      - 'api/src/services/atBridgeMaintenanceStats.integration.test.ts'
       - 'api/src/services/atBridgeStorageDiagnostic.ts'
       - 'api/src/services/AtBridgeRetentionService.ts'
       - 'api/src/services/atBridgeStorageStats.integration.test.ts'
@@ -72,4 +76,4 @@ jobs:
         run: bun test src/services/threadTree.integration.test.ts src/routes/bridgedCopies.integration.test.ts
       - name: Run read-only Memory storage audit proof
         working-directory: api
-        run: bun test src/services/atBridgeStorageStats.integration.test.ts
+        run: bun test src/services/atBridgeStorageStats.integration.test.ts src/services/atBridgeMaintenanceStats.integration.test.ts
