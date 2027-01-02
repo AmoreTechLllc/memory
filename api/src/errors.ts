@@ -41,8 +41,19 @@ export function toApiError(code: string | number, error: unknown): { status: num
       if (isValidationErrorConstructionFault(error)) {
         return { status: 422, body: apiError('VALIDATION', 'Request validation failed') }
       }
+      if (isDatabaseBusy(error)) return { status: 503, body: apiError('SERVICE_UNAVAILABLE', 'Too busy to answer, try again in a moment') }
       return { status: 500, body: apiError('INTERNAL_ERROR', 'Internal server error') }
   }
+}
+
+/** A query that got no connection in time (db/client), that took too long, or that came while the database starts or stops. */
+export function isDatabaseBusy(error: unknown): boolean {
+  for (let at = error, depth = 0; at instanceof Error && depth < 4; at = at.cause, depth++) {
+    const { code } = at as { code?: unknown }
+    if (code === '57014' || code === '57P01' || code === '57P02' || code === '57P03' || code === '53300') return true
+    if (at.message === 'timeout exceeded when trying to connect') return true
+  }
+  return false
 }
 
 function isValidationErrorConstructionFault(error: unknown): boolean {

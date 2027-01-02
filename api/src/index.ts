@@ -134,6 +134,7 @@ export const app = new Elysia({ aot: false })
     const { status, body } = toApiError(code, error)
     if (status >= 500) console.error('[api] unhandled error', error)
     set.status = status
+    if (status === 503) set.headers['retry-after'] = '5'
     return body
   })
   // Top-level health check — used by Docker healthcheck and the Mastopod harness
