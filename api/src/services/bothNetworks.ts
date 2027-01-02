@@ -134,6 +134,8 @@ async function reactionsKnown(uris: string[], native: ReadonlySet<string>, bridg
       UNION ALL
       SELECT r.record #>> '{object,canonicalObjectId}', 'repost', r.author_did, NULL FROM at_records r
       WHERE (r.record #>> '{object,canonicalObjectId}') = ANY(${list}) AND r.is_active AND r.collection = 'canonical.share'
+        -- Rows from before relays' own announcements were left out.
+        AND r.source_relay IS DISTINCT FROM r.author_did
       UNION ALL
       SELECT a.reply_parent_uri, 'reply', a.author_web_id, a.object_uri FROM ap_remote_posts a
       WHERE a.reply_parent_uri = ANY(${list}) AND a.is_public AND a.deleted_at IS NULL

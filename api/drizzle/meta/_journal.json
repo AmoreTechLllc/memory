@@ -239,6 +239,13 @@
       "when": 1798831200000,
       "tag": "0033_moved_posts",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798863600000,
+      "tag": "0034_people_reposts",
+      "breakpoints": true
     }
   ]
 }

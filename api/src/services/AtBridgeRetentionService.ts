@@ -213,9 +213,15 @@ function steps(config: AtBridgeRetentionConfig): Step[] {
 
 const rowsOf = (result: unknown) => (result as { rows: Record<string, unknown>[] }).rows
 
+/** One statement over a whole table: it may take longer than the limit that every other query has (db/client.ts). */
+const unhurried = (database: Pick<typeof db, 'transaction'>, statement: SQL) => database.transaction(async (tx) => {
+  await tx.execute(sql`SET LOCAL statement_timeout = '10min'`)
+  return tx.execute(statement)
+})
+
 /** Removes what is past its window, or with `dryRun` only counts all of it. */
 export async function runAtBridgeRetention(
-  config: AtBridgeRetentionConfig, database: Pick<typeof db, 'execute'> = db,
+  config: AtBridgeRetentionConfig, database: Pick<typeof db, 'transaction'> = db,
   followed: FollowedHere = FOLLOWS_UNKNOWN,
 ): Promise<AtBridgeRetentionRunSummary> {
   const summary: AtBridgeRetentionRunSummary = {
@@ -230,12 +236,12 @@ export async function runAtBridgeRetention(
     const old = sql`t.ingested_at < ${cutoff.toISOString()}::timestamptz AND ${passed} AND ${where}`
     const sets = sql`${KEPT}, ${followedSets(followed)}`
     if (config.dryRun) {
-      const [row] = rowsOf(await database.execute(sql`WITH ${sets} SELECT count(*)::int AS count FROM ${name} t WHERE ${old}`))
+      const [row] = rowsOf(await unhurried(database, sql`WITH ${sets} SELECT count(*)::int AS count FROM ${name} t WHERE ${old}`))
       summary[counter] = Number(row?.count ?? 0)
       continue
     }
     for (let batch = 0; batch < config.maxBatchesPerRun; batch += 1) {
-      const [row] = rowsOf(await database.execute(sql`
+      const [row] = rowsOf(await unhurried(database, sql`
         WITH ${sets}, old AS MATERIALIZED (
           SELECT t.id FROM ${name} t WHERE ${old} ORDER BY t.ingested_at, t.id LIMIT ${config.batchSize}
         ), gone AS (DELETE FROM ${name} USING old WHERE ${name}.id = old.id RETURNING 1)
@@ -249,7 +255,7 @@ export async function runAtBridgeRetention(
   if (!config.dryRun) {
     for (const table of ['at_records', 'at_posts', 'ap_remote_posts'] as const) {
       const touched = steps(config).some(step => step.table === table && summary[step.counter] > 0)
-      if (touched) await database.execute(sql`ANALYZE ${sql.identifier(table)}`)
+      if (touched) await unhurried(database, sql`ANALYZE ${sql.identifier(table)}`)
     }
   }
   return summary
@@ -272,7 +278,7 @@ export interface RetentionReport {
 
 /** What each table holds and what shorter or longer windows would remove, to choose them by. */
 export async function reportAtBridgeRetention(
-  database: Pick<typeof db, 'execute'> = db,
+  database: Pick<typeof db, 'transaction'> = db,
   followed: FollowedHere = FOLLOWS_UNKNOWN,
 ): Promise<Record<RetentionTable, RetentionReport>> {
   const report = {} as Record<RetentionTable, RetentionReport>
@@ -280,7 +286,7 @@ export async function reportAtBridgeRetention(
     const where = table === 'at_records' ? sql`${ACTIVE_RECORDS} AND ${REMOVABLE.at_records}` : REMOVABLE[table]
     const windows = REPORT_DAYS.map(days =>
       sql`count(*) FILTER (WHERE r.removable AND NOT r.followed AND r.ingested_at < now() - make_interval(days => ${sql.raw(String(days))}))::int AS ${sql.identifier(`d${days}`)}`)
-    const [row] = rowsOf(await database.execute(sql`
+    const [row] = rowsOf(await unhurried(database, sql`
       WITH ${KEPT}, ${followedSets(followed)},
         r AS (SELECT t.ingested_at, (${where}) AS removable, ${FOLLOWED[table]} AS followed FROM ${sql.identifier(table)} t)
       SELECT count(*)::int AS rows,
