@@ -345,3 +345,5 @@ export const maySendFeedback = perMinute(30)
 export const mayChangeChoices = perMinute(60)
 /** Each page is read from the account's Pod, and its posts looked up. */
 export const mayListChoices = perMinute(60)
+/** All of them, with what For You is ordered by. */
+export const mayReadTaste = perMinute(20)
