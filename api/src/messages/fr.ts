@@ -235,5 +235,9 @@ export const fr: Record<string, string> = {
   'media.captions.tooOften': 'Vous avez demandé beaucoup de sous-titres cette heure-ci. Réessayez plus tard',
   'media.captions.gone': 'Ces sous-titres ne sont plus là. Créez-les à nouveau',
   'media.captions.unavailable': 'Impossible de créer des sous-titres pour le moment. Votre publication peut quand même partir',
+  'media.altText.off': 'Votre Pod ne peut pas encore écrire de texte alternatif',
+  'media.altText.busy': 'Beaucoup de descriptions sont en cours d’écriture. Réessayez dans une minute',
+  'media.altText.tooOften': 'Vous avez demandé beaucoup de descriptions cette heure-ci. Réessayez plus tard',
+  'media.altText.unavailable': 'Le texte alternatif ne peut pas être écrit pour le moment. Vous pouvez l’écrire vous-même',
   'posts.captionsFailed': 'Impossible d’enregistrer les sous-titres sur votre Pod. Réessayez dans un instant',
 }

@@ -3,6 +3,7 @@ import { readFileSync } from 'fs'
 import Elysia from 'elysia'
 import atBridgePlugin, { prepareRowsForModeration } from './atBridge'
 import setupPlugin from './setup'
+import { answerConnectionsWith } from '../db/connectionForTests'
 import { db } from '../db/client'
 import { apRemotePosts, atPosts, atRecords, unifiedFeedCandidatesView, unifiedFeedView } from '../db/atBridgeSchema'
 import { mediaAttachments, posts } from '../db/schema'
@@ -137,16 +138,24 @@ function mockThreadDb(byTable: Map<unknown, unknown[]>, executeRows: unknown[] =
     let table: unknown = null
     const chain: any = {}
     for (const name of ['where', 'orderBy', 'leftJoin', 'offset', 'groupBy']) chain[name] = () => chain
+    let joined = false
     chain.from = (value: unknown) => { table = value; return chain }
+    // Media read together with its post, which is public here.
+    chain.innerJoin = () => { joined = true; return chain }
     chain.limit = () => chain
-    chain.then = (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
-      Promise.resolve(byTable.get(table) ?? []).then(resolve, reject)
+    chain.then = (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => {
+      const rows = byTable.get(table) ?? []
+      return Promise.resolve(joined && table === mediaAttachments ? rows.map(row => ({ row, isPublic: true })) : rows).then(resolve, reject)
+    }
     return chain
   }
-  let executed = 0
-  // The feed's candidate query comes first; any later raw query (reposts) finds nothing.
-  dbLike.execute = async () => ({ rows: executed++ === 0 ? executeRows : [] })
-  return () => Object.assign(dbLike, original)
+  // The feed's candidate query has a connection of its own; any other raw query finds nothing.
+  dbLike.execute = async () => ({ rows: [] })
+  const restoreConnection = answerConnectionsWith(() => executeRows)
+  return () => {
+    Object.assign(dbLike, original)
+    restoreConnection()
+  }
 }
 
 describe('GET /at/thread keeps the moderation fields', () => {

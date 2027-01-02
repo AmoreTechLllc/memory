@@ -7,7 +7,7 @@
 // shows the uploaded file at its Pod address.
 import { and, eq, inArray, lt } from 'drizzle-orm'
 import { db } from '../db/client'
-import { mediaAttachments, users } from '../db/schema'
+import { mediaAttachments, posts, users } from '../db/schema'
 import User from '../decorater/User'
 import ActivityPod from './ActivityPod'
 import { shownSaved, type ShownCaptions } from './captions'
@@ -15,9 +15,11 @@ import { mediaFinding, type MediaFinding } from './contentSafety'
 import { isKlipyGif } from './klipy'
 import { updateMediaAttachmentProcessed, type MediaAttachmentProcessedUpdate } from './MediaAttachments'
 import { decryptPodTokenForUser } from './PodTokenService'
+import { privateMediaPath } from './privateMedia'
 
 export type FeedMediaItem = {
   type: 'image' | 'gif' | 'video' | 'audio'
+  /** Its address, or for a post that isn't public, a path on this API. */
   url: string
   /** A video to be shown as a GIF: it is short, has no sound, and loops. */
   presentation?: 'gif'
@@ -49,13 +51,16 @@ export async function loadLocalPostMedia(postIds: number[]): Promise<Map<number,
   const byPost = new Map<number, FeedMediaItem[]>()
   if (ids.length === 0) return byPost
   const rows = await db
-    .select()
+    .select({ row: mediaAttachments, isPublic: posts.isPublic })
     .from(mediaAttachments)
+    .innerJoin(posts, eq(posts.id, mediaAttachments.postId))
     .where(and(inArray(mediaAttachments.postId, ids), inArray(mediaAttachments.state, [...SHOWN_STATES])))
     .orderBy(mediaAttachments.createdAt)
-  for (const row of rows) {
+  for (const { row, isPublic } of rows) {
     const item = toFeedMediaItem(row)
     if (!item || row.postId == null) continue
+    // The Pod gives the file of any other post only to readers it knows, which a picture or a player can't tell it.
+    if (!isPublic && item.url === row.sourceUrl && !isKlipyGif(item.url)) item.url = privateMediaPath(row.id)
     const list = byPost.get(row.postId) ?? []
     list.push(item)
     byPost.set(row.postId, list)
