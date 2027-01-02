@@ -50,4 +50,17 @@ describe('BlueskyAppViewClient', () => {
     expect(calls).toBe(2)
     expect(profiles[0]?.handle).toBe('one.bsky.social')
   })
+
+  it('reads a list with its members, and says when there is none', async () => {
+    const uri = 'at://did:plc:maker/app.bsky.graph.list/1'
+    const client = (body: unknown, status = 200) => new BlueskyAppViewClient({ maxRetries: 0, fetchImpl: (async () => jsonResponse(body, status)) as unknown as typeof fetch })
+    const list = { uri, name: ' Game  composers ', purpose: 'app.bsky.graph.defs#curatelist', listItemCount: 2, creator: { did: 'did:plc:maker', handle: 'maker.example' } }
+    expect(await client({ list, items: [{ subject: { did: 'did:plc:ann' } }, { subject: null }], cursor: 'next' }).getList(uri)).toEqual({
+      list: { uri, name: 'Game composers', purpose: 'curation', avatar: null, members: 2, creator: 'did:plc:maker', creatorHandle: 'maker.example' },
+      members: ['did:plc:ann'], cursor: 'next',
+    })
+    expect(await client({ error: 'InvalidRequest' }, 400).getList(uri)).toBeNull()
+    await expect(client({ error: 'Down' }, 502).getList(uri)).rejects.toThrow()
+    await expect(client({ list: { ...list, creator: { did: 'did:plc:other' } }, items: [] }).getList(uri)).rejects.toThrow()
+  })
 })

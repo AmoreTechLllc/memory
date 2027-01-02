@@ -1,12 +1,18 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test'
-import { inArray, like } from 'drizzle-orm'
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
+import { and, eq, inArray, like, or, sql } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 import { db } from '../db/client'
 import { apActorCache, apRemotePosts, atIdentities, atPosts, atRecords } from '../db/atBridgeSchema'
 import { users } from '../db/schema'
 import User from '../decorater/User'
+import { recordCommunityPosts } from '../services/ApRemoteIngestionService'
+import { BlueskyAppViewClient } from '../services/BlueskyAppViewClient'
 import { getTokenObject } from '../services/jwt'
 import { encryptToken } from '../services/TokenVault'
+import { labelSettingsCache, sessionKey } from '../services/labelPreferences'
+import * as explore from '../services/Explore'
+import * as labels from '../services/recommended'
+import { communitiesOf, forgetFeedSources, takeInCommunities } from '../services/feedSources'
 import ownFeedsPlugin from './ownFeeds'
 import setupPlugin from './setup'
 
@@ -21,16 +27,29 @@ const at = (name: string) => `at://${did(name)}/app.bsky.feed.post/1`
 const names = ['tag', 'word', 'out', 'quoted', 'quoting', 'other', 'friend', 'enemy', 'late', 'copy', 'copy2'] as const
 const word = (value: string) => ({ type: 'word' as const, value })
 
+const games = `${host}/c/games`
+const packUri = `${host}/packs/1`
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+let pictureType = 'image/png'
 /** A Pod that keeps feeds as the real one does, as far as Memory sees it. */
 let feeds: Record<string, unknown>[] = []
 let refuse: { status: number, type: string } | null = null
+/** Whom the account muted. */
+let mutes: string[] = []
 const pod = Bun.serve({
   port: 0,
   async fetch(request): Promise<Response> {
     const { pathname } = new URL(request.url)
+    if (pathname === '/api/dashboard/starter-packs/view') return Response.json({ data: { uri: packUri, curator: `${host}/open`, name: 'Pack', members: [{ id: `${host}/open` }] } })
+    if (request.method === 'POST' && pathname.endsWith('/data/semapps/file')) return new Response(null, { status: 201, headers: { location: `${pod.url.origin}/${run}/data/semapps/file/1.png` } })
+    if (pathname === '/api/dashboard/apps/moderation/mutes') return Response.json({ data: mutes.map(subjectCanonicalId => ({ subjectCanonicalId })) })
     if (!pathname.startsWith('/api/dashboard/feeds/mine')) return Response.json({ data: [] })
     if (refuse) return Response.json({ type: refuse.type }, { status: refuse.status })
-    const id = pathname.split('/')[5]
+    const [id, , kind] = pathname.split('/').slice(5)
+    if (kind) {
+      const has = request.headers.get('authorization') === 'Bearer pod-token' && feeds.find(feed => feed.id === id)?.[kind]
+      return has ? new Response(PNG, { headers: { 'content-type': pictureType } }) : Response.json({}, { status: 404 })
+    }
     if (request.method === 'GET') return Response.json({ data: { max: 20, feeds } })
     if (request.method === 'DELETE') { feeds = feeds.filter(feed => feed.id !== id); return Response.json({ data: { deleted: true } }) }
     const body = await request.json() as object
@@ -74,9 +93,11 @@ beforeAll(async () => {
     remote('word', 'open', `<p>I love ${persona.toUpperCase()}</p>`, 3),
     remote('closed-word', 'closed', `<p>${persona}</p>`, 4),
     remote('out', 'open', `<p>${persona} #${spoilers}</p>`, 5, { hashtags: [spoilers] }),
+    remote('comment', 'passer', '<p>Me too</p>', 2, { replyParentUri: `${host}/word` }),
     remote('original', 'bridged', `<p>${lantern}</p>`, 20),
     remote('original2', 'bridged2', '<p>New</p>', 22, { hashtags: [kettle] }),
   ])
+  await recordCommunityPosts(games, ['word', 'closed-word', 'out', 'comment'].map(id => ({ uri: `${host}/${id}`, at: ago(3).toISOString() })))
   const bluesky = (name: typeof names[number], content: string, minutes: number, more: object = {}) => ({ authorDid: did(name), rkey: '1', atUri: at(name), content, createdAt: ago(minutes), ...more })
   await db.insert(atPosts).values([
     bluesky('tag', `#${nier}`, 2, { hashtags: [`#${nier}`] }),
@@ -103,7 +124,7 @@ afterAll(async () => {
   await db.delete(users).where(like(users.webId, `%/${run}`))
   await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `${host}/%`))
   await db.delete(atPosts).where(inArray(atPosts.atUri, names.map(at)))
-  await db.delete(atRecords).where(inArray(atRecords.atUri, names.map(at)))
+  await db.delete(atRecords).where(or(inArray(atRecords.atUri, names.map(at)), eq(atRecords.authorDid, games)))
   await db.delete(atIdentities).where(inArray(atIdentities.did, names.map(did)))
   await db.delete(apActorCache).where(like(apActorCache.actorUri, `${host}/%`))
 })
@@ -124,6 +145,30 @@ integration('a feed has the posts of both networks that its rules let in, and ne
   expect(body).toMatchObject({ leftOut: 4, hasMore: false, nextCursor: null })
 })
 
+integration('a community lets in what people post to it, not the comments, and says so', async () => {
+  const community = { type: 'community' as const, value: games, name: 'Games' }
+  const { body } = await ask('POST', '/feeds/mine/posts', { include: [community] })
+  expect(body.items.map(uri)).toEqual([`${host}/word`, `${host}/closed-word`, `${host}/out`])
+  expect(body.items.map((item: any) => item.because.value)).toEqual([games, games, games])
+  // The sidecar isn't there to ask for newer ones, which is said.
+  expect(body.unread).toEqual([games])
+  const both = await ask('POST', '/feeds/mine/posts', { include: [word(nier), community], exclude: [word(spoilers)] })
+  expect(both.body.items.map(uri)).toContain(at('tag'))
+  expect(both.body.items.map(uri)).toContain(`${host}/closed-word`)
+  expect(both.body.items.map(uri)).not.toContain(`${host}/out`)
+  const together = await ask('POST', '/feeds/mine/posts', { include: [word(persona), community], together: true })
+  expect(together.body.items.map(uri)).toEqual([`${host}/word`, `${host}/out`])
+})
+
+integration('a post a community took out leaves its feed, and comes back with the community\'s list', async () => {
+  const shown = async () => (await communitiesOf([`${host}/word`, `${host}/out`], [games])).size
+  const list = (...ids: string[]) => recordCommunityPosts(games, ids.map(id => ({ uri: `${host}/${id}`, at: ago(3).toISOString() })))
+  await recordCommunityPosts(games, [{ uri: `${host}/word`, at: ago(60).toISOString() }])
+  expect(await shown()).toBe(1)
+  await list('word', 'closed-word', 'out', 'comment')
+  expect(await shown()).toBe(2)
+})
+
 integration('its pages follow on from each other, and the last says so', async () => {
   const seen: string[] = []
   let cursor: string | undefined
@@ -138,6 +183,73 @@ integration('its pages follow on from each other, and the last says so', async (
   expect((await ask('POST', '/feeds/mine/posts', { ...rules, cursor: 'nonsense' })).status).toBe(400)
 })
 
+integration('puts a feed in order by reactions, page after page', async () => {
+  await db.update(atPosts).set({ originLikeCount: 50, originCountsAt: new Date() }).where(eq(atPosts.atUri, at('word')))
+  await db.update(apRemotePosts).set({ originLikeCount: 5, originCountsAt: new Date() }).where(eq(apRemotePosts.objectUri, `${host}/word`))
+  try {
+    const first = (await ask('POST', '/feeds/mine/posts', { ...rules, order: 'popular', limit: 2 })).body
+    expect(first.items.map(uri)).toEqual([at('word'), `${host}/word`])
+    // The fourth only shows with its quote, once its page is read.
+    expect(first).toMatchObject({ hasMore: true, leftOut: 3 })
+    const second = (await ask('POST', '/feeds/mine/posts', { ...rules, order: 'popular', limit: 5, cursor: first.nextCursor })).body
+    expect(second.items.map(uri)).toEqual([`${host}/tag`, at('tag'), at('friend')])
+    expect(second).toMatchObject({ hasMore: false, nextCursor: null, leftOut: 1 })
+    expect((await ask('POST', '/feeds/mine/posts', { ...rules, order: 'mixed' })).body.items).toHaveLength(5)
+    // A place in one order is none in another.
+    expect((await ask('POST', '/feeds/mine/posts', { ...rules, order: 'mixed', cursor: first.nextCursor })).status).toBe(400)
+    expect((await ask('POST', '/feeds/mine/posts', { ...rules, cursor: first.nextCursor })).status).toBe(400)
+  } finally {
+    await db.update(atPosts).set({ originLikeCount: null, originCountsAt: null }).where(eq(atPosts.atUri, at('word')))
+    await db.update(apRemotePosts).set({ originLikeCount: null, originCountsAt: null }).where(eq(apRemotePosts.objectUri, `${host}/word`))
+  }
+})
+
+integration('popular shows the original of a popular copy, however few reacted to it there', async () => {
+  const group = Array.from({ length: 205 }, (_, index) => `${host}/crowd/${index}`)
+  await db.insert(apRemotePosts).values(group.map(objectUri => ({ objectUri, authorWebId: `${host}/open`, authorName: 'open', authorDomain: `${run}.example`, content: `<p>${lantern}</p>`, createdAt: ago(1), searchable: true, originLikeCount: 10, originCountsAt: new Date() })))
+  await db.update(atPosts).set({ originLikeCount: 500, originCountsAt: new Date() }).where(eq(atPosts.atUri, at('copy')))
+  try {
+    const { body } = await ask('POST', '/feeds/mine/posts', { include: [word(lantern), { type: 'account', value: `${host}/bridged` }], order: 'popular', limit: 5 })
+    expect(uri(body.items[0])).toBe(`${host}/original`)
+    expect(body.items.map(uri)).not.toContain(at('copy'))
+    // Without its author in the feed the original isn't in it: the copy stays.
+    expect(uri((await ask('POST', '/feeds/mine/posts', { include: [word(lantern)], order: 'popular' })).body.items[0])).toBe(at('copy'))
+  } finally {
+    await db.delete(apRemotePosts).where(like(apRemotePosts.objectUri, `${host}/crowd/%`))
+    await db.update(atPosts).set({ originLikeCount: null, originCountsAt: null }).where(eq(atPosts.atUri, at('copy')))
+  }
+})
+
+integration('lists what stays out, each with what keeps it out', async () => {
+  const { body } = await ask('POST', '/feeds/mine/posts', { ...rules, leftOut: true })
+  expect(body.items.map((item: any) => [uri(item), item.out.value])).toEqual([
+    [`${host}/out`, spoilers], [at('out'), spoilers], [at('quoting'), spoilers], [at('enemy'), did('enemy')],
+  ])
+  expect(body).toMatchObject({ hasMore: false, arriving: false })
+  const one = (await ask('POST', '/feeds/mine/posts', { ...rules, leftOut: true, limit: 1 })).body
+  expect(one).toMatchObject({ hasMore: true, items: [{ objectUri: `${host}/out` }] })
+  expect((await ask('POST', '/feeds/mine/posts', { ...rules, leftOut: true, limit: 2, cursor: one.nextCursor })).body.items.map(uri)).toEqual([at('out'), at('quoting')])
+  expect((await ask('POST', '/feeds/mine/posts', { include: rules.include, leftOut: true })).body.items).toEqual([])
+})
+
+integration('a pinned post at the top of a community\'s list takes nothing out, nor does a share that came by itself', async () => {
+  const group = `${host}/c/pinned`
+  const list = (...posts: [string, number][]) => recordCommunityPosts(group, posts.map(([id, minutes]) => ({ uri: `${host}/${id}`, at: ago(minutes).toISOString() })))
+  const inIt = async () => [...(await communitiesOf([`${host}/word`, `${host}/out`, `${host}/tag`], [group])).keys()].sort()
+  try {
+    await list(['word', 50])
+    // Its list now starts with an old pinned post and reaches back 30 minutes: the one from 50 minutes ago is only further down.
+    await list(['out', 9000], ['tag', 30])
+    expect(await inIt()).toEqual(['out', 'tag', 'word'].map(id => `${host}/${id}`))
+    await db.update(atRecords).set({ sourceRelay: 'activitypub:relay' }).where(and(eq(atRecords.authorDid, group), like(sql`${atRecords.record}::text`, `%${host}/tag"%`)))
+    await list(['tag', 20])
+    await list(['word', 40])
+    expect(await inIt()).toContain(`${host}/tag`)
+  } finally {
+    await db.delete(atRecords).where(eq(atRecords.authorDid, group))
+  }
+})
+
 integration('a bridged copy gives way to its original, also when another entry let that one in', async () => {
   const shown = async (...include: object[]) => (await ask('POST', '/feeds/mine/posts', { include })).body.items.map(uri)
   const account = (value: string) => ({ type: 'account', value })
@@ -145,6 +257,115 @@ integration('a bridged copy gives way to its original, also when another entry l
   expect(await shown(word(lantern), account(`${host}/bridged`))).toEqual([`${host}/original`])
   expect(await shown(account(did('copy2')))).toEqual([at('copy2')])
   expect(await shown(word(kettle), account(did('copy2')))).toEqual([`${host}/original2`])
+})
+
+integration('a bridged copy stays in a community\'s feed, unless the feed has its original too', async () => {
+  const group = `${host}/c/copies`
+  const copy = `https://bsky.brid.gy/convert/ap/${at('friend')}`
+  const community = { type: 'community', value: group }
+  const shown = async (body: object) => (await ask('POST', '/feeds/mine/posts', body)).body.items.map(uri)
+  await db.insert(apRemotePosts).values({ objectUri: copy, authorWebId: `https://bsky.brid.gy/ap/${did('friend')}`, authorName: 'friend', authorDomain: 'bsky.brid.gy', content: `<p>Good morning</p>`, hashtags: [lantern], createdAt: ago(11) })
+  await recordCommunityPosts(group, [{ uri: copy, at: ago(11).toISOString() }])
+  try {
+    expect(await shown({ include: [community] })).toEqual([copy])
+    expect(await shown({ include: [community, word(lantern)], together: true })).toEqual([copy])
+    expect(await shown({ include: [community, { type: 'account', value: did('friend') }] })).toEqual([at('friend')])
+  } finally {
+    await db.delete(apRemotePosts).where(eq(apRemotePosts.objectUri, copy))
+    await db.delete(atRecords).where(eq(atRecords.authorDid, group))
+  }
+})
+
+integration('what a community had goes when its server says it is empty, not when only nothing in it is a post', async () => {
+  const group = `${host}/c/emptied`
+  let answer: object = { posts: [], read: true }
+  const sidecar = Bun.serve({ port: 0, fetch: request => new URL(request.url).pathname === '/internal/discovery/community-posts' ? Response.json(answer) : new Response(null, { status: 404 }) })
+  const before = { url: process.env.FEDIFY_SIDECAR_URL, token: process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN }
+  process.env.FEDIFY_SIDECAR_URL = sidecar.url.origin
+  process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN = 'sidecar-token'
+  const left = async () => { forgetFeedSources(); expect(await takeInCommunities([group])).toEqual([]); return (await communitiesOf([`${host}/word`], [group])).size }
+  try {
+    await recordCommunityPosts(group, [{ uri: `${host}/word`, at: ago(3).toISOString() }])
+    expect(await left()).toBe(1)
+    answer = { posts: [], read: true, empty: true }
+    expect(await left()).toBe(0)
+  } finally {
+    sidecar.stop(true)
+    for (const [key, value] of [['FEDIFY_SIDECAR_URL', before.url], ['MEMORY_DISCOVERY_SIDECAR_TOKEN', before.token]] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await db.delete(atRecords).where(eq(atRecords.authorDid, group))
+  }
+})
+
+integration('takes in everyone on a list or in a pack, or only what they post about the words', async () => {
+  const maker = 'did:plc:abcdefghijklmnopqrstuvwx'
+  const list = { type: 'list', value: `at://${maker}/app.bsky.graph.list/${run}` }
+  const pack = { type: 'pack', value: packUri }
+  const getList = spyOn(BlueskyAppViewClient.prototype, 'getList').mockImplementation(async uri => uri !== list.value ? null
+    : { list: { uri, name: 'Friends', purpose: 'curation', avatar: null, members: 2, creator: maker, creatorHandle: null }, members: [did('friend'), did('word')], cursor: null })
+  try {
+    const shown = async (body: object) => (await ask('POST', '/feeds/mine/posts', body)).body
+    expect((await shown({ include: [list] })).items.map(uri)).toEqual([at('word'), at('friend')])
+    const both = await shown({ include: [list, pack] })
+    expect(both.items.map(uri)).toEqual([`${host}/word`, `${host}/closed-word`, `${host}/out`, at('word'), at('friend')].filter(id => !id.endsWith('closed-word')))
+    expect(both.items[0].because).toEqual(pack)
+    expect((await shown({ include: [list, word(nier)], together: true })).items.map(uri)).toEqual([at('word')])
+    // Words without people, or people without words, have nothing together.
+    expect((await shown({ include: [word(nier)], together: true })).items).toEqual([])
+    expect((await shown({ include: [list], together: true })).items).toEqual([])
+    const gone = { type: 'list', value: `at://${maker}/app.bsky.graph.list/gone${run}` }
+    expect(await shown({ include: [gone, word(persona)], exclude: [word(spoilers)] })).toMatchObject({ unread: [gone.value], items: [{ objectUri: `${host}/word` }] })
+    expect((await ask('POST', '/feeds/mine/posts', { include: [word(nier)], exclude: [list] })).status).toBeGreaterThanOrEqual(400)
+  } finally {
+    getList.mockRestore()
+  }
+})
+
+integration('packs for adults are found only once adult content is turned on, and hidden ones never', async () => {
+  const maker = 'did:plc:abcdefghijklmnopqrstuvwx'
+  const pack = (key: string, labels: object[] = [], more: object = {}, creator: object = {}) =>
+    ({ uri: `at://${maker}/app.bsky.graph.starterpack/${key}`, record: { name: `Pack ${key}`, ...more }, creator: { did: maker, ...creator }, labels })
+  const getJson = spyOn(BlueskyAppViewClient.prototype as any, 'getJson').mockResolvedValue({ starterPacks: [
+    pack('plain', [{ val: 'porn', neg: true }], { description: 'No NSFW please' }), pack('labelled', [{ val: 'sexual' }]),
+    pack('maker', [], {}, { labels: [{ val: 'porn' }] }), pack('words', [], { description: 'NSFW artists' }),
+    pack('hidden', [{ val: '!hide' }]), pack('warned', [], {}, { labels: [{ val: '!warn' }] }),
+  ] })
+  const key = sessionKey({ endpoint: pod.url.origin, token: 'pod-token' })!
+  const found = async (adultContentEnabled: boolean) => {
+    labelSettingsCache.put(key, { labelers: [], labels: [], adultContentEnabled, sensitiveMedia: 'warn', expandContentWarnings: false })
+    return (await ask('GET', '/feeds/sources?type=pack&q=pack')).body.data?.map(({ name }: any) => name)
+  }
+  try {
+    expect(await found(false)).toEqual(['Pack plain'])
+    expect(await found(true)).toEqual(['Pack plain', 'Pack labelled', 'Pack maker', 'Pack words'])
+  } finally {
+    getJson.mockRestore()
+    labelSettingsCache.forget(key)
+  }
+})
+
+integration('packs and communities by someone muted or hidden by a labeler are not found by words', async () => {
+  const [ann, bo, cy] = ['a', 'b', 'c'].map(letter => `did:plc:${letter.repeat(24)}`) as [string, string, string]
+  const group = (name: string) => ({ actorUri: `${host}/c/${name}`, did: null, name, handle: `@${name}@${run}.example`, avatarUrl: null, group: true })
+  const spies = [
+    spyOn(BlueskyAppViewClient.prototype, 'searchStarterPacks').mockResolvedValue([ann, bo, cy].map(creator =>
+      ({ uri: `at://${creator}/app.bsky.graph.starterpack/1`, name: creator, creator, creatorHandle: null, members: 3, adult: false }))),
+    spyOn(explore, 'searchPeople').mockResolvedValue({ people: ['loud', 'calm'].map(group), partial: false } as any),
+    spyOn(labels, 'labelledAccounts').mockImplementation(async (_user, ids) => new Map(ids.includes(cy) ? [[cy, 'hide']] : [])),
+  ]
+  const found = async (type: string) => (await ask('GET', `/feeds/sources?type=${type}&q=games`)).body.data.map(({ name }: any) => name)
+  try {
+    expect(await found('pack')).toEqual([ann, bo])
+    expect(await found('community')).toEqual(['loud', 'calm'])
+    mutes = [bo, `${host}/c/loud`]
+    expect(await found('pack')).toEqual([ann])
+    expect(await found('community')).toEqual(['calm'])
+  } finally {
+    mutes = []
+    for (const spy of spies) spy.mockRestore()
+  }
 })
 
 integration('a feed Memory has no posts for yet waits for those the sidecar takes in', async () => {
@@ -186,6 +407,36 @@ integration('makes, lists, changes and deletes feeds in the account\'s Pod', asy
   expect(data).toMatchObject({ max: 20, feeds: [{ name: 'Games', onHome: true, include: rules.include }] })
   expect((await ask('DELETE', '/feeds/mine/f1')).body).toEqual({ data: { deleted: true } })
   expect(feeds).toEqual([])
+})
+
+integration('a feed has a picture of its own, which a link shows without a sign-in', async () => {
+  const form = new FormData()
+  form.set('file', new File([PNG], 'me.png', { type: 'image/png' }))
+  const upload = (signedIn: boolean) => app.handle(new Request('http://localhost/feeds/mine/pictures', { method: 'POST', body: form, headers: signedIn ? { authorization: `Bearer ${token}` } : {} }))
+  expect((await upload(false)).status).toBe(401)
+  const { url } = await (await upload(true)).json() as { url: string }
+  expect(url).toBe(`${pod.url.origin}/${run}/data/semapps/file/1.png`)
+
+  const id = crypto.randomUUID()
+  feeds = [{ id, name: 'Games', description: null, onHome: false, ...rules }]
+  const { feed } = (await ask('PATCH', `/feeds/mine/${id}`, { avatar: url })).body.data
+  expect(feeds[0]!.avatar).toBe(url)
+  expect(feed.banner).toBeNull()
+  // Never the address on the Pod, which nobody else can open.
+  expect(feed.avatar).toStartWith('/feeds/pictures/')
+  const show = (path: string) => app.handle(new Request(`http://localhost${path}`))
+  const shown = await show(feed.avatar)
+  expect([shown.status, shown.headers.get('content-type'), shown.headers.get('x-content-type-options')]).toEqual([200, 'image/png', 'nosniff'])
+  expect(new Uint8Array(await shown.arrayBuffer())).toEqual(PNG)
+  // The banner isn't there, and a link for one thing opens no other.
+  expect((await show(feed.avatar.replace('.avatar.', '.banner.'))).status).toBe(404)
+  pictureType = 'image/svg+xml'
+  expect((await show(feed.avatar)).status).toBe(404)
+  pictureType = 'image/png'
+  await ask('PATCH', `/feeds/mine/${id}`, { avatar: null })
+  expect((await ask('GET', '/feeds/mine')).body.data.feeds[0].avatar).toBeNull()
+  expect((await show(feed.avatar)).status).toBe(404)
+  feeds = []
 })
 
 integration('says what went wrong, in words of its own', async () => {

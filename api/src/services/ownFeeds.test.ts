@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { becauseOf, type FeedEntry, feedMatch, type MatchedPost, staysOut, tagOf } from './ownFeeds'
+import { becauseOf, type FeedEntry, feedMatch, keptOutBy, type MatchedPost, staysOut, tagOf } from './ownFeeds'
 
 const word = (value: string): FeedEntry => ({ type: 'word', value })
 const post = (content: string, more: Partial<MatchedPost> = {}): MatchedPost => ({ content, authorWebId: 'did:plc:someone', ...more })
@@ -8,12 +8,14 @@ test('what goes in is looked up as hashtags, words and accounts of both networks
   expect(tagOf("Baldur's Gate 3")).toBe('#baldursgate3')
   const match = await feedMatch(
     [word('Final Fantasy'), word('NieR'), { type: 'account', value: 'https://bsky.brid.gy/ap/did:plc:abc' }],
+    undefined,
     async (tag, words) => [words.toLowerCase(), tag.slice(1)],
   )
   expect(match).toEqual({
     tags: ['#finalfantasy', '#nier'],
     words: ['final fantasy', 'finalfantasy', 'nier'],
     authorIds: ['https://bsky.brid.gy/ap/did:plc:abc', 'did:plc:abc'],
+    communities: [],
   })
 })
 
@@ -60,6 +62,14 @@ test('two letters count in capitals only, and scripts without spaces anywhere', 
   for (const value of ['初音ミク・ライブ', '初音ミク ライブ']) expect(staysOut([word(value)])(post('昨日の初音ミク・ライブです'))).toBe(true)
 })
 
+test('says what keeps a post out, in its quote too', () => {
+  const [spoilers, enemy] = [word('spoilers'), { type: 'account' as const, value: 'did:plc:abc' }]
+  const by = keptOutBy([spoilers, enemy])
+  expect(by(post('Look', { quoted: { post: post('spoilers') } }))).toBe(spoilers)
+  expect(by(post('Hello', { authorWebId: 'https://bsky.brid.gy/ap/did:plc:abc' }))).toBe(enemy)
+  expect(by(post('Hello'))).toBeNull()
+})
+
 test('nothing to keep out keeps nothing out', () => {
   expect(staysOut([])(post('anything'))).toBe(false)
 })
@@ -76,4 +86,14 @@ test('a hashtag with a dot or joiner inside stays as it is written', () => {
   expect(tagOf('paral·lel')).toBe('#paral·lel')
   expect(tagOf('Final Fantasy')).toBe('#finalfantasy')
   expect(tagOf("Baldur's Gate 3")).toBe('#baldursgate3')
+})
+
+test('lists and packs stand for everyone in them, as far as they could be read', async () => {
+  const list: FeedEntry = { type: 'list', value: 'at://did:plc:maker/app.bsky.graph.list/1' }
+  const pack: FeedEntry = { type: 'pack', value: 'https://social.example/collections/7' }
+  const members = new Map([[list.value, ['did:plc:ann', 'did:plc:bo']], [pack.value, null]])
+  expect(await feedMatch([list, pack], members)).toEqual({ tags: [], words: [], authorIds: ['did:plc:ann', 'did:plc:bo'], communities: [] })
+  const because = becauseOf([pack, list], members)
+  expect(because(post('Hello', { authorWebId: 'did:plc:bo' }))).toEqual(list)
+  expect(because(post('Hello'))).toBeNull()
 })

@@ -229,6 +229,7 @@ export const pt: Record<string, string> = {
   'savedFeeds.accessRequired': 'O Memory precisa da permissão Alterar os seus feeds no seu Pod (Configurações, Permissões de apps) para isto',
   'ownFeeds.invalid': 'Esse feed não pode ser salvo. Confira o nome e o que entra nele',
   'ownFeeds.notFound': 'Esse feed não existe mais',
+  'ownFeeds.sourceNotFound': 'Nada foi encontrado. Confira o link ou o nome',
   'ownFeeds.tooMany': 'Você já tem o máximo de feeds. Exclua um para criar outro',
   'ownFeeds.tryAgain': 'Não é possível mudar seus feeds agora. Tente de novo daqui a pouco',
   'chat.invalid': 'Isso não pode ser enviado como chat criptografado',

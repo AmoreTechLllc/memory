@@ -1,9 +1,10 @@
 import { blockedAmong } from './blockMarks'
 import { HTTPError } from 'ky'
-import { podKy as ky } from './podRequest'
+import { podKy as ky, podRequest } from './podRequest'
 import { missingRightIn } from './appRights'
 import type User from '../decorater/User'
 import { newKeywordFilters, PROVIDER_SENSITIVE_MEDIA, providerFilterFor, type SafetyChoices } from '../onboarding'
+import { FEED_ORDERS } from './feedOrder'
 import type { FeedEntry, FeedRules } from './ownFeeds'
 import { LABELS_PATH, labelSettingsCache, parseLabelSettings, sessionKey } from './labelPreferences'
 
@@ -357,25 +358,33 @@ export interface OwnFeed extends FeedRules {
   name: string
   description: string | null
   onHome: boolean
+  /** Its own pictures: files on the account's Pod that only the account can read. */
+  avatar: string | null
+  banner: string | null
   createdAt: string
   updatedAt: string
 }
-export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'include' | 'exclude'>>
+export type OwnFeedFields = Partial<Pick<OwnFeed, 'name' | 'description' | 'onHome' | 'avatar' | 'banner' | 'include' | 'exclude' | 'together' | 'order'>>
 
 const OWN_FEEDS = '/api/dashboard/feeds/mine'
+const FEED_ENTRIES: ReadonlySet<unknown> = new Set(['word', 'account', 'list', 'pack', 'community'])
 
 /** Only the fields and entries Memory knows; an entry of a kind it doesn't know is left out of what it shows. */
 function ownFeedOf(raw: unknown): OwnFeed | null {
   const feed = raw as Partial<OwnFeed> | null
   if (!feed || typeof feed.id !== 'string' || typeof feed.name !== 'string' || !Array.isArray(feed.include) || !Array.isArray(feed.exclude)) return null
-  const known = (entries: FeedEntry[]) => entries.filter(entry => (entry?.type === 'word' || entry?.type === 'account') && typeof entry.value === 'string')
+  const known = (entries: FeedEntry[]) => entries.filter(entry => FEED_ENTRIES.has(entry?.type) && typeof entry.value === 'string')
   return {
     id: feed.id,
     name: feed.name,
     description: typeof feed.description === 'string' ? feed.description : null,
     onHome: feed.onHome === true,
+    avatar: typeof feed.avatar === 'string' ? feed.avatar : null,
+    banner: typeof feed.banner === 'string' ? feed.banner : null,
     include: known(feed.include),
     exclude: known(feed.exclude),
+    together: feed.together === true,
+    order: FEED_ORDERS.find(order => order === feed.order) ?? 'newest',
     createdAt: String(feed.createdAt ?? ''),
     updatedAt: String(feed.updatedAt ?? ''),
   }
@@ -398,6 +407,17 @@ export const createOwnFeed = async (user: User, fields: OwnFeedFields) => oneFee
 export const updateOwnFeed = async (user: User, id: string, fields: OwnFeedFields) =>
   oneFeed(await call(user, 'patch', `${OWN_FEEDS}/${encodeURIComponent(id)}`, fields))
 export const deleteOwnFeed = async (user: User, id: string): Promise<void> => { await call(user, 'delete', `${OWN_FEEDS}/${encodeURIComponent(id)}`) }
+
+/** A picture of a feed the account made, as it is on the Pod. The time limit is for the answer to begin. */
+export async function podFeedPicture(user: User, id: string, kind: 'avatar' | 'banner', signal?: AbortSignal): Promise<Response> {
+  const begin = new AbortController()
+  const timer = setTimeout(() => begin.abort(), 30_000)
+  return podRequest(`${providerOrigin(user.endpoint)}${OWN_FEEDS}/${encodeURIComponent(id)}/pictures/${kind}`, {
+    headers: { Authorization: `Bearer ${user.token}` },
+    redirect: 'error',
+    signal: signal ? AbortSignal.any([signal, begin.signal]) : begin.signal,
+  }).finally(() => clearTimeout(timer))
+}
 
 const TRANSLATION = '/api/translation'
 /** The Pod gives its translation service 30 seconds. */

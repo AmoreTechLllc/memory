@@ -23,6 +23,35 @@ export interface BlueskyProfileView {
 /** What the whole network has for a post; null for a count the AppView didn't give. */
 export interface BlueskyPostCounts { like: number | null, repost: number | null, reply: number | null, quote: number | null }
 
+/** A list, and who made it. */
+export interface BlueskyListView {
+  uri: string
+  name: string
+  purpose: 'curation' | 'moderation' | 'reference'
+  avatar: string | null
+  members: number | null
+  creator: string
+  creatorHandle: string | null
+}
+/** `adult`: labelled for adults, its maker too, or saying so itself. */
+export interface BlueskyPackView { uri: string, name: string, creator: string, creatorHandle: string | null, members: number | null, adult: boolean }
+
+// The same as in the sidecar's own pack search (PackSuggestions.ts, FeedDirectory.ts).
+/** Labels that keep a pack, or its maker, from everyone. */
+const HIDDEN_LABELS: ReadonlySet<unknown> = new Set(['!hide', '!takedown', '!warn', 'graphic-media', 'gore', 'spam'])
+const ADULT_LABELS: ReadonlySet<unknown> = new Set(['porn', 'sexual', 'nudity'])
+/** Packs for adults are often not labelled, but say so. */
+const ADULT_WORDS = /(?:^|[^\p{L}\p{N}])(?:nsfw|18\+|porn\p{L}*|boob\p{L}*|nudes?|nudity|hentai|onlyfans|xxx|lewds?|smut|bdsm|fetish\p{L}*|kink\p{L}*|erotic\p{L}*)(?:$|[^\p{L}\p{N}])/iu
+/** "No NSFW please" says the opposite. */
+const ADULT_DENIED = /(?:^|[^\p{L}\p{N}])(?:no|not|non|never|without|zero|free of)[\s-]+(?:nsfw|porn\p{L}*|nudes?|nudity)(?![\p{L}\p{N}])/giu
+const saysAdult = (words: string) => words.includes('🔞') || ADULT_WORDS.test(words.replace(ADULT_DENIED, ' '))
+const labelsOf = ({ labels }: Json): unknown[] => (Array.isArray(labels) ? labels : []).map(objectOf).filter(({ neg }) => neg !== true).map(({ val }) => val)
+
+type Json = Record<string, unknown>
+const objectOf = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {}
+const lineOf = (value: unknown) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+const countOf = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
+
 /** Who may answer a thread: the rules its threadgate names, null for anyone, and the people its first post mentions. */
 export interface ThreadLimits { author: string, allow: string[] | null, mentions: string[] }
 
@@ -315,6 +344,55 @@ export class BlueskyAppViewClient {
     const items = Array.isArray(raw) ? raw.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)) : []
     const cursor = typeof data?.cursor === 'string' && data.cursor.length <= 512 ? data.cursor : null
     return { items, cursor }
+  }
+
+  /** A list with up to 100 of its members (DIDs); null when there is no such list. Throws when the AppView fails. */
+  async getList(uri: string, cursor?: string): Promise<{ list: BlueskyListView, members: string[], cursor: string | null } | null> {
+    let data: Json
+    try {
+      data = await this.getJson<Json>(`/app.bsky.graph.getList?${new URLSearchParams({ list: uri, limit: '100', ...(cursor ? { cursor } : {}) })}`)
+    } catch (error) {
+      // What the AppView says of a list that is gone, or of an address without one.
+      if (error instanceof Error && /HTTP 40[04]$/.test(error.message)) return null
+      throw error
+    }
+    const raw = objectOf(data?.list)
+    const creator = objectOf(raw.creator)
+    const name = lineOf(raw.name)
+    if (raw.uri !== uri || typeof creator.did !== 'string' || !uri.startsWith(`at://${creator.did}/`) || !name) throw new Error('Bluesky AppView gave no list')
+    return {
+      list: {
+        uri,
+        name,
+        purpose: raw.purpose === 'app.bsky.graph.defs#modlist' ? 'moderation' : raw.purpose === 'app.bsky.graph.defs#curatelist' ? 'curation' : 'reference',
+        avatar: typeof raw.avatar === 'string' && raw.avatar.startsWith('https://') ? raw.avatar : null,
+        members: countOf(raw.listItemCount),
+        creator: creator.did,
+        creatorHandle: lineOf(creator.handle) || null,
+      },
+      members: (Array.isArray(data.items) ? data.items : []).flatMap((item) => {
+        const { did } = objectOf(objectOf(item).subject)
+        return typeof did === 'string' && did.startsWith('did:') ? [did] : []
+      }),
+      cursor: typeof data.cursor === 'string' && data.cursor && data.cursor !== cursor ? data.cursor : null,
+    }
+  }
+
+  /** Starter packs found by name, without those hidden from everyone. Throws when the AppView fails. */
+  async searchStarterPacks(name: string, limit = 25): Promise<BlueskyPackView[]> {
+    const data = await this.getJson<{ starterPacks?: unknown }>(`/app.bsky.graph.searchStarterPacks?${new URLSearchParams({ q: name, limit: String(limit) })}`)
+    return (Array.isArray(data?.starterPacks) ? data.starterPacks : []).flatMap((found): BlueskyPackView[] => {
+      const pack = objectOf(found)
+      const creator = objectOf(pack.creator)
+      const { name: given, description } = objectOf(pack.record)
+      const called = lineOf(given)
+      const labels = [...labelsOf(pack), ...labelsOf(creator)]
+      if (labels.some(label => HIDDEN_LABELS.has(label))) return []
+      const adult = labels.some(label => ADULT_LABELS.has(label)) || saysAdult(`${called}\n${typeof description === 'string' ? description : ''}`)
+      return typeof pack.uri === 'string' && typeof creator.did === 'string' && pack.uri.startsWith(`at://${creator.did}/app.bsky.graph.starterpack/`) && called
+        ? [{ uri: pack.uri, name: called, creator: creator.did, creatorHandle: lineOf(creator.handle) || null, members: countOf(pack.listItemCount), adult }]
+        : []
+    })
   }
 
   private async getJson<T>(pathAndQuery: string): Promise<T> {

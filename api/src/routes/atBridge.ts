@@ -20,13 +20,13 @@
 
 import Elysia, { t } from 'elysia'
 import { blockersOf, blockOwnerOf, markBlocks, markedBy, withoutBlocked, type BlockedListMembers, type BlockOwner } from '../services/blockMarks'
-import { cacheApActorIfStale } from '../services/ApRemoteIngestionService'
+import { cacheApActorIfStale, LISTED_BY_COMMUNITY } from '../services/ApRemoteIngestionService'
 import { hashtagSpellings } from '../services/hashtagSpellings'
 import { blueskyVideo, CLIP_SECONDS, fediverseTooLong, fediverseVideo } from '../db/clipPosts'
 import { popularVideoUris } from '../services/popularVideos'
 import { type PostTaste, type ReadablePost, tasteOfPosts } from '../services/postMeanings'
 import { matchesHashtag, taggedWith, type HashtagMatch, type PostTable } from '../services/hashtagMatch'
-import { COPIED_POST, notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
+import { COPIED_POST, notCopyOfApPost, notCopyOfAtPost, notEchoOfOwnPost, originalsOfCopies, passedOnBy, withCopiesOf, withOriginalAccounts } from '../services/bridgedCopies'
 import { maintainInboxSubscription } from '../services/InboxCatchUp'
 import { signedIn, signedInGuard } from './elysiaCompat'
 import { readOncePerViewer } from '../services/viewerReads'
@@ -1656,6 +1656,9 @@ async function loadRepostCandidateRows(params: {
   }
   if (normalizedFollowed.length > 0) {
     recordFilters.push(sql`${atRecords.authorDid} = ANY(${sqlTextArray(normalizedFollowed)})`)
+  } else {
+    // Read for someone's feed: a few busy communities would crowd out what people here repost.
+    recordFilters.push(sql`${atRecords.sourceRelay} IS DISTINCT FROM ${LISTED_BY_COMMUNITY}`)
   }
   if (hiddenReposters?.size) {
     recordFilters.push(sql`lower(${atRecords.authorDid}) <> ALL(${sqlTextArray([...hiddenReposters])})`)
@@ -1846,23 +1849,27 @@ export async function queryFeedCandidates(params: {
   sinceDate?: Date | null
   viewerIds?: ReadonlySet<string>
   followedAuthorIds?: readonly string[]
+  /** Also, or without `followedAuthorIds` only, what these fediverse communities passed on to their members; no comments. */
+  communities?: readonly string[]
   /** False: only posts of their own by `followedAuthorIds`. */
   reposts?: boolean
   /** People whose reposts are left out, in lower case. */
   hiddenReposters?: ReadonlySet<string>
   /** All that the feed holds, when this looks up only a part of it: a copy also gives way to an original in another part. */
-  partOf?: { authorIds: readonly string[], tags: readonly string[], words: readonly string[] }
+  partOf?: { authorIds: readonly string[], communities: readonly string[], tags: readonly string[], words: readonly string[] }
   keysetCursor?: FeedCursorPayload | null
   /** Only these posts, by object URI or at:// address; reposts of them are not added. */
   uris?: readonly string[]
   /** Only posts with a video for Clips. */
   clips?: ClipsWanted
+  /** Those with the most reactions, as last read from where they live, in place of the newest. Not for paging, and with copies whose original is there too: their counts differ. */
+  mostReacted?: boolean
   /** For `uris` that nobody chose, such as what is popular: posts of limited servers stay out. */
   publicFeed?: boolean
   /** Says that the reader has gone: what is still being looked up is then ended. Only for an answer that is theirs alone. */
   signal?: AbortSignal
 }): Promise<UnifiedFeedRow[]> {
-  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, hiddenReposters, sinceDate, viewerIds, followedAuthorIds, partOf, keysetCursor, uris, clips, publicFeed, signal } = params
+  const { fetchLimit, source, hashtag, words, anyHashtag, anyWords, reposts = !anyHashtag, hiddenReposters, sinceDate, viewerIds, followedAuthorIds, communities = [], partOf, keysetCursor, uris, clips, mostReacted = false, publicFeed, signal } = params
   const includeAt = !source || source === 'all' || source === 'atproto'
   const includeAp = !source || source === 'all' || source === 'activitypods'
   const normalizedTag = hashtag ? normalizeHashtag(hashtag) : null
@@ -1909,10 +1916,11 @@ export async function queryFeedCandidates(params: {
     apRemoteFilters.push(sql`apr.object_uri = ANY(${sqlTextArray(uris)})`)
   }
 
-  if (normalizedFollowed.length > 0) {
+  if (normalizedFollowed.length > 0 || communities.length > 0) {
+    const passedOn = (post: SQL, table: PostTable) => communities.length > 0 ? sql` OR ${passedOnBy(communities, post, table)}` : sql``
     atFilters.push(sql`ap.author_did = ANY(${sqlTextArray(normalizedFollowed)})`)
-    apFilters.push(sql`u.web_id = ANY(${sqlTextArray(normalizedFollowed)})`)
-    apRemoteFilters.push(sql`apr.author_web_id = ANY(${sqlTextArray(normalizedFollowed)})`)
+    apFilters.push(sql`(u.web_id = ANY(${sqlTextArray(normalizedFollowed)})${passedOn(sql`p`, 'posts')})`)
+    apRemoteFilters.push(sql`(apr.author_web_id = ANY(${sqlTextArray(normalizedFollowed)})${passedOn(sql`apr`, 'ap_remote_posts')})`)
   }
 
   if (keysetCursor) {
@@ -1932,10 +1940,21 @@ export async function queryFeedCandidates(params: {
     )`)
   }
 
-  // People someone follows and posts asked for by address are chosen; anything else is a public feed.
-  const open = publicFeed ?? (!uris && normalizedFollowed.length === 0)
-  const fromLeftOut = leftOutSql(sql`lower(apr.author_domain)`, open)
-  const copyOfLeftOut = leftOutSql(bridgedHostSql(sql`ai.handle`), open)
+  // People someone follows and posts asked for by nothing but their address are chosen; anything else is a public feed.
+  // What a community passes on is by anyone, so there each author counts.
+  const chosen = new Set(publicFeed ? [] : normalizedFollowed)
+  const allChosen = publicFeed === undefined && !communities.length && (chosen.size > 0 || (!!uris && !byTopic))
+  const open = (row: { authorWebId: string }) => !allChosen && !chosen.has(row.authorWebId)
+  const leftOut = (host: SQL, author: SQL) => {
+    const always = leftOutSql(host, false)
+    if (allChosen) return always
+    const unchosen = leftOutSql(host, true)
+    if (!unchosen || !chosen.size) return unchosen
+    const ofOthers = sql`(${unchosen} AND NOT ${author} = ANY(${sqlTextArray([...chosen])}))`
+    return always ? sql`(${always} OR ${ofOthers})` : ofOthers
+  }
+  const fromLeftOut = leftOut(sql`lower(apr.author_domain)`, sql`apr.author_web_id`)
+  const copyOfLeftOut = leftOut(bridgedHostSql(sql`ai.handle`), sql`ap.author_did`)
   if (fromLeftOut) apRemoteFilters.push(sql`NOT ${fromLeftOut}`)
   if (copyOfLeftOut) atFilters.push(sql`NOT ${copyOfLeftOut}`)
 
@@ -1943,15 +1962,18 @@ export async function queryFeedCandidates(params: {
   const apWhere = sql.join(apFilters, sql` AND `)
   const apRemoteWhere = sql.join(apRemoteFilters, sql` AND `)
 
+  const first = (post: SQL) => mostReacted
+    ? sql`COALESCE(${post}.origin_like_count, 0) + COALESCE(${post}.origin_repost_count, 0) + COALESCE(${post}.origin_reply_count, 0) DESC, `
+    : sql``
   const cteFragments: SQL[] = []
   const unionArms: SQL[] = []
   // A Bridgy Fed copy gives way to its original, and the second of a pair to the first, except in a view of one network or when asked for by address.
   const holding = (topic: HashtagMatch) => topic.tags.length || topic.words?.length
     ? (table: PostTable, alias: SQL) => matchesHashtag(table, alias, topic)
     : undefined
-  const reach = !includeAt || !includeAp || uris ? null
-    : partOf ? { authorIds: partOf.authorIds, holds: holding({ tags: partOf.tags, words: partOf.words, viewerIds }), either: true }
-    : { authorIds: normalizedFollowed, holds: holding(wanted) }
+  const reach = !includeAt || !includeAp || uris || mostReacted ? null
+    : partOf ? { authorIds: partOf.authorIds, communities: partOf.communities, holds: holding({ tags: partOf.tags, words: partOf.words, viewerIds }), either: true }
+    : { authorIds: normalizedFollowed, communities, holds: holding(wanted) }
 
   if (includeAt) {
     cteFragments.push(sql`at_limited AS MATERIALIZED (
@@ -1976,7 +1998,7 @@ export async function queryFeedCandidates(params: {
       LEFT JOIN at_identities ai ON ap.author_did = ai.did
       WHERE ${atWhere}
       -- The same order as by LEAST(created_at, NOW()), which no index serves: posts dated ahead come first either way.
-      ORDER BY ap.created_at DESC
+      ORDER BY ${first(sql`ap`)}ap.created_at DESC
       LIMIT ${fetchLimit}
     )`)
     unionArms.push(sql`SELECT * FROM at_limited c WHERE ${reach ? notCopyOfApPost(reach) : sql`true`}`)
@@ -1999,7 +2021,7 @@ export async function queryFeedCandidates(params: {
       FROM posts p
       JOIN users u ON p.author_id = u.id
       WHERE ${apWhere}
-      ORDER BY p.created_at DESC
+      ORDER BY ${first(sql`p`)}p.created_at DESC
       LIMIT ${fetchLimit}
     )`)
     unionArms.push(sql`SELECT * FROM ap_limited c WHERE ${reach ? notCopyOfAtPost(reach) : sql`true`}`)
@@ -2021,7 +2043,7 @@ export async function queryFeedCandidates(params: {
         apr.object_uri AS candidate_uri
       FROM ap_remote_posts apr
       WHERE ${apRemoteWhere}
-      ORDER BY apr.created_at DESC
+      ORDER BY ${first(sql`apr`)}apr.created_at DESC
       LIMIT ${fetchLimit}
     )`)
     unionArms.push(sql`SELECT * FROM ap_remote_limited c WHERE ${reach ? notCopyOfAtPost(reach) : sql`true`}`)
@@ -2116,7 +2138,7 @@ export async function queryFeedCandidates(params: {
     LEFT JOIN like_counts lc ON lc.subject_uri = c.candidate_uri
     LEFT JOIN quote_counts qc ON qc.subject_uri = c.candidate_uri
     ORDER BY LEAST(c.created_at, NOW()) DESC
-    LIMIT ${fetchLimit}
+    LIMIT ${mostReacted ? fetchLimit * 3 : fetchLimit}
   `
 
   const [result, repostRows] = await Promise.all([
@@ -2128,7 +2150,6 @@ export async function queryFeedCandidates(params: {
   if (uris || !reposts) return postRows
 
   // Following who reposts something isn't following who wrote it: a limited server's post needs the latter.
-  const chosen = new Set(normalizedFollowed)
   const shared = withoutBlockedServers(repostRows, row => !chosen.has(row.authorWebId))
   return mergeRepostRows(postRows, clips ? await onlyClips(shared, clips, viewerIds) : shared, fetchLimit)
 }

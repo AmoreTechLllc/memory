@@ -27,7 +27,7 @@ import { readJsonBodyCapped } from '../utils/readJsonBodyCapped'
 import { noteNewPost } from './newPostsStream'
 import { db } from '../db/client'
 import { apRemotePosts, atRecords, apActorCache, movedPosts } from '../db/atBridgeSchema'
-import { eq, and, ne, sql, isNull, isNotNull } from 'drizzle-orm'
+import { eq, and, gt, ne, sql, isNull, isNotNull } from 'drizzle-orm'
 import crypto from 'crypto'
 import { signedFetch } from './signedFetch'
 import { removePostDeletedElsewhere } from './ownPostCopies'
@@ -222,9 +222,31 @@ async function recordAnnounceActivity(
         isActive: true,
         createdAt,
         ingestedAt: new Date(),
-        sourceRelay: sourceRelayUri ?? 'activitypub:relay',
+        // One that arrived by itself stays that, also when a community's list has it too.
+        sourceRelay: sql`CASE WHEN excluded.source_relay = ${LISTED_BY_COMMUNITY} THEN ${atRecords.sourceRelay} ELSE excluded.source_relay END`,
       },
     })
+}
+
+/** Marks the announcements read from a community's own list, apart from those that arrive by themselves. */
+export const LISTED_BY_COMMUNITY = 'community:listed'
+
+/**
+ * Has the newest that a community passed on to its members counted as in it, as when its announcements arrive by
+ * themselves. What was read from its list before and is missing now, within the time this list covers, was taken out
+ * of the community since (nobody here may follow it, so no Undo comes), and is let go. That time starts at the list's
+ * last post: Lemmy lists pinned posts first, however old they are. `all`: the community has no other posts, so whatever
+ * else is known of it goes.
+ */
+export async function recordCommunityPosts(community: string, posts: readonly { uri: string, at: string }[], all = false): Promise<void> {
+  if (!posts.length && !all) return
+  for (const { uri, at } of posts) await recordAnnounceActivity({ type: 'Announce', actor: community, published: at }, uri, LISTED_BY_COMMUNITY)
+  const listed = !posts.length ? sql`false` : sql`${atRecords.atUri} IN (${sql.join(posts.map(({ uri }) => sql`${`canonical://share/${stableRepostId(community, uri)}`}`), sql`, `)})`
+  const covered = all ? undefined : gt(atRecords.createdAt, new Date(posts.at(-1)!.at))
+  const own = and(eq(atRecords.authorDid, community), eq(atRecords.collection, 'canonical.share'), eq(atRecords.sourceRelay, LISTED_BY_COMMUNITY))
+  await db.update(atRecords).set({ isActive: false }).where(and(own, eq(atRecords.isActive, true), covered, sql`NOT ${listed}`))
+  // Put back in the community.
+  await db.update(atRecords).set({ isActive: true }).where(and(own, eq(atRecords.isActive, false), listed))
 }
 
 function extractInReplyTo(noteObject: Record<string, unknown>): string | null {

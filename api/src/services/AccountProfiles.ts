@@ -61,6 +61,8 @@ export interface AccountProfile {
   verifiedBy: Verifier[] | null
   /** Follows must be approved (ActivityPub manuallyApprovesFollowers). */
   locked: boolean
+  /** A group or community, which people post to together. */
+  group?: true
   isSelf: boolean
   following: boolean
   /** A follow request to them is waiting for their approval. */
@@ -307,6 +309,7 @@ async function fromActor(uri: string, actor: Json, did: string | null, sources: 
     identity: identityOf({ uri, actor }, null),
     counts: { posts, followers, following },
     locked: actor.manuallyApprovesFollowers === true,
+    ...(list(actor.type).includes('Group') ? { group: true as const } : {}),
   }
 }
 
