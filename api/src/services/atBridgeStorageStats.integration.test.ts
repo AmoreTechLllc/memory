@@ -141,6 +141,74 @@ test.skipIf(!enabled)('PostgreSQL 18 storage audit binds Memory identity and pre
       await locker.query('ROLLBACK')
       locker.release()
     }
+    // Crash the *actual* checked-out reporter connection while it is idle
+    // between two queries, rather than relying on a query rejection or mock
+    // error. The wrapper pauses only after the real BEGIN; it does not consume
+    // the client's error event, which must be handled by the reporter itself.
+    const victimPool = new Pool({ connectionString: uri.href, max: 1, connectionTimeoutMillis: 3000 })
+    const beganReadOnly = Promise.withResolvers<number>()
+    const disconnected = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let releasedBroken = false
+    let commitsAfterDisconnect = 0
+    const observedPool = {
+      async connect() {
+        const actual = await victimPool.connect()
+        const identity = await actual.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+        actual.once('end', () => disconnected.resolve())
+        return new Proxy(actual, {
+          get(target, key) {
+            const value = Reflect.get(target, key, target)
+            if (key === 'query') return (...args: unknown[]) => {
+              if (args[0] === 'COMMIT') commitsAfterDisconnect++
+              const result = Reflect.apply(value, target, args)
+              if (args[0] !== 'BEGIN READ ONLY') return result
+              return Promise.resolve(result).then(async reply => {
+                beganReadOnly.resolve(identity.rows[0].pid)
+                await resume.promise
+                return reply
+              })
+            }
+            if (key === 'release') return (failed?: boolean | Error) => {
+              releasedBroken = failed === true
+              target.release(failed)
+            }
+            return typeof value === 'function' ? value.bind(target) : value
+          },
+        })
+      },
+    } as unknown as Parameters<typeof reportAtBridgeStorageStats>[0]
+    const observation = reportAtBridgeStorageStats(observedPool, 'memory')
+      .then(() => ({ rejected: false }), () => ({ rejected: true }))
+    try {
+      const pid = await Promise.race([
+        beganReadOnly.promise,
+        observation.then(() => { throw new Error('Reporter settled before native disconnect') }),
+      ])
+      const terminated = await pool.query<{ terminated: boolean }>(
+        'SELECT pg_terminate_backend($1, 5000) AS terminated', [pid])
+      expect(terminated.rows[0].terminated).toBe(true)
+      await Promise.race([
+        disconnected.promise,
+        Bun.sleep(5000).then(() => { throw new Error('Checked-out client did not disconnect') }),
+      ])
+      resume.resolve()
+      expect(await observation).toEqual({ rejected: true })
+      expect(releasedBroken).toBe(true)
+      expect(commitsAfterDisconnect).toBe(0)
+      const fresh = await victimPool.query<{ pid: number; read_only: string }>(
+        "SELECT pg_backend_pid() AS pid, current_setting('transaction_read_only') AS read_only")
+      expect(fresh.rows[0].pid).not.toBe(pid)
+      expect(fresh.rows[0].read_only).toBe('off')
+      console.info('[AtBridgeStorageStats] PG18 checked-out disconnect proof', JSON.stringify({
+        terminatedBackend: true, rejectedObservation: true, discardedConnection: true,
+        noCommit: true, freshConnectionUsable: true,
+      }))
+    } finally {
+      resume.resolve()
+      await observation
+      await victimPool.end()
+    }
     expect(await snapshot()).toEqual(before)
     const check = await pool.query("SELECT current_setting('transaction_read_only') AS read_only")
     expect(check.rows[0].read_only).toBe('off')
