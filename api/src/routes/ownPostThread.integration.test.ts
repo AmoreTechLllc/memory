@@ -111,3 +111,30 @@ integration('an opened answer lists what is under it at any depth, and counts it
   expect(talk.items.find((item: any) => item.objectUri === uri('answered')).replyCount).toBe(4)
   expect(answered.replyCount).toBe(4)
 })
+
+integration('a long thread shows each reply once across its pages, with everything they answer, and counts the same on each', async () => {
+  const many = (id: string) => `${stranger}/many/${id}`
+  const first = many('first')
+  await db.insert(apRemotePosts).values([
+    { objectUri: first, authorWebId: stranger, authorName: 'x', content: 'x', createdAt: at(0) },
+    // Answered far further back than a page goes, and many in the same minute.
+    ...Array.from({ length: 130 }, (_, n) => ({ objectUri: many(`asked${n}`), authorWebId: `${stranger}${n}`, authorName: 'x', content: 'x', createdAt: at(20 + Math.floor(n / 50)), replyParentUri: first })),
+    ...Array.from({ length: 130 }, (_, n) => ({ objectUri: many(`answer${n}`), authorWebId: `${stranger}${n}`, authorName: 'x', content: 'x', createdAt: at(40 + Math.floor(n / 50)), replyParentUri: many(`asked${n}`) })),
+  ])
+  const app = new Elysia({ aot: false }).use(setupPlugin)
+    .derive({ as: 'global' }, ({ user }: any) => { Object.assign(user, { userId, endpoint: '', token: '', webId, atprotoDid: null }); return {} })
+    .use(atBridgePlugin)
+  const seen: string[] = []
+  let cursor = ''
+  for (let pages = 0; pages < 20; pages++) {
+    const page = await (await app.handle(new Request(`http://localhost/at/thread?limit=30&rootUri=${encodeURIComponent(first)}${cursor}`))).json() as any
+    expect(page.replyCount).toBe(260)
+    const here = page.items.map((item: any) => item.objectUri)
+    const brought = [...here, ...page.parents.map((item: any) => item.objectUri), first]
+    expect(page.items.filter((item: any) => !brought.includes(item.replyParentUri))).toEqual([])
+    seen.push(...here)
+    if (!page.nextCursor) break
+    cursor = `&cursor=${encodeURIComponent(page.nextCursor)}`
+  }
+  expect([seen.length, new Set(seen).size]).toEqual([260, 260])
+})
