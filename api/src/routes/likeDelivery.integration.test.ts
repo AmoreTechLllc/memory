@@ -199,7 +199,7 @@ integration('cleanup keeps users\' own likes and reposts but removes old cached 
 
     await runAtBridgeRetention({
       enabled: true, intervalMs: 60_000, batchSize: 1000, maxBatchesPerRun: 4,
-      apPostsRetentionDays: 30, atPostsRetentionDays: 30, atRecordsRetentionDays: 14, inactiveRecordsRetentionDays: 3,
+      apPostsRetentionDays: 30, atPostsRetentionDays: 30, atRecordsRetentionDays: 14, followedRetentionDays: 14, inactiveRecordsRetentionDays: 3,
       storyRecordsRetentionHours: 24, dryRun: false,
     })
 

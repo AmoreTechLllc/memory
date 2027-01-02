@@ -29,6 +29,7 @@ describe('AtBridgeRetentionService', () => {
       apPostsRetentionDays: 7,
       atPostsRetentionDays: 45,
       atRecordsRetentionDays: 21,
+      followedRetentionDays: 90,
       inactiveRecordsRetentionDays: 5,
       storyRecordsRetentionHours: 48,
       dryRun: true,

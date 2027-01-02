@@ -33,7 +33,7 @@ export interface OwnRecordsPage {
 }
 
 export class AtprotoRepoError extends Error {
-  constructor(readonly code: 'NO_PDS' | 'UPSTREAM' | 'RECORD_NOT_FOUND', message: string) {
+  constructor(readonly code: 'NO_PDS' | 'UPSTREAM' | 'RECORD_NOT_FOUND' | 'REPO_GONE', message: string, readonly status?: number) {
     super(message)
   }
 }
@@ -66,11 +66,16 @@ export function didDocumentUrl(did: string, plcDirectory = 'https://plc.director
   return null
 }
 
+/** com.atproto.sync's names for a repository that its server no longer gives out. */
+const REPO_GONE = new Set(['RepoNotFound', 'RepoDeactivated', 'RepoTakendown'])
+
 /** Only the server's own word that a record is gone counts as that: a 404 alone can come from anything on the way. */
 export async function repoRefusal(response: Response): Promise<AtprotoRepoError> {
   const answer = [400, 404].includes(response.status) ? await readJsonBodyCapped(response, 10_000).catch(() => null) as { error?: unknown } | null : null
   await response.body?.cancel().catch(() => undefined)
-  return new AtprotoRepoError(answer?.error === 'RecordNotFound' ? 'RECORD_NOT_FOUND' : 'UPSTREAM', `HTTP ${response.status}`)
+  const code = answer?.error === 'RecordNotFound' ? 'RECORD_NOT_FOUND'
+    : typeof answer?.error === 'string' && REPO_GONE.has(answer.error) ? 'REPO_GONE' : 'UPSTREAM'
+  return new AtprotoRepoError(code, `HTTP ${response.status}`, response.status)
 }
 
 export async function publicJson(url: string): Promise<unknown> {

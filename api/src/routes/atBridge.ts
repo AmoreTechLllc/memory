@@ -88,7 +88,7 @@ import { packMembers, StarterPacksError } from '../services/StarterPacks'
 import { FIRST_SCREEN } from '../services/Explore'
 import { attachOriginCounts, isOwnPost, type CountsOptions, type StatedCounts } from '../services/originCounts'
 import { publiclyBlockedBy } from '../services/publicBlocks'
-import { requestConversationRefresh } from '../services/conversationRefresh'
+import { readOnceArrived, requestConversationRefresh } from '../services/conversationRefresh'
 import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
 import { repoFollows } from '../services/repoFollowing'
@@ -4014,14 +4014,26 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             : undefined)
         }
         expectLimits(normalizedRootUri)
+        // A post Memory has no copy of (any more) is waited for, and the thread around it is then read again.
+        let cameLate = false
+        const arriving = readRoot().then(async (row) => {
+          if (row || threadCursor) return row
+          const arrived = await readOnceArrived(normalizedRootUri, readRoot)
+          cameLate = arrived !== undefined
+          done('arrival')
+          return arrived
+        })
         const [[rootRow, rootPrepared], tree, moderationState] = await Promise.all([
-          readRoot().then(async (row) => {
+          arriving.then(async (row) => {
             // The root's own safety and media; its labels are read with the first replies.
             const prepared = row ? await prepareRowsForModeration([row]) : null
             done('root')
             return [row, prepared] as const
           }),
-          readThreadTree(normalizedRootUri).catch((error): ThreadTree => {
+          readThreadTree(normalizedRootUri).then(async (read) => {
+            await arriving.catch(() => undefined)
+            return cameLate ? readThreadTree(normalizedRootUri) : read
+          }).catch((error): ThreadTree => {
             console.warn('[AT Bridge] Thread read by its first post alone:', error)
             return { roots: [normalizedRootUri], answers: null, shownAs: new Map() }
           }).then((read) => { done('tree'); return asAllowed(read, user.token ? { token: user.token, webId: user.getWebId() } : null) })

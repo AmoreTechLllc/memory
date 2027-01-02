@@ -19,12 +19,17 @@ import { isPublicHttpUrl } from '../utils/urlGuards'
 import { highlightsFor, MAX_HIGHLIGHTS } from '../services/Highlights'
 import { readerTopics } from '../services/readerTopics'
 import { MarkedAccounts, withoutBlocked } from '../services/blockMarks'
+import { getTasteChoices } from '../services/ProviderAccount'
+import { withCopiesOf } from '../services/bridgedCopies'
+import { postsOfUnwanted, searchedPeople, withoutLabelled } from '../services/recommended'
 import { hiddenRepostersOrNone } from '../services/hiddenReposts'
-import { feedPostsByUri, lookupActorNames, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
+import { feedPostsByUri, lookupActorNames, queryFeedCandidates, resolveFollowedAuthorIds, resolveHiddenSubjects } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
 const MAX_SUGGESTED = 20
+/** Some of them may be left out for the reader. */
+const MAX_LOOKED_AT = 30
 /** How many of the people a search finds are looked up before anyone opens them. */
 const LOOKED_AHEAD = 3
 /** How long someone's page waits for their account; the app asks for it again when it comes later. */
@@ -48,6 +53,29 @@ async function viewerOf(user: any): Promise<Viewer> {
     .map(id => id.toLowerCase())
   const named = [...(hidden ?? []), ...own]
   return { hidden: hidden instanceof MarkedAccounts ? hidden.with(named) : new Set(named), followed }
+}
+
+/** How long suggestions wait for what the account wants less of. */
+const TASTE_WAIT_MS = 1_500
+const MAX_UNWANTED = 100
+
+/** The people the account asked for less of ("Less like this", because of the person), lower case. Never throws: nobody when its Pod doesn't say in time. */
+async function unwantedPeople(user: any): Promise<Set<string>> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<Set<string>>((resolve) => { timer = setTimeout(() => resolve(new Set()), TASTE_WAIT_MS) })
+  const read = async () => {
+    const uris = postsOfUnwanted((await getTasteChoices(user)).choices).slice(0, MAX_UNWANTED)
+    const dids = uris.flatMap(uri => /^at:\/\/(did:[^/]+)\//.exec(uri)?.[1] ?? [])
+    const posts = uris.filter(uri => !uri.startsWith('at://'))
+    const rows = posts.length ? await queryFeedCandidates({ fetchLimit: posts.length * 2, uris: posts }) : []
+    return new Set([...withCopiesOf([...dids, ...rows.map(row => row.authorWebId)])].map(id => id.toLowerCase()))
+  }
+  // Without what it is about: what a person wants less of is nobody's business.
+  const known = read().catch((error) => {
+    console.warn('[explore] taste choices unavailable:', error instanceof Error ? error.name : 'unknown')
+    return new Set<string>()
+  })
+  return Promise.race([known, late]).finally(() => clearTimeout(timer))
 }
 
 function unavailable(set: any, headers: any, error: unknown, label: string) {
@@ -76,7 +104,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
       const first = people.slice(0, LOOKED_AHEAD)
       lookAhead(first.flatMap(({ did }) => did ?? []))
       for (const { actorUri, did } of first) if (actorUri || did) void takeInAuthorPosts(actorUri ? { actorUri } : { did: did! })
-      return { data: await withoutBlocked(user, people, idsOfPerson), partial }
+      return { data: await searchedPeople(user, q, await withoutBlocked(user, people, idsOfPerson)), partial }
     } catch (error) {
       return unavailable(set, headers, error, 'people search')
     }
@@ -85,7 +113,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
     query: t.Object({ q: t.String({ minLength: 1, maxLength: 100 }) }),
     detail: {
       description: 'People by name, handle or full address on the fediverse and Bluesky\'s network, without those the account '
-        + 'blocks or mutes, or who block it: { data: [{ id, protocol, actorUri, did, handle, name, avatarUrl, note, following }], partial }. '
+        + 'blocks or mutes, or who block it, and without those its labelers\' labels hide (unless q is their whole handle or DID); one behind a warning comes without picture: { data: [{ id, protocol, actorUri, did, handle, name, avatarUrl, note, following }], partial }. '
         + 'Follow one with POST /accounts/follow { id }. partial is true when a source did not answer in time. '
         + 'Errors: 400 QUERY_TOO_SHORT, 429 RATE_LIMITED, 503 TRY_AGAIN.',
     },
@@ -300,12 +328,15 @@ const explorePlugin = new Elysia({ name: 'explore' })
   })
   .get('/explore/suggested', async ({ user, headers, set }: any) => {
     try {
-      const [[saved], viewer] = await Promise.all([
+      const [[saved], viewer, unwanted] = await Promise.all([
         db.select({ interests: onboardingPreferences.interests }).from(onboardingPreferences)
           .where(eq(onboardingPreferences.userId, user.userId)).limit(1),
         viewerOf(user),
+        unwantedPeople(user),
       ])
-      return { data: await withoutBlocked(user, await suggestedPeople(tagsForInterests(saved?.interests ?? []), MAX_SUGGESTED, viewer), idsOfPerson) }
+      const people = await suggestedPeople(tagsForInterests(saved?.interests ?? []), MAX_LOOKED_AT, viewer)
+      const wanted = people.filter(person => !idsOfPerson(person).some(id => !!id && unwanted.has(id.toLowerCase())))
+      return { data: (await withoutLabelled(user, await withoutBlocked(user, wanted, idsOfPerson), idsOfPerson)).slice(0, MAX_SUGGESTED) }
     } catch (error) {
       return unavailable(set, headers, error, 'suggested people')
     }
@@ -313,7 +344,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
     ...signedIn,
     detail: {
       description: 'People to follow, from the account\'s saved interests, or popular accounts when it has none: the same '
-        + 'entries as GET /explore/people, without those it follows, blocks or mutes. Where friend suggestions are on, it also has accounts that at least two people it follows '
+        + 'entries as GET /explore/people, without those it follows, blocks or mutes, and those its labelers\' labels hide or put behind a warning, and those it asked for less of (POST /feeds/choices, reason person). Where friend suggestions are on, it also has accounts that at least two people it follows '
         + 'follow, with their number in followedByCount. Errors: 503 TRY_AGAIN.',
     },
   })
