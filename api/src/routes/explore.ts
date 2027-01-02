@@ -5,7 +5,7 @@ import { onboardingPreferences } from '../db/schema'
 import { apiError } from '../errors'
 import { localeFromHeaders, translate } from '../i18n'
 import { tagsForInterests } from '../interests'
-import { CATEGORIES, MAX_LINKS, MAX_POPULAR, MAX_TRENDS, mayOpenLink, maySearch, otherCoverage, popularPosts, popularTags, readerLanguages, searchPeople, suggestedPeople, trending, trendingLinks, type Viewer } from '../services/Explore'
+import { CATEGORIES, keptLinks, keptPopularPosts, keptPopularTags, keptTrending, MAX_LINKS, MAX_POPULAR, MAX_TRENDS, mayOpenLink, maySearch, otherCoverage, readerLanguages, searchPeople, suggestedPeople, type Viewer } from '../services/Explore'
 import { noteCredits } from '../services/authorArticles'
 import { conversationOrder, postsAbout, someMissing } from '../services/linkConversation'
 import { fetchLinkPreview } from '../services/LinkPreviewService'
@@ -120,7 +120,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
   })
   .get('/explore/trending', async ({ query, headers, set }: any) => {
     try {
-      return { data: await trending(query.limit ?? 10, query.category, readerLanguages(headers['accept-language'])) }
+      return { data: await keptTrending(query.limit ?? 10, query.category, readerLanguages(headers['accept-language'])) }
     } catch (error) {
       return unavailable(set, headers, error, 'trending')
     }
@@ -137,7 +137,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
   })
   .get('/explore/popular-tags', async ({ query, headers, set }: any) => {
     try {
-      return { data: await popularTags(query.limit ?? 10, query.category, readerLanguages(headers['accept-language'])) }
+      return { data: await keptPopularTags(query.limit ?? 10, query.category, readerLanguages(headers['accept-language'])) }
     } catch (error) {
       return unavailable(set, headers, error, 'popular hashtags')
     }
@@ -151,7 +151,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
   })
   .get('/explore/popular', async ({ user, query, headers, set }: any) => {
     try {
-      const popular = new Map((await popularPosts(query.category, readerLanguages(headers['accept-language']))).map(post => [post.uri, post]))
+      const popular = new Map((await keptPopularPosts(query.category, readerLanguages(headers['accept-language']))).map(post => [post.uri, post]))
       const items = (await feedPostsByUri([...popular.keys()], user, { publicFeed: true })).slice(0, query.limit ?? 20)
       return {
         data: items.map((item) => {
@@ -227,7 +227,7 @@ const explorePlugin = new Elysia({ name: 'explore' })
   })
   .get('/explore/links', async ({ query, headers, set }: any) => {
     try {
-      const links = await trendingLinks(query.limit ?? 10, query.category, readerLanguages(headers['accept-language']))
+      const links = await keptLinks(query.limit ?? 10, query.category, readerLanguages(headers['accept-language']))
       for (const { url, coverage } of links) for (const page of [url, ...coverage.map(other => other.url)]) void noteCredits(page)
       lookForAccountsBehind()
       return { data: links }

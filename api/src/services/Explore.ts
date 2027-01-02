@@ -14,6 +14,7 @@ import { serverStanding } from './serverBlocks'
 import { byStory, type Coverage, coverageOf } from './newsStories'
 import { asHeadlineNames, type HeadlineName, namesOf, notePages } from './entities'
 import { withoutSiteName } from './entityNames'
+import { keepAnswers } from './keptAnswers'
 import { discoveryRequest, toSuggestion, type FollowSuggestion } from './Discovery'
 import { friendsOfFriends, friendSuggestionsEnabled, rankSuggestions, type SharedFollow } from './FriendSuggestions'
 
@@ -229,12 +230,14 @@ function toTrendingLink(raw: unknown): TrendingLink | null {
 
 /** How long the list waits for pages to be read. One that takes longer is there for the next reader. */
 const PAGE_WAIT_MS = 4_000
+/** The same while a reader waits for the list: what the pages lack then is there when it is renewed, soon after. */
+const PAGE_WAIT_READER_MS = 800
 
 /** The page's own title, words and picture for a link that came without; null when the page gives no title. */
-async function withPage(link: TrendingLink, read: typeof fetchLinkPreview): Promise<TrendingLink | null> {
+async function withPage(link: TrendingLink, read: typeof fetchLinkPreview, waitMs: number): Promise<TrendingLink | null> {
   if (link.title) return link
   let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), PAGE_WAIT_MS) })
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), waitMs) })
   const page = await Promise.race([read(link.url).catch(() => null), late])
   clearTimeout(timer)
   if (!page || page.title.replace(/^www\./, '') === page.domain.replace(/^www\./, '')) return null
@@ -246,14 +249,42 @@ async function withPage(link: TrendingLink, read: typeof fetchLinkPreview): Prom
 }
 
 /** Web pages many people share now, best first, those about one event together under the first. Who made one comes with its preview (GET /link-preview). */
-export async function trendingLinks(limit: number, category?: Category, languages: string[] = [], read = fetchLinkPreview): Promise<TrendingLink[]> {
+export async function trendingLinks(limit: number, category?: Category, languages: string[] = [], read = fetchLinkPreview, pageWaitMs = PAGE_WAIT_MS): Promise<TrendingLink[]> {
   const body = await discoveryRequest<{ links?: unknown }>('trending-links', { limit: MAX_LINKS, languages, ...(category ? { category } : {}) }, 10_000)
   const links = (Array.isArray(body.links) ? body.links : []).slice(0, MAX_LINKS).map(toTrendingLink).filter((link): link is TrendingLink => link !== null && !serverStanding(link.url))
-  const pages = (await Promise.all(links.map(link => withPage(link, read)))).filter((link): link is TrendingLink => link !== null)
+  const pages = (await Promise.all(links.map(link => withPage(link, read, pageWaitMs)))).filter((link): link is TrendingLink => link !== null)
   const named = await namesOf(pages.map(({ title, url }) => withoutSiteName(title, url)))
   void notePages(pages.map((page, place) => ({ ...page, items: named[place]!.map(({ entity }) => entity.item) })))
   const withNames = pages.map((page, place) => ({ ...page, names: asHeadlineNames(named[place]!, languages) }))
   return (await byStory(withNames, named.map(names => names.map(({ entity }) => ({ item: entity.item, country: entity.country }))))).slice(0, limit)
+}
+
+const MINUTE = 60_000
+const some = (answer: unknown[]) => answer.length > 0
+const keptTrends = keepAnswers<ExploreTrend[]>({ freshMs: MINUTE, staleMs: 15 * MINUTE, worthKeeping: some })
+const keptPopular = keepAnswers<PopularPost[]>({ freshMs: MINUTE, staleMs: 15 * MINUTE, worthKeeping: some })
+const keptPages = keepAnswers<TrendingLink[]>({ freshMs: 5 * MINUTE, firstFreshMs: 10_000, staleMs: 60 * MINUTE, worthKeeping: some })
+const keyOf = (languages: string[], ...rest: (string | undefined)[]) => JSON.stringify([...rest.map(part => part ?? ''), ...languages])
+
+/** What everyone who reads these languages gets, kept for a moment (keptAnswers): the same as trending, popularTags, popularPosts and trendingLinks. */
+export const keptTrending = async (limit: number, category?: Category, languages: string[] = []) =>
+  (await keptTrends(keyOf(languages, 'trending', category), () => trending(MAX_TRENDS, category, languages))).slice(0, limit)
+export const keptPopularTags = async (limit: number, category?: Category, languages: string[] = []) =>
+  (await keptTrends(keyOf(languages, 'popular', category), () => popularTags(MAX_TRENDS, category, languages))).slice(0, limit)
+export const keptPopularPosts = (category?: Category, languages: string[] = []) =>
+  keptPopular(keyOf(languages, category), () => popularPosts(category, languages))
+export async function keptLinks(limit: number, category?: Category, languages: string[] = []): Promise<TrendingLink[]> {
+  const links = await keptPages(keyOf(languages, category), waitedFor =>
+    trendingLinks(MAX_LINKS, category, languages, fetchLinkPreview, waitedFor ? PAGE_WAIT_READER_MS : PAGE_WAIT_MS))
+  // A server may have been blocked since.
+  return links.filter(({ url }) => !serverStanding(url))
+    .map(link => ({ ...link, coverage: link.coverage.filter(({ url }) => !serverStanding(url)) }))
+    .slice(0, limit)
+}
+
+/** Exported for tests. */
+export function forgetExplore(): void {
+  for (const answers of [keptTrends, keptPopular, keptPages]) answers.forget()
 }
 
 const KEEP_STORIES_MS = 5 * 60_000
@@ -261,7 +292,7 @@ const STORIES_WAIT_MS = 3_000
 let stories: { at: number, links: Promise<TrendingLink[]> } | null = null
 
 /** What other sites have on the event a page is about, as far as that is trending too. Never throws, and doesn't hold its reader up. */
-export async function otherCoverage(url: string, load = () => trendingLinks(MAX_LINKS)): Promise<Coverage[]> {
+export async function otherCoverage(url: string, load = () => keptLinks(MAX_LINKS)): Promise<Coverage[]> {
   if (!stories || Date.now() - stories.at >= KEEP_STORIES_MS) {
     const asked = { at: Date.now(), links: load() }
     stories = asked
