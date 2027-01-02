@@ -34,7 +34,7 @@ import { contentSafetyFromCanonical, hasSensitiveSelfLabel, normalizeContentWarn
 import { db } from '../db/client'
 import { noteNewPost } from './newPostsStream'
 import { findArticlePage } from './articlePages'
-import { asPostRecord, COVES_POST } from './covesCommunities'
+import { asPostRecord, COVES_COMMENT, COVES_POST } from './covesCommunities'
 import { documentPage, DOCUMENT, isStandardSite } from './standardSite'
 import { ownPostOf, removeDeletedPairs, removeOwnPostOf } from './ownPostCopies'
 import { atPosts, atIdentities, atFirehoseCursors, atRecords, postPairs } from '../db/atBridgeSchema'
@@ -221,11 +221,15 @@ export function hashtagsOfRecord(record: any): string[] {
   return [...new Set([...extractHashtagsFromFacets(record?.facets), ...outside.filter((tag: string | null): tag is string => tag !== null)])]
 }
 
+/** Posts and comments in ATProto communities, kept in a form of their own. */
+const IN_COMMUNITIES: ReadonlySet<string> = new Set([COVES_POST, COVES_COMMENT])
+
 function isSupportedLexiconCollection(collection: string): boolean {
   return (
     collection.startsWith('app.bsky.') ||
     isStandardSite(collection) ||
     collection === COVES_POST ||
+    collection === COVES_COMMENT ||
     // ActivityPods-specific lexicons (e.g. org.activitypods.wall.post)
     collection.startsWith('org.activitypods.')
   )
@@ -289,7 +293,7 @@ export function extractRecordCanonicalUrl(record: any): string | null {
 }
 
 export function shouldProjectToFeed(collection: string, record: any): boolean {
-  if (collection === 'app.bsky.feed.post' || collection === COVES_POST) return true
+  if (collection === 'app.bsky.feed.post' || IN_COMMUNITIES.has(collection)) return true
   return collection === DOCUMENT && extractRecordContent(record) !== null
 }
 
@@ -545,7 +549,7 @@ export class AtBridgeIngestionService {
     if (commit.operation === 'delete') {
       // Soft-delete both canonical raw record and feed projection.
       const gone = { isActive: false, operation: 'delete', firehoseSeq: storedSeq(seq), ingestedAt: new Date(),
-        ...(['app.bsky.feed.post', DOCUMENT, COVES_POST].includes(commit.collection) ? { record: null } : {}) }
+        ...(['app.bsky.feed.post', DOCUMENT, COVES_POST, COVES_COMMENT].includes(commit.collection) ? { record: null } : {}) }
       const marked = await db.update(atRecords).set(gone).where(eq(atRecords.atUri, atUri)).returning({ id: atRecords.id })
       // Our own account's post that Memory never saw: noted, as its version on the fediverse may still come.
       if (!marked.length && source === OWN_REPOSITORY) {
@@ -598,7 +602,7 @@ export class AtBridgeIngestionService {
       return
     }
 
-    await this.keepAsPost(event, atUri, commit.collection === COVES_POST ? asPostRecord(did, commit.rkey, record ?? {}) : record, createdAt)
+    await this.keepAsPost(event, atUri, IN_COMMUNITIES.has(commit.collection) ? asPostRecord(did, commit.rkey, record ?? {}) : record, createdAt)
   }
 
   /** The post a record is, as feeds read it. */

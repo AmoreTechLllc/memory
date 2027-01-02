@@ -23,6 +23,8 @@ import { AtprotoRepoError, ownRecord } from './AtprotoRepoReader'
 import { parseAtRecordUri, updateAtRecord, type AtRecordUri } from './atprotoRecords'
 import { apObjectHasMedia, contentSafetyFromApObject, hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { keepAlts, noteMedia, recordMedia, withNoteAlts, withRecordAlts, type AltEdits, type PostMediaSource } from './editAlt'
+import { COMMENT_LIMITS, editedComment } from './covesComments'
+import { asPostRecord, COVES_COMMENT, isCommunityComment } from './covesCommunities'
 import { lookUpMentions } from './mentions'
 import { assertEditable, buildPostEditUpdate, PostEditError } from './postEdit'
 import { removeDeletedPost, removeMissedAtPost } from './ownPostCopies'
@@ -63,10 +65,12 @@ export interface PostEdit {
 }
 
 const POST = 'app.bsky.feed.post'
+/** What the account writes in its own repository that can be edited: a post, or a comment in an ATProto community. */
+const EDITABLE = [POST, COVES_COMMENT]
 
 const isOwn = (user: User, uri: string): boolean => {
   const place = parseAtRecordUri(uri)
-  if (place) return place.did === user.atprotoDid && place.collection === POST
+  if (place) return place.did === user.atprotoDid && EDITABLE.includes(place.collection)
   return uri.startsWith(`${user.getWebId().replace(/\/$/, '')}/`)
 }
 
@@ -136,21 +140,26 @@ async function storedRecord(place: AtRecordUri, read = ownRecord): Promise<JsonR
     const [row] = await db.select({ record: atRecords.record, post: { content: atPosts.content, facets: atPosts.facets, embeds: atPosts.embeds } })
       .from(atRecords).leftJoin(atPosts, eq(atPosts.atUri, atRecords.atUri))
       .where(and(eq(atRecords.atUri, `at://${place.did}/${place.collection}/${place.rkey}`), eq(atRecords.isActive, true))).limit(1)
-    if (row?.record && typeof row.record === 'object') return withPostContent(row.record, row.post) as JsonRecord
+    // A comment's words are in the record as it was written, where they are of another form.
+    if (place.collection === POST && row?.record && typeof row.record === 'object') return withPostContent(row.record, row.post) as JsonRecord
     console.error('[edit] Bluesky post not read', { did: place.did, rkey: place.rkey, error: error instanceof Error ? error.message : String(error) })
     throw new PublishError(502, 'posts.editFailed')
   }
 }
 
+/** A record as posts are edited: a comment in a community has a form of its own. */
+const asEdited = ({ did, collection, rkey }: AtRecordUri, record: JsonRecord): JsonRecord => (collection === COVES_COMMENT ? asPostRecord(did, rkey, record) : record)
+
 export async function postSource(user: User, uri: string, read = ownRecord): Promise<PostSource> {
   const own = await ownPostUri(user, uri)
   if (isAt(own)) {
-    const record = await storedRecord(parseAtRecordUri(own)!, read)
+    const place = parseAtRecordUri(own)!
+    const record = asEdited(place, await storedRecord(place, read))
     const { text, contentWarning } = atPostSource(record)
     return {
       uri: own, network: 'atproto', postType: 'note', content: text, formats: [], name: null, summary: contentWarning,
       sensitive: hasSensitiveSelfLabel(selfLabelsFromAtRecord(record)), language: languageOfAtRecord(record), audience: 'public', hasMedia: atRecordHasMedia(record),
-      media: recordMedia(parseAtRecordUri(own)!.did, record),
+      media: recordMedia(place.did, record),
     }
   }
   try {
@@ -232,7 +241,9 @@ function atRecordHasMedia(record: JsonRecord): boolean {
 
 async function editAtPost(user: User, uri: string, { content, summary, sensitive, language, alts }: PostEdit): Promise<void> {
   const place = parseAtRecordUri(uri)!
-  const stored = withRecordAlts(await storedRecord(place), alts ?? [])
+  const before = await storedRecord(place)
+  const stored = withRecordAlts(asEdited(place, before), alts ?? [])
+  const inCommunity = place.collection === COVES_COMMENT
   const words = content.trim()
   if (!words && !stored.embed) throw new PublishError(400, 'posts.editEmpty')
   const record = editedAtPostRecord(stored, {
@@ -241,22 +252,24 @@ async function editAtPost(user: User, uri: string, { content, summary, sensitive
     contentWarning: summary === undefined ? atPostSource(stored).contentWarning : summary,
     sensitive,
     language,
+    ...(inCommunity ? { limits: COMMENT_LIMITS } : {}),
   })
   const selfLabels = selfLabelsFromAtRecord(record)
-  const { cid } = await updateAtRecord(user, place, record)
+  const written = inCommunity ? editedComment(before, record) : record
+  const { cid } = await updateAtRecord(user, place, written)
   await db.transaction(async (tx) => {
     await tx.update(atPosts).set({ content: record.text as string, cid, facets: record.facets ?? null, hashtags: hashtagsOfRecord(record),
       ...(alts?.length ? { embeds: record.embed ?? null } : {}),
       contentWarning: atPostSource(record).contentWarning, language: languageOfAtRecord(record), selfLabels, sensitive: hasSensitiveSelfLabel(selfLabels) })
       .where(and(eq(atPosts.atUri, uri), eq(atPosts.authorDid, place.did)))
-    await tx.update(atRecords).set({ record: { ...record, $type: POST }, cid }).where(and(eq(atRecords.atUri, uri), eq(atRecords.authorDid, place.did)))
+    await tx.update(atRecords).set({ record: { ...written, $type: place.collection }, cid }).where(and(eq(atRecords.atUri, uri), eq(atRecords.authorDid, place.did)))
   })
 }
 
 /** Why the edit didn't go through, as the person can be told it. */
 function refusal(user: User, uri: string, error: unknown): PublishError | PostEditError {
   if (error instanceof PublishError || error instanceof PostEditError) return error
-  if (error instanceof AtPostTooLongError) return new PublishError(400, 'reply.atTooLong')
+  if (error instanceof AtPostTooLongError) return new PublishError(400, isCommunityComment(uri) ? 'reply.communityTooLong' : 'reply.atTooLong')
   if (podSignInEnded(error)) return new PublishError(403, 'posts.podSignInEnded')
   if (error instanceof HTTPError && [404, 410].includes(error.response.status)) return new PublishError(404, 'posts.editNotFound')
   console.error('[edit] post not edited', { userId: user.userId, uri, error: error instanceof Error ? error.message : String(error) })

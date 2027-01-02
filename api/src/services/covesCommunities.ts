@@ -9,6 +9,9 @@
  * Coves is believed about what is in a community, not about who wrote what: each post is read from its author's own server
  * before it is kept (asWritten).
  *
+ * A comment there is a `social.coves.community.comment` record in its author's own repository, and a like is a
+ * `social.coves.feed.vote` record. Coves takes both from any account, so ours write them in their own (covesComments.ts).
+ *
  * Bluesky has announced communities of its own; they are not out and their records are not published (December 2026).
  */
 import { didDocumentUrl, pdsFromDidDocument, publicJson } from './AtprotoRepoReader'
@@ -20,8 +23,11 @@ const TIMEOUT_MS = 8_000
 const MOST_BYTES = 4_000_000
 const PLC_OR_WEB = 'did:(?:plc:[a-z2-7]{24}|web:[A-Za-z0-9.%:-]{1,253})'
 export const COVES_POST = 'social.coves.community.postv2'
+export const COVES_COMMENT = 'social.coves.community.comment'
+export const COVES_VOTE = 'social.coves.feed.vote'
 const COMMUNITY = new RegExp(`^at://(${PLC_OR_WEB})/social\\.coves\\.community\\.profile/self$`)
 const POST = new RegExp(`^at://(${PLC_OR_WEB})/social\\.coves\\.community\\.postv2/([A-Za-z0-9._:~-]{1,512})$`)
+const COMMENT = new RegExp(`^at://(${PLC_OR_WEB})/social\\.coves\\.community\\.comment/([A-Za-z0-9._:~-]{1,512})$`)
 const ONE_DID = new RegExp(`^${PLC_OR_WEB}$`)
 
 type Json = Record<string, any>
@@ -40,11 +46,15 @@ export interface AtCommunity {
 }
 
 export const isAtCommunity = (uri: string) => COMMUNITY.test(uri)
+export const isCommunityPost = (uri: string) => POST.test(uri)
+export const isCommunityComment = (uri: string) => COMMENT.test(uri)
+/** Whether it is liked with a vote and answered with a comment, as Coves reads them. */
+export const isInAtCommunity = (uri: string) => isCommunityPost(uri) || isCommunityComment(uri)
 
 /** Off with COVES_COMMUNITIES=false. */
 const off = () => process.env.COVES_COMMUNITIES === 'false'
 
-async function ask(method: string, params: Record<string, string>): Promise<Json | null> {
+async function ask(method: string, params: Record<string, string> | string[][]): Promise<Json | null> {
   const response = await fetch(`${SERVICE}/xrpc/${method}?${new URLSearchParams(params)}`,
     { headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) })
   if (response.status === 400 || response.status === 404) return null
@@ -100,6 +110,7 @@ export async function atCommunity(id: string): Promise<AtCommunity | null> {
   return off() ? null : community(await ask('social.coves.community.get', { community: id }))
 }
 
+/** A record as Coves names it: a post, or a comment. */
 export interface AtCommunityPost {
   uri: string
   did: string
@@ -108,6 +119,56 @@ export interface AtCommunityPost {
   at: string
   record: Json
   handle: string | null
+}
+
+export interface CommunityCounts { like: number | null, repost: null, reply: number | null, quote: null }
+const countsOf = (stats: Json | undefined, replies: unknown): CommunityCounts => {
+  const count = (value: unknown) => Number.isInteger(value) && (value as number) >= 0 && (value as number) < 1_000_000_000 ? value as number : null
+  return { like: count(stats?.upvotes), repost: null, reply: count(replies), quote: null }
+}
+
+/** What Coves counts for these posts, at most 25; those it doesn't show are missing. */
+export async function communityPostCounts(uris: readonly string[]): Promise<Map<string, CommunityCounts>> {
+  if (off() || !uris.length) return new Map()
+  const answer = await ask('social.coves.community.post.get', uris.map(uri => ['uris', uri]))
+  return new Map((Array.isArray(answer?.posts) ? answer.posts : []).flatMap((post: Json) =>
+    uris.includes(post?.uri) && post.stats ? [[post.uri, countsOf(post.stats, post.stats.commentCount)] as const] : []))
+}
+
+export interface CommunityComments {
+  comments: AtCommunityPost[]
+  /** Deleted by their authors, or taken out by the community. */
+  removed: string[]
+  /** Whether those are all there are. */
+  all: boolean
+  /** By address, the post's own included. */
+  counts: Map<string, CommunityCounts>
+}
+
+/** The newest comments under a post and what they answer; null when it can't be read. */
+export async function communityComments(post: string): Promise<CommunityComments | null> {
+  if (off() || !isCommunityPost(post)) return null
+  const answer = await ask('social.coves.community.comment.getComments', { post, sort: 'new', depth: '100', limit: '100' })
+  if (!Array.isArray(answer?.comments)) return null
+  const found: CommunityComments = { comments: [], removed: [], all: !text(answer.cursor), counts: new Map() }
+  if (answer.post?.uri === post && answer.post.stats) found.counts.set(post, countsOf(answer.post.stats, answer.post.stats.commentCount))
+  const waiting: Json[] = [...answer.comments]
+  for (let entry = waiting.shift(); entry; entry = waiting.shift()) {
+    if (Array.isArray(entry.replies)) waiting.push(...entry.replies)
+    if (entry.hasMore) found.all = false
+    const { uri, cid, author, record, stats, isDeleted } = (entry.comment ?? {}) as Json
+    const [, did, rkey] = COMMENT.exec(text(uri) ?? '') ?? []
+    if (!did || !rkey) {
+      // One that is hidden from us is still there.
+      if (entry.blocked) found.all = false
+      continue
+    }
+    if (isDeleted) { found.removed.push(uri); continue }
+    if (author?.did !== did || !text(cid) || record?.reply?.root?.uri !== post || !Number.isFinite(Date.parse(record.createdAt))) continue
+    found.comments.push({ uri, did, rkey, cid, at: record.createdAt, record, handle: text(author.handle) })
+    if (stats) found.counts.set(uri, countsOf(stats, stats.replyCount))
+  }
+  return found
 }
 
 /** As many posts as are asked for. */
@@ -157,8 +218,9 @@ export async function asWritten(posts: readonly AtCommunityPost[], take: (post: 
         let author = authors.get(post.did)
         if (!author) authors.set(post.did, author = authorAt(post.did))
         const its = await author
-        const kept = its && await publicJson(`${its.pds}/xrpc/com.atproto.repo.getRecord?${new URLSearchParams({ repo: post.did, collection: COVES_POST, rkey: post.rkey })}`) as Json | null
-        if (!its || kept?.cid !== post.cid || kept.value?.community !== post.record.community) { missing++; continue }
+        const kept = its && await publicJson(`${its.pds}/xrpc/com.atproto.repo.getRecord?${new URLSearchParams({ repo: post.did, collection: isCommunityComment(post.uri) ? COVES_COMMENT : COVES_POST, rkey: post.rkey })}`) as Json | null
+        // The same version, and so in the same place.
+        if (!its || kept?.cid !== post.cid || kept.value?.community !== post.record.community || kept.value?.reply?.root?.uri !== post.record.reply?.root?.uri) { missing++; continue }
         await take({ ...post, record: kept.value, handle: post.handle && its.names.includes(post.handle.toLowerCase()) ? post.handle : null })
       } catch {
         missing++
@@ -197,7 +259,7 @@ function embedOf(embed: Json | undefined): Json | undefined {
   return undefined
 }
 
-/** A community's post as Paper keeps those of ATProto: its title is the first line of its text. */
+/** A community's post, or a comment there, as Paper keeps posts of ATProto: a title is the first line of the text. */
 export function asPostRecord(did: string, rkey: string, record: Json): Json {
   const title = text(record.title)
   const content = typeof record.content === 'string' ? record.content : ''
@@ -216,6 +278,9 @@ export function asPostRecord(did: string, rkey: string, record: Json): Json {
     ...(Array.isArray(record.tags) ? { tags: record.tags } : {}),
     ...(Array.isArray(record.langs) ? { langs: record.langs } : {}),
     ...(record.labels ? { labels: record.labels } : {}),
+    ...(record.reply ? { reply: record.reply } : {}),
+    // A comment written here can have a warning.
+    ...(typeof record.activitypodsContentWarning === 'string' ? { activitypodsContentWarning: record.activitypodsContentWarning } : {}),
     embed: embedOf(record.embed),
     // Where it can be read and answered.
     ...(ONE_DID.test(record.community) ? { url: `${SERVICE}/c/${encodeURIComponent(record.community)}/post/${encodeURIComponent(did)}/${encodeURIComponent(rkey)}` } : {}),

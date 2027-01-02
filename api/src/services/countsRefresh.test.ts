@@ -16,7 +16,7 @@ const at = (key: string | number) => `at://did:plc:abc/app.bsky.feed.post/${key}
 const counts = (like: number) => ({ like, repost: 1, reply: 2, quote: 3 })
 
 function setup(readBluesky = async (uris: string[]) => new Map(uris.map(uri => [uri, counts(9)]))) {
-  const sources = { readBluesky: mock(readBluesky), askSidecar: mock(async (_uris: string[]) => {}) }
+  const sources = { readBluesky: mock(readBluesky), readCommunities: mock(readBluesky), askSidecar: mock(async (_uris: string[]) => {}) }
   return { ...sources, refresh: createCountsRefresh(sources, 20) }
 }
 
@@ -49,6 +49,14 @@ describe('when counts are read again', () => {
     await refresh(Array.from({ length: 120 }, (_, i) => [{ uri: `https://a.example/${i}`, createdAt: null, readAt: null }, { uri: at(i), createdAt: null, readAt: null }]).flat(), NOW)
     expect(askSidecar.mock.calls.map(([uris]) => uris.length)).toEqual([50, 50, 20])
     expect(readBluesky.mock.calls.map(([uris]) => uris.length)).toEqual([25, 25, 25, 25])
+  })
+
+  it('reads posts in ATProto communities from there', async () => {
+    const { refresh, readBluesky, readCommunities } = setup()
+    const post = `at://did:plc:${'a'.repeat(24)}/social.coves.community.postv2/1`
+    const read = await refresh([post, at(1)].map(uri => ({ uri, createdAt: null, readAt: null })), NOW)
+    expect([readBluesky.mock.calls, readCommunities.mock.calls]).toEqual([[[[at(1)]]], [[[post]]]])
+    expect([...read.keys()].sort()).toEqual([at(1), post].sort())
   })
 
   it('takes no address that is not a Bluesky post or on a server', async () => {

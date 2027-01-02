@@ -91,6 +91,8 @@ import { FIRST_SCREEN } from '../services/Explore'
 import { attachOriginCounts, isOwnPost, type CountsOptions, type StatedCounts } from '../services/originCounts'
 import { publiclyBlockedBy } from '../services/publicBlocks'
 import { readOnceArrived, requestConversationRefresh } from '../services/conversationRefresh'
+import { requestComments } from '../services/covesComments'
+import { COVES_VOTE, isInAtCommunity } from '../services/covesCommunities'
 import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
 import { repoFollows } from '../services/repoFollowing'
@@ -2855,7 +2857,9 @@ async function changeEngagement(
   const attempt = crypto.randomUUID()
   const atTarget = target.startsWith('at://')
   const did = normalizeString(user.atprotoDid)
-  const atCollection = AT_ENGAGEMENT_COLLECTION[kind]
+  // A post or comment in an ATProto community is liked with a vote there.
+  const vote = kind === 'like' && isInAtCommunity(target)
+  const atCollection = vote ? COVES_VOTE : AT_ENGAGEMENT_COLLECTION[kind]
   // A Bluesky record needs the subject's CID; without one (or without a Bluesky identity) it stays in-app.
   const subject = atTarget && did && desired ? await postRef(target) : null
   const result = (active: boolean, state: Delivery['state']): EngagementOutcome => ({ result: { uri, active, state } })
@@ -2936,6 +2940,7 @@ async function changeEngagement(
         await createAtRecord(user, parseAtRecordUri(claim.plannedId)!, {
           $type: atCollection,
           subject: { uri: subject!.uri, cid: subject!.cid },
+          ...(vote ? { direction: 'up' } : {}),
           createdAt: claim.now.toISOString(),
         })
         delivery = { state: 'announced', announceId: claim.plannedId }
@@ -4126,7 +4131,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             const isTwin = uri !== normalizedRootUri
             // The bridge's copy has no thread of its own, and our Pods send Memory theirs as it happens.
             if (isTwin && uri.startsWith(COPIED_POST)) continue
-            if (uri.startsWith('at://') || (isTwin ? !(await isOwnPost(uri)) : !writtenHere)) requestConversationRefresh(uri)
+            if (uri.startsWith('at://') || (isTwin ? !(await isOwnPost(uri)) : !writtenHere)) requestComments(uri) || requestConversationRefresh(uri)
           }
         }
 

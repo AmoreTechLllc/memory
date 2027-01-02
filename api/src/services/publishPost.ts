@@ -3,7 +3,8 @@
  *
  * What the account's own Pod holds decides how it is written. A post, and a reply to (or a quote of) a fediverse post,
  * goes to the Pod's outbox as a Note. A reply to (or a quote of) a Bluesky post is written as an app.bsky.feed.post in
- * the account's own repository, so that it hangs under that very post. Either way the account's server publishes it
+ * the account's own repository, so that it hangs under that very post; one to a post or comment in an ATProto community
+ * as a comment there (covesComments.ts), which has no version on the fediverse. Otherwise the account's server publishes it
  * on the other network too, so neither is a copy made by Memory.
  */
 import { and, eq, isNull } from 'drizzle-orm'
@@ -24,6 +25,9 @@ import ActivityPod from './ActivityPod'
 import { AtMediaError, atMediaEmbed, isAtMedia } from './atPostMedia'
 import { atPostRecord, AtPostTooLongError, atTextIsTooLong } from './atPostRecord'
 import { languageTag } from '../utils/postLanguage'
+import { COMMENT_LIMITS, commentRecord } from './covesComments'
+import { COVES_COMMENT, isCommunityPost, isInAtCommunity } from './covesCommunities'
+import { isKlipyGif } from './klipy'
 import { hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { createAtRecord, deleteAtRecord, newTid, parseAtRecordUri, postRef } from './atprotoRecords'
 import {
@@ -154,7 +158,7 @@ export async function publishPost(user: User, input: PublishInput): Promise<Publ
     : publishNote(user, { ...input, content, language })
 }
 
-/** The post as an app.bsky.feed.post in the account's repository, kept here so threads show it at once. */
+/** The post as an app.bsky.feed.post, or a comment in a community, in the account's repository, kept here so threads show it at once. */
 async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean): Promise<Published> {
   const did = user.atprotoDid
   if (!did) throw new PublishError(422, 'reply.atIdentityMissing')
@@ -167,34 +171,39 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
   const root = target && input.replyTo && target.replyRootUri ? await postRef(target.replyRootUri) : target
   if (!target || !root) throw new PublishError(422, input.replyTo ? 'reply.atParentUnknown' : 'posts.quoteUnknown')
 
+  const inCommunity = Boolean(input.replyTo) && isInAtCommunity(target.uri)
+  if (inCommunity && !isCommunityPost(root.uri)) throw new PublishError(422, 'reply.atParentUnknown')
+  const tooLong = () => new PublishError(400, inCommunity ? 'reply.communityTooLong' : 'reply.atTooLong')
+  const limits = inCommunity ? COMMENT_LIMITS : undefined
+
   const content = input.content.trim()
   const createdAt = new Date()
   const contentWarning = publishedContentWarning(input.summary)
   const mentions = await mentionsFor(user, content, 'public')
   // Before the files are prepared, which can take a while: words that are too long would be refused after it.
-  if (atTextIsTooLong(content, contentWarning)) throw new PublishError(400, 'reply.atTooLong')
-  const media = hasMedia ? await atMediaOf(user, input.attachmentIds ?? []) : null
+  if (atTextIsTooLong(content, contentWarning, limits)) throw tooLong()
+  const media = hasMedia ? await atMediaOf(user, input.attachmentIds ?? [], inCommunity) : null
   let record: Record<string, unknown>
   try {
     record = atPostRecord({
-      text: content, createdAt, mentions, contentWarning, media, language: input.language,
+      text: content, createdAt, mentions, contentWarning, media, language: input.language, limits,
       sensitive: publishedSensitive({ summary: input.summary, sensitive: input.sensitive }),
       reply: input.replyTo ? { root, parent: target } : null,
       quote: input.quoteOf ? target : null,
     })
   } catch (error) {
-    if (error instanceof AtPostTooLongError) throw new PublishError(400, 'reply.atTooLong')
+    if (error instanceof AtPostTooLongError) throw tooLong()
     throw error
   }
 
-  const place = { did, collection: 'app.bsky.feed.post', rkey: key ? tidOf(user, key) : newTid() }
+  const place = { did, collection: inCommunity ? COVES_COMMENT : 'app.bsky.feed.post', rkey: key ? tidOf(user, key) : newTid() }
   let created
   try {
     // The limits first, so that the post is never there without them, and its fediverse version finds them.
-    for (const gate of gateRecords(`at://${did}/${place.collection}/${place.rkey}`, input, createdAt, mentions.length > 0)) {
+    for (const gate of inCommunity ? [] : gateRecords(`at://${did}/${place.collection}/${place.rkey}`, input, createdAt, mentions.length > 0)) {
       await createAtRecord(user, { ...place, collection: gate.collection }, gate.record)
     }
-    created = await createAtRecord(user, place, record)
+    created = await createAtRecord(user, place, inCommunity ? commentRecord(record) : record)
   } catch (error) {
     console.error('[publish] Bluesky post not written', { userId: user.userId, error: error instanceof Error ? error.message : String(error) })
     throw podSignInEnded(error) ? new PublishError(403, 'posts.podSignInEnded') : new PublishError(502, 'reply.atSubmitFailed')
@@ -217,9 +226,12 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
 }
 
 /** The embed for the files uploaded for a Bluesky post. */
-async function atMediaOf(user: User, attachmentIds: string[]): Promise<Record<string, unknown>> {
+async function atMediaOf(user: User, attachmentIds: string[], picturesOnly = false): Promise<Record<string, unknown>> {
   const rows = await resolveAttachableMediaAttachments(user.userId, normalizeMediaAttachmentIds(attachmentIds))
   const files = rows.filter(row => isAtMedia(row.sourceMediaType)).map(row => ({ url: row.sourceUrl!, mediaType: row.sourceMediaType, alt: row.altText, width: row.width, height: row.height, captions: row.captions }))
+  if (picturesOnly && (files.length < rows.length || files.some(({ url, mediaType }) => !mediaType.startsWith('image/') || mediaType === 'image/gif' || isKlipyGif(url)))) {
+    throw new PublishError(422, 'posts.communityPicturesOnly')
+  }
   if (files.length === 0) throw new PublishError(422, 'posts.atAudioUnsupported')
   try {
     const embed = await atMediaEmbed(user, files)
@@ -361,7 +373,7 @@ async function findIdempotentPost(userId: number, key: string): Promise<PostRow 
 export async function deleteOwnPost(user: User, uri: string): Promise<void> {
   if (isAt(uri)) {
     const place = parseAtRecordUri(uri)
-    if (!place || !user.atprotoDid || place.did !== user.atprotoDid || place.collection !== 'app.bsky.feed.post') {
+    if (!place || !user.atprotoDid || place.did !== user.atprotoDid || !['app.bsky.feed.post', COVES_COMMENT].includes(place.collection)) {
       throw new PublishError(403, 'posts.deleteForbidden')
     }
     try {

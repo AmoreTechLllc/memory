@@ -3,7 +3,7 @@
  *
  * Memory sees only the reactions that reach it, so an older post's own numbers would be too low. When a page shows a
  * post whose last reading is old, it is read again: a Bluesky post from the network's AppView, which counts the records in
- * everyone's repositories; a post on a Pod or on a fediverse server from there, by the sidecar, which sends the counts to
+ * everyone's repositories; one in an ATProto community from Coves; a post on a Pod or on a fediverse server from there, by the sidecar, which sends the counts to
  * the AP webhook. New posts change quickly and are read more often than old ones. Nothing says who is reading.
  *
  * A page waits only for Bluesky posts that were never read, and only a moment; everything else shows the next time.
@@ -11,6 +11,7 @@
 import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { BlueskyAppViewClient, type BlueskyPostCounts } from './BlueskyAppViewClient'
+import { communityPostCounts, isCommunityPost } from './covesCommunities'
 
 export interface ShownPost {
   uri: string
@@ -22,6 +23,8 @@ export interface ShownPost {
 export interface CountsSources {
   /** The counts of these Bluesky posts, kept as well; those the network doesn't have are missing. */
   readBluesky(uris: string[]): Promise<Map<string, BlueskyPostCounts>>
+  /** The same of posts in ATProto communities. */
+  readCommunities(uris: string[]): Promise<Map<string, BlueskyPostCounts>>
   /** Has the sidecar read these posts from their own servers. */
   askSidecar(uris: string[]): Promise<void>
 }
@@ -77,19 +80,21 @@ export function createCountsRefresh(sources: CountsSources, waitMs = WAIT_MS) {
       sources.askSidecar(batch.map(post => post.uri)).catch(failed)
     }
 
-    const bluesky = old.filter(post => BLUESKY_POST.test(post.uri))
+    const unreadFirst = (isOne: (uri: string) => boolean) => old.filter(post => isOne(post.uri))
       // Those without any reading first: the page waits for them.
       .sort((a, b) => Number(a.readAt !== null) - Number(b.readAt !== null))
     const awaited: Promise<void>[] = []
-    for (let i = 0; i < bluesky.length && blueskyBatches < MAX_BLUESKY_BATCHES; i += BLUESKY_BATCH) {
-      const batch = bluesky.slice(i, i + BLUESKY_BATCH)
-      for (const post of batch) asked(post, now)
-      blueskyBatches += 1
-      const reading = sources.readBluesky(batch.map(post => post.uri))
-        .then((counts) => { for (const [uri, read] of counts) found.set(uri, read) })
-        .catch(failed)
-        .finally(() => { blueskyBatches -= 1 })
-      if (batch.some(post => post.readAt === null)) awaited.push(reading)
+    for (const [posts, read] of [[unreadFirst(uri => BLUESKY_POST.test(uri)), sources.readBluesky], [unreadFirst(isCommunityPost), sources.readCommunities]] as const) {
+      for (let i = 0; i < posts.length && blueskyBatches < MAX_BLUESKY_BATCHES; i += BLUESKY_BATCH) {
+        const batch = posts.slice(i, i + BLUESKY_BATCH)
+        for (const post of batch) asked(post, now)
+        blueskyBatches += 1
+        const reading = read(batch.map(post => post.uri))
+          .then((counts) => { for (const [uri, counted] of counts) found.set(uri, counted) })
+          .catch(failed)
+          .finally(() => { blueskyBatches -= 1 })
+        if (batch.some(post => post.readAt === null)) awaited.push(reading)
+      }
     }
     if (awaited.length) {
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -122,13 +127,17 @@ export async function keepBlueskyCounts(counts: ReadonlyMap<string, BlueskyPostC
     FROM kept WHERE p.id = kept.id`)
 }
 
+/** Reads counts, and keeps them with the posts. */
+const readAndKeep = (read: (uris: string[]) => Promise<Map<string, BlueskyPostCounts>>) => async (uris: string[]) => {
+  const readAt = new Date()
+  const counts = await read(uris)
+  await keepBlueskyCounts(counts, readAt).catch(error => console.warn('[counts] could not be kept:', error instanceof Error ? error.message : error))
+  return counts
+}
+
 export const refreshCounts = createCountsRefresh({
-  async readBluesky(uris) {
-    const readAt = new Date()
-    const counts = await appView.getPostCounts(uris)
-    await keepBlueskyCounts(counts, readAt).catch(error => console.warn('[counts] could not be kept:', error instanceof Error ? error.message : error))
-    return counts
-  },
+  readBluesky: readAndKeep(uris => appView.getPostCounts(uris)),
+  readCommunities: readAndKeep(communityPostCounts),
   async askSidecar(uris) {
     if (!sidecarBaseUrl() || !sidecarToken()) return
     const response = await fetch(`${sidecarBaseUrl()}/internal/ap/counts/refresh`, {
