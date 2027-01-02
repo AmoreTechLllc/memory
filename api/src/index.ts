@@ -16,7 +16,8 @@ import { startBlockSweep } from './services/blockSweep'
 import { startServerBlocks } from './services/serverBlocks'
 import { startSiteAccounts } from './services/siteAccounts'
 import { startHighlights } from './services/Highlights'
-import { startNewPostsStream } from './services/newPostsStream'
+import { sendLastNewPosts, startNewPostsStream } from './services/newPostsStream'
+import { endLiveReads } from './services/durableStreams'
 import { expectOwnChange, handleNotingOwnChange } from './services/ownChanges'
 import { assertTokenVaultReadyForProduction } from './services/TokenVault'
 import { assertJwtSecretReadyForProduction } from './services/jwtSecret'
@@ -162,7 +163,7 @@ async function accountOf(token: string): Promise<number | null> {
   return id || null
 }
 
-Bun.serve<TunnelData>({
+const server = Bun.serve<TunnelData>({
   port,
   websocket: tunnelHandler({ accountOf }),
   // Unified feed aggregation can exceed Bun's short default request timeout
@@ -194,5 +195,23 @@ startBlockSweep()
 startServerBlocks()
 startSiteAccounts()
 startHighlights()
+
+/** How long requests under way have to finish when this server is told to stop, as at each deploy. */
+const STOP_MS = 5_000
+let stopping = false
+
+/** Takes nothing new, lets what is under way finish, sends open apps on from where they are, and passes on the last new posts. */
+async function stop(): Promise<void> {
+  if (stopping) return
+  stopping = true
+  setTimeout(() => process.exit(0), 2 * STOP_MS)
+  const served = server.stop()
+  endLiveReads()
+  await Promise.race([served, Bun.sleep(STOP_MS)])
+  await sendLastNewPosts(STOP_MS - 1_000)
+  process.exit(0)
+}
+process.on('SIGTERM', () => void stop())
+process.on('SIGINT', () => void stop())
 
 export type App = typeof app
