@@ -479,11 +479,12 @@ export async function attachQuotedPosts(
   page: UnifiedFeedResponseItem[],
   state: ViewerModerationState | null,
   viewerIds: ReadonlySet<string>,
+  took?: Took,
 ): Promise<UnifiedFeedResponseItem[]> {
   if (page.length === 0) return page
   let items = page
   try {
-    const { quotes, feeds } = await quotesOf(page)
+    const { quotes, feeds } = await timed(took, 'quotes', quotesOf(page))
     if (feeds.size) {
       items = page.map((item) => {
         const feed = feeds.get(addressOf(item) ?? '')
@@ -493,9 +494,11 @@ export async function attachQuotedPosts(
     }
     if (quotes.size === 0) return items
     const uris = [...new Set(quotes.values())]
-    const found = dedupeFeedRows(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds }))
-    const { visible, media } = await moderateFeedRows(found, state)
-    const shownPosts = await attachReplyTargets(await attachPostMedia(await withAuthorProfiles(visible.map(mapFeedItemForResponse)), media), state, viewerIds)
+    const found = dedupeFeedRows(await timed(took, 'quotedRead', queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds })))
+    const { visible, media } = await timed(took, 'quotedModerated', moderateFeedRows(found, state))
+    const named = await timed(took, 'quotedNames', withAuthorProfiles(visible.map(mapFeedItemForResponse)))
+    const withFiles = await timed(took, 'quotedFiles', attachPostMedia(named, media))
+    const shownPosts = await timed(took, 'quotedTargets', attachReplyTargets(withFiles, state, viewerIds))
     const byUri = new Map(shownPosts.map(post => [addressOf(post), post]))
     if (found.length < uris.length) {
       void takeInQuotedPosts(uris.filter(uri => !found.some(row => addressOf(row) === uri)))
@@ -784,6 +787,17 @@ export async function withOriginCounts(items: UnifiedFeedResponseItem[], options
   return counted.map(item => ({ ...item, type: mapFeedItemType(item as UnifiedFeedRow) }))
 }
 
+/** How long each part of some work took, in ms, for a log line. */
+export type Took = Record<string, number>
+const timed = async <T>(took: Took | undefined, part: string, work: Promise<T>): Promise<T> => {
+  const start = Date.now()
+  try {
+    return await work
+  } finally {
+    if (took) took[part] = Date.now() - start
+  }
+}
+
 /** The counts step of attachDetails for posts whose replies are still being counted, so that nothing else waits for those. */
 export const countsWith = (metrics: Promise<Map<string, ViewerThreadMetrics>>, origin = withOriginCounts): typeof withOriginCounts =>
   async (items, options) => origin(applyViewerThreadMetrics(items, await metrics), options)
@@ -797,16 +811,23 @@ type Details = (items: UnifiedFeedResponseItem[]) => Promise<UnifiedFeedResponse
  */
 export async function attachDetails(
   items: UnifiedFeedResponseItem[],
-  { media, context, counts, names = withAuthorProfiles, files = attachPostMedia, origin = withOriginCounts }: {
+  { media, context, counts, took, names = withAuthorProfiles, files = attachPostMedia, origin = withOriginCounts }: {
     media?: Map<number, FeedMediaItem[]> | null
     context: Details
     counts?: CountsOptions
+    /** Gets how long each step took. */
+    took?: Took
     names?: Details
     files?: typeof attachPostMedia
     origin?: typeof withOriginCounts
   },
 ): Promise<UnifiedFeedResponseItem[]> {
-  const steps = await Promise.all([names(items), files(items, media), context(items), origin(items, counts)])
+  const steps = await Promise.all([
+    timed(took, 'names', names(items)),
+    timed(took, 'files', files(items, media)),
+    timed(took, 'context', context(items)),
+    timed(took, 'origin', origin(items, counts)),
+  ])
   const [, , , counted] = steps
   return items.map((item, index) => {
     const shown = { ...item }
@@ -4170,20 +4191,22 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         if (preparedRoot) await attachPublicBlocks([preparedRoot], moderationState)
         done('counts')
         const viewerIds = extractCurrentUserIds(user)
+        const rootTook: Took = {}
+        const repliesTook: Took = {}
         const [visibleRoot, replies] = await Promise.all([
           preparedRoot && rootPrepared && !rowHiddenForViewer(preparedRoot, moderationState, 'view')
             ? attachDetails([
                 mapFeedItemForResponse({ ...flagRowsForViewer([preparedRoot], moderationState, 'view')[0], replyCount: threadMetrics.replyCount }),
-              ], { media: rootPrepared.media, counts: { allowedOnBluesky: tree.allowedOnBluesky }, context: items => attachContext(items, moderationState, viewerIds) })
+              ], { media: rootPrepared.media, took: rootTook, counts: { allowedOnBluesky: tree.allowedOnBluesky }, context: items => attachContext(items, moderationState, viewerIds) })
                 .then(items => items[0])
             : null,
           attachDetails(
             flagRowsForViewer(applyViewerThreadMetrics(markedReplies.rows, metricsByRootUri), moderationState).map(mapFeedItemForResponse),
-            { media: markedReplies.media, context: items => attachQuotedPosts(items, moderationState, viewerIds) },
+            { media: markedReplies.media, took: repliesTook, context: items => attachQuotedPosts(items, moderationState, viewerIds, repliesTook) },
           ),
         ])
         done('details')
-        console.log(`[thread] ready ${JSON.stringify({ ...took, items: visiblePage.length })}`)
+        console.log(`[thread] ready ${JSON.stringify({ ...took, items: visiblePage.length, ofRoot: rootTook, ofReplies: repliesTook })}`)
 
         const response: ThreadContextResponse = {
           rootUri: normalizedRootUri,

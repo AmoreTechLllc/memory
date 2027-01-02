@@ -36,7 +36,9 @@ describe('attachDetails', () => {
 
   it('leaves posts as they are where a step has nothing to add', async () => {
     const same = async (given: Items) => given
-    expect(await attachDetails(items, { names: same, files: same, context: same, origin: same })).toEqual(items)
+    const took = {}
+    expect(await attachDetails(items, { took, names: same, files: same, context: same, origin: same })).toEqual(items)
+    expect(Object.keys(took).sort()).toEqual(['context', 'files', 'names', 'origin'])
   })
 
   it('counts replies while the rest is read', async () => {
