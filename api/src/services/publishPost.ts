@@ -26,7 +26,7 @@ import { AtMediaError, atMediaEmbed, isAtMedia } from './atPostMedia'
 import { atPostRecord, AtPostTooLongError, atTextIsTooLong } from './atPostRecord'
 import { languageTag } from '../utils/postLanguage'
 import { COMMENT_LIMITS, commentRecord } from './covesComments'
-import { COVES_COMMENT, isCommunityPost, isInAtCommunity } from './covesCommunities'
+import { communitiesAreOff, COVES_COMMENT, isCommunityPost, isInAtCommunity } from './covesCommunities'
 import { isKlipyGif } from './klipy'
 import { hasSensitiveSelfLabel, selfLabelsFromAtRecord } from './contentSafety'
 import { createAtRecord, deleteAtRecord, newTid, parseAtRecordUri, postRef } from './atprotoRecords'
@@ -172,7 +172,7 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
   if (!target || !root) throw new PublishError(422, input.replyTo ? 'reply.atParentUnknown' : 'posts.quoteUnknown')
 
   const inCommunity = Boolean(input.replyTo) && isInAtCommunity(target.uri)
-  if (inCommunity && !isCommunityPost(root.uri)) throw new PublishError(422, 'reply.atParentUnknown')
+  if (inCommunity && (communitiesAreOff() || !isCommunityPost(root.uri))) throw new PublishError(422, 'reply.atParentUnknown')
   const tooLong = () => new PublishError(400, inCommunity ? 'reply.communityTooLong' : 'reply.atTooLong')
   const limits = inCommunity ? COMMENT_LIMITS : undefined
 

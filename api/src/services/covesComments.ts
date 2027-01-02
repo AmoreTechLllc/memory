@@ -84,12 +84,19 @@ const SOURCE = 'coves'
 const A_MINUTE = 60_000
 const MOST_A_MINUTE = 15
 const MOST_KNOWN = 5_000
+/** Comments fetched from their authors' servers at one reading, the newest first; the rest come at the next ones. */
+const MOST_COMMENTS = 300
+/** One that wasn't found with its author is not looked for again until then. */
+const NOT_FOUND_MS = 60 * A_MINUTE
 const asked = new Map<string, number>()
+/** By address and version, when it wasn't found. */
+const notFound = new Map<string, number>()
 let lately: number[] = []
 
 /** Exported for tests. */
 export function resetCommentReads(): void {
   asked.clear()
+  notFound.clear()
   lately = []
 }
 
@@ -128,13 +135,20 @@ export async function takeInComments(uri: string): Promise<void> {
   if (uris.length) {
     const known = new Map((await db.select({ uri: atPosts.atUri, cid: atPosts.cid }).from(atPosts)
       .where(and(inArray(atPosts.atUri, uris), eq(atPosts.isPublic, true)))).map(row => [row.uri, row.cid]))
-    // The oldest first, so that the newest is the last to arrive.
-    const fresh = comments.filter(({ uri, cid }) => known.get(uri) !== cid).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-    await asWritten(fresh, async ({ uri, did, rkey, cid, record, handle }) => {
+    const version = ({ uri, cid }: { uri: string, cid: string }) => `${uri} ${cid}`
+    // The newest of them, and of those the oldest first, so that the newest is the last to arrive.
+    const fresh = comments.filter(comment => known.get(comment.uri) !== comment.cid && !(readAt.getTime() - (notFound.get(version(comment)) ?? -Infinity) < NOT_FOUND_MS))
+      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(-MOST_COMMENTS)
+    const missing = await asWritten(fresh, async ({ uri, did, rkey, cid, record, handle }) => {
       if (handle && !handle.endsWith('.invalid')) await db.insert(atIdentities).values({ did, handle }).onConflictDoNothing()
       await atBridgeIngestionService.processIngressEvent({ seq: -1, did, eventType: '#commit', verifiedAt: new Date().toISOString(), source: SOURCE,
         commit: { rev: '', operation: known.has(uri) ? 'update' : 'create', collection: COVES_COMMENT, rkey, cid, record, signatureValid: true } })
     })
+    for (const comment of missing) {
+      notFound.delete(version(comment))
+      if (notFound.size >= MOST_KNOWN) notFound.delete(notFound.keys().next().value as string)
+      notFound.set(version(comment), readAt.getTime())
+    }
   }
   await keepBlueskyCounts(counts, readAt)
 }

@@ -93,7 +93,7 @@ import { attachOriginCounts, isOwnPost, type CountsOptions, type StatedCounts } 
 import { publiclyBlockedBy } from '../services/publicBlocks'
 import { readOnceArrived, requestConversationRefresh } from '../services/conversationRefresh'
 import { requestComments } from '../services/covesComments'
-import { COVES_VOTE, isInAtCommunity } from '../services/covesCommunities'
+import { communitiesAreOff, COVES_VOTE, isInAtCommunity } from '../services/covesCommunities'
 import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
 import { repoFollows } from '../services/repoFollowing'
@@ -2873,7 +2873,7 @@ async function changeEngagement(
   const vote = kind === 'like' && isInAtCommunity(target)
   const atCollection = vote ? COVES_VOTE : AT_ENGAGEMENT_COLLECTION[kind]
   // A Bluesky record needs the subject's CID; without one (or without a Bluesky identity) it stays in-app.
-  const subject = atTarget && did && desired ? await postRef(target) : null
+  const subject = atTarget && did && desired && !(vote && communitiesAreOff()) ? await postRef(target) : null
   const result = (active: boolean, state: Delivery['state']): EngagementOutcome => ({ result: { uri, active, state } })
 
   type Claim = EngagementOutcome | {
@@ -2900,6 +2900,8 @@ async function changeEngagement(
       ? (await tx.select({ uri: atRecords.atUri }).from(atRecords).where(and(
           eq(atRecords.authorDid, did), eq(atRecords.collection, atCollection), eq(atRecords.isActive, true),
           sql`${atRecords.record} #>> '{subject,uri}' = ${target}`,
+          // A vote against is not a like.
+          ...(vote ? [sql`${atRecords.record} ->> 'direction' = 'up'`] : []),
         ))).flatMap(({ uri: own }) => ownRecordUri(own, did, atCollection) ?? [])
       : []
     if (plan === 'unchanged' && (!row || owned) && !native.length) {

@@ -159,7 +159,9 @@ export async function ownRecordsOfSubject(did: string, collection: string, subje
     const listed = await fetchJson(`${pds}/xrpc/com.atproto.repo.listRecords?${params}`) as { records?: unknown, cursor?: unknown }
     if (!Array.isArray(listed?.records)) throw new AtprotoRepoError('UPSTREAM', 'The PDS did not list the records')
     for (const record of listed.records) {
-      if (typeof record?.uri === 'string' && record.uri.startsWith(prefix) && record.value?.subject?.uri === subjectUri) uris.push(record.uri)
+      if (typeof record?.uri === 'string' && record.uri.startsWith(prefix) && record.value?.subject?.uri === subjectUri
+        // A vote against is not a like.
+        && record.value.direction !== 'down') uris.push(record.uri)
     }
     const next = typeof listed.cursor === 'string' && listed.records.length ? listed.cursor : null
     if (!next || next === cursor) break

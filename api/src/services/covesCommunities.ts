@@ -53,6 +53,8 @@ export const isInAtCommunity = (uri: string) => isCommunityPost(uri) || isCommun
 
 /** Off with COVES_COMMUNITIES=false. */
 const off = () => process.env.COVES_COMMUNITIES === 'false'
+/** Nothing is sent there while it is off; what was sent before can still be taken back. */
+export const communitiesAreOff = off
 
 async function ask(method: string, params: Record<string, string> | string[][]): Promise<Json | null> {
   const response = await fetch(`${SERVICE}/xrpc/${method}?${new URLSearchParams(params)}`,
@@ -205,12 +207,12 @@ const AT_ONCE = 8
 /**
  * Hands on each post as its author's own server has it. Left out: one that isn't there or reads differently, and one
  * whose author can't be asked now, which is tried again the next time its community is read. `handle` is kept only where
- * the author's identity names it too.
+ * the author's identity names it too. Gives back those left out.
  */
-export async function asWritten(posts: readonly AtCommunityPost[], take: (post: AtCommunityPost) => Promise<unknown>): Promise<void> {
+export async function asWritten(posts: readonly AtCommunityPost[], take: (post: AtCommunityPost) => Promise<unknown>): Promise<AtCommunityPost[]> {
   const authors = new Map<string, ReturnType<typeof authorAt>>()
   let next = 0
-  let missing = 0
+  const missing: AtCommunityPost[] = []
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, posts.length) }, async () => {
     while (next < posts.length) {
       const post = posts[next++]!
@@ -220,14 +222,15 @@ export async function asWritten(posts: readonly AtCommunityPost[], take: (post: 
         const its = await author
         const kept = its && await publicJson(`${its.pds}/xrpc/com.atproto.repo.getRecord?${new URLSearchParams({ repo: post.did, collection: isCommunityComment(post.uri) ? COVES_COMMENT : COVES_POST, rkey: post.rkey })}`) as Json | null
         // The same version, and so in the same place.
-        if (!its || kept?.cid !== post.cid || kept.value?.community !== post.record.community || kept.value?.reply?.root?.uri !== post.record.reply?.root?.uri) { missing++; continue }
+        if (!its || kept?.cid !== post.cid || kept.value?.community !== post.record.community || kept.value?.reply?.root?.uri !== post.record.reply?.root?.uri) { missing.push(post); continue }
         await take({ ...post, record: kept.value, handle: post.handle && its.names.includes(post.handle.toLowerCase()) ? post.handle : null })
       } catch {
-        missing++
+        missing.push(post)
       }
     }
   }))
-  if (missing) console.warn(`[coves] ${missing} of ${posts.length} posts were not found with their author`)
+  if (missing.length) console.warn(`[coves] ${missing.length} of ${posts.length} posts were not found with their author`)
+  return missing
 }
 
 const FACETS: Record<string, string> = {

@@ -116,6 +116,22 @@ integration('a like is a vote up in the account\'s own repository, and undone th
   expect(writes.at(-1)).toEqual({ path: '/delete', body: { collection: COVES_VOTE, rkey: body.rkey } })
 })
 
+integration('with communities off, nothing is sent there, and what was sent can be taken back', async () => {
+  await changeLike(user, post, true)
+  const sent = writes.length
+  process.env.COVES_COMMUNITIES = 'false'
+  try {
+    expect(await changeLike(user, post, false)).toMatchObject({ result: { liked: false } })
+    expect(writes.slice(sent).map(({ path }) => path)).toEqual(['/delete'])
+    expect(await changeLike(user, post, true)).toMatchObject({ result: { liked: true, nativeDelivered: false } })
+    await expect(say('Anyone?')).rejects.toMatchObject({ translationKey: 'reply.atParentUnknown' })
+    expect(writes.length).toBe(sent + 1)
+  } finally {
+    delete process.env.COVES_COMMUNITIES
+  }
+  await changeLike(user, post, false)
+})
+
 integration('a reply is a comment under the post, longer than Bluesky takes, and can be answered, edited and deleted', async () => {
   const long = 'word '.repeat(200).trim()
   const first = await say(long)
@@ -179,6 +195,23 @@ integration('the comments of others are read from Coves, as their authors have t
     const [row] = await db.select({ content: atPosts.content, likes: atPosts.originLikeCount }).from(atPosts).where(eq(atPosts.atUri, uri('two')))
     expect(row).toEqual({ content: 'Says two', likes: 4 })
     expect((await db.select({ likes: atPosts.originLikeCount, replies: atPosts.originReplyCount }).from(atPosts).where(eq(atPosts.atUri, post)))[0]).toEqual({ likes: 12, replies: 5 })
+
+    // One that wasn't found is left alone for an hour, and only so many are fetched at once, the newest first.
+    const fetched = () => written.mock.calls.map(([url]) => new URL(String(url)).searchParams.get('rkey')).filter(Boolean)
+    const before = fetched().length
+    const first = answer
+    answer = { ...answer, comments: [...answer.comments, ...Array.from({ length: 310 }, (_, n) => {
+      const many = comment(`many${n}`)
+      return { comment: { ...many, record: { ...many.record, createdAt: new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString() } } }
+    })] }
+    await takeInComments(post)
+    const now = fetched().slice(before)
+    expect(now.length).toBe(300)
+    expect(now).not.toContain('forged')
+    expect(now).toContain('many309')
+    expect(now).not.toContain('many0')
+    answer = first
+    asked.length = 1
 
     // Opened at a comment, the whole conversation is read. One was deleted, and one is no longer there.
     answer = { ...answer, comments: [{ comment: { ...comment('one'), record: null, isDeleted: true } }] }
