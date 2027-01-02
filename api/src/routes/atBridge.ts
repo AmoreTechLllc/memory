@@ -2195,14 +2195,23 @@ async function readThreadParents(
   user: Parameters<typeof extractCurrentUserIds>[0],
   /** What the first post's author adds to it, which the thread starts with. */
   continuation: string[],
+  /** The thread's replies, read already, and the addresses of those whose labels and blocks were asked for first. */
+  thread: Pick<ReadReplies, 'rows'> & { first: ReadonlySet<string> },
 ): Promise<{ rows: ModerationReadyRow[]; media: Map<number, FeedMediaItem[]> | null }> {
   try {
     const rootUris = [...new Set([...tree.roots, rootRow?.atUri, rootRow?.objectUri].filter((uri): uri is string => !!uri))]
-    const found = await readMissingParents<UnifiedFeedRow>(page, rootUris, async uris =>
+    const read = byAddress(thread.rows)
+    const found = await readMissingParents<UnifiedFeedRow>(page, rootUris, async (uris) => {
+      const missing = uris.filter(uri => !read.has(uri))
       // A post written here and its copy share an address.
-      asShown(await queryFeedCandidates({ fetchLimit: uris.length * 2, uris, viewerIds: extractCurrentUserIds(user) }), tree),
-    tree.answers && new Set(tree.answers), continuation)
-    const [{ rows, media }] = await Promise.all([prepareRowsForModeration(found), attachPublicBlocks(found, moderationState)])
+      const more = missing.length ? asShown(await queryFeedCandidates({ fetchLimit: missing.length * 2, uris: missing, viewerIds: extractCurrentUserIds(user) }), tree) : []
+      return [...new Set(uris.flatMap(uri => read.get(uri) ?? [])), ...more]
+        .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0) || b.id - a.id)
+    }, tree.answers && new Set(tree.answers), continuation)
+    const [{ rows, media }] = await Promise.all([
+      prepareRowsForModeration(found),
+      attachPublicBlocks(found.filter(row => !thread.first.has(getPostUri(row) ?? '')), moderationState),
+    ])
     await attachPageLabels(rows, moderationState)
     return { rows: rows.filter(row => !rowHiddenForViewer(row, moderationState)), media }
   } catch (error) {
@@ -2221,11 +2230,96 @@ const inThreadTree = ({ roots, answers }: ThreadTree): SQL => answers
   ? answers.length ? sql`(${unifiedFeedCandidatesView.atUri} = ANY(${sqlTextArray(answers)}) OR ${unifiedFeedCandidatesView.objectUri} = ANY(${sqlTextArray(answers)}))` : sql`false`
   : or(inArray(unifiedFeedCandidatesView.replyRootUri, roots), inArray(unifiedFeedCandidatesView.replyParentUri, roots))!
 
+type ReadReplies = { rows: ModerationReadyRow[]; media: Map<number, FeedMediaItem[]> | null }
+
+/**
+ * The public replies that `which` finds, newest first and as the thread shows them, with what deciding on them needs: their
+ * safety and media, who of their authors blocks the viewer, and the labels of the newest MAX_METRIC_LABEL_ROWS. Labels are
+ * read by each post's CID, which the safety read fills in; the blocks don't wait for either. Those that `needed` picks have
+ * both asked for first, and aren't held back by that limit.
+ */
+async function readCountedRows(
+  which: SQL,
+  moderationState: ViewerModerationState | null,
+  tree?: ThreadTree,
+  { needed, done = () => undefined }: { needed?: (rows: UnifiedFeedRow[]) => Promise<ReadonlySet<UnifiedFeedRow>>, done?: (part: string) => void } = {},
+): Promise<ReadReplies> {
+  const found = (await db
+    .select()
+    .from(unifiedFeedCandidatesView)
+    .where(and(which, eq(unifiedFeedCandidatesView.isPublic, true), notEchoOfOwnPost(unifiedFeedCandidatesView)))
+    .orderBy(desc(unifiedFeedCandidatesView.createdAt), desc(unifiedFeedCandidatesView.id))) as UnifiedFeedRow[]
+  const shown = tree ? asShown(found, tree) : found
+  const first = await needed?.(shown)
+  done('rows')
+  const isFirst = shown.map(row => first?.has(row) === true)
+  const split = <T>(rows: readonly T[]) => [rows.filter((_, index) => isFirst[index]), rows.filter((_, index) => !isFirst[index])] as const
+  const [firstPeople, otherPeople] = split(shown)
+  const [prepared] = await Promise.all([
+    prepareRowsForModeration(shown).then(async (ready) => {
+      const [firstRows, otherRows] = split(ready.rows)
+      const [, { labelsIncomplete }] = await Promise.all([
+        attachPageLabels(firstRows, moderationState),
+        attachMetricRowLabels(otherRows, moderationState),
+      ])
+      done('labels')
+      if (labelsIncomplete) {
+        console.warn('[AT Bridge] Thread metrics counted some replies without labels', { replies: shown.length, cap: MAX_METRIC_LABEL_ROWS })
+      }
+      return ready
+    }),
+    Promise.all([attachPublicBlocks(firstPeople, moderationState), attachPublicBlocks(otherPeople, moderationState)]).then(() => done('blocks')),
+  ])
+  return prepared
+}
+
+/** The rows by each of their addresses. */
+const byAddress = <T extends Pick<UnifiedFeedRow, 'atUri' | 'objectUri'>>(rows: readonly T[]) =>
+  new Map(rows.flatMap(row => [row.atUri, row.objectUri].filter((uri): uri is string => !!uri).map(uri => [uri, row] as const)))
+
+/** Each thread page looks through the newest replies this many at a time. */
+const threadBatch = (limit: number) => Math.min(100, Math.max(limit * 3, 25))
+
+/**
+ * Every reply of an opened thread, which its page is taken from and its counts are made of. Those the page can show, and
+ * those they answer, have their labels and blocks asked for first.
+ */
+async function readThreadRows(
+  tree: ThreadTree,
+  moderationState: ViewerModerationState | null,
+  { cursor, limit, continuation, done }: {
+    cursor: FeedCursorPayload | null, limit: number, continuation: Promise<string[] | null>, done: (part: string) => void,
+  },
+): Promise<ReadReplies & { first: ReadonlySet<string> }> {
+  const first = new Set<string>()
+  const read = await readCountedRows(inThreadTree(tree), moderationState, tree, {
+    done,
+    needed: async (rows) => {
+      const page = rowsAfterCursor(rows, cursor).slice(0, threadBatch(limit))
+      const at = byAddress(rows)
+      const above = await readMissingParents(page, tree.roots, async uris => uris.flatMap(uri => at.get(uri) ?? []),
+        tree.answers && new Set(tree.answers), await continuation ?? [], rows.length)
+      const needed = new Set([...page, ...above])
+      for (const uri of byAddress([...needed]).keys()) first.add(uri)
+      return needed
+    },
+  })
+  return { ...read, first }
+}
+
+/** What comes after the row a page ended with; should that be gone, what is older than it was. */
+export function rowsAfterCursor<T extends UnifiedFeedRow>(rows: T[], cursor: FeedCursorPayload | null): T[] {
+  if (!cursor) return rows
+  const at = new Date(cursor.createdAt).getTime()
+  const last = rows.findIndex(row => row.id === cursor.id && row.createdAt?.getTime() === at)
+  return last >= 0 ? rows.slice(last + 1) : rows.filter(row => isBeforeFeedCursor(row, cursor))
+}
+
 async function loadViewerThreadMetricsByRootUri(
   rootUris: string[],
   moderationState: ViewerModerationState | null,
-  /** The opened thread, whose answers on both networks count for its first post. */
-  tree?: ThreadTree,
+  /** The opened thread, whose answers on both networks count for its first post, with its rows as readThreadRows gave them. */
+  opened?: { tree: ThreadTree, rows: ModerationReadyRow[] },
 ): Promise<Map<string, ViewerThreadMetrics>> {
   const uniqueRootUris = [...new Set(rootUris.map(uri => uri.trim()).filter(uri => uri.length > 0))]
   const metricsByRootUri = new Map<string, ViewerThreadMetrics>()
@@ -2234,36 +2328,18 @@ async function loadViewerThreadMetricsByRootUri(
     return metricsByRootUri
   }
 
+  const tree = opened?.tree
   // Opened at an answer, a thread's first post is outside the tree, and still counts everything under it.
   const inTree = new Set([...(tree?.roots ?? []), ...(tree?.answers ?? [])])
   const elsewhere = uniqueRootUris.filter(uri => !inTree.has(uri))
-  const foundRows = (await db
-    .select()
-    .from(unifiedFeedCandidatesView)
-    .where(
-      and(
-        or(
-          tree && inThreadTree(tree),
-          elsewhere.length ? inArray(unifiedFeedCandidatesView.replyRootUri, elsewhere) : undefined,
-          elsewhere.length ? inArray(unifiedFeedCandidatesView.replyParentUri, elsewhere) : undefined,
-        ),
-        eq(unifiedFeedCandidatesView.isPublic, true),
-        notEchoOfOwnPost(unifiedFeedCandidatesView),
-      ),
-    )
-    .orderBy(desc(unifiedFeedCandidatesView.createdAt), desc(unifiedFeedCandidatesView.id))) as UnifiedFeedRow[]
-  const replyRows = tree ? asShown(foundRows, tree) : foundRows
-
-  // Replies a setting or a labeler hides aren't counted: their safety, media and labels are read first, at once
-  // (labels only for replies the page hasn't already looked up, at most MAX_METRIC_LABEL_ROWS of them).
-  const [{ rows: preparedReplyRows }, { labelsIncomplete }] = await Promise.all([
-    prepareRowsForModeration(replyRows),
-    attachMetricRowLabels(replyRows, moderationState),
-    attachPublicBlocks(replyRows, moderationState),
-  ])
-  if (labelsIncomplete) {
-    console.warn('[AT Bridge] Thread metrics counted some replies without labels', { replies: replyRows.length, cap: MAX_METRIC_LABEL_ROWS })
-  }
+  const others = elsewhere.length
+    ? await readCountedRows(or(
+        inArray(unifiedFeedCandidatesView.replyRootUri, elsewhere),
+        inArray(unifiedFeedCandidatesView.replyParentUri, elsewhere),
+      )!, moderationState, tree)
+    : null
+  const known = new Set(opened?.rows.map(getPostUri))
+  const preparedReplyRows = [...opened?.rows ?? [], ...(others?.rows ?? []).filter(row => !known.has(getPostUri(row)))]
   const visibleRows = preparedReplyRows.filter(row => !rowHiddenForViewer(row, moderationState))
   for (const [uri, rows] of groupRepliesByPost(visibleRows, uniqueRootUris)) {
     metricsByRootUri.set(uri, buildViewerThreadMetrics(rows))
@@ -2271,10 +2347,10 @@ async function loadViewerThreadMetricsByRootUri(
   // The opened post counts what is listed under it, also an answer to one that is hidden from this viewer.
   if (tree?.answers) {
     const answers = new Set(tree.answers)
-    const opened = tree.roots[0]!
-    const counted = new Set(groupRepliesByPost(visibleRows, [opened]).get(opened))
+    const first = tree.roots[0]!
+    const counted = new Set(groupRepliesByPost(visibleRows, [first]).get(first))
     for (const row of visibleRows) if (answers.has(getPostUri(row) ?? '')) counted.add(row)
-    metricsByRootUri.set(opened, buildViewerThreadMetrics([...counted]))
+    metricsByRootUri.set(first, buildViewerThreadMetrics([...counted]))
   }
 
   return metricsByRootUri
@@ -4106,6 +4182,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           safeResolveViewerModerationState(user, 'thread', 'thread').then((state) => { done('settings'); return state }),
         ])
         const continuationRead = threadCursor ? Promise.resolve(null) : readContinuation(tree).catch(() => null)
+        // All of it at once, for the page and for the counts.
+        const threadRead = readThreadRows(tree, moderationState, { cursor: threadCursor, limit, continuation: continuationRead, done })
+        threadRead.catch(() => undefined) // Thrown where it is waited for.
+        const rootDecided = Promise.all([attachPageLabels(rootPrepared?.rows ?? [], moderationState), attachPublicBlocks(rootPrepared?.rows ?? [], moderationState)])
+        rootDecided.catch(() => undefined)
 
         // Have the sidecar read the thread again from where it lives, replies and counts included, on both networks
         // when the post is on both. They show on the next read; this read doesn't wait.
@@ -4123,71 +4204,26 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // Media of Memory's own replies, read with each batch, handed on to attachPostMedia (null: read again there).
         let replyMedia: Map<number, FeedMediaItem[]> | null = new Map()
 
+        const thread = await threadRead
+        if (thread.media) for (const [id, items] of thread.media) replyMedia.set(id, items)
+        else replyMedia = null
+
         const visibleRows: ModerationReadyRow[] = []
-        let exhausted = false
-        let hasMore = false
-        let queryCursor = threadCursor
-        const batchSize = Math.min(100, Math.max(limit * 3, 25))
+        const scanned = rowsAfterCursor(thread.rows, threadCursor)
+        const batchSize = threadBatch(limit)
         const maxScannedRows = Math.min(500, Math.max(limit * 12, 100))
-        let scannedRows = 0
-
-        while (visibleRows.length < limit + 1 && scannedRows < maxScannedRows) {
-          const threadFilters: SQL[] = [
-            inThreadTree(tree),
-            eq(unifiedFeedCandidatesView.isPublic, true),
-            notEchoOfOwnPost(unifiedFeedCandidatesView),
-          ]
-
-          if (queryCursor) {
-            threadFilters.push(sql`(
-              ${unifiedFeedCandidatesView.createdAt} < ${queryCursor.createdAt}::timestamptz
-              OR (
-                ${unifiedFeedCandidatesView.createdAt} = ${queryCursor.createdAt}::timestamptz
-                AND ${unifiedFeedCandidatesView.id} < ${queryCursor.id}
-              )
-            )`)
-          }
-
-          const fetched = (await db
-            .select()
-            .from(unifiedFeedCandidatesView)
-            .where(and(...threadFilters))
-            .orderBy(desc(unifiedFeedCandidatesView.createdAt), desc(unifiedFeedCandidatesView.id))
-            .limit(batchSize)) as UnifiedFeedRow[]
-
-          if (fetched.length === 0) {
-            exhausted = true
-            break
-          }
-
-          // Replies a label or setting hides are left out as muted ones are: their safety, media and labels are
-          // read first, so a sensitive reply with media under "hide" is left out rather than taking a slot.
-          // Labels go after: they are read by each post's CID, which the safety read fills in.
-          const found = asShown(fetched, tree)
-          const [{ rows: batch, media: batchMedia }] = await Promise.all([prepareRowsForModeration(found), attachPublicBlocks(found, moderationState)])
-          await attachPageLabels(preparedRoot && scannedRows === 0 ? [preparedRoot, ...batch] : batch, moderationState)
-          if (batchMedia && replyMedia) for (const [id, items] of batchMedia) replyMedia.set(id, items)
-          else replyMedia = null
-
-          scannedRows += fetched.length
-
-          const lastBatchCursor = encodeFeedCursor(fetched[fetched.length - 1])
-          queryCursor = lastBatchCursor ? decodeFeedCursor(lastBatchCursor) : null
-
+        let exhausted = false
+        for (let start = 0; visibleRows.length < limit + 1 && start < maxScannedRows && !exhausted; start += batchSize) {
+          const batch = scanned.slice(start, start + batchSize)
+          // Replies a label or setting hides are left out as muted ones are, rather than taking a slot. The
+          // first had their labels and blocks asked for with the thread; those after them have it done here.
+          if (start > 0) await Promise.all([attachPageLabels(batch, moderationState), attachPublicBlocks(batch, moderationState)])
           for (const row of batch) {
-            if (rowHiddenForViewer(row, moderationState)) {
-              continue
-            }
+            if (rowHiddenForViewer(row, moderationState)) continue
             visibleRows.push(row)
-            if (visibleRows.length >= limit + 1) {
-              break
-            }
+            if (visibleRows.length >= limit + 1) break
           }
-
-          if (fetched.length < batchSize) {
-            exhausted = true
-            break
-          }
+          exhausted = batch.length < batchSize
         }
 
         const visiblePage = visibleRows.slice(0, limit)
@@ -4196,7 +4232,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           visiblePage.filter(row => row.source === 'activitypods' && row.authorId == null && row.objectUri && !row.objectUri.startsWith(COPIED_POST))
             .slice(0, MOST_BRANCHES_REFRESHED).forEach(row => requestConversationRefresh(row.objectUri!))
         }
-        hasMore = visibleRows.length > limit || (!exhausted && visiblePage.length > 0)
+        const hasMore = visibleRows.length > limit || (!exhausted && visiblePage.length > 0)
         const nextCursor = hasMore && visiblePage.length > 0
           ? encodeFeedCursor(visiblePage[visiblePage.length - 1])
           : null
@@ -4204,7 +4240,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         done('replies')
         const continuation = await continuationRead
         // The replies these answer that are further back, so that an answer can show under what it answers.
-        const parents = await readThreadParents(visiblePage, rootRow, tree, moderationState, user, continuation ?? [])
+        const parents = await readThreadParents(visiblePage, rootRow, tree, moderationState, user, continuation ?? [], thread)
         for (const [id, items] of parents.media ?? []) replyMedia?.set(id, items)
         if (!parents.media) replyMedia = null
         const pageWithParents = [...visiblePage, ...parents.rows]
@@ -4214,12 +4250,11 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         const markedReplies = { rows: pageWithParents, media: replyMedia }
 
         done('parents')
-        const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri, ...countedUris(pageWithParents)], moderationState, tree)
+        const metricsByRootUri = await loadViewerThreadMetricsByRootUri([normalizedRootUri, ...countedUris(pageWithParents)], moderationState, { tree, rows: thread.rows })
         const threadMetrics = metricsByRootUri.get(normalizedRootUri) ?? buildViewerThreadMetrics([])
 
         // Opened directly, the root is never left out for a label: it stays reachable, behind a cover.
-        if (preparedRoot && !moderationState?.labelIndex) await attachPageLabels([preparedRoot], moderationState)
-        if (preparedRoot) await attachPublicBlocks([preparedRoot], moderationState)
+        await rootDecided
         done('counts')
         const viewerIds = extractCurrentUserIds(user)
         const [visibleRoot, replies] = await Promise.all([

@@ -37,3 +37,12 @@ test('takes a person\'s own post over the copy that came in of it', async () => 
   const older = [reply('a', 'root'), reply('a', 'root', { authorId: 4 }), reply('a', 'root')]
   expect((await readMissingParents([reply('b', 'a')], ['root'], from(older))).map(row => row.authorId)).toEqual([4])
 })
+
+test('brings 60 at most, unless told how many it may', async () => {
+  const at = (n: number) => `https://a.example/many/${n}`
+  const row = (uri: string, parent: string) => ({ atUri: null, objectUri: uri, authorId: null, isPublic: true, replyParentUri: parent, replyRootUri: 'https://a.example/first' })
+  const page = Array.from({ length: 90 }, (_, n) => row(`${at(n)}/answer`, at(n)))
+  const read = async (uris: string[]) => uris.map(uri => row(uri, 'https://a.example/first'))
+  expect(await readMissingParents(page, ['https://a.example/first'], read)).toHaveLength(60)
+  expect(await readMissingParents(page, ['https://a.example/first'], read, null, [], 200)).toHaveLength(90)
+})
