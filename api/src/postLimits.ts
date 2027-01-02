@@ -46,11 +46,15 @@ const REPLY_RULES: Record<Exclude<ReplyLimit, 'anyone'>, string[]> = {
   nobody: [],
 }
 
-/** The records that hold a Bluesky post's limits; each goes under the post's own key. */
-export function gateRecords(post: string, { canReply, canQuote }: PostLimits, createdAt: Date): { collection: string, record: Record<string, unknown> }[] {
+/**
+ * The records that hold a Bluesky post's limits; each goes under the post's own key. Whoever the post mentions may
+ * answer it whatever the limit, as on the fediverse.
+ */
+export function gateRecords(post: string, { canReply, canQuote }: PostLimits, createdAt: Date, mentions = false): { collection: string, record: Record<string, unknown> }[] {
   const common = { post, createdAt: createdAt.toISOString() }
+  const rules = (limit: keyof typeof REPLY_RULES) => limit === 'nobody' && mentions ? REPLY_RULES.mentioned : REPLY_RULES[limit]
   return [
-    ...(limits(canReply) ? [{ collection: 'app.bsky.feed.threadgate', record: { ...common, allow: REPLY_RULES[canReply].map(rule) } }] : []),
+    ...(limits(canReply) ? [{ collection: 'app.bsky.feed.threadgate', record: { ...common, allow: rules(canReply).map(rule) } }] : []),
     // Bluesky has no rule for followers here, so it is nobody there: never more people than asked.
     ...(limits(canQuote) ? [{ collection: 'app.bsky.feed.postgate', record: { ...common, embeddingRules: [{ $type: 'app.bsky.feed.postgate#disableRule' }] } }] : []),
   ]

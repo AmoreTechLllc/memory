@@ -350,3 +350,16 @@ integration('a post goes out with who may reply and quote, on both networks', as
   assert.equal(written[0].record.post, quote.atUri)
   assert.deepEqual(written[0].record.allow, [])
 })
+
+integration('an answer under one\'s own limited post is public and waits for nobody', async () => {
+  try {
+    for (const value of [{ requiresApproval: true }, { mayReply: false }]) {
+      policy.value = { authorityUri: user.webId, ...value }
+      const answer = await publish({ content: 'More on this', replyTo: `${user.webId}/data/limited` })
+      assert.ok(answer.network === 'activitypods' && !answer.pendingApproval && answer.post.isPublic)
+      assert.deepEqual(outbox.at(-1).object.to, [`${user.webId}/followers`, PUBLIC])
+    }
+  } finally {
+    policy.value = {}
+  }
+})

@@ -28,6 +28,7 @@ test('Bluesky gets its own rules, and never wider ones', () => {
   expect(rules('following')).toEqual(['followingRule', 'mentionRule'])
   expect(rules('mentioned')).toEqual(['mentionRule'])
   expect(rules('nobody')).toEqual([])
+  expect(gateRecords(POST, { canReply: 'nobody' }, at, true)[0].record.allow).toEqual([{ $type: 'app.bsky.feed.threadgate#mentionRule' }])
   expect(gateRecords(POST, { canQuote: 'followers' }, at)).toEqual([{
     collection: 'app.bsky.feed.postgate',
     record: { post: POST, createdAt: at.toISOString(), embeddingRules: [{ $type: 'app.bsky.feed.postgate#disableRule' }] },

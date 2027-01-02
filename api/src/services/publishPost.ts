@@ -125,13 +125,16 @@ async function replyContext(user: User, uri: string) {
     console.error('[publish] reply policy not read', { error: error instanceof Error ? error.message : String(error) })
     throw podSignInEnded(error) ? new PublishError(403, 'posts.podSignInEnded') : new PublishError(502, 'reply.resolveFailed')
   }
-  if (policy.mayReply === false) throw new PublishError(403, 'reply.notAllowed')
+  // Under their own post a person always answers and waits for nobody, even where its limit names them among those the
+  // Pod approves first (FEP-5624's canReply): that would send the answer to them alone.
+  const own = policy.authorityUri === user.getWebId()
+  if (policy.mayReply === false && !own) throw new PublishError(403, 'reply.notAllowed')
   // One for fewer people than everyone is in no public thread, but a reply written here says which it answers.
   const root = await joinThread(uri).catch(() => null)
     ?? (await db.select({ root: posts.replyRootUri }).from(posts).where(eq(posts.objectUri, uri)).limit(1))[0]?.root
   const author = policy.authorityUri ? { uri: policy.authorityUri, name: await handleOf(policy.authorityUri) } : null
   return {
-    uri, author, needsApproval: policy.requiresApproval === true,
+    uri, author, needsApproval: policy.requiresApproval === true && !own,
     policyLabel: policy.policyLabel ?? null, rootUri: root ?? uri,
   }
 }
@@ -188,7 +191,7 @@ async function publishAtPost(user: User, input: PublishInput, hasMedia: boolean)
   let created
   try {
     // The limits first, so that the post is never there without them, and its fediverse version finds them.
-    for (const gate of gateRecords(`at://${did}/${place.collection}/${place.rkey}`, input, createdAt)) {
+    for (const gate of gateRecords(`at://${did}/${place.collection}/${place.rkey}`, input, createdAt, mentions.length > 0)) {
       await createAtRecord(user, { ...place, collection: gate.collection }, gate.record)
     }
     created = await createAtRecord(user, place, record)
