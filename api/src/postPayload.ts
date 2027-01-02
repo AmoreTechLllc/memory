@@ -1,3 +1,4 @@
+import { interactionPolicyOf, LIMITS_CONTEXT, type PostLimits } from './postLimits'
 import type User from './decorater/User'
 import type { MediaAttachmentInput, NoteCreateRequest } from './types'
 import { attachmentTypeOf, SUPPORTED_ATTACHMENT_MEDIA_TYPES } from './utils/mediaTypes'
@@ -46,6 +47,8 @@ export interface BuildOutboxPostInput {
   reply?: { uri: string, author: { uri: string, name: string } | null, needsApproval?: boolean } | null
   /** The post being quoted. */
   quote?: string | null
+  /** Who may reply and quote. */
+  limits?: PostLimits
 }
 
 /** Mastodon's term for `sensitive`; the ActivityStreams context does not define it. */
@@ -59,12 +62,13 @@ export const QUOTE_CONTEXT = {
   _misskey_quote: 'https://misskey-hub.net/ns/#_misskey_quote',
 } as const
 
-function contextFor(hasMfm: boolean, sensitive: boolean, quotes = false, captions = false): NoteCreateRequest['@context'] {
+function contextFor(hasMfm: boolean, sensitive: boolean, quotes = false, captions = false, limited = false): NoteCreateRequest['@context'] {
   const extras: Array<Record<string, unknown>> = []
   if (quotes) extras.push(QUOTE_CONTEXT)
   if (sensitive) extras.push(SENSITIVE_CONTEXT)
   if (hasMfm) extras.push(FEP_C16B_CONTEXT)
   if (captions) extras.push(CAPTIONS_CONTEXT)
+  if (limited) extras.push(LIMITS_CONTEXT)
   return extras.length > 0 ? ['https://www.w3.org/ns/activitystreams', ...extras] : 'https://www.w3.org/ns/activitystreams'
 }
 
@@ -262,6 +266,7 @@ export function buildOutboxPost({
   reply,
   quote,
   language,
+  limits = {},
 }: BuildOutboxPostInput): NoteCreateRequest {
   const { to: addressats, cc } = recipients(user, audience, mentions, reply ?? null)
 
@@ -274,9 +279,12 @@ export function buildOutboxPost({
   const isSensitive = publishedSensitive({ postType, summary, sensitive })
   const hasCaptions = mediaAttachments?.some(attachment => attachment.subtitleLanguage?.length) ?? false
 
+  const author = `${user.endpoint}/${user.userName}`
+  const interactionPolicy = interactionPolicyOf(author, limits, postType === 'note' ? mentions.flatMap(({ uri }) => uri ? [uri] : []) : [])
+
   if (postType === 'article') {
     const post: NoteCreateRequest = {
-      '@context': contextFor(hasMfm, isSensitive, false, hasCaptions),
+      '@context': contextFor(hasMfm, isSensitive, false, hasCaptions, interactionPolicy !== null),
       type: 'https://www.w3.org/ns/activitystreams#Article',
       attributedTo: `${user.endpoint}/${user.userName}`,
       content,
@@ -294,6 +302,7 @@ export function buildOutboxPost({
     if (normalizedName) post.name = normalizedName
     if (normalizedSummary) post.summary = plainTextToHtmlParagraphs(normalizedSummary)
     if (isSensitive) post.sensitive = true
+    if (interactionPolicy) post.interactionPolicy = interactionPolicy
 
     return post
   }
@@ -301,7 +310,7 @@ export function buildOutboxPost({
   const tags = [...activityPubTags, ...mentionTags(mentions, reply?.author ?? null)]
   const html = hasMfm ? renderMfmToHtml(content) : publishedNoteHtml(user, content, { mentions, formats, links })
   const post: NoteCreateRequest = {
-    '@context': contextFor(hasMfm, isSensitive, Boolean(quote), hasCaptions),
+    '@context': contextFor(hasMfm, isSensitive, Boolean(quote), hasCaptions, interactionPolicy !== null),
     type: 'https://www.w3.org/ns/activitystreams#Note',
     attributedTo: `${user.endpoint}/${user.userName}`,
     content: html,
@@ -323,6 +332,7 @@ export function buildOutboxPost({
   const warning = publishedContentWarning(normalizedSummary)
   if (warning) post.summary = warning
   if (isSensitive) post.sensitive = true
+  if (interactionPolicy) post.interactionPolicy = interactionPolicy
 
   return post
 }
