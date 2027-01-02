@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { attachDetails } from './atBridge'
+import { attachDetails, countsWith } from './atBridge'
 
 type Items = Parameters<typeof attachDetails>[0]
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -37,5 +37,15 @@ describe('attachDetails', () => {
   it('leaves posts as they are where a step has nothing to add', async () => {
     const same = async (given: Items) => given
     expect(await attachDetails(items, { names: same, files: same, context: same, origin: same })).toEqual(items)
+  })
+
+  it('counts replies while the rest is read', async () => {
+    const post = [{ source: 'atproto', atUri: 'at://did:plc:a/app.bsky.feed.post/1', objectUri: null, likeCount: 3, threadReplyCount: 0, replyCount: 0, repostGroup: null }] as unknown as Items
+    const order: string[] = []
+    const step = (name: string) => async (given: Items) => { order.push(name); return given }
+    const metrics = wait(5).then(() => { order.push('replies'); return new Map([['at://did:plc:a/app.bsky.feed.post/1', { replyCount: 7, threadReplyCount: 7, threadDescendantCount: 7 } as any]]) })
+    const [shown] = await attachDetails(post, { names: step('names'), files: step('files'), context: step('context'), origin: countsWith(metrics, step('origin')) })
+    expect(order).toEqual(['names', 'files', 'context', 'replies', 'origin'])
+    expect(shown.replyCount).toBe(7)
   })
 })

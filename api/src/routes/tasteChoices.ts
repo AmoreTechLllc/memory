@@ -1,9 +1,13 @@
 import Elysia, { t } from 'elysia'
 import { apiError } from '../errors'
 import { type ApiLocale, localeFromHeaders, translate } from '../i18n'
-import { mayChangeChoices, mayListChoices } from '../services/Feeds'
+import { mayChangeChoices, mayListChoices, mayReadTaste } from '../services/Feeds'
 import { getTasteChoices, ProviderAccountError, removeTasteChoice, saveTasteChoice } from '../services/ProviderAccount'
-import { feedPostsByUri } from './atBridge'
+import { eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { onboardingPreferences } from '../db/schema'
+import { tasteOfPosts } from '../services/postMeanings'
+import { feedPostsByUri, readablePosts } from './atBridge'
 import setupPlugin from './setup'
 import { signedIn } from './elysiaCompat'
 
@@ -40,6 +44,7 @@ const POST = t.String({
   pattern: '^(https?://\\S+|at://did:(plc|web):[a-zA-Z0-9._:%-]+/app\\.bsky\\.feed\\.post/[A-Za-z0-9._:~-]+)$',
 })
 const PAGE = 30
+const TASTE_WAIT_MS = 2000
 const ERRORS = 'Errors: 403 CHOICES_ACCESS_REQUIRED, 429 RATE_LIMITED, 503 TRY_AGAIN.'
 
 /** "More like this" and "Less like this". Kept privately in the account's Pod; nothing of them is stored or logged here. */
@@ -68,6 +73,57 @@ const tasteChoicesPlugin = new Elysia({ name: 'tasteChoices' })
       description: 'The posts the account wants more or less like, newest first, 30 at a time (offset). Private: kept on its Pod. '
         + '{ data: { total, max, days, choices: [{ post, event: more|less, reason: topic|person|post|null, at }], posts, nextOffset } }. '
         + `posts: those of them that can be shown, as in GET /at/feed; one that was deleted or is hidden is missing there. A choice is gone after \`days\` days. ${ERRORS}`,
+    },
+  })
+  .get('/feeds/choices/taste', async ({ user, set, headers }: any) => {
+    set.headers['cache-control'] = 'private, no-store'
+    if (!mayReadTaste(user.userId)) return tooMany(set, localeFromHeaders(headers))
+    try {
+      const [{ days, choices }, [saved]] = await Promise.all([
+        getTasteChoices(user),
+        db.select({ interests: onboardingPreferences.interests }).from(onboardingPreferences).where(eq(onboardingPreferences.userId, user.userId)).limit(1),
+      ])
+      const posts = await readablePosts(choices.map(({ post }) => post))
+      const known = choices.filter(({ post }) => posts.has(post))
+      const { tastes, complete } = await tasteOfPosts(known.map(({ post }) => posts.get(post)!), TASTE_WAIT_MS)
+      return {
+        data: {
+          days,
+          complete,
+          interests: saved?.interests ?? [],
+          choices: known.map((choice, index) => ({ ...choice, author: posts.get(choice.post)!.authorWebId, ...tastes[index]! })),
+        },
+      }
+    } catch (error) {
+      return failWith(set, localeFromHeaders(headers), error, 'taste')
+    }
+  }, {
+    ...signedIn,
+    detail: {
+      description: 'What the app orders For You by on the phone: { data: { choices: [{ post, event, reason, at, author, numbers, about }], interests, days, complete } }. '
+        + 'The account\'s choices whose posts are still there, with their authors, their meaning (numbers) and what they are about, as `taste` in GET /at/feed, '
+        + `and the ids of its interests. Not complete while some posts are still being read: ask again in a while. ${ERRORS}`,
+    },
+  })
+  .post('/feeds/taste', async ({ user, body, set, headers }: any) => {
+    set.headers['cache-control'] = 'private, no-store'
+    if (!mayReadTaste(user.userId)) return tooMany(set, localeFromHeaders(headers))
+    try {
+      const uris = [...new Set<string>(body.posts)]
+      const posts = await readablePosts(uris)
+      const known = uris.filter(uri => posts.has(uri))
+      const { tastes, complete } = await tasteOfPosts(known.map(uri => posts.get(uri)!), TASTE_WAIT_MS)
+      return { data: { complete, posts: known.map((post, index) => ({ post, ...tastes[index]! })) } }
+    } catch (error) {
+      return failWith(set, localeFromHeaders(headers), error, 'taste')
+    }
+  }, {
+    ...signedIn,
+    body: t.Object({ posts: t.Array(POST, { minItems: 1, maxItems: 50 }) }),
+    detail: {
+      description: 'What public posts that are on screen are about, for those whose meaning wasn\'t known yet when their page was read: { posts: [address] } → '
+        + '{ data: { posts: [{ post, numbers, about }], complete } }. Posts that are gone or not public are left out. The app says nothing of what the person did with them. '
+        + `Not complete while some are still being read: ask again in a while. ${ERRORS}`,
     },
   })
   .post('/feeds/choices', async ({ user, body, set, headers }: any) => {

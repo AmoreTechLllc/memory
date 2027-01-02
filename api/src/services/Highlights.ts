@@ -296,6 +296,7 @@ export async function repostersOf(uris: readonly string[]): Promise<Map<string, 
         SELECT * FROM at_records WHERE (record #>> '{subject,uri}') = ANY(${textArray(uris)}) AND collection = 'app.bsky.feed.repost' AND is_active
         UNION ALL
         SELECT * FROM at_records WHERE (record #>> '{object,canonicalObjectId}') = ANY(${textArray(uris)}) AND collection = 'canonical.share' AND is_active
+          AND source_relay IS DISTINCT FROM author_did
       ) reposts LEFT JOIN at_identities ai ON ai.did = reposts.author_did ORDER BY reposts.created_at DESC NULLS LAST LIMIT ${MAX_REPOSTS}`)
   }) as unknown as { rows: Row[] }
   for (const { row } of withoutBlockedReposters(rows.map(row => ({ row, authorId: text(row.author_did), authorDisplayName: text(row.handle) })), false)) {
@@ -576,7 +577,7 @@ interface FeedItem {
   authorWebId: string
   contentSafety?: { sensitive?: boolean, contentWarning?: string | null } | null
   moderation?: { action?: string } | null
-  media?: ReadonlyArray<{ type: string, url: string, poster?: string, presentation?: string, pending?: boolean, captions?: ReadonlyArray<{ language: string }> }> | null
+  media?: ReadonlyArray<{ type: string, url: string, poster?: string, presentation?: string, pending?: boolean, unchecked?: boolean, captions?: ReadonlyArray<{ language: string }> }> | null
 }
 
 /** A slide has no room for a warning or a cover, so a post that needs one is left to the feeds. */
@@ -709,8 +710,14 @@ export async function highlightsFor<Item extends FeedItem>(
       return []
     }
     if (own?.presentation === 'gif') return []
-    const image = still(own?.poster) ?? entry.image ?? articlesOf(entry).flatMap(({ uri }) => visible.get(uri)?.media ?? [])
-      .find(({ type, url }) => type === 'image' && url.startsWith('https://'))?.url
+    const picture = entry.image ? undefined : articlesOf(entry).flatMap(({ uri }) => visible.get(uri)?.media ?? [])
+      .find(({ type, url }) => type === 'image' && url.startsWith('https://'))
+    // Nobody has looked into it yet: it can be here the next time.
+    if (picture?.unchecked && !own) {
+      warm(`${picture.url}?variant=thumbnail`, fetchStill)
+      return []
+    }
+    const image = still(own?.poster) ?? entry.image ?? picture?.url
     if (!image) return []
     const site = entry.url ? new URL(entry.page?.url ?? entry.url).hostname.replace(/^www\./, '') : null
     if (site && (sites.get(site) ?? 0) >= 2) return []

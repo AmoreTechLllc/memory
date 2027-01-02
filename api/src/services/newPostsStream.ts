@@ -149,6 +149,20 @@ export async function flushNewPosts(): Promise<void> {
   await flushing
 }
 
+/** Sends all that waits before this server goes, for as long as it may take. What came while a batch was on its way is sent too. */
+export async function sendLastNewPosts(forMs: number): Promise<void> {
+  const until = Date.now() + forMs
+  const trying = async () => {
+    for (let again = false; (waiting.length || flushing) && Date.now() < until; again = true) {
+      if (again && failures) await new Promise(resolve => setTimeout(resolve, 200))
+      await flushNewPosts()
+    }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([trying(), new Promise(resolve => { timer = setTimeout(resolve, forMs) })])
+  clearTimeout(timer)
+}
+
 /** Keeps the current hour's stream in place even while no post comes in, so readers move on with the clock. */
 export function startNewPostsStream(): void {
   if (!streamSettings()) {
