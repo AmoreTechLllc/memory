@@ -72,13 +72,14 @@ import {
 } from '../utils/repostGroups'
 import type User from '../decorater/User'
 import { hiddenRepostersOrNone } from '../services/hiddenReposts'
+import { withPostContent } from '../services/postRecord'
 import { bridgedHostSql, leftOutSql, withoutBlockedReposters, withoutBlockedServers } from '../services/serverBlocks'
 import { activityId, ENGAGEMENT_CONTRACT, planRepost, type Delivery, type EngagementKind } from '../services/repostDelivery'
 import { createAtRecord, deleteRecordsOfSubject, type FindOwnRecords, newTid, ownRecordUri, parseAtRecordUri, postRef } from '../services/atprotoRecords'
 import ActivityPod from '../services/ActivityPod'
 import { atprotoFeedMedia, atprotoGif, atprotoLinkCard, atprotoTextLinks, type FeedLinkCard, type TextLink } from '../services/AtprotoMedia'
 import { loadLocalPostMedia, refreshPendingPostMedia, type FeedMediaItem } from '../services/MediaReadback'
-import { attachRemotePostMedia, linksFor, shown } from '../services/remotePostMedia'
+import { attachRemotePostMedia, checkPostMedia, findingsIn, linksFor, shown } from '../services/remotePostMedia'
 import { mentionsIn, type ReplyTarget } from '../services/replyTargets'
 import { addressOf, quotesOf, takeInQuotedPosts, withoutQuoteLine } from '../services/quotedPosts'
 import { followBlocks } from '../services/blockSweep'
@@ -88,11 +89,11 @@ import { packMembers, StarterPacksError } from '../services/StarterPacks'
 import { FIRST_SCREEN } from '../services/Explore'
 import { attachOriginCounts, isOwnPost, type CountsOptions, type StatedCounts } from '../services/originCounts'
 import { publiclyBlockedBy } from '../services/publicBlocks'
-import { requestConversationRefresh } from '../services/conversationRefresh'
+import { readOnceArrived, requestConversationRefresh } from '../services/conversationRefresh'
 import { followedHashtags } from '../services/followedHashtags'
 import { podFollowedActorIds } from '../services/podFollowing'
 import { repoFollows } from '../services/repoFollowing'
-import { contentSafetyOf, type ContentSafety } from '../services/contentSafety'
+import { contentSafetyOf, findingOf, type ContentSafety } from '../services/contentSafety'
 import { findLabeler, handleOf, withLabelerProfiles } from '../services/labelerProfiles'
 import { labelerDirectory } from '../services/labelerDirectory'
 import { labelerDefinitionsCache, queryLabels, type LabelSubject } from '../services/labelLookup'
@@ -646,7 +647,7 @@ export type ModerationReadyRow<T extends UnifiedFeedRow = UnifiedFeedRow> = T & 
 
 /**
  * What the hide decision reads off a row, read before any row is left out: what its author said about it
- * (sensitive, content warning, self-labels) and whether it has media. Rows from the candidates view carry no
+ * (sensitive, content warning, self-labels), what our media pipeline found in its media, and whether it has media. Rows from the candidates view carry no
  * media flag for Memory's own posts or for Bluesky posts, so a "hide sensitive media" setting would otherwise
  * miss them. One batched read per table for the whole set, run side by side; the local media read is handed
  * on (null when it failed) for attachPostMedia.
@@ -672,7 +673,9 @@ export async function prepareRowsForModeration<T extends UnifiedFeedRow>(
   return {
     rows: safety.map((row, index) => {
       const hasMedia = row.hasMedia === true || atMedia?.[index]?.hasMedia === true || local.rows[index]?.hasMedia === true
-      return (hasMedia === (row.hasMedia === true) ? row : { ...row, hasMedia }) as ModerationReadyRow<T>
+      const found = row.source === 'activitypods' && row.authorId != null ? findingOf(local.media?.get(row.id)) : undefined
+      if (hasMedia === (row.hasMedia === true) && !found) return row as ModerationReadyRow<T>
+      return { ...row, hasMedia, ...(found ? { contentSafety: contentSafetyOf({ ...row.contentSafety, found }) } : {}) } as ModerationReadyRow<T>
     }),
     media: local.media,
   }
@@ -794,6 +797,10 @@ const timed = async <T>(took: Took | undefined, part: string, work: Promise<T>):
     if (took) took[part] = Date.now() - start
   }
 }
+
+/** The counts step of attachDetails for posts whose replies are still being counted, so that nothing else waits for those. */
+export const countsWith = (metrics: Promise<Map<string, ViewerThreadMetrics>>, origin = withOriginCounts): typeof withOriginCounts =>
+  async (items, options) => origin(applyViewerThreadMetrics(items, await metrics), options)
 
 type Details = (items: UnifiedFeedResponseItem[]) => Promise<UnifiedFeedResponseItem[]>
 
@@ -1197,7 +1204,7 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
             .from(posts).where(inArray(posts.id, localIds))
         : Promise.resolve([]),
       remoteUris.length
-        ? db.select({ uri: apRemotePosts.objectUri, language: apRemotePosts.language, sensitive: apRemotePosts.sensitive, summary: apRemotePosts.summary, postType: apRemotePosts.postType, hasMedia: apRemotePosts.hasMedia })
+        ? db.select({ uri: apRemotePosts.objectUri, language: apRemotePosts.language, sensitive: apRemotePosts.sensitive, summary: apRemotePosts.summary, postType: apRemotePosts.postType, hasMedia: apRemotePosts.hasMedia, author: apRemotePosts.authorWebId, attachments: apRemotePosts.attachments })
             .from(apRemotePosts).where(inArray(apRemotePosts.objectUri, remoteUris))
         : Promise.resolve([]),
       atUris.length
@@ -1210,6 +1217,7 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
       value.postType === 'note' || value.sensitive ? value.summary : null
     const localById = new Map((local as Array<{ id: number, language: string | null, sensitive: boolean, summary: string | null, postType: string }>)
       .map(row => [row.id, row]))
+    const findings = await findingsIn(remote)
     const remoteByUri = new Map((remote as Array<{ uri: string, language: string | null, sensitive: boolean, summary: string | null, postType: string, hasMedia: boolean }>)
       .map(row => [row.uri, row]))
     const atByUri = new Map((at as Array<{ uri: string, cid: string | null, language: string | null, sensitive: boolean, contentWarning: string | null, selfLabels: string[] | null }>)
@@ -1237,7 +1245,7 @@ export async function attachContentSafety<T extends UnifiedFeedRow>(rows: T[]): 
         ...row,
         hasMedia: row.hasMedia === true || found.hasMedia === true,
         language: found.language ?? null,
-        contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found) }),
+        contentSafety: contentSafetyOf({ sensitive: found.sensitive, contentWarning: warningOf(found), found: findings.get(found.uri) }),
       }
     })
   } catch (error) {
@@ -1644,6 +1652,8 @@ async function loadRepostCandidateRows(params: {
   const recordFilters: SQL[] = [
     eq(atRecords.isActive, true),
     inArray(atRecords.collection, [...REPOST_RECORD_COLLECTIONS]),
+    // A relay announcing the posts it passes on reposts nothing. Such rows are no longer written; the old ones age out.
+    sql`${atRecords.sourceRelay} IS DISTINCT FROM ${atRecords.authorDid}`,
   ]
   if (sinceDate) {
     recordFilters.push(gt(atRecords.createdAt, sinceDate))
@@ -1807,14 +1817,15 @@ export async function feedPostsByUri(
   const { visible, media } = await moderateFeedRows(rows, moderationState && { ...moderationState, filterContext: context })
   const place = new Map(uris.map((uri, index) => [uri, index]))
   const ordered = visible.sort((a, b) => (place.get(getPostUri(a) ?? '') ?? 0) - (place.get(getPostUri(b) ?? '') ?? 0))
-  const metrics = await loadViewerThreadMetricsByRootUri(
+  const metrics = loadViewerThreadMetricsByRootUri(
     countedUris(ordered), moderationState,
   ).catch((error) => {
     console.warn('[AT Bridge] Thread metrics unavailable for listed posts:', error)
     return new Map<string, ViewerThreadMetrics>()
   })
-  return attachDetails(applyViewerThreadMetrics(ordered, metrics).map(mapFeedItemForResponse), {
+  return attachDetails(ordered.map(mapFeedItemForResponse), {
     media,
+    origin: countsWith(metrics),
     context: items => attachContext(items, moderationState && { ...moderationState, filterContext: context }, viewerIds),
     counts: { bluesky: counts },
   })
@@ -3059,8 +3070,9 @@ function summarizeRecord(record: unknown): AtRecordSummary {
   }
 }
 
-function mapRecordForResponse(row: typeof atRecords.$inferSelect, includeRaw: boolean): AtRecordResponseItem {
-  const summary = summarizeRecord(row.record)
+function mapRecordForResponse(row: typeof atRecords.$inferSelect, post: Pick<typeof atPosts.$inferSelect, 'content' | 'facets' | 'embeds'> | null, includeRaw: boolean): AtRecordResponseItem {
+  const record = withPostContent(row.record, post)
+  const summary = summarizeRecord(record)
   const mapped: AtRecordResponseItem = {
     id: row.id,
     authorDid: row.authorDid,
@@ -3079,7 +3091,7 @@ function mapRecordForResponse(row: typeof atRecords.$inferSelect, includeRaw: bo
     summary,
   }
   if (includeRaw) {
-    mapped.record = (row.record as Record<string, unknown> | null) ?? null
+    mapped.record = (record as Record<string, unknown> | null) ?? null
   }
   return mapped
 }
@@ -3647,6 +3659,10 @@ const publicLabelSchema = t.Object({
   name: t.Optional(t.Union([t.String(), t.Null()])),
 })
 
+const mediaFindingSchema = t.Union([t.Literal('nudity'), t.Literal('graphic')], {
+  description: 'What its pictures or video may show, as our media pipeline finds: the post is then sensitive without its author having said so',
+})
+
 /**
  * A post in a thread. Fields beyond these (counts, media, thread metrics) are passed on as they are: the schema
  * documents the post, it doesn't cut what the feed shows for the same post.
@@ -3676,6 +3692,7 @@ const threadItemSchema = t.Object({
   language: t.Optional(t.Union([t.String({ description: 'The language its author declared, as a BCP 47 tag; null when none was' }), t.Null()])),
   contentSafety: t.Optional(t.Union([t.Null(), t.Object({
     sensitive: t.Boolean(),
+    found: t.Optional(mediaFindingSchema),
     contentWarning: t.Union([t.String(), t.Null()]),
     selfLabels: t.Array(t.String()),
   })])),
@@ -3919,21 +3936,17 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         // The oldest post on the page, by the same order the cursor compares with.
         const cursorRow = useCursorPaging ? pageRows[pageRows.length - 1] : undefined
 
-        let metricsByRootUri = new Map<string, ViewerThreadMetrics>()
-        try {
-          metricsByRootUri = await loadViewerThreadMetricsByRootUri(
-            countedUris(output),
-            moderationState,
-          )
-        } catch (error) {
+        const metricsByRootUri = loadViewerThreadMetricsByRootUri(countedUris(output), moderationState).catch((error) => {
           console.warn('[AT Bridge] Thread metrics unavailable for feed response:', error)
-        }
+          return new Map<string, ViewerThreadMetrics>()
+        })
 
         // Authors found by their words may have changed their mind about that: their profiles are kept a day.
         if (words) for (const author of new Set(output.filter(row => row.objectUri).map(row => row.authorWebId))) void cacheApActorIfStale(author)
 
-        const finalOutput = await attachDetails(applyViewerThreadMetrics(output, metricsByRootUri).map(mapFeedItemForResponse), {
+        const finalOutput = await attachDetails(output.map(mapFeedItemForResponse), {
           media: localMedia,
+          origin: countsWith(metricsByRootUri),
           context: items => attachContext(items, moderationState, extractCurrentUserIds(user)),
         })
         if (clips && !clips.anyLength) {
@@ -3976,7 +3989,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         if (err instanceof StarterPacksError) return status(err.status, 'This starter pack cannot be read')
         console.error('[AT Bridge /feed] Error after', totalDuration, 'ms:', err)
         console.error('[AT Bridge] Failed to fetch unified feed:', err)
-        throw new Error('Failed to fetch unified feed')
+        throw new Error('Failed to fetch unified feed', { cause: err })
       }
     },
     {
@@ -4035,14 +4048,26 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             : undefined)
         }
         expectLimits(normalizedRootUri)
+        // A post Memory has no copy of (any more) is waited for, and the thread around it is then read again.
+        let cameLate = false
+        const arriving = readRoot().then(async (row) => {
+          if (row || threadCursor) return row
+          const arrived = await readOnceArrived(normalizedRootUri, readRoot)
+          cameLate = arrived !== undefined
+          done('arrival')
+          return arrived
+        })
         const [[rootRow, rootPrepared], tree, moderationState] = await Promise.all([
-          readRoot().then(async (row) => {
+          arriving.then(async (row) => {
             // The root's own safety and media; its labels are read with the first replies.
             const prepared = row ? await prepareRowsForModeration([row]) : null
             done('root')
             return [row, prepared] as const
           }),
-          readThreadTree(normalizedRootUri).catch((error): ThreadTree => {
+          readThreadTree(normalizedRootUri).then(async (read) => {
+            await arriving.catch(() => undefined)
+            return cameLate ? readThreadTree(normalizedRootUri) : read
+          }).catch((error): ThreadTree => {
             console.warn('[AT Bridge] Thread read by its first post alone:', error)
             return { roots: [normalizedRootUri], answers: null, shownAs: new Map() }
           }).then((read) => { done('tree'); return asAllowed(read, user.token ? { token: user.token, webId: user.getWebId() } : null) })
@@ -4226,6 +4251,30 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }),
         400: t.String(),
         500: t.String(),
+      },
+    },
+  )
+
+  .post(
+    '/media-checks',
+    async ({ body }) => ({ checks: await checkPostMedia([...new Set(body.uris)]) }),
+    {
+      body: t.Object({ uris: t.Array(t.String({ minLength: 1, maxLength: 3072 }), { minItems: 1, maxItems: 20 }) }),
+      detail: {
+        description:
+          'For public posts from other servers whose media a feed marks `unchecked`: has the files fetched and looked into, ' +
+          'and answers within about 7 seconds with what they may show. Cover a post with something `found` as one marked ' +
+          'sensitive. "waiting" is a file that isn\'t here yet: ask again.',
+      },
+      ...signedIn,
+      response: {
+        200: t.Object({
+          checks: t.Array(t.Object({
+            uri: t.String(),
+            state: t.Union([t.Literal('ready'), t.Literal('waiting')]),
+            found: t.Union([mediaFindingSchema, t.Null()]),
+          })),
+        }),
       },
     },
   )
@@ -5117,7 +5166,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return await withoutBlocked(user, results, row => [row.authorDid])
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT posts:', err)
-        throw new Error('Failed to fetch AT posts')
+        throw new Error('Failed to fetch AT posts', { cause: err })
       }
     },
     {
@@ -5161,7 +5210,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           const pattern = `%${search.trim()}%`
           conditions.push(
             or(
-              ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'text', '')`, pattern),
+              ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'text', ${atPosts.content}, '')`, pattern),
               ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'content', '')`, pattern),
               ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'name', '')`, pattern),
               ilike(sql`coalesce(${atRecords.record}::jsonb ->> 'title', '')`, pattern)
@@ -5170,17 +5219,18 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
 
         const rows = await db
-          .select()
+          .select({ record: atRecords, post: { content: atPosts.content, facets: atPosts.facets, embeds: atPosts.embeds } })
           .from(atRecords)
+          .leftJoin(atPosts, eq(atPosts.atUri, atRecords.atUri))
           .where(and(...conditions))
           .orderBy(desc(atRecords.createdAt), desc(atRecords.id))
           .limit(limit)
           .offset(offset)
 
-        return (await withoutBlocked(user, rows, row => [row.authorDid])).map(row => mapRecordForResponse(row, includeRaw ?? false))
+        return (await withoutBlocked(user, rows, row => [row.record.authorDid])).map(row => mapRecordForResponse(row.record, row.post, includeRaw ?? false))
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT records:', err)
-        throw new Error('Failed to fetch AT records')
+        throw new Error('Failed to fetch AT records', { cause: err })
       }
     },
     {
@@ -5213,7 +5263,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         return results
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT identities:', err)
-        throw new Error('Failed to fetch AT identities')
+        throw new Error('Failed to fetch AT identities', { cause: err })
       }
     },
     {
@@ -5257,7 +5307,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
         }
       } catch (err) {
         console.error('[AT Bridge] Failed to fetch AT status:', err)
-        throw new Error('Failed to fetch AT status')
+        throw new Error('Failed to fetch AT status', { cause: err })
       }
     },
     {

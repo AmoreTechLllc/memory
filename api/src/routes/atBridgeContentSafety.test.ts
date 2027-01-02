@@ -6,6 +6,7 @@ import setupPlugin from './setup'
 import { db } from '../db/client'
 import { apRemotePosts, atPosts, atRecords, unifiedFeedCandidatesView, unifiedFeedView } from '../db/atBridgeSchema'
 import { mediaAttachments, posts } from '../db/schema'
+import { forgetRemoteMediaForTests } from '../services/remotePostMedia'
 import { clearPodSettingsUrlCache } from '../services/podSettingsUrl'
 
 // A stand-in Pod: the account's actor and authorization agent (for the Settings page), and the labels route.
@@ -184,6 +185,54 @@ describe('GET /at/thread keeps the moderation fields', () => {
     expect(reply.moderation).toMatchObject({ action: 'blur-media', reasons: [{ kind: 'sensitive' }] })
     expect(reply.moderationWarning).toMatchObject({ reason: 'sensitive-media' })
   })
+
+  it('covers a fediverse post its author did not mark for what our media pipeline found in its picture', async () => {
+    forgetRemoteMediaForTests()
+    const sidecar = Bun.serve({
+      hostname: '127.0.0.1', port: 0,
+      async fetch(request) {
+        if (new URL(request.url).pathname !== '/internal/media/links') return Response.json({ subjects: [], labelers: [], globalDefinitions: [] })
+        const { items } = await request.json() as { items: Array<{ url: string }> }
+        return Response.json({ items: items.map(item => ({
+          ...item, link: `https://media.example/media/proxy/sig/${btoa(item.url)}`, ...(item.url.endsWith('nude.jpg') ? { state: 'ready', sensitive: 'nudity' } : {}),
+        })) })
+      },
+    })
+    const saved = { url: process.env.FEDIFY_SIDECAR_URL, token: process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN }
+    process.env.FEDIFY_SIDECAR_URL = sidecar.url.origin
+    process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN = 'sidecar-token'
+    try {
+      const author = 'https://mastodon.example/users/alice'
+      const uri = (id: number) => `${author}/statuses/${id}`
+      const row = (id: number, parent: string | null) => ({
+        id, content: `post ${id}`, hashtags: [], postType: 'note', title: null, summary: null,
+        canonicalUrl: uri(id), createdAt: new Date(`2026-12-0${id}T00:00:00Z`), isPublic: true, authorId: null,
+        authorName: 'alice', authorWebId: author, authorProviderEndpoint: 'mastodon.example', authorAvatar: null, source: 'activitypods',
+        atUri: null, objectUri: uri(id), replyParentUri: parent, replyRootUri: parent, candidateUri: uri(id), threadParentAuthorId: null,
+        threadRootAuthorId: null, threadReplyCount: 1, threadParticipantCount: 1, threadLastActivityAt: null,
+      })
+      const stored = (id: number, file: string) => ({
+        uri: uri(id), objectUri: uri(id), author, sensitive: false, summary: null, postType: 'note', hasMedia: true,
+        attachments: [{ type: 'image', url: `https://files.example/${file}.jpg` }],
+      })
+      restore = mockThreadDb(new Map<unknown, unknown[]>([
+        [unifiedFeedCandidatesView, [row(1, null), row(2, uri(1))]],
+        [apRemotePosts, [stored(1, 'nude'), stored(2, 'new')]],
+      ]))
+      const body = await (await send(appFor('', ''), 'GET', `/at/thread?rootUri=${encodeURIComponent(uri(1))}`)).json() as any
+      expect(body.root.contentSafety).toEqual({ sensitive: true, found: 'nudity', contentWarning: null, selfLabels: [] })
+      expect(body.root.moderation).toMatchObject({ action: 'blur-media', reasons: [{ kind: 'sensitive' }] })
+      expect(body.root.media).toEqual([expect.objectContaining({ found: 'nudity' })])
+      const reply = body.items.find((item: any) => item.objectUri === uri(2))
+      expect(reply.contentSafety.sensitive).toBe(false)
+      expect(reply.media).toEqual([expect.objectContaining({ unchecked: true })])
+    } finally {
+      process.env.FEDIFY_SIDECAR_URL = saved.url
+      process.env.MEMORY_DISCOVERY_SIDECAR_TOKEN = saved.token
+      sidecar.stop(true)
+      forgetRemoteMediaForTests()
+    }
+  })
 })
 
 describe('GET /at/thread leaves out replies a sensitive-media "hide" setting hides', () => {
@@ -249,6 +298,22 @@ describe('prepareRowsForModeration', () => {
     expect(prepared.rows.map(row => row.hasMedia)).toEqual([true, true, true])
     expect(prepared.rows.every(row => row.contentSafety?.sensitive === true)).toBe(true)
     expect(prepared.media).toBe(media)
+  })
+
+  it('makes one of our own posts sensitive for what was found in its media, and says so only when its author did not', async () => {
+    const own = (id: number, sensitive: boolean) => ({ id, source: 'activitypods', authorId: 3, hasMedia: true, contentSafety: { sensitive, contentWarning: 'Art', selfLabels: [] } })
+    const picture = (found?: 'nudity' | 'graphic') => [{ type: 'image' as const, url: 'https://media.example/1.avif', ...(found ? { found } : {}) }]
+    const rows = [own(1, false), own(2, true), own(3, false)] as any[]
+    const prepared = await prepareRowsForModeration(rows, {
+      contentSafety: async input => input,
+      atprotoMedia: async input => input,
+      localMedia: async input => ({ rows: input, media: new Map([[1, [...picture('nudity'), ...picture('graphic')]], [2, picture('nudity')], [3, picture()]]) }),
+    })
+    expect(prepared.rows.map(row => row.contentSafety)).toEqual([
+      { sensitive: true, found: 'graphic', contentWarning: 'Art', selfLabels: [] },
+      { sensitive: true, contentWarning: 'Art', selfLabels: [] },
+      { sensitive: false, contentWarning: 'Art', selfLabels: [] },
+    ])
   })
 
   it('keeps going when the Bluesky media read fails, and hands on a failed local read as null', async () => {
