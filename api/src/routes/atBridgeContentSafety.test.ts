@@ -137,10 +137,15 @@ function mockThreadDb(byTable: Map<unknown, unknown[]>, executeRows: unknown[] =
     let table: unknown = null
     const chain: any = {}
     for (const name of ['where', 'orderBy', 'leftJoin', 'offset', 'groupBy']) chain[name] = () => chain
+    let joined = false
     chain.from = (value: unknown) => { table = value; return chain }
+    // Media read together with its post, which is public here.
+    chain.innerJoin = () => { joined = true; return chain }
     chain.limit = () => chain
-    chain.then = (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
-      Promise.resolve(byTable.get(table) ?? []).then(resolve, reject)
+    chain.then = (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => {
+      const rows = byTable.get(table) ?? []
+      return Promise.resolve(joined && table === mediaAttachments ? rows.map(row => ({ row, isPublic: true })) : rows).then(resolve, reject)
+    }
     return chain
   }
   let executed = 0
