@@ -9,6 +9,9 @@ import { createHash } from 'node:crypto'
  * inbox and outbox, posts notes and long-form articles, and uploads media, so
  * it needs those. This mirrors the upstream Mastopod app, plus write access to
  * articles, which Memory can publish.
+ *
+ * The Pod hands an app only the types it may read when it reads other servers through the Pod's proxy, so Memory
+ * also asks to read audio posts (Funkwhale and the like), which it shows in feeds and threads. Reading only.
  */
 
 export type AccessNeedSpec = {
@@ -21,6 +24,7 @@ export const MEMORY_ACCESS_NEEDS: readonly AccessNeedSpec[] = [
   { slug: 'notes', shapeTree: 'shapetrees/as/Note', accessModes: ['acl:Read', 'acl:Write'] },
   { slug: 'articles', shapeTree: 'shapetrees/as/Article', accessModes: ['acl:Read', 'acl:Write'] },
   { slug: 'videos', shapeTree: 'shapetrees/as/Video', accessModes: ['acl:Read'] },
+  { slug: 'audio', shapeTree: 'shapetrees/as/Audio', accessModes: ['acl:Read'] },
   { slug: 'events', shapeTree: 'shapetrees/as/Event', accessModes: ['acl:Read'] },
   { slug: 'profiles', shapeTree: 'shapetrees/as/Profile', accessModes: ['acl:Read'] },
   { slug: 'files', shapeTree: 'shapetrees/File', accessModes: ['acl:Read', 'acl:Write'] },
