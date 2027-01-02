@@ -166,7 +166,7 @@ type UnifiedFeedRow = {
   viaHashtag?: string
   /** Clips: the video is popular, so it is shown whatever its length. */
   popularVideo?: boolean
-  /** For You, when the app asks for it: what it orders the posts by on the phone. */
+  /** For You and Clips, when the app asks for it: what it orders the posts by on the phone. */
   taste?: PostTaste
 }
 
@@ -3571,7 +3571,7 @@ const feedQuery = t.Object({
   hashtag: t.Optional(t.String({ minLength: 2, maxLength: 65 })),
   /** Only posts with a video, for Clips. */
   clips: t.Optional(t.BooleanString()),
-  /** With mode=foryou: what the app orders the posts by. */
+  /** With mode=foryou or clips: what the app orders the posts by. */
   taste: t.Optional(t.BooleanString()),
   /** With `hashtag`: also posts that have these words, one after the other, joined or taken apart. */
   words: t.Optional(t.String({ maxLength: 100 })),
@@ -3955,7 +3955,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
             context: items => attachContext(items, moderationState, extractCurrentUserIds(user)),
           }),
           // Read at the same time, and the page doesn't wait for it longer than for the rest.
-          wantsTaste && timelineMode === 'foryou' ? tasteOfPosts(output, TASTE_WAIT_MS) : null,
+          wantsTaste && (timelineMode === 'foryou' || clips) ? tasteOfPosts(output, TASTE_WAIT_MS) : null,
         ])
         tasted?.tastes.forEach((taste, index) => { finalOutput[index]!.taste = taste })
         if (clips && !clips.anyLength) {
@@ -4011,7 +4011,7 @@ const atBridgePlugin = new Elysia({ name: 'at-bridge', prefix: '/at' })
           'Cursor paging stays stable while new posts arrive. An unrecognised cursor is a 400. ' +
           '`mode=following` is the people the account follows; `mode=foryou` adds posts with the hashtags it follows (GET /hashtags/follows), where `viaHashtag` names the hashtag a post is there for. ' +
           'With `hashtag` it is that hashtag\'s posts; `words` (such as `words=nfl` for #NFL) adds public posts that have those words, joined or taken apart (`FinalFantasy` finds "final fantasy" and the other way round), from the fediverse only by accounts that ask to be searchable. ' +
-          '`taste=true` with For You gives each post `taste`: { numbers, about }, its meaning as 256 signed bytes in base64 (null while it isn\'t known) and what it is about, which the app orders the posts by. ' +
+          '`taste=true` with For You or `clips` gives each post `taste`: { numbers, about }, its meaning as 256 signed bytes in base64 (null while it isn\'t known) and what it is about, which the app orders the posts by. ' +
           '`clips=true` gives only posts with a video, for Clips: up to 3 minutes where the length is known, and of any length with `hashtag`, `authorUri` or `authorDid` and for popular videos, which are marked `popularVideo`; For You then has popular videos too. ' +
           'With `authorUri` and/or `authorDid` it is one account\'s posts, newest first (a profile); in cursor mode those Memory lacks are taken in from where the account lives, and `originUnread` says that could not be done when there is nothing to show. `arriving` says that newer or other posts of this page are still being taken in, so asking for it again shortly shows more. ' +
           'With `pack` it is the posts of the people in a starter pack, newest first, answered with the status GET /starter-packs/view has when the pack cannot be read.'
