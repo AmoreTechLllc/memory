@@ -19,7 +19,7 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../db/client'
 import { withBridgedAccount } from './bridgedPeople'
-import { COPIED_ACCOUNT, COPIED_POST, handleFromServer, originalsOfCopies, textArray } from './bridgedCopies'
+import { COPIED_ACCOUNT, COPIED_POST, handleFromServer, originalsOfCopies, recordsCopiedFrom, textArray } from './bridgedCopies'
 
 /** A post's counts as another server states them; one it does not state is missing or null. */
 export interface StatedCounts { like?: number | null, repost?: number | null, reply?: number | null, quote?: number | null }
@@ -92,10 +92,8 @@ const readRemote = (uris: string[]) => rowsOf(sql`
   FROM ap_remote_posts p
   LEFT JOIN post_pairs pp ON pp.first_uri = p.object_uri
   LEFT JOIN LATERAL (
-    SELECT r.at_uri FROM at_records r JOIN at_identities ai ON ai.did = r.author_did
-    WHERE pp.second_uri IS NULL AND r.is_active AND r.record->>'bridgyOriginalUrl' IS NOT NULL
-      AND r.record->>'bridgyOriginalUrl' = ANY(ARRAY[p.object_uri, p.canonical_url]::text[])
-      AND ${handleFromServer(sql`ai.handle`, sql`p.author_domain`)}
+    SELECT r.at_uri FROM ${recordsCopiedFrom(sql`p.object_uri, p.canonical_url`)} r JOIN at_identities ai ON ai.did = r.author_did
+    WHERE pp.second_uri IS NULL AND ${handleFromServer(sql`ai.handle`, sql`p.author_domain`)}
     ORDER BY r.at_uri LIMIT 1
   ) bridged ON true
   LEFT JOIN at_posts c ON c.at_uri = COALESCE(pp.second_uri, bridged.at_uri) AND c.is_public
@@ -136,6 +134,8 @@ async function reactionsKnown(uris: string[], native: ReadonlySet<string>, bridg
       UNION ALL
       SELECT r.record #>> '{object,canonicalObjectId}', 'repost', r.author_did, NULL FROM at_records r
       WHERE (r.record #>> '{object,canonicalObjectId}') = ANY(${list}) AND r.is_active AND r.collection = 'canonical.share'
+        -- Rows from before relays' own announcements were left out.
+        AND r.source_relay IS DISTINCT FROM r.author_did
       UNION ALL
       SELECT a.reply_parent_uri, 'reply', a.author_web_id, a.object_uri FROM ap_remote_posts a
       WHERE a.reply_parent_uri = ANY(${list}) AND a.is_public AND a.deleted_at IS NULL
