@@ -161,6 +161,11 @@ integration('a followed hashtag is kept on the Pod and its posts are in For You,
   expect(await feed('mode=foryou')).toEqual(sorted([...people, [uri('bob-jazz'), jazz], [blueskyPost, jazz]]))
   expect(await feed('mode=foryou&source=atproto')).toEqual([[blueskyPost, jazz]])
   expect(await feed('mode=following')).toEqual(people)
+  // For the app to order them by, when it asks.
+  const tasted = await (await app.handle(new Request('http://localhost/at/feed?cursor=start&limit=10&mode=foryou&taste=true', { headers }))).json() as any
+  expect(tasted.items.length).toBe(4)
+  expect(tasted.items.every((item: any) => item.taste.numbers === null && Array.isArray(item.taste.about))).toBe(true)
+  expect(tasted.items.find((item: any) => item.objectUri === uri('bob-jazz')).taste.about).toContain(`#${jazz}`)
   // Without a cursor too, a hashtag's post sits between people's posts by time.
   const plain = await app.handle(new Request('http://localhost/at/feed?limit=3&mode=foryou&source=activitypods', { headers }))
   expect((await plain.json() as any).map((item: any) => item.objectUri)).toEqual([uri('ada'), uri('bob-jazz'), uri('ada-jazz')])
