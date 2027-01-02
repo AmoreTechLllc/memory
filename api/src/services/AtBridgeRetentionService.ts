@@ -213,9 +213,11 @@ function steps(config: AtBridgeRetentionConfig): Step[] {
 
 const rowsOf = (result: unknown) => (result as { rows: Record<string, unknown>[] }).rows
 
-/** One statement over a whole table: it may take longer than the limit that every other query has (db/client.ts). */
-const unhurried = (database: Pick<typeof db, 'transaction'>, statement: SQL) => database.transaction(async (tx) => {
-  await tx.execute(sql`SET LOCAL statement_timeout = '10min'`)
+/** One statement over a whole table: it may take longer than the limit that every other query has (db/client.ts).
+    Nobody waits for it, so it keeps to one of the database's cores. */
+export const unhurried = (database: Pick<typeof db, 'transaction'>, statement: SQL) => database.transaction(async (tx) => {
+  await tx.execute(sql`SET LOCAL statement_timeout = '20min'`)
+  await tx.execute(sql`SET LOCAL max_parallel_workers_per_gather = 0`)
   return tx.execute(statement)
 })
 
@@ -305,12 +307,6 @@ export async function reportAtBridgeRetention(
   return report
 }
 
-/** The report reads whole tables for minutes, longer than a query may normally take (db/client.ts). */
-export const reportWithTime = (followed: FollowedHere) => db.transaction(async tx => {
-  await tx.execute(sql`SET LOCAL statement_timeout = '10min'`)
-  return reportAtBridgeRetention(tx, followed)
-}, { accessMode: 'read only' })
-
 /** Follows are read again after this long, or on the next run while some are missing. */
 const FOLLOWS_KEPT_MS = 6 * 60 * 60 * 1000
 let lastFollowed: { at: number, followed: FollowedHere } | null = null
@@ -321,6 +317,8 @@ async function followedNow(): Promise<FollowedHere> {
   lastFollowed = { at: Date.now(), followed }
   return followed
 }
+
+const DRY_RUN_AFTER_MS = 10 * 60 * 1000
 
 export function startAtBridgeRetentionService(env: NodeJS.ProcessEnv = process.env): Timer | null {
   const config = readAtBridgeRetentionConfig(env)
@@ -340,7 +338,7 @@ export function startAtBridgeRetentionService(env: NodeJS.ProcessEnv = process.e
       if (!followed.complete) console.warn('[AtBridgeRetention] Not all follows could be read, so every post stays for the longer window:', followed.missing.join('; '))
       const summary = await runAtBridgeRetention(config, db, followed)
       console.info(config.dryRun ? '[AtBridgeRetention] Counted, nothing removed' : '[AtBridgeRetention] Completed run', JSON.stringify(summary))
-      if (config.dryRun) console.info('[AtBridgeRetention] Report', JSON.stringify(await reportWithTime(followed)))
+      if (config.dryRun) console.info('[AtBridgeRetention] Report', JSON.stringify(await reportAtBridgeRetention(db, followed)))
     } catch (error) {
       console.error('[AtBridgeRetention] Run failed', error)
     } finally {
@@ -348,7 +346,9 @@ export function startAtBridgeRetentionService(env: NodeJS.ProcessEnv = process.e
     }
   }
 
-  void execute()
+  // A dry run is only for reading, so it leaves a server that just started, and its visitors, alone at first.
+  if (config.dryRun) setTimeout(() => void execute(), DRY_RUN_AFTER_MS).unref?.()
+  else void execute()
   const timer = setInterval(() => {
     void execute()
   }, config.intervalMs)

@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { apRemotePosts, atPosts, atRecords } from '../db/atBridgeSchema'
 import { bookmarks, posts, users } from '../db/schema'
-import { readAtBridgeRetentionConfig, reportAtBridgeRetention, reportWithTime, runAtBridgeRetention } from './AtBridgeRetentionService'
+import { readAtBridgeRetentionConfig, reportAtBridgeRetention, runAtBridgeRetention, unhurried } from './AtBridgeRetentionService'
 
 const enabled = process.env.MEMORY_REPOST_DB_TEST === 'true'
 
@@ -160,9 +160,10 @@ test.skipIf(!enabled)('posts of followed people, and what those shared, quoted o
   }).catch(error => { if (!(error instanceof Rollback)) throw error })
 })
 
-test.skipIf(!enabled)('the report has longer than other queries, which keep their own limit', async () => {
-  const report = await reportWithTime({ ids: [], complete: true, missing: [] })
-  expect(Object.keys(report)).toEqual(['ap_remote_posts', 'at_posts', 'at_records'])
-  const { rows } = await db.execute(sql`SELECT current_setting('statement_timeout') AS limit`) as unknown as { rows: { limit: string }[] }
-  expect(rows[0].limit).toBe('30s')
+test.skipIf(!enabled)('a statement over a whole table gets more time and one core, and other queries keep theirs', async () => {
+  const settings = sql`SELECT current_setting('statement_timeout') AS limit, current_setting('max_parallel_workers_per_gather') AS workers`
+  const rowOf = (result: unknown) => (result as { rows: { limit: string, workers: string }[] }).rows[0]
+  const before = rowOf(await db.execute(settings))
+  expect(rowOf(await unhurried(db, settings))).toEqual({ limit: '20min', workers: '0' })
+  expect(rowOf(await db.execute(settings))).toEqual(before)
 })
