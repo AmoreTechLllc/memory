@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import Elysia from 'elysia'
-import { inspect } from 'node:util'
 import atBridgePlugin from './atBridge'
 import setupPlugin from './setup'
 import { db } from '../db/client'
+import { answerConnectionsWith } from '../db/connectionForTests'
 
 type DbLike = {
   execute?: (...args: unknown[]) => unknown
@@ -33,16 +33,17 @@ function mockDbForFeed(rows: Record<string, unknown>[]) {
   let executeCalls = 0
   let lastExecuteDebug = ''
 
-  dbLike.execute = async (...args: unknown[]) => {
-    const query = inspect(args[0], { depth: 8 })
-    // The posts' counts on their networks are read with queries of their own (bothNetworks.ts).
-    if (!query.includes('LEFT JOIN like_counts')) return { rows: [] }
-    executeCalls += 1
-    lastExecuteDebug = query
-    return { rows }
-  }
+  // The posts' counts on their networks are read with queries of their own (bothNetworks.ts).
+  dbLike.execute = async () => ({ rows: [] })
 
   dbLike.select = () => createSelectChain([])
+  // A feed's own queries run on a connection of their own (whileWanted in db/client.ts).
+  const restoreConnection = answerConnectionsWith((text) => {
+    if (!text.includes('LEFT JOIN like_counts')) return []
+    executeCalls += 1
+    lastExecuteDebug = text
+    return rows
+  })
 
   return {
     getExecuteCalls: () => executeCalls,
@@ -50,6 +51,7 @@ function mockDbForFeed(rows: Record<string, unknown>[]) {
     restore: () => {
       dbLike.execute = originalExecute
       dbLike.select = originalSelect
+      restoreConnection()
     },
   }
 }
